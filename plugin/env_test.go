@@ -77,8 +77,15 @@ func TestTrackProfiles_DoNotGrantAmbientCredentials(t *testing.T) {
 			}
 		}
 	}
-	if got := ProfileForTrack(registry.TrackAgentAssistance).AllowedEnvVars; !slices.Contains(got, "NOX_AI_API_KEY") {
-		t.Errorf("agent-assistance must pass the configured model key, got %v", got)
+	// Every NOX_AI_ name nox/triage-agent reads. A scan invokes it with no
+	// tool input, so a name missing here is a setting that cannot be made.
+	for _, name := range []string{
+		"NOX_AI_PROVIDER", "NOX_AI_API_KEY", "NOX_AI_MODEL", "NOX_AI_BASE_URL",
+		"NOX_AI_TRIAGE", "NOX_AI_CACHE", "NOX_AI_MAX_FINDINGS", "NOX_AI_CONCURRENCY", "NOX_AI_TIMEOUT",
+	} {
+		if got := ProfileForTrack(registry.TrackAgentAssistance).AllowedEnvVars; !slices.Contains(got, name) {
+			t.Errorf("agent-assistance must pass %s, got %v", name, got)
+		}
 	}
 	if got := ProfileForTrack(registry.TrackDynamicRuntime).AllowedEnvVars; !slices.Contains(got, "KUBECONFIG") {
 		t.Errorf("dynamic-runtime must pass KUBECONFIG, got %v", got)
@@ -104,6 +111,7 @@ func TestRegisterBinaryWithTrack_PluginSeesOnlyAllowedEnv(t *testing.T) {
 
 	t.Setenv("NOX_ENVTEST_AMBIENT_SECRET", "x")
 	t.Setenv("NOX_AI_API_KEY", "x")
+	t.Setenv("NOX_AI_TRIAGE", "true")
 	t.Setenv("KUBECONFIG", "x")
 
 	tests := []struct {
@@ -111,7 +119,7 @@ func TestRegisterBinaryWithTrack_PluginSeesOnlyAllowedEnv(t *testing.T) {
 		visible  []string
 		withheld []string
 	}{
-		{registry.TrackAgentAssistance, []string{"NOX_AI_API_KEY", "NOX_PLUGIN_TOKEN"}, []string{"NOX_ENVTEST_AMBIENT_SECRET", "KUBECONFIG"}},
+		{registry.TrackAgentAssistance, []string{"NOX_AI_API_KEY", "NOX_AI_TRIAGE", "NOX_PLUGIN_TOKEN"}, []string{"NOX_ENVTEST_AMBIENT_SECRET", "KUBECONFIG"}},
 		{registry.TrackDynamicRuntime, []string{"KUBECONFIG"}, []string{"NOX_ENVTEST_AMBIENT_SECRET", "NOX_AI_API_KEY"}},
 		{"", nil, []string{"NOX_ENVTEST_AMBIENT_SECRET", "NOX_AI_API_KEY", "KUBECONFIG"}},
 	}

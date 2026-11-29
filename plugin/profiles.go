@@ -132,8 +132,15 @@ func ProfileForTrack(track registry.Track) Policy {
 			// credentials a provider can use (AWS keys for Bedrock,
 			// GITHUB_TOKEN for Copilot) are the operator's to allow in
 			// plugin_policy.allowed_env_vars; that list replaces this one.
+			//
+			// The NOX_AI_ triage settings are listed too: a scan's post-scan
+			// call carries no tool input, so for nox/triage-agent in a scan the
+			// environment is the only place they can come from. Without
+			// NOX_AI_TRIAGE its AI pass cannot be switched on at all.
 			AllowedEnvVars: []string{
 				"NOX_AI_PROVIDER", "NOX_AI_API_KEY", "NOX_AI_MODEL", "NOX_AI_BASE_URL",
+				"NOX_AI_TRIAGE", "NOX_AI_CACHE", "NOX_AI_MAX_FINDINGS",
+				"NOX_AI_CONCURRENCY", "NOX_AI_TIMEOUT",
 				"OPENAI_API_KEY", "ANTHROPIC_API_KEY",
 			},
 			MaxArtifactBytes:      10 * 1024 * 1024,
