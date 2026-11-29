@@ -223,7 +223,7 @@ sdk.WithMaxArtifactBytes(50 * 1024 * 1024)   // Maximum artifact size
 | policy-governance | passive | none | none | no |
 | incident-readiness | passive | none | none | no |
 | developer-experience | passive | none | none | no |
-| agent-assistance | passive | `*.openai.com`, `*.anthropic.com`, `*.googleapis.com` | `NOX_AI_PROVIDER`, `NOX_AI_API_KEY`, `NOX_AI_MODEL`, `NOX_AI_BASE_URL`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | no |
+| agent-assistance | passive | `*.openai.com`, `*.anthropic.com`, `*.googleapis.com` | `NOX_AI_PROVIDER`, `NOX_AI_API_KEY`, `NOX_AI_MODEL`, `NOX_AI_BASE_URL`, the triage settings (`NOX_AI_TRIAGE`, `NOX_AI_CACHE`, `NOX_AI_MAX_FINDINGS`, `NOX_AI_CONCURRENCY`, `NOX_AI_TIMEOUT`), `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | no |
 
 A wildcard matches subdomains only: `*.pypi.org` does not match `pypi.org`,
 which is why the apex is listed separately. Generated from

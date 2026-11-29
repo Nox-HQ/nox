@@ -599,7 +599,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugins read: core-analysis the Go toolchain settings (`GOPROXY`,
   `GOPRIVATE`, `GOFLAGS`, …) for nox/reachability, dynamic-runtime
   `KUBECONFIG` and the in-cluster service variables for nox/k8s-runtime,
-  agent-assistance `NOX_AI_*` for nox/triage-agent. **Changed behaviour:**
+  agent-assistance the `NOX_AI_*` provider and triage settings for
+  nox/triage-agent. **Changed behaviour:**
   triage-agent with Bedrock (AWS keys) or Copilot (`GITHUB_TOKEN`), and grc's
   `ai_assess` gap analysis (policy-governance allows no model key), now need
   those variables in `plugin_policy.allowed_env_vars`; without them the
