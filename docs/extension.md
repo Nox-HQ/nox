@@ -30,6 +30,9 @@ Nox enforces strict safety rules.
 
 ### Host-Enforced Constraints
 - Scope allowlists (hosts, CIDRs, paths)
+- Environment allowlist: a plugin process receives a baseline (PATH, HOME,
+  locale, temp and proxy settings) plus the variables its policy allows, never
+  the rest of the host environment
 - Rate limits and concurrency caps
 - Default read-only execution
 - Artifact size limits

@@ -14,7 +14,11 @@ func ProfileForTrack(track registry.Track) Policy {
 	switch track {
 	case registry.TrackCoreAnalysis:
 		return Policy{
-			MaxRiskClass:          RiskClassPassive,
+			MaxRiskClass: RiskClassPassive,
+			// Analysis plugins drive the language toolchain (nox/reachability
+			// runs the Go toolchain), which must see the operator's module
+			// proxy, private-module and cache settings.
+			AllowedEnvVars:        goToolchainEnvVars,
 			MaxArtifactBytes:      50 * 1024 * 1024, // 50 MB — large codebases
 			MaxConcurrency:        4,
 			ToolInvocationTimeout: 2 * time.Minute,
@@ -27,6 +31,9 @@ func ProfileForTrack(track registry.Track) Policy {
 			MaxRiskClass:          RiskClassActive,
 			AllowConfirmationReqd: true,
 			AllowedNetworkHosts:   []string{"localhost", "127.0.0.1", "::1"},
+			// Where the cluster is: nox/k8s-runtime reads KUBECONFIG, and
+			// in-cluster configuration is found through the service variables.
+			AllowedEnvVars:        []string{"KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"},
 			MaxArtifactBytes:      10 * 1024 * 1024,
 			MaxConcurrency:        2,
 			ToolInvocationTimeout: 5 * time.Minute,
@@ -118,9 +125,17 @@ func ProfileForTrack(track registry.Track) Policy {
 
 	case registry.TrackAgentAssistance:
 		return Policy{
-			MaxRiskClass:          RiskClassPassive,
-			AllowedNetworkHosts:   []string{"*.openai.com", "*.anthropic.com", "*.googleapis.com"},
-			AllowedEnvVars:        []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"},
+			MaxRiskClass:        RiskClassPassive,
+			AllowedNetworkHosts: []string{"*.openai.com", "*.anthropic.com", "*.googleapis.com"},
+			// The model provider the operator configured for nox (NOX_AI_*),
+			// and the vendor keys of the two default providers. Other
+			// credentials a provider can use (AWS keys for Bedrock,
+			// GITHUB_TOKEN for Copilot) are the operator's to allow in
+			// plugin_policy.allowed_env_vars; that list replaces this one.
+			AllowedEnvVars: []string{
+				"NOX_AI_PROVIDER", "NOX_AI_API_KEY", "NOX_AI_MODEL", "NOX_AI_BASE_URL",
+				"OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+			},
 			MaxArtifactBytes:      10 * 1024 * 1024,
 			MaxConcurrency:        2,
 			ToolInvocationTimeout: 2 * time.Minute,
@@ -203,4 +218,13 @@ func EffectivePolicy(track registry.Track, overrides *Policy, ignoreTrackProfile
 		return base
 	}
 	return MergeWithUserPolicy(&base, overrides)
+}
+
+// goToolchainEnvVars are the Go toolchain's configuration variables: module
+// proxy and checksum settings, private-module patterns, cache and workspace
+// locations. GOAUTH is deliberately absent; it names a credential helper.
+var goToolchainEnvVars = []string{
+	"GOPATH", "GOROOT", "GOMODCACHE", "GOCACHE", "GOTMPDIR", "GOENV", "GOWORK",
+	"GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOPRIVATE", "GONOPROXY", "GONOSUMDB",
+	"GOSUMDB", "GOINSECURE", "GOVCS", "GO111MODULE", "GOBIN",
 }
