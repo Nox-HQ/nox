@@ -212,18 +212,18 @@ sdk.WithMaxArtifactBytes(50 * 1024 * 1024)   // Maximum artifact size
 
 `plugin.ProfileForTrack(track)` returns a suggested policy per track:
 
-| Track | Risk | Network | Confirmation |
-|-------|------|---------|-------------|
-| core-analysis | passive | none | no |
-| dynamic-runtime | active | `localhost`, `127.0.0.1`, `::1` | yes |
-| ai-security | passive | none | no |
-| threat-modeling | passive | none | no |
-| supply-chain | passive | `*.osv.dev`, `*.github.com`, `*.npmjs.org`, `*.pypi.org`, `pypi.org`, `proxy.golang.org` | no |
-| intelligence | passive | `*.osv.dev`, `*.github.com`, `*.nvd.nist.gov` | no |
-| policy-governance | passive | none | no |
-| incident-readiness | passive | none | no |
-| developer-experience | passive | none | no |
-| agent-assistance | passive | `*.openai.com`, `*.anthropic.com`, `*.googleapis.com` | no |
+| Track | Risk | Network | Environment | Confirmation |
+|-------|------|---------|-------------|-------------|
+| core-analysis | passive | none | Go toolchain settings (`GOPROXY`, `GOPRIVATE`, `GOFLAGS`, `GOMODCACHE`, …) | no |
+| dynamic-runtime | active | `localhost`, `127.0.0.1`, `::1` | `KUBECONFIG`, `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` | yes |
+| ai-security | passive | none | none | no |
+| threat-modeling | passive | none | none | no |
+| supply-chain | passive | `*.osv.dev`, `*.github.com`, `*.npmjs.org`, `*.pypi.org`, `pypi.org`, `proxy.golang.org` | none | no |
+| intelligence | passive | `*.osv.dev`, `*.github.com`, `*.nvd.nist.gov` | none | no |
+| policy-governance | passive | none | none | no |
+| incident-readiness | passive | none | none | no |
+| developer-experience | passive | none | none | no |
+| agent-assistance | passive | `*.openai.com`, `*.anthropic.com`, `*.googleapis.com` | `NOX_AI_PROVIDER`, `NOX_AI_API_KEY`, `NOX_AI_MODEL`, `NOX_AI_BASE_URL`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | no |
 
 A wildcard matches subdomains only: `*.pypi.org` does not match `pypi.org`,
 which is why the apex is listed separately. Generated from
@@ -236,6 +236,35 @@ where operator settings win. A `dynamic-runtime` plugin therefore gets
 localhost access without the operator configuring anything, and a
 `core-analysis` plugin does not — even in the same scan, since policy is
 per-plugin rather than host-wide.
+
+### Environment
+
+A plugin process starts with a **baseline** environment plus the variables its
+policy allows, and nothing else from the host. The baseline describes the
+machine, not the operator's accounts: `PATH`, `HOME`, the user name, shell,
+temporary directories, locale (`LANG`, `LC_*`, `TZ`), the XDG directories,
+proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, either case), the CA
+bundle (`SSL_CERT_FILE`, `SSL_CERT_DIR`) and, on Windows, the system variables a
+process needs to run (`SystemRoot`, `USERPROFILE`, `APPDATA`, …). The allowed
+variables are the track's (table above), or the operator's
+`plugin_policy.allowed_env_vars`, which replaces the track's list:
+
+```yaml
+plugin_policy:
+  # Bedrock for nox/triage-agent: the track list is replaced, so restate it.
+  allowed_env_vars: [NOX_AI_PROVIDER, NOX_AI_MODEL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION]
+```
+
+The operator's list applies to every tracked plugin in the workspace, so allow a
+credential only where every installed plugin may hold it. A plugin with no
+recorded track (a sideloaded or older install) gets the baseline plus the
+operator's list; `nox explain --plugin-dir` reads no `.nox.yaml`, so its
+plugins get the baseline only.
+
+`sdk.WithEnvVars` declares what a plugin needs; registration rejects a plugin
+that declares a variable its policy does not allow. Declaring is not what
+passes a variable: the policy is. Read an undeclared variable and it will
+simply be absent.
 
 ### Where the track comes from
 

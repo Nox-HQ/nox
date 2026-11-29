@@ -158,10 +158,17 @@ func NewPlugin(conn *grpc.ClientConn) *Plugin {
 	}
 }
 
-// StartBinary spawns a plugin binary as a subprocess, reads the
-// NOX_PLUGIN_ADDR=host:port line from its stdout, and establishes
-// a gRPC connection. The returned Plugin is in StateInit.
+// StartBinary spawns a plugin binary as a subprocess with only the baseline
+// environment (see pluginEnv), reads the NOX_PLUGIN_ADDR=host:port line from
+// its stdout, and establishes a gRPC connection. The returned Plugin is in
+// StateInit. Use startBinary to pass a policy's allowed variables as well.
 func StartBinary(ctx context.Context, path string, args []string, timeout time.Duration) (*Plugin, error) {
+	return startBinary(ctx, path, args, timeout, nil)
+}
+
+// startBinary is StartBinary with the host variables the plugin's policy
+// allows (Policy.AllowedEnvVars) passed through in addition to the baseline.
+func startBinary(ctx context.Context, path string, args []string, timeout time.Duration, allowedEnv []string) (*Plugin, error) {
 	// Per-launch shared secret authenticating this host to the plugin it spawns.
 	// Generated before the process starts so it can be passed in the child's
 	// environment; a crypto/rand failure aborts the launch rather than falling
@@ -172,11 +179,12 @@ func StartBinary(ctx context.Context, path string, args []string, timeout time.D
 	}
 
 	cmd := exec.CommandContext(ctx, path, args...)
-	// Inherit the host environment and add the auth token. A foreign process
-	// that later connects to the plugin's loopback port cannot read this child's
-	// environment (on a correctly configured OS it is owner-only), so it cannot
-	// present the token and is rejected by the plugin's server interceptor.
-	cmd.Env = append(os.Environ(), pluginTokenEnv+"="+token)
+	// The baseline plus what the policy allows, then the auth token. A foreign
+	// process that later connects to the plugin's loopback port cannot read this
+	// child's environment (on a correctly configured OS it is owner-only), so it
+	// cannot present the token and is rejected by the plugin's server
+	// interceptor.
+	cmd.Env = append(pluginEnv(os.Environ(), allowedEnv, hostGOOS), pluginTokenEnv+"="+token)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("creating stdout pipe: %w", err)

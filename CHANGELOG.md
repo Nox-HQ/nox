@@ -589,6 +589,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A plugin's environment allowlist is enforced. A plugin process inherited
+  the whole host environment, so cloud keys, `GITHUB_TOKEN` and every other
+  credential in the shell reached every plugin, whatever its track allowed;
+  `allowed_env_vars` only checked what a plugin declared. A plugin now starts
+  with a baseline (PATH, HOME, user, shell, temp directories, locale, XDG
+  directories, proxy and CA-bundle settings, Windows system variables) plus
+  the variables its policy allows. The track profiles now allow what their
+  plugins read: core-analysis the Go toolchain settings (`GOPROXY`,
+  `GOPRIVATE`, `GOFLAGS`, …) for nox/reachability, dynamic-runtime
+  `KUBECONFIG` and the in-cluster service variables for nox/k8s-runtime,
+  agent-assistance `NOX_AI_*` for nox/triage-agent. **Changed behaviour:**
+  triage-agent with Bedrock (AWS keys) or Copilot (`GITHUB_TOKEN`), and grc's
+  `ai_assess` gap analysis (policy-governance allows no model key), now need
+  those variables in `plugin_policy.allowed_env_vars`; without them the
+  plugin reports the missing key as before. `nox plugin call` now applies the
+  plugin's track profile and the workspace's overrides, as a scan does; it
+  used the strict default policy for every plugin.
 - `--offline` now reaches plugins. A plugin tool that declares network hosts
   other than loopback (its own safety block, or the plugin's) is refused under
   an offline scan instead of running, and the refusal is a degradation, so

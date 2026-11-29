@@ -164,7 +164,7 @@ func (h *Host) RegisterBinaryWithTrack(ctx context.Context, path string, args []
 		timeout = 30 * time.Second
 	}
 
-	p, err := StartBinary(ctx, path, args, timeout)
+	p, err := startBinary(ctx, path, args, timeout, policy.AllowedEnvVars)
 	if err != nil {
 		return fmt.Errorf("starting plugin binary: %w", err)
 	}

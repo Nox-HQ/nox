@@ -858,18 +858,25 @@ func runPluginCall(args []string) int {
 
 	// Load policy from .nox.yaml if present.
 	cwd, _ := os.Getwd()
-	cfg, err := plugin.LoadConfig(filepath.Join(cwd, ".nox.yaml"))
-	if err != nil {
+	if _, err := plugin.LoadConfig(filepath.Join(cwd, ".nox.yaml")); err != nil {
 		fmt.Fprintf(os.Stderr, "error: loading config: %v\n", err)
 		return 2
 	}
-	policy := plugin.ToPolicy(&cfg.PluginPolicy)
-
-	host := plugin.NewHost(plugin.WithPolicy(&policy))
+	// The policy a scan of this workspace would apply to the same plugin: its
+	// registry track's profile plus the operator's overrides. Registering
+	// without the track held a called plugin to the strict default instead,
+	// and since a plugin receives only the environment its policy allows,
+	// nox/triage-agent called directly could not see NOX_AI_API_KEY.
+	policy, overrides, ignoreTrackProfiles := pluginPolicyAt(cwd)
+	host := plugin.NewHost(
+		plugin.WithPolicy(&policy),
+		plugin.WithPolicyOverrides(&overrides),
+		plugin.WithIgnoreTrackProfiles(ignoreTrackProfiles),
+	)
 	defer func() { _ = host.Close() }()
 
 	ctx := context.Background()
-	if err := host.RegisterBinary(ctx, ip.BinaryPath, nil); err != nil {
+	if err := host.RegisterBinaryWithTrack(ctx, ip.BinaryPath, nil, registry.Track(ip.Track)); err != nil {
 		fmt.Fprintf(os.Stderr, "error: registering plugin: %v\n", err)
 		return 2
 	}
