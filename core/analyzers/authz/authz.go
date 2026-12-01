@@ -371,6 +371,20 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-204"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          StaleSessionRuleID,
+		Version:     "1.0",
+		Description: "Password changed without ending sessions: a function writes a user's new password hash and does not invalidate that user's other sessions or tokens, so whoever already holds one stays signed in (CWE-613)",
+		Severity:    findings.SeverityMedium,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authentication", "session-management", "owasp-a07"},
+		Remediation: "When a password changes, end the sessions and tokens issued before the change: delete the user's sessions and refresh tokens, bump a token or session version that every token check compares (tokenVersion, securityStamp), or record passwordChangedAt and reject tokens issued before it. Keep the session that made the change if you want the user to stay signed in (regenerate its id). Django: call update_session_auth_hash(request, user) after set_password, which keeps only the current session. To confirm before changing code: sign in twice, change the password in one, and check that the other can no longer make requests.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/613.html",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#renew-the-session-id-after-any-privilege-level-change",
+		},
+		Metadata: map[string]string{"cwe": "CWE-613"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          CSRFRouteRuleID,
 		Version:     "1.0",
 		Description: "POST route reached with the session cookie in a Flask or Express application with no CSRF protection: no CSRF library or token check, and a session cookie not set SameSite (CWE-352)",
@@ -418,7 +432,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations []findings.Finding
+	var enumerations, passwordChanges []findings.Finding
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -486,6 +500,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			enumLang = lexctx.LangJava
 		}
 		enumerations = append(enumerations, scanEnumeration(p, enumLang, raw)...)
+		if ext == ".py" || jsExt[ext] {
+			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
+		}
 		if ext == ".java" || ext == ".kt" {
 			jvmFiles = append(jvmFiles, newJVMFile(p, raw))
 			continue
@@ -571,6 +588,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		fs.Add(buildCSRFRouteFinding(h))
 	}
 	for _, f := range enumerations {
+		fs.Add(f)
+	}
+	for _, f := range passwordChanges {
 		fs.Add(f)
 	}
 	if !globalLimiter {

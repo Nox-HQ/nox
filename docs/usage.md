@@ -1139,7 +1139,9 @@ scan:
     # AUTHN-003, a registration, forgot-password or code-issuing route with no
     # throttle (CWE-770), and AUTHN-004, a POST authenticated by the session
     # cookie in a Flask or Express application with no CSRF protection
-    # (CWE-352). A limit enforced in a gateway is not visible to
+    # (CWE-352), and AUTHN-006, a function that writes a user's new password
+    # hash and does not end that user's other sessions or tokens (CWE-613;
+    # JavaScript/TypeScript and Python). A limit enforced in a gateway is not visible to
     # either; waive with that reason. SEC-951, the generic "credential-named key with a
     # random-looking value" rule, runs by default at medium severity and low
     # confidence; `disable` above switches it off.

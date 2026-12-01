@@ -276,3 +276,8 @@ func matchClose(s string, open int, o, c byte) int {
 	}
 	return -1
 }
+
+// ClientSide reports whether a path is browser or vendored code, where a
+// password is typed, not received. Other analyzers share it so that one path
+// is not server code to one rule and browser code to another.
+func ClientSide(path string, lang lexctx.Lang) bool { return clientSide(path, lang) }

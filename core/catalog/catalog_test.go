@@ -165,8 +165,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// with no type check, CWE-434).
 	// 1532 -> 1533 adds APPCFG-011 (a credential set to a well-known default
 	// or dictionary password, CWE-798).
-	if got := len(cat); got != 1533 {
-		t.Errorf("Catalog() returned %d rules, want 1533", got)
+	// 1533 -> 1534 adds AUTHN-006 (a password changed without ending the
+	// user's other sessions or tokens, CWE-613).
+	if got := len(cat); got != 1534 {
+		t.Errorf("Catalog() returned %d rules, want 1534", got)
 	}
 }
 
