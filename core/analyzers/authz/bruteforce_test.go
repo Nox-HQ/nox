@@ -234,6 +234,24 @@ func TestCheckSiteIsReported(t *testing.T) {
 			f["src/main/java/app/Other.java"] = "package app;\nclass Other {\n  String validate(Creds c) { return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null; }\n}\n"
 			return f
 		}(), nil},
+		{"spring: a reset service that only clears the lock is not a limit", func() map[string]string {
+			f := springLogin("return authService.completePasswordReset(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String completePasswordReset(Creds c) {\n    user.setLockedUntil(null);\n    user.setFailedAttempts(0);\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), []string{"src/main/java/app/AuthService.java:6"}},
+		{"python: clearing a lock is not a limit", map[string]string{
+			"main.py": "from flask import Flask\napp = Flask(__name__)\n@app.route('/login', methods=['POST'])\ndef login():\n    user.locked_until = None\n    user.failed_attempts = 0\n    return verify_password('p', 'h')\n"},
+			[]string{"main.py:7"}},
+		{"spring: counting failures and clearing on success is a limit", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) {\n    if (!passwordEncoder.matches(c.password, \"h\")) { user.setFailedAttempts(user.getFailedAttempts() + 1); return null; }\n    user.setFailedAttempts(0);\n    user.setLockedUntil(null);\n    return \"t\";\n  }\n}\n"
+			return f
+		}(), nil},
+		{"js: comparison against zero is not a clear, and still a limit", express("app.post('/login', async (req, res) => {\n  if (user.failedAttempts == 0) { await bcrypt.compare(req.body.password, 'h'); }\n  res.end();\n});\n"), nil},
+		{"express: second-hop helper that only clears a lock is not a limit", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "async function check(body) {\n  user.lockedUntil = null;\n  return bcrypt.compare(body.password, 'h');\n}\nexports.login = async function login(body) {\n  return check(body);\n};\n"},
+			[]string{"auth.service.js:3"}},
 		{"spring: lockout in a second-hop method", func() map[string]string {
 			f := springLogin("return authService.login(c);")
 			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) { return validate(c); }\n  String validate(Creds c) {\n    if (failedAttempts(c) > 3) throw new Locked();\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"

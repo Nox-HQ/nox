@@ -101,6 +101,19 @@ var globalLimiterRe = regexp.MustCompile(`(?i)\.use\(\s*(?:['"]/['"]\s*,\s*)?\w*
 	`|['"]axes['"]|\bAxesMiddleware\b|\bAxesBackend\b|\bAxesStandaloneBackend\b` +
 	`|\bDEFAULT_THROTTLE_CLASSES\b|\bdefault_limits\s*=|\bSlowAPIMiddleware\b|\bRatelimitMiddleware\b`)
 
+// lockClearRe is an expression that CLEARS a lock or a failure count: a
+// password reset unlocks the account, and a login resets the count on success.
+// That is the opposite of limiting attempts, though it names the same fields.
+var lockClearRe = regexp.MustCompile(`(?i)\bset(?:locked(?:[_-]?until)?|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*\(\s*(?:null|nil|none|undefined|false|0)\s*\)` +
+	`|\b(?:locked[_-]?until|is[_-]?locked|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*[:=]\s*(?:null|nil|none|undefined|false|0)\b`)
+
+// limitsAttempts reports whether text limits or counts attempts, reading it
+// without its lock-clearing expressions: only the clearing expression itself
+// is set aside, so a function that also counts or sets a lock still limits.
+func limitsAttempts(text string) bool {
+	return limiterRe.MatchString(lockClearRe.ReplaceAllString(text, " "))
+}
+
 // credentialSegments name a route that checks a credential by its path.
 var credentialSegments = setOf(
 	"login", "signin", "sign-in", "sign_in", "logon", "log-in", "authenticate", "authentication",
@@ -274,13 +287,13 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 	if r.Authn != "" && !inline || inline && !byPath && principalReadRe.MatchString(v.handler) {
 		return bruteForceHit{}, false
 	}
-	if limiterRe.MatchString(v.chain) || limiterRe.MatchString(v.handler) || limiterRe.MatchString(v.extraText) {
+	if limitsAttempts(v.chain) || limitsAttempts(v.handler) || limitsAttempts(v.extraText) {
 		return bruteForceHit{}, false
 	}
 	sites := v.checkSites
 	if v.resolveCallees != nil && credential {
 		text, found := v.resolveCallees()
-		if limiterRe.MatchString(text) {
+		if limitsAttempts(text) {
 			return bruteForceHit{}, false
 		}
 		sites = append(append([]siteRef(nil), sites...), found...)

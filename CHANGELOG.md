@@ -577,8 +577,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route handlers (their own file), NestJS, Django function views, Flask,
   FastAPI and Spring/JAX-RS. A check reached from several routes is reported
   once, nothing is reported in test or example files, and a limit or lockout
-  in anything the handler reads removes the route finding as well. Laravel, Go,
-  ASP.NET, Rails and Actix report no check site.
+  in anything the handler reads removes the route finding as well, but an
+  expression that clears a lock or a failure count (`setLockedUntil(null)`,
+  `failed_attempts = 0`) is not a limit. Laravel, Go, ASP.NET, Rails and Actix
+  report no check site.
 
 - Java XSS (TAINT-003): `append`, `printf` and `format` on a response
   writer are sinks, inline (`response.getWriter().format(...)`) or on a local
