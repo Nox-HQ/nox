@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- APPCFG-011 (CWE-798, high severity, medium confidence): a credential set to a
+  well-known default or dictionary password in source or deployment
+  configuration. Unlike the secrets rules, which treat `password`, `admin` and
+  `changeme` as placeholders because their claim is a leaked secret, this one
+  claims that anyone who knows the usual defaults can log in.
+  - **Reported:** a password-named key, variable, field or parameter (password,
+    passwd, pwd, passcode, `*_pass`) assigned, defaulted or passed a dictionary
+    value (`admin`, `123456`, `root`, `changeme`, ...) or a value equal to a
+    username literal on the same or an adjacent line, in Python, Java/Kotlin,
+    JS/TS, Go, Ruby, PHP, C#, YAML, `.properties`, `.env`, shell, Dockerfile,
+    Terraform (including `variable "x_password" { default = ... }`), TOML and
+    INI; the fallback of an environment lookup (`os.getenv("X", "postgres")`,
+    `process.env.X || 'admin'`, `${X:-secret}`); a credential compared with any
+    literal of three or more characters (`password == 'dsvpwa'`,
+    `"admin".equals(password)`).
+  - **Not reported:** references (`${X}`, `{{ .Values.x }}`, `%(x)s`,
+    `os.getenv(...)`, `<password>`), empty values; names about a password
+    (label, hint, field, policy, length, hash, url, i18n key, ...); a value that
+    is the key's own label (`password=Password`); message bundles and locale
+    directories; test, fixture, mock, example, sample and template files,
+    docs, generated and vendored files; comparisons with empty/None/null or
+    another identifier; a password-named literal that is not in the dictionary
+    (the secrets rules' claim). The value is never put in the finding.
+  - **Reported once.** Where another rule already reports a hardcoded
+    credential (CWE-798) on the same line, such as IAC-225 for any password literal in
+    YAML or APPCFG-007 for a secret's fallback, APPCFG-011 yields, and the scan
+    records the withheld finding with its reason. On the RealVuln dev split 150
+    of 235 APPCFG-011 findings repeated such a line, and none was a true
+    positive the other rule missed.
+
 - UPLOAD-001 (CWE-434, medium severity, medium confidence): unrestricted file
   upload, new analyzer covering Python, JavaScript/TypeScript and Java. Inside
   one function, an uploaded file, bytes read from it, or the raw request body

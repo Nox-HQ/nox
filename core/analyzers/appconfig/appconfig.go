@@ -85,7 +85,7 @@ func (r rule) conf() findings.Confidence {
 
 // allRules is every rule the analyzer reports: settings, cookie flags,
 // signing keys, secret fallbacks in configuration.
-var allRules = append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...)
+var allRules = append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...)
 
 var (
 	py   = []lexctx.Lang{lexctx.LangPython}
@@ -225,7 +225,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		lang, ok := langByExt[ext]
-		if !ok && !configExt[ext] {
+		// APPCFG-011 also reads .env, shell, Dockerfile, Terraform, TOML and
+		// INI files and a few more languages; no other rule does.
+		credFile := credFileKind(art.Path, ok) != credNone
+		if !ok && !configExt[ext] && !credFile {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
@@ -236,6 +239,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		found = append(found, scanDebugConfig(art.Path, content)...)
 		if ok {
 			found = ScanFile(art.Path, lang, content)
+		} else if credFile {
+			found = append(found, scanDefaultCredFile(art.Path, content)...)
 		}
 		for _, f := range found {
 			fs.Add(f)
@@ -248,6 +253,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 // starts in code: the raw text is matched so literals such as "*" are visible,
 // and a match whose first byte is inside a comment or string is dropped.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
+	return append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
+}
+
+func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.Finding {
 	if !hasTrigger(content) {
 		return nil
 	}

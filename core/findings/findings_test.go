@@ -1,6 +1,7 @@
 package findings
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -1463,5 +1464,44 @@ func TestSortByPriorityRanksApplicabilityThenImportsThenAdvisory(t *testing.T) {
 	want := "e-impacting f-plugin-reachable g-imported-hot d-imported c-unknown b-not-imported a-refuted"
 	if got := strings.Join(order, " "); got != want {
 		t.Errorf("order =\n  %s\nwant\n  %s", got, want)
+	}
+}
+
+func TestFindingSet_SuppressCoveredCWE(t *testing.T) {
+	t.Parallel()
+
+	at := func(rule, file string, line int, cwe string) Finding {
+		return Finding{RuleID: rule, Location: Location{FilePath: file, StartLine: line}, Message: rule, Metadata: map[string]string{"cwe": cwe}}
+	}
+	cases := []struct {
+		name  string
+		in    []Finding
+		rules []string
+	}{
+		{"same line same CWE: yields", []Finding{at("IAC-225", "c.yml", 3, "CWE-798"), at("APPCFG-011", "c.yml", 3, "CWE-798")}, []string{"IAC-225"}},
+		{"alone: kept", []Finding{at("APPCFG-011", "c.yml", 3, "CWE-798")}, []string{"APPCFG-011"}},
+		{"other line: kept", []Finding{at("IAC-225", "c.yml", 4, "CWE-798"), at("APPCFG-011", "c.yml", 3, "CWE-798")}, []string{"APPCFG-011", "IAC-225"}},
+		{"other file: kept", []Finding{at("IAC-225", "d.yml", 3, "CWE-798"), at("APPCFG-011", "c.yml", 3, "CWE-798")}, []string{"APPCFG-011", "IAC-225"}},
+		{"other CWE: kept", []Finding{at("APPCFG-004", "c.yml", 3, "CWE-1004"), at("APPCFG-011", "c.yml", 3, "CWE-798")}, []string{"APPCFG-004", "APPCFG-011"}},
+		{"CWE in a list: yields", []Finding{at("SEC-080", "a.py", 7, "CWE-259, CWE-798"), at("APPCFG-011", "a.py", 7, "CWE-798")}, []string{"SEC-080"}},
+		{"never suppresses the other rule", []Finding{at("APPCFG-011", "c.yml", 3, "CWE-798"), at("IAC-225", "c.yml", 3, "CWE-798")}, []string{"IAC-225"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs := NewFindingSet()
+			for _, f := range tc.in {
+				fs.Add(f)
+			}
+			fs.SuppressCoveredCWE("APPCFG-011")
+			var got []string
+			for _, f := range fs.Findings() {
+				got = append(got, f.RuleID)
+			}
+			sort.Strings(got)
+			if strings.Join(got, ",") != strings.Join(tc.rules, ",") {
+				t.Fatalf("kept %v, want %v", got, tc.rules)
+			}
+		})
 	}
 }
