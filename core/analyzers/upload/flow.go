@@ -46,7 +46,6 @@ var langBases = map[lexctx.Lang][]string{
 const seg = `(?:\[[^\]]*\]|[?!]?\.\s*\w+(?:\s*\((?:[^()]|\([^()]*\))*\))?|\(\s*\))`
 
 var (
-	segRe = regexp.MustCompile(seg)
 	// metaProps are properties of an upload that describe it without being
 	// its content: writing one of them is not writing the file.
 	metaProps = map[string]bool{
@@ -222,9 +221,10 @@ func splitTop(s string) []string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == '\\' {
+			switch c {
+			case '\\':
 				i++
-			} else if c == quote {
+			case quote:
 				quote = 0
 			}
 			continue
@@ -252,7 +252,7 @@ func splitTop(s string) []string {
 var kwargRe = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*=`)
 
 func kwarg(a string) string {
-	if loc := kwargRe.FindStringIndex(a); loc != nil && (loc[1] >= len(a) || a[loc[1]] != '=') {
+	if loc := kwargRe.FindStringIndex(a); len(loc) == 2 && (loc[1] >= len(a) || a[loc[1]] != '=') {
 		return a[loc[1]:]
 	}
 	return a
@@ -339,17 +339,5 @@ func (f *fn) rhsEnd(start int, newline bool) int {
 func (f *fn) bindAll(re *regexp.Regexp) {
 	for _, m := range re.FindAllStringSubmatch(f.code, -1) {
 		f.add(m[1])
-	}
-}
-
-func writerNames(f *fn, re *regexp.Regexp, text bool, modeOK func(string) bool, nameGroup, argGroup int) {
-	src := f.code
-	if text {
-		src = f.text
-	}
-	for _, m := range re.FindAllStringSubmatch(src, -1) {
-		if modeOK == nil || modeOK(m[argGroup]) {
-			f.writers[m[nameGroup]] = true
-		}
 	}
 }

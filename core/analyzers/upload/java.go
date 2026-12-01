@@ -10,8 +10,8 @@ var (
 	javaBodyRe   = regexp.MustCompile(`^\s*(?:throws\s+[\w.,\s]+?)?\s*\{`)
 	javaNotType  = map[string]bool{"return": true, "new": true, "else": true, "throw": true, "case": true, "if": true, "for": true, "while": true, "switch": true, "catch": true, "try": true}
 
-	javaMultipartRe = regexp.MustCompile(`\bMultipartFile\s*(?:>|\[\]|\.\.\.)?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
-	javaPartRe      = regexp.MustCompile(`\bPart\s*(?:>|\[\]|\.\.\.)?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
+	javaMultipartRe = regexp.MustCompile(`\bMultipartFile\s*(?:>|\[\]|\.{3})?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
+	javaPartRe      = regexp.MustCompile(`\bPart\s*(?:>|\[\]|\.{3})?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
 	javaServletPart = regexp.MustCompile(`\bgetParts?\s*\(|servlet\.http\.Part\b`)
 	javaAssignRe    = regexp.MustCompile(`(?:^|[;{}(\s])([A-Za-z_]\w*)\s*=`)
 	javaForRe       = regexp.MustCompile(`\bfor\s*\(\s*(?:final\s+)?[\w<>\[\].?]+\s+([A-Za-z_]\w*)\s*:\s*`)
