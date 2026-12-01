@@ -42,7 +42,7 @@ var (
 	nestMethodRe  = regexp.MustCompile(`^(?:(?:public|private|protected|static|async|override|readonly)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*[<(]`)
 	nestCtorRe    = regexp.MustCompile(`constructor\s*\(`)
 	nestParamRe   = regexp.MustCompile(`(?:private|protected|public|readonly)\s+(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*\??\s*:\s*([A-Za-z_$][\w$]*)`)
-	nestThisCall  = regexp.MustCompile(`this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*[A-Za-z_$][\w$]*\s*\(`)
+	nestThisCall  = regexp.MustCompile(`this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(`)
 	nestPublicRe  = regexp.MustCompile(`^(?:Public|IsPublic|PublicRoute|SkipAuth|SkipJwtAuth|SkipAuthGuard|NoAuth|NoAuthRequired|AllowAnonymous|AllowUnauthenticated|AllowAny|Anonymous|OptionalAuth|Unprotected|SkipGuard)$`)
 	nestGlobalGrd = regexp.MustCompile(`provide\s*:\s*APP_GUARD\s*,\s*use(?:Class|Existing|Value)\s*:\s*(?:new\s+)?([A-Za-z_$][\w$.]*)|use(?:Class|Existing|Value)\s*:\s*(?:new\s+)?([A-Za-z_$][\w$.]*)\s*,\s*provide\s*:\s*APP_GUARD`)
 	nestUseGlobal = regexp.MustCompile(`\.\s*useGlobalGuards\s*\(`)
@@ -469,10 +469,35 @@ func (ix *index) nestRoutes() ([]Route, []routeView) {
 	return routes, views
 }
 
+// nestClassBody is a class body: its text and where it sits.
+type nestClassBody struct {
+	text      string
+	file      *jsFile
+	body, end int
+}
+
+// calledSites returns the password checks in the methods of c that the handler
+// text calls as `this.<field>.<method>(`. A check in a method the handler does
+// not call is another route's, however many classes the controller injects.
+func (c nestClassBody) calledSites(methods map[string]bool) []siteRef {
+	var out []siteRef
+	for _, m := range nestScan(c.file.code, c.body+1, c.end) {
+		if m.body < 0 {
+			continue
+		}
+		nm := nestMethodRe.FindStringSubmatch(c.file.code[m.start:m.body])
+		if len(nm) < 2 || !methods[nm[1]] {
+			continue
+		}
+		out = append(out, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, m.body, m.end)...)
+	}
+	return out
+}
+
 // nestClassBodies maps a class name to the comment-free text of its body, over
 // every Nest file, so a controller's injected service can be read one level.
-func (ix *index) nestClassBodies(files []*jsFile) map[string][]string {
-	out := map[string][]string{}
+func (ix *index) nestClassBodies(files []*jsFile) map[string][]nestClassBody {
+	out := map[string][]nestClassBody{}
 	for _, f := range files {
 		for _, m := range nestScan(f.code, 0, len(f.code)) {
 			if m.body < 0 {
@@ -483,14 +508,14 @@ func (ix *index) nestClassBodies(files []*jsFile) map[string][]string {
 				continue
 			}
 			if end := matchClose(f.code, m.body); end > 0 {
-				out[cm[1]] = append(out[cm[1]], f.sans[m.body:end+1])
+				out[cm[1]] = append(out[cm[1]], nestClassBody{text: f.sans[m.body : end+1], file: f, body: m.body, end: end})
 			}
 		}
 	}
 	return out
 }
 
-func nestController(f *jsFile, c nestMember, g nestGlobals, classes map[string][]string) ([]Route, []routeView) {
+func nestController(f *jsFile, c nestMember, g nestGlobals, classes map[string][]nestClassBody) ([]Route, []routeView) {
 	sc := g.of(f.path)
 	if c.body < 0 {
 		return nil, nil
@@ -551,10 +576,12 @@ func nestController(f *jsFile, c nestMember, g nestGlobals, classes map[string][
 		}
 		handler := f.sans[m.start:m.end]
 		known := true
+		var sites []siteRef
 		for _, tc := range nestThisCall.FindAllStringSubmatch(f.sans[m.start:m.end], -1) {
 			if class, resolved := services[tc[1]]; resolved {
 				for _, b := range classes[class] {
-					handler += "\n" + b
+					handler += "\n" + b.text
+					sites = append(sites, b.calledSites(map[string]bool{tc[2]: true})...)
 				}
 				if len(classes[class]) == 0 {
 					known = false
@@ -591,7 +618,7 @@ func nestController(f *jsFile, c nestMember, g nestGlobals, classes map[string][
 				rt := Route{Method: method, Path: full, FilePath: f.path, Line: lineAt(f.lineStarts, vd.start), Authn: authn, Authz: authz, Reader: ReaderNestJS}
 				routes = append(routes, rt)
 				views = append(views, routeView{route: rt, handler: handler, known: known, chain: chain,
-					guardUnseen: unseenHere, declaredPublic: public, framework: "nestjs"})
+					guardUnseen: unseenHere, declaredPublic: public, framework: "nestjs", checkSites: sites})
 			}
 		}
 	}

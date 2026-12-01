@@ -663,7 +663,7 @@ func (ix *pyIndex) routeInventory() ([]Route, []routeView) {
 		r := &ix.routes[i]
 		deps := append(ix.inheritedDeps(r.recv), r.deps...)
 		authn, authz := classifyPy(deps)
-		handler := ix.handlerText(r)
+		handler, sites := ix.handlerText(r)
 		if authn == "" && authz == "" && (pyInlineAuthRe.MatchString(handler) || pySecurityParam(r.fn)) {
 			authn = inlineAuthLabel
 		}
@@ -682,7 +682,7 @@ func (ix *pyIndex) routeInventory() ([]Route, []routeView) {
 			chain.WriteString(d.raw)
 			chain.WriteByte(' ')
 		}
-		views = append(views, routeView{route: rt, handler: handler, known: true, chain: chain.String(), guardUnseen: guard, framework: r.framework})
+		views = append(views, routeView{route: rt, handler: handler, known: true, chain: chain.String(), guardUnseen: guard, framework: r.framework, checkSites: sites})
 	}
 	return out, views
 }
@@ -717,20 +717,21 @@ func (ix *pyIndex) globalGuardUnseen() bool {
 
 // handlerText returns the comment-free text of the route's function and of the
 // repository functions it calls by name (one level).
-func (ix *pyIndex) handlerText(r *pyRoute) string {
+func (ix *pyIndex) handlerText(r *pyRoute) (string, []siteRef) {
 	text := r.file.sans[r.fn.defOff:r.fn.bodyEnd]
 	if ix.funcText == nil {
-		ix.funcText = map[string][]string{}
+		ix.funcText = map[string][]pyFuncRef{}
 		for _, p := range ix.order {
 			f := ix.files[p]
 			for _, m := range pyDefRe.FindAllStringSubmatchIndex(f.code, -1) {
 				if fn, ok := parsePyFunc(f, m); ok {
-					ix.funcText[fn.name] = append(ix.funcText[fn.name], f.sans[fn.defOff:fn.bodyEnd])
+					ix.funcText[fn.name] = append(ix.funcText[fn.name], pyFuncRef{f, fn})
 				}
 			}
 		}
 	}
 	parts := []string{text}
+	var sites []siteRef
 	seen := map[string]bool{r.fn.name: true}
 	for _, m := range pyCallNameRe.FindAllStringSubmatch(r.file.code[r.fn.bodyStart:r.fn.bodyEnd], -1) {
 		name := m[1]
@@ -739,10 +740,12 @@ func (ix *pyIndex) handlerText(r *pyRoute) string {
 		}
 		seen[name] = true
 		if defs := ix.funcText[name]; len(defs) == 1 {
-			parts = append(parts, defs[0])
+			d := defs[0]
+			parts = append(parts, d.file.sans[d.fn.defOff:d.fn.bodyEnd])
+			sites = append(sites, passwordCheckSites(d.file.path, d.file.sans, d.file.lineStarts, d.fn.bodyStart, d.fn.bodyEnd)...)
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), sites
 }
 
 var pyCallNameRe = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*\(`)

@@ -129,6 +129,8 @@ type jvmIndex struct {
 	// (a dependency, application.properties). Unlike a filter chain, which is
 	// code shared by the project, configuration belongs to the module it sits in.
 	guardDirs []string
+	// classes indexes every class by name, built on first use.
+	classes map[string][]jvmClassRef
 }
 
 // jvmProjectRoot is the topmost build-file directory above file; with none,
@@ -222,7 +224,7 @@ func (ix *jvmIndex) routes() ([]Route, []routeView) {
 			scope = &jvmScope{guarded: true, apiPrefix: scopeAPIPrefix(scope)}
 		}
 		for _, c := range nestScan(f.code, 0, len(f.code)) {
-			rs, vs := jvmClass(f, c, scope)
+			rs, vs := jvmClass(ix, f, c, scope)
 			routes, views = append(routes, rs...), append(views, vs...)
 		}
 	}
@@ -375,7 +377,7 @@ func jvmJoin(parts ...string) string {
 	return "/" + strings.Join(kept, "/")
 }
 
-func jvmClass(f *jvmFile, c nestMember, scope *jvmScope) ([]Route, []routeView) {
+func jvmClass(ix *jvmIndex, f *jvmFile, c nestMember, scope *jvmScope) ([]Route, []routeView) {
 	if c.body < 0 {
 		return nil, nil
 	}
@@ -404,13 +406,13 @@ func jvmClass(f *jvmFile, c nestMember, scope *jvmScope) ([]Route, []routeView) 
 	}
 	switch {
 	case controller:
-		return jvmMembers(f, c, end, scope, classEv, ReaderSpring, "spring", springPrefixes(f, mapping))
+		return jvmMembers(ix, f, c, end, scope, classEv, ReaderSpring, "spring", springPrefixes(f, mapping))
 	case path != nil && f.jaxrs:
 		prefixes, ok := jvmPaths(f, *path)
 		if !ok {
 			return nil, nil
 		}
-		return jvmMembers(f, c, end, scope, classEv, ReaderJAXRS, "jaxrs", withAPIPrefix(prefixes, scope))
+		return jvmMembers(ix, f, c, end, scope, classEv, ReaderJAXRS, "jaxrs", withAPIPrefix(prefixes, scope))
 	}
 	return nil, nil
 }
@@ -444,7 +446,7 @@ func withAPIPrefix(paths []string, scope *jvmScope) jvmPrefixes {
 	return jvmPrefixes{paths: paths, ok: true}
 }
 
-func jvmMembers(f *jvmFile, c nestMember, end int, scope *jvmScope, classEv jvmEvidence, reader, framework string, prefixes jvmPrefixes) ([]Route, []routeView) {
+func jvmMembers(ix *jvmIndex, f *jvmFile, c nestMember, end int, scope *jvmScope, classEv jvmEvidence, reader, framework string, prefixes jvmPrefixes) ([]Route, []routeView) {
 	if !prefixes.ok {
 		return nil, nil // @RequestMapping(Paths.X): not resolved, not guessed
 	}
@@ -463,13 +465,14 @@ func jvmMembers(f *jvmFile, c nestMember, end int, scope *jvmScope, classEv jvmE
 			ev.authn = inlineAuthLabel
 		}
 		guarded := scope != nil && scope.guarded && !ev.public
+		m := m
 		for _, vd := range verbs {
 			method := vd.method
 			for _, pre := range prefixes.paths {
 				for _, own := range ownPaths.paths {
 					rt := Route{Method: method, Path: jvmJoin(pre, own), FilePath: f.path, Line: lineAt(f.lineStarts, vd.at), Authn: ev.authn, Reader: reader}
 					routes = append(routes, rt)
-					views = append(views, routeView{route: rt, handler: handler, chain: jvmChain(f, m), guardUnseen: guarded, declaredPublic: ev.public, framework: framework})
+					views = append(views, routeView{route: rt, handler: handler, chain: jvmChain(f, m), guardUnseen: guarded, declaredPublic: ev.public, framework: framework, resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(f, m) }})
 				}
 			}
 		}

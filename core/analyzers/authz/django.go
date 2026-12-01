@@ -447,7 +447,7 @@ func (d *djIndex) emitView(e djEntry, full string, out *[]Route, views *[]routeV
 		*out = append(*out, rt)
 		*views = append(*views, routeView{route: rt, handler: d.handlerText(v), known: true, chain: v.decos + " " + v.bases,
 			guardUnseen: d.guard, declaredPublic: public, framework: "django",
-			defFile: v.file.path, defLine: lineAt(v.file.lineStarts, v.off)})
+			defFile: v.file.path, defLine: lineAt(v.file.lineStarts, v.off), checkSites: d.calleeSites(v)})
 	}
 }
 
@@ -577,6 +577,15 @@ func (d *djIndex) classChain(v djView) []djView {
 		cur = *next
 	}
 	return chain
+}
+
+// calleeSites are the password checks in the functions a function view calls.
+func (d *djIndex) calleeSites(v djView) []siteRef {
+	var out []siteRef
+	for _, c := range d.calleeViews(v) {
+		out = append(out, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, c.bodyStart, c.bodyEnd)...)
+	}
+	return out
 }
 
 func (d *djIndex) handlerText(v djView) string {

@@ -3,17 +3,18 @@ package authz
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/findings"
 )
 
 // throttleFindings returns "RULE route" for every AUTHN-002 and AUTHN-003
-// finding.
+// finding reported at a route (checkSiteFindings returns the others).
 func throttleFindings(fs []findings.Finding) []string {
 	var out []string
 	for _, f := range fs {
-		if f.RuleID == BruteForceRuleID || f.RuleID == UnthrottledIssueRuleID {
+		if (f.RuleID == BruteForceRuleID || f.RuleID == UnthrottledIssueRuleID) && f.Metadata["site"] != "credential check" {
 			out = append(out, f.RuleID+" "+f.Metadata["route"])
 		}
 	}
@@ -48,6 +49,10 @@ func TestUnthrottledCredentialRoutes(t *testing.T) {
 			[]string{"AUTHN-003 POST /auth/otp/request"}},
 		{"flask login", map[string]string{"app.py": "from flask import Flask, request\napp = Flask(__name__)\n@app.route('/login', methods=['POST'])\ndef login():\n    return 'x'\n"},
 			[]string{"AUTHN-002 POST /login"}},
+		{"spring registration whose service counts attempts is still unthrottled", map[string]string{
+			"src/main/java/app/AuthController.java": siteSpringHead + "@RestController\npublic class AuthController {\n  private final AuthService authService;\n  @PostMapping(\"/register\")\n  public String register(@RequestBody Creds c) { return authService.enroll(c); }\n}\n",
+			"src/main/java/app/AuthService.java":    "package app;\nclass AuthService {\n  String enroll(Creds c) { return failedAttempts(c) > 3 ? null : \"t\"; }\n}\n"},
+			[]string{"AUTHN-003 POST /register"}},
 		{"spring form login", map[string]string{"src/main/java/app/Sec.java": "package app;\nclass Sec {\n  SecurityFilterChain c(HttpSecurity http) throws Exception {\n    return http.formLogin(f -> f.loginPage(\"/login\")).build();\n  }\n}\n"},
 			[]string{"AUTHN-002 Spring Security form login"}},
 		{"spring http basic", map[string]string{"src/main/java/app/Sec.java": "package app;\nclass Sec {\n  SecurityFilterChain c(HttpSecurity http) throws Exception {\n    return http.httpBasic(Customizer.withDefaults()).build();\n  }\n}\n"},
@@ -122,5 +127,145 @@ func TestDjangoThrottleLocation(t *testing.T) {
 		"proj/settings.py", "INSTALLED_APPS = ['axes']\n")
 	if _, fs := scanFiles(t, withAxes); len(throttleFindings(fs)) != 0 {
 		t.Errorf("django-axes limits every login, got %q", throttleFindings(fs))
+	}
+}
+
+// checkSiteFindings returns "file:line" for every AUTHN-002 finding reported at
+// a password check a handler calls.
+func checkSiteFindings(fs []findings.Finding) []string {
+	var out []string
+	for _, f := range fs {
+		if f.RuleID == BruteForceRuleID && f.Metadata["site"] == "credential check" {
+			out = append(out, fmt.Sprintf("%s:%d", f.Location.FilePath, f.Location.StartLine))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+const siteSpringHead = "package app;\nimport org.springframework.web.bind.annotation.*;\n"
+
+func springLogin(call string) map[string]string {
+	return map[string]string{
+		"src/main/java/app/AuthController.java": siteSpringHead + "@RestController\npublic class AuthController {\n  private final AuthService authService;\n  @PostMapping(\"/login\")\n  public String login(@RequestBody Creds c) {\n    " + call + "\n  }\n}\n",
+	}
+}
+
+// AUTHN-002 is also reported at the password check a login route calls, where
+// attempt counting belongs.
+func TestCheckSiteIsReported(t *testing.T) {
+	nestCtl := "@Controller('auth')\nexport class AuthController {\n  constructor(private readonly authService: AuthService) {}\n  @Post('login')\n  login(@Body() dto: LoginDto) { return this.authService.validate(dto); }\n  @Post('profile')\n  profile(@Body() dto: PrefsDto) { return this.authService.other(dto); }\n}\n"
+	nestSvc := "import { Injectable } from '@nestjs/common';\n@Injectable()\nexport class AuthService {\n  async validate(dto) {\n    return bcrypt.compare(dto.password, 'h');\n  }\n  async other(dto) {\n    return bcrypt.compare(dto.old, 'h');\n  }\n}\n"
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"express: service in another file", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { const u = await authService.login(req.body); res.json(u); });\napp.listen(3000);\n",
+			"auth.service.js": "exports.login = async function login(body) {\n  const u = await find(body.email);\n  return bcrypt.compare(body.password, u.hash);\n};\n"},
+			[]string{"auth.service.js:3"}},
+		{"express: named handler calls a local helper", express("async function verify(pw, hash) {\n  return bcrypt.compare(pw, hash);\n}\napp.post('/login', async (req, res) => { res.json(await verify(req.body.password, 'h')); });\n"),
+			[]string{"server.js:" + fmt.Sprint(strings.Count(expressHead, "\n")+2)}},
+		{"express: a function named like a check is not a check", express("function checkPassword(a, b) {\n  return a === b;\n}\napp.post('/login', async (req, res) => { res.json(await checkPassword(req.body.password, 'h')); });\n"), nil},
+		{"express: check inside the handler is the route's own", express("app.post('/login', async (req, res) => {\n  const u = await db.user(req.body.email);\n  if (!(await bcrypt.compare(req.body.password, u.hash))) return res.status(401).end();\n  res.json({ token: sign(u) });\n});\n"), nil},
+		{"nest: the method the handler calls", map[string]string{
+			"src/auth.controller.ts": nestHead + nestCtl, "src/auth.service.ts": nestSvc},
+			[]string{"src/auth.service.ts:5"}},
+		{"nest: route not named for a credential gets no site", map[string]string{
+			"src/auth.controller.ts": nestHead + "@Controller('users')\nexport class UsersController {\n  constructor(private readonly authService: AuthService) {}\n  @Post(':id/profile')\n  profile(@Body() dto: PrefsDto) { return this.authService.validate(dto); }\n}\n",
+			"src/auth.service.ts":    nestSvc}, nil},
+		{"django: helper in another module", djProject("urlpatterns = [path('login/', views.login_view)]\n",
+			"from .helpers import verify\n\ndef login_view(request):\n    return verify(request.POST['p'])\n",
+			"shop/helpers.py", "from django.contrib.auth.hashers import check_password\n\ndef verify(p):\n    return check_password(p, 'h')\n"),
+			[]string{"shop/helpers.py:4"}},
+		{"flask: helper in another module", map[string]string{
+			"app.py":  "from flask import Flask, request\nfrom auth import verify_user\napp = Flask(__name__)\n@app.route('/login', methods=['POST'])\ndef login():\n    return verify_user(request.form['p'])\n",
+			"auth.py": "def verify_user(p):\n    return pwd_context.verify(p, 'h')\n"},
+			[]string{"auth.py:2"}},
+		{"fastapi: helper in another module", map[string]string{
+			"main.py": "from fastapi import FastAPI\nfrom auth import verify_user\napp = FastAPI()\n@app.post('/login')\ndef login(p: str):\n    return verify_user(p)\n",
+			"auth.py": "def verify_user(p):\n    return pwd_context.verify(p, 'h')\n"},
+			[]string{"auth.py:2"}},
+		{"spring: service method", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) {\n    User u = repo.find(c.name);\n    if (!passwordEncoder.matches(c.password, u.hash)) throw new Denied();\n    return \"t\";\n  }\n}\n"
+			return f
+		}(), []string{"src/main/java/app/AuthService.java:5"}},
+		{"spring: implementation of the declared interface", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\ninterface AuthService { String login(Creds c); }\n"
+			f["src/main/java/app/AuthServiceImpl.java"] = "package app;\nclass AuthServiceImpl implements AuthService {\n  public String login(Creds c) {\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), []string{"src/main/java/app/AuthServiceImpl.java:4"}},
+		{"spring: a method the handler does not call", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) { return \"t\"; }\n  boolean other(Creds c) { return passwordEncoder.matches(c.password, \"h\"); }\n}\n"
+			return f
+		}(), nil},
+		{"spring: receiver of unknown type resolves nothing", func() map[string]string {
+			f := springLogin("return mystery.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService implements Auditable {\n  String login(Creds c) { return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null; }\n}\n"
+			return f
+		}(), nil},
+
+		// The check is where attempt counting belongs, so a limit read in the callee removes it.
+		{"callee counts attempts", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "exports.login = async function login(body) {\n  if (locked(body.email)) throw new Error('failedAttempts');\n  return bcrypt.compare(body.password, 'h');\n};\n"}, nil},
+		{"spring callee counts attempts", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) {\n    if (failedAttempts(c) > 5) throw new Locked();\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), nil},
+		{"limiter on the route", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\nconst loginLimiter = makeLimiter();\napp.post('/login', loginLimiter, async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "exports.login = async function login(body) {\n  return bcrypt.compare(body.password, 'h');\n};\n"}, nil},
+		{"check in a test file", map[string]string{
+			"server.js":            expressHead + "const authService = require('./test/auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"test/auth.service.js": "exports.login = async function login(body) {\n  return bcrypt.compare(body.password, 'h');\n};\n"}, nil},
+		{"issuing route is AUTHN-003 and gets no site", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/register', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "exports.login = async function login(body) {\n  return bcrypt.compare(body.password, 'h');\n};\n"}, nil},
+		{"one check reached from two routes", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\napp.post('/admin/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "exports.login = async function login(body) {\n  return bcrypt.compare(body.password, 'h');\n};\n"},
+			[]string{"auth.service.js:2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fs := scanFiles(t, tc.files)
+			if got := checkSiteFindings(fs); !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			for _, f := range fs {
+				if f.RuleID == UnthrottledIssueRuleID && f.Location.FilePath != "server.js" {
+					t.Errorf("AUTHN-003 reported in a callee: %s:%d", f.Location.FilePath, f.Location.StartLine)
+				}
+				if f.Metadata["site"] != "credential check" {
+					continue
+				}
+				if f.RuleID != BruteForceRuleID || f.Severity != findings.SeverityMedium || f.Confidence != findings.ConfidenceMedium || f.Metadata["cwe"] != "CWE-307" || f.Metadata["route"] == "" {
+					t.Errorf("malformed check-site finding: %+v", f)
+				}
+			}
+		})
+	}
+}
+
+// The route finding stays where it was, with its site named.
+func TestRouteFindingNamesItsSite(t *testing.T) {
+	_, fs := scanFiles(t, express("app.post('/login', "+bcryptLogin+");\n"))
+	n := 0
+	for _, f := range fs {
+		if f.RuleID == BruteForceRuleID {
+			n++
+			if f.Metadata["site"] != "route" {
+				t.Errorf("site = %q, want route", f.Metadata["site"])
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("got %d AUTHN-002 findings, want 1", n)
 	}
 }

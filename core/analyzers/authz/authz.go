@@ -766,7 +766,7 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 			// for a route served elsewhere, not an endpoint.
 			authn, authz = guardRegistration(chain, r)
 		}
-		handler, known := ix.handlerText(r)
+		handler, known, sites := ix.handlerText(r)
 		if authn == "" && authz == "" && jsInlineAuthRe.MatchString(handler) {
 			authn = inlineAuthLabel
 		}
@@ -782,7 +782,7 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		_, mounted := inherited[r.file.path]
 		out = append(out, rt)
 		views = append(views, routeView{
-			route: rt, handler: handler, known: known, chain: chainText(chain),
+			route: rt, handler: handler, known: known, chain: chainText(chain), checkSites: sites,
 			guardUnseen: globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
 			spaShell:    jsShellHandler(rt.Method, handler, known),
 		})
@@ -853,9 +853,8 @@ const maxCallees = 16
 // handlerText returns the comment-free text of the route's handler and inline
 // middleware plus the functions they call, and whether the handler itself (the
 // last argument) was read.
-func (ix *index) handlerText(r *route) (string, bool) {
+func (ix *index) handlerText(r *route) (text string, known bool, sites []siteRef) {
 	var parts []string
-	known := false
 	for j, a := range r.args {
 		ref, ok := ix.resolveHandler(r.file, a, 0)
 		if !ok {
@@ -867,9 +866,10 @@ func (ix *index) handlerText(r *route) (string, bool) {
 		parts = append(parts, ref.file.sans[ref.s.start:ref.s.end])
 		for _, c := range ix.callees(ref) {
 			parts = append(parts, c.file.sans[c.s.start:c.s.end])
+			sites = append(sites, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, c.s.start, c.s.end)...)
 		}
 	}
-	return strings.Join(parts, "\n"), known
+	return strings.Join(parts, "\n"), known, sites
 }
 
 // callees resolves the functions called inside ref, one level deep.
