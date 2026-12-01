@@ -82,10 +82,15 @@ type routeView struct {
 	// the registration (a Django view in views.py, routed from urls.py).
 	defFile string
 	defLine int
-	// checkSites are the password checks in the functions the handler calls
-	// (one level, resolved to a file and line), not in the handler's own body.
-	// AUTHN-002 reports them too: that is where attempt counting belongs.
+	// checkSites are the password checks in the handler's own body and in the
+	// functions it calls (resolved to a file and line; a callee's own callee in
+	// the same file or class is read too). AUTHN-002 reports them as well as the
+	// route: the route is where a limiter goes, the check is where attempt
+	// counting goes.
 	checkSites []siteRef
+	// extraText is the text of the second-hop callees, which handler does not
+	// hold; it is read only for attempt limiting.
+	extraText string
 	// resolveCallees, when set, resolves on demand the callees that are not
 	// part of handler (the JVM reader does not fold them in): their text, read
 	// only for attempt limiting, and their password checks. It runs only for a

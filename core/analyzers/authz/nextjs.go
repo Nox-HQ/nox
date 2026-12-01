@@ -201,7 +201,8 @@ func nextBuild(f *jsFile, routePath string, verbs map[string]int, wraps map[stri
 		}
 		rt := Route{Method: v, Path: routePath, FilePath: f.path, Line: lineAt(f.lineStarts, verbs[v]), Authn: authn, Authz: authz, Reader: ReaderNextJS}
 		routes = append(routes, rt)
-		views = append(views, routeView{route: rt, handler: f.sans, known: true, chain: wrap, guardUnseen: guard, framework: "nextjs"})
+		views = append(views, routeView{route: rt, handler: f.sans, known: true, chain: wrap, guardUnseen: guard, framework: "nextjs",
+			checkSites: passwordCheckSites(f.path, f.sans, f.lineStarts, 0, len(f.sans))})
 	}
 	return routes, views
 }

@@ -663,7 +663,7 @@ func (ix *pyIndex) routeInventory() ([]Route, []routeView) {
 		r := &ix.routes[i]
 		deps := append(ix.inheritedDeps(r.recv), r.deps...)
 		authn, authz := classifyPy(deps)
-		handler, sites := ix.handlerText(r)
+		handler, sites, extra := ix.handlerText(r)
 		if authn == "" && authz == "" && (pyInlineAuthRe.MatchString(handler) || pySecurityParam(r.fn)) {
 			authn = inlineAuthLabel
 		}
@@ -682,7 +682,7 @@ func (ix *pyIndex) routeInventory() ([]Route, []routeView) {
 			chain.WriteString(d.raw)
 			chain.WriteByte(' ')
 		}
-		views = append(views, routeView{route: rt, handler: handler, known: true, chain: chain.String(), guardUnseen: guard, framework: r.framework, checkSites: sites})
+		views = append(views, routeView{route: rt, handler: handler, known: true, chain: chain.String(), guardUnseen: guard, framework: r.framework, checkSites: sites, extraText: extra})
 	}
 	return out, views
 }
@@ -717,8 +717,8 @@ func (ix *pyIndex) globalGuardUnseen() bool {
 
 // handlerText returns the comment-free text of the route's function and of the
 // repository functions it calls by name (one level).
-func (ix *pyIndex) handlerText(r *pyRoute) (string, []siteRef) {
-	text := r.file.sans[r.fn.defOff:r.fn.bodyEnd]
+func (ix *pyIndex) handlerText(r *pyRoute) (text string, sites []siteRef, extra string) {
+	text = r.file.sans[r.fn.defOff:r.fn.bodyEnd]
 	if ix.funcText == nil {
 		ix.funcText = map[string][]pyFuncRef{}
 		for _, p := range ix.order {
@@ -731,7 +731,8 @@ func (ix *pyIndex) handlerText(r *pyRoute) (string, []siteRef) {
 		}
 	}
 	parts := []string{text}
-	var sites []siteRef
+	var extras []string
+	sites = passwordCheckSites(r.file.path, r.file.sans, r.file.lineStarts, r.fn.bodyStart, r.fn.bodyEnd)
 	seen := map[string]bool{r.fn.name: true}
 	for _, m := range pyCallNameRe.FindAllStringSubmatch(r.file.code[r.fn.bodyStart:r.fn.bodyEnd], -1) {
 		name := m[1]
@@ -743,9 +744,15 @@ func (ix *pyIndex) handlerText(r *pyRoute) (string, []siteRef) {
 			d := defs[0]
 			parts = append(parts, d.file.sans[d.fn.defOff:d.fn.bodyEnd])
 			sites = append(sites, passwordCheckSites(d.file.path, d.file.sans, d.file.lineStarts, d.fn.bodyStart, d.fn.bodyEnd)...)
+			// One more level within the callee's module: a helper it calls by
+			// name or as self.<method>.
+			for _, d2 := range ix.sameFileCallees(d) {
+				extras = append(extras, d2.file.sans[d2.fn.defOff:d2.fn.bodyEnd])
+				sites = append(sites, passwordCheckSites(d2.file.path, d2.file.sans, d2.file.lineStarts, d2.fn.bodyStart, d2.fn.bodyEnd)...)
+			}
 		}
 	}
-	return strings.Join(parts, "\n"), sites
+	return strings.Join(parts, "\n"), sites, strings.Join(extras, "\n")
 }
 
 var pyCallNameRe = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*\(`)
@@ -874,4 +881,37 @@ func pyReader(framework string) string {
 		return ReaderFastAPI
 	}
 	return ReaderFlask
+}
+
+var pySelfCallRe = regexp.MustCompile(`\bself\s*\.\s*([A-Za-z_]\w*)\s*\(`)
+
+// sameFileCallees resolves the functions d calls by name, or as self.<name>,
+// among the functions of d's own file, when the name is defined there once.
+func (ix *pyIndex) sameFileCallees(d pyFuncRef) []pyFuncRef {
+	body := d.file.code[d.fn.bodyStart:d.fn.bodyEnd]
+	var names []string
+	for _, m := range pyCallNameRe.FindAllStringSubmatch(body, -1) {
+		names = append(names, m[1])
+	}
+	for _, m := range pySelfCallRe.FindAllStringSubmatch(body, -1) {
+		names = append(names, m[1])
+	}
+	var out []pyFuncRef
+	seen := map[string]bool{d.fn.name: true}
+	for _, n := range names {
+		if seen[n] || len(out) >= maxCallees {
+			continue
+		}
+		seen[n] = true
+		var here []pyFuncRef
+		for _, c := range ix.funcText[n] {
+			if c.file == d.file {
+				here = append(here, c)
+			}
+		}
+		if len(here) == 1 {
+			out = append(out, here[0])
+		}
+	}
+	return out
 }

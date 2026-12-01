@@ -766,7 +766,7 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 			// for a route served elsewhere, not an endpoint.
 			authn, authz = guardRegistration(chain, r)
 		}
-		handler, known, sites := ix.handlerText(r)
+		handler, known, sites, extra := ix.handlerText(r)
 		if authn == "" && authz == "" && jsInlineAuthRe.MatchString(handler) {
 			authn = inlineAuthLabel
 		}
@@ -782,7 +782,7 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		_, mounted := inherited[r.file.path]
 		out = append(out, rt)
 		views = append(views, routeView{
-			route: rt, handler: handler, known: known, chain: chainText(chain), checkSites: sites,
+			route: rt, handler: handler, known: known, chain: chainText(chain), checkSites: sites, extraText: extra,
 			guardUnseen: globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
 			spaShell:    jsShellHandler(rt.Method, handler, known),
 		})
@@ -853,8 +853,9 @@ const maxCallees = 16
 // handlerText returns the comment-free text of the route's handler and inline
 // middleware plus the functions they call, and whether the handler itself (the
 // last argument) was read.
-func (ix *index) handlerText(r *route) (text string, known bool, sites []siteRef) {
+func (ix *index) handlerText(r *route) (text string, known bool, sites []siteRef, extra string) {
 	var parts []string
+	var extras []string
 	for j, a := range r.args {
 		ref, ok := ix.resolveHandler(r.file, a, 0)
 		if !ok {
@@ -864,12 +865,22 @@ func (ix *index) handlerText(r *route) (text string, known bool, sites []siteRef
 			known = true
 		}
 		parts = append(parts, ref.file.sans[ref.s.start:ref.s.end])
+		sites = append(sites, passwordCheckSites(ref.file.path, ref.file.sans, ref.file.lineStarts, ref.s.start, ref.s.end)...)
 		for _, c := range ix.callees(ref) {
 			parts = append(parts, c.file.sans[c.s.start:c.s.end])
 			sites = append(sites, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, c.s.start, c.s.end)...)
+			// One more level, within the callee's own file: a helper the
+			// service function calls.
+			for _, c2 := range ix.callees(c) {
+				if c2.file != c.file || c2.s == ref.s {
+					continue
+				}
+				extras = append(extras, c2.file.sans[c2.s.start:c2.s.end])
+				sites = append(sites, passwordCheckSites(c2.file.path, c2.file.sans, c2.file.lineStarts, c2.s.start, c2.s.end)...)
+			}
 		}
 	}
-	return strings.Join(parts, "\n"), known, sites
+	return strings.Join(parts, "\n"), known, sites, strings.Join(extras, "\n")
 }
 
 // callees resolves the functions called inside ref, one level deep.

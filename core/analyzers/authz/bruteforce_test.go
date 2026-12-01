@@ -120,7 +120,7 @@ func TestDjangoThrottleLocation(t *testing.T) {
 			got = append(got, fmt.Sprintf("%s %s:%d", f.RuleID, f.Location.FilePath, f.Location.StartLine))
 		}
 	}
-	if want := []string{"AUTHN-002 shop/views.py:3"}; !slices.Equal(got, want) {
+	if want := []string{"AUTHN-002 shop/views.py:3", "AUTHN-002 shop/views.py:4"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	withAxes := djProject("urlpatterns = [path('login/', views.login_view)]\n", "def login_view(request):\n    return None\n",
@@ -168,7 +168,77 @@ func TestCheckSiteIsReported(t *testing.T) {
 		{"express: named handler calls a local helper", express("async function verify(pw, hash) {\n  return bcrypt.compare(pw, hash);\n}\napp.post('/login', async (req, res) => { res.json(await verify(req.body.password, 'h')); });\n"),
 			[]string{"server.js:" + fmt.Sprint(strings.Count(expressHead, "\n")+2)}},
 		{"express: a function named like a check is not a check", express("function checkPassword(a, b) {\n  return a === b;\n}\napp.post('/login', async (req, res) => { res.json(await checkPassword(req.body.password, 'h')); });\n"), nil},
-		{"express: check inside the handler is the route's own", express("app.post('/login', async (req, res) => {\n  const u = await db.user(req.body.email);\n  if (!(await bcrypt.compare(req.body.password, u.hash))) return res.status(401).end();\n  res.json({ token: sign(u) });\n});\n"), nil},
+		{"express: check inside the handler's own body, below the registration", express("app.post('/login', async (req, res) => {\n  const u = await db.user(req.body.email);\n  if (!(await bcrypt.compare(req.body.password, u.hash))) return res.status(401).end();\n  res.json({ token: sign(u) });\n});\n"),
+			[]string{"server.js:" + fmt.Sprint(strings.Count(expressHead, "\n")+3)}},
+		{"express: check on the registration line is the route's own line", express("app.post('/login', " + bcryptLogin + ");\n"), nil},
+		{"express: named handler defined in another file", map[string]string{
+			"server.js":                     expressHead + "const { login } = require('./controllers/authController');\napp.post('/login', login);\n",
+			"controllers/authController.js": "exports.login = async function login(req, res) {\n  const u = await find(req.body.email);\n  if (!(await bcrypt.compare(req.body.password, u.hash))) return res.status(401).end();\n  res.end();\n};\n"},
+			[]string{"controllers/authController.js:3"}},
+		{"express: second hop within the callee's file", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "async function check(body) {\n  return bcrypt.compare(body.password, 'h');\n}\nexports.login = async function login(body) {\n  return check(body);\n};\n"},
+			[]string{"auth.service.js:2"}},
+		{"express: second hop does not leave the callee's file", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "const { check } = require('./check');\nexports.login = async function login(body) {\n  return check(body);\n};\n",
+			"check.js":        "exports.check = async function check(body) {\n  return bcrypt.compare(body.password, 'h');\n};\n"}, nil},
+		{"express: lockout in a second-hop helper", map[string]string{
+			"server.js":       expressHead + "const authService = require('./auth.service');\napp.post('/login', async (req, res) => { res.json(await authService.login(req.body)); });\n",
+			"auth.service.js": "async function check(body) {\n  if (failedAttempts(body) > 3) throw new Error('x');\n  return bcrypt.compare(body.password, 'h');\n}\nexports.login = async function login(body) {\n  return check(body);\n};\n"}, nil},
+		{"next: route handler's own check", map[string]string{
+			"app/api/login/route.ts": "export async function POST(req: Request) {\n  const u = await find(await req.json());\n  if (!(await bcrypt.compare(pw, u.hash))) return new Response(null, { status: 401 });\n  return Response.json({});\n}\n"},
+			[]string{"app/api/login/route.ts:3"}},
+		{"fastapi: own body check", map[string]string{
+			"main.py": "from fastapi import FastAPI\napp = FastAPI()\n@app.post('/login')\ndef login(p: str):\n    ok = verify_password(p, 'h')\n    return ok\n"},
+			[]string{"main.py:5"}},
+		{"python: second hop by name", map[string]string{
+			"main.py": "from flask import Flask\nfrom svc import verify_user\napp = Flask(__name__)\n@app.route('/login', methods=['POST'])\ndef login():\n    return verify_user('p')\n",
+			"svc.py":  "def helper(p):\n    return pwd_context.verify(p, 'h')\n\ndef verify_user(p):\n    return helper(p)\n"},
+			[]string{"svc.py:2"}},
+		{"python: second hop does not leave the callee's module", map[string]string{
+			"main.py":  "from flask import Flask\nfrom svc import verify_user\napp = Flask(__name__)\n@app.route('/login', methods=['POST'])\ndef login():\n    return verify_user('p')\n",
+			"svc.py":   "def verify_user(p):\n    return helper(p)\n",
+			"other.py": "def helper(p):\n    return pwd_context.verify(p, 'h')\n"}, nil},
+		{"django: second hop within the helper's module", djProject("urlpatterns = [path('login/', views.login_view)]\n",
+			"from .helpers import verify\n\ndef login_view(request):\n    return verify(request.POST['p'])\n",
+			"shop/helpers.py", "from django.contrib.auth.hashers import check_password\n\ndef inner(p):\n    return check_password(p, 'h')\n\ndef verify(p):\n    return inner(p)\n"),
+			[]string{"shop/helpers.py:4"}},
+		{"django: second hop does not leave the helper's module", djProject("urlpatterns = [path('login/', views.login_view)]\n",
+			"from .helpers import verify\n\ndef login_view(request):\n    return verify(request.POST['p'])\n",
+			"shop/helpers.py", "def verify(p):\n    return inner(p)\n",
+			"shop/inner.py", "from django.contrib.auth.hashers import check_password\n\ndef inner(p):\n    return check_password(p, 'h')\n"), nil},
+		{"spring: the controller method's own check", map[string]string{
+			"src/main/java/app/AuthController.java": siteSpringHead + "@RestController\npublic class AuthController {\n  @PostMapping(\"/login\")\n  public String login(@RequestBody Creds c) {\n    boolean ok = passwordEncoder.matches(c.password, \"h\");\n    return ok ? \"t\" : null;\n  }\n}\n"},
+			[]string{"src/main/java/app/AuthController.java:7"}},
+		{"nest: second hop through this.validateUser", map[string]string{
+			"src/auth.controller.ts": nestHead + "@Controller('auth')\nexport class AuthController {\n  constructor(private readonly authService: AuthService) {}\n  @Post('login')\n  login(@Body() dto: LoginDto) { return this.authService.login(dto); }\n}\n",
+			"src/auth.service.ts":    "import { Injectable } from '@nestjs/common';\n@Injectable()\nexport class AuthService {\n  async login(dto) {\n    return this.validateUser(dto);\n  }\n  async validateUser(dto) {\n    return bcrypt.compare(dto.password, 'h');\n  }\n  async unrelated(dto) {\n    return bcrypt.compare(dto.old, 'h');\n  }\n}\n"},
+			[]string{"src/auth.service.ts:8"}},
+		{"nest: the controller method's own check", map[string]string{
+			"src/auth.controller.ts": nestHead + "@Controller('auth')\nexport class AuthController {\n  @Post('login')\n  async login(@Body() dto: LoginDto) {\n    return bcrypt.compare(dto.password, 'h');\n  }\n}\n"},
+			[]string{"src/auth.controller.ts:6"}},
+		{"spring: second hop within the service class", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) {\n    return validate(c);\n  }\n  String validate(Creds c) {\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n  String unrelated(Creds c) {\n    return passwordEncoder.matches(c.password, \"x\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), []string{"src/main/java/app/AuthService.java:7"}},
+		{"spring: no third hop", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) { return step(c); }\n  String step(Creds c) { return this.deep(c); }\n  String deep(Creds c) {\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), nil},
+		{"spring: second hop does not leave the class", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  Other other;\n  String login(Creds c) { return other.validate(c); }\n}\n"
+			f["src/main/java/app/Other.java"] = "package app;\nclass Other {\n  String validate(Creds c) { return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null; }\n}\n"
+			return f
+		}(), nil},
+		{"spring: lockout in a second-hop method", func() map[string]string {
+			f := springLogin("return authService.login(c);")
+			f["src/main/java/app/AuthService.java"] = "package app;\nclass AuthService {\n  String login(Creds c) { return validate(c); }\n  String validate(Creds c) {\n    if (failedAttempts(c) > 3) throw new Locked();\n    return passwordEncoder.matches(c.password, \"h\") ? \"t\" : null;\n  }\n}\n"
+			return f
+		}(), nil},
 		{"nest: the method the handler calls", map[string]string{
 			"src/auth.controller.ts": nestHead + nestCtl, "src/auth.service.ts": nestSvc},
 			[]string{"src/auth.service.ts:5"}},

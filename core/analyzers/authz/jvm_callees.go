@@ -83,6 +83,9 @@ func declaredType(f *jvmFile, recv string) string {
 func (ix *jvmIndex) handlerCallees(f *jvmFile, m nestMember) (string, []siteRef) {
 	var text strings.Builder
 	var sites []siteRef
+	if m.body >= 0 {
+		sites = passwordCheckSites(f.path, f.sans, f.lineStarts, m.body, m.end)
+	}
 	seen := map[string]bool{}
 	for _, call := range jvmReceiverCallRe.FindAllStringSubmatch(f.code[m.start:m.end], -1) {
 		recv, method := call[1], call[2]
@@ -106,8 +109,41 @@ func (ix *jvmIndex) handlerCallees(f *jvmFile, m nestMember) (string, []siteRef)
 				text.WriteString(c.file.sans[cm.start:cm.end])
 				text.WriteByte('\n')
 				sites = append(sites, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, cm.body, cm.end)...)
+				// One more level, within the same class: an unqualified or
+				// this.<method>( call.
+				for _, m2 := range sameClassCallees(c, cm, method) {
+					text.WriteString(c.file.sans[m2.start:m2.end])
+					text.WriteByte('\n')
+					sites = append(sites, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, m2.body, m2.end)...)
+				}
 			}
 		}
 	}
 	return text.String(), sites
+}
+
+var jvmOwnCallRe = regexp.MustCompile(`(?:^|[^\w.])(?:this\s*\.\s*)?([A-Za-z_]\w*)\s*\(`)
+
+// sameClassCallees returns the members of class c that member cm calls without
+// a receiver (or through this), other than cm itself.
+func sameClassCallees(c jvmClassRef, cm nestMember, self string) []nestMember {
+	members := nestScan(c.file.code, c.body+1, c.end)
+	var out []nestMember
+	seen := map[string]bool{self: true}
+	for _, call := range jvmOwnCallRe.FindAllStringSubmatch(c.file.code[cm.body:cm.end], -1) {
+		name := call[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		for _, m2 := range members {
+			if m2.body < 0 || m2.start == cm.start {
+				continue
+			}
+			if nm := jvmMemberNameRe.FindStringSubmatch(c.file.code[m2.start:m2.body]); len(nm) > 1 && nm[1] == name {
+				out = append(out, m2)
+			}
+		}
+	}
+	return out
 }

@@ -445,9 +445,10 @@ func (d *djIndex) emitView(e djEntry, full string, out *[]Route, views *[]routeV
 		authn, authz, public := d.access(v, m)
 		rt := Route{Method: m, Path: full, FilePath: e.file.path, Line: line, Authn: authn, Authz: authz, Reader: ReaderDjango}
 		*out = append(*out, rt)
+		sites, extra := d.checkSites(v)
 		*views = append(*views, routeView{route: rt, handler: d.handlerText(v), known: true, chain: v.decos + " " + v.bases,
 			guardUnseen: d.guard, declaredPublic: public, framework: "django",
-			defFile: v.file.path, defLine: lineAt(v.file.lineStarts, v.off), checkSites: d.calleeSites(v)})
+			defFile: v.file.path, defLine: lineAt(v.file.lineStarts, v.off), checkSites: sites, extraText: extra})
 	}
 }
 
@@ -470,8 +471,9 @@ func (d *djIndex) emitViewset(reg djEntry, full string, inc djEntry, out *[]Rout
 		authn, authz, public := d.access(v, m.method)
 		rt := Route{Method: m.method, Path: p, FilePath: reg.file.path, Line: line, Authn: authn, Authz: authz, Reader: ReaderDjango}
 		*out = append(*out, rt)
+		sites, extra := d.checkSites(v)
 		*views = append(*views, routeView{route: rt, handler: d.handlerText(v), known: true, chain: v.decos + " " + v.bases,
-			guardUnseen: d.guard, declaredPublic: public, framework: "django"})
+			guardUnseen: d.guard, declaredPublic: public, framework: "django", checkSites: sites, extraText: extra})
 	}
 	d.emitActions(v, list, detail, out, views)
 }
@@ -579,13 +581,23 @@ func (d *djIndex) classChain(v djView) []djView {
 	return chain
 }
 
-// calleeSites are the password checks in the functions a function view calls.
-func (d *djIndex) calleeSites(v djView) []siteRef {
-	var out []siteRef
+// checkSites are the password checks in a view, in the functions a function
+// view calls and, one more level, in the functions those call from their own
+// module; and the text of that second hop, which the handler text lacks.
+func (d *djIndex) checkSites(v djView) (sites []siteRef, extraText string) {
+	out := passwordCheckSites(v.file.path, v.file.sans, v.file.lineStarts, v.bodyStart, v.bodyEnd)
+	var extra []string
 	for _, c := range d.calleeViews(v) {
 		out = append(out, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, c.bodyStart, c.bodyEnd)...)
+		for _, c2 := range d.calleeViews(c) {
+			if c2.file != c.file || c2.name == v.name {
+				continue
+			}
+			extra = append(extra, c2.text())
+			out = append(out, passwordCheckSites(c2.file.path, c2.file.sans, c2.file.lineStarts, c2.bodyStart, c2.bodyEnd)...)
+		}
 	}
-	return out
+	return out, strings.Join(extra, "\n")
 }
 
 func (d *djIndex) handlerText(v djView) string {

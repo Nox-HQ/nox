@@ -43,21 +43,25 @@ import (
 // The message says so, and the confirming test is the one an attacker runs.
 //
 // WHERE IT IS REPORTED: at the route registration, or at the view a Django
-// URL pattern names, where the limiting decorator belongs; and, when the
-// password is checked in a function the handler calls, also at that check,
-// where attempt counting belongs. Only a credential check is reported there
-// (not AUTHN-003, not Spring's formLogin), only in a function the handler
-// calls and not in its own body (the route finding already covers that), once
-// per line however many routes reach it, and never in a test or example file.
-// The callee is resolved one level, as the handler text is: Express/Fastify
+// URL pattern names, where the limiting decorator belongs; and also at each
+// password check the handler makes or reaches, where attempt counting belongs
+// -- two different places, so a check in the handler's own body is reported
+// too, unless it is on the very line the route finding is on. Only a
+// credential route reports a check (not AUTHN-003, not Spring's formLogin),
+// once per line however many routes reach it, and never in a test or example
+// file. The handler's callees are resolved one level, as the handler text is,
+// and a callee's own callee one more level where it stays in the callee's
+// file (JavaScript, Python, Django) or class (NestJS, Spring/JAX-RS, through
+// this, self or an unqualified call); nothing deeper. Callees: Express/Fastify
 // (a named function or a method of an imported module), NestJS (a method of an
 // injected service the handler calls through `this.<field>.<method>(`; only a
 // route whose path names a credential, because Nest hands every route every
 // service class), Django function views, Flask and FastAPI (a function called
 // by name), and Spring and JAX-RS (a method called through a field or
 // parameter whose declared type is a class, or the implementation of an
-// interface, in the repository). Known gap: Laravel, Go, ASP.NET, Rails and
-// Actix resolve no callee, so they are reported at the route only.
+// interface, in the repository). A Next.js route handler reads the checks in its
+// own file only (imports are not followed). Known gap: Laravel, Go, ASP.NET,
+// Rails and Actix report no check site.
 
 // BruteForceRuleID is AUTHN-002.
 const BruteForceRuleID = "AUTHN-002"
@@ -270,7 +274,7 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 	if r.Authn != "" && !inline || inline && !byPath && principalReadRe.MatchString(v.handler) {
 		return bruteForceHit{}, false
 	}
-	if limiterRe.MatchString(v.chain) || limiterRe.MatchString(v.handler) {
+	if limiterRe.MatchString(v.chain) || limiterRe.MatchString(v.handler) || limiterRe.MatchString(v.extraText) {
 		return bruteForceHit{}, false
 	}
 	sites := v.checkSites

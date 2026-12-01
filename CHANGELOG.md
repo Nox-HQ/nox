@@ -565,19 +565,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- AUTHN-002 also reports the password check a login route calls. When the
-  handler hands the check to a function (`authService.login` doing
-  `bcrypt.compare`, `passwordEncoder.matches`, `check_password`), the finding is
-  also placed at that check, where attempt counting belongs, with metadata
-  `site: credential check` (the route finding carries `site: route`). One level,
-  as the handler text is read: Express/Fastify named functions and imported
-  modules, NestJS service methods the handler calls (credential-named routes
-  only), Django function views, Flask/FastAPI functions, and Spring/JAX-RS
-  methods called through a typed field or an implementing class. A check in the
-  handler's own body is not re-reported, one check reached from several routes
-  is reported once, nothing is reported in test or example files, and a limit or
-  lockout in the callee removes the route finding as well. Laravel, Go, ASP.NET,
-  Rails and Actix resolve no callee and are reported at the route only.
+- AUTHN-002 also reports each password check a credential route makes or
+  reaches (`bcrypt.compare`, `passwordEncoder.matches`, `check_password`),
+  with metadata `site: credential check` (the route finding carries
+  `site: route`). The route is where a limiter goes; the check is where
+  attempt counting goes, so a check in the handler's own body is reported too,
+  unless it is on the route finding's own line. The handler's callees are read
+  one level, and a callee's own callee one more level within its file
+  (JavaScript, Python, Django) or class (NestJS, Spring/JAX-RS, through
+  `this`, `self` or an unqualified call). Covers Express/Fastify, Next.js
+  route handlers (their own file), NestJS, Django function views, Flask,
+  FastAPI and Spring/JAX-RS. A check reached from several routes is reported
+  once, nothing is reported in test or example files, and a limit or lockout
+  in anything the handler reads removes the route finding as well. Laravel, Go,
+  ASP.NET, Rails and Actix report no check site.
 
 - Java XSS (TAINT-003): `append`, `printf` and `format` on a response
   writer are sinks, inline (`response.getWriter().format(...)`) or on a local

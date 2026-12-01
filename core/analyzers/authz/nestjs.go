@@ -481,18 +481,40 @@ type nestClassBody struct {
 // not call is another route's, however many classes the controller injects.
 func (c nestClassBody) calledSites(methods map[string]bool) []siteRef {
 	var out []siteRef
-	for _, m := range nestScan(c.file.code, c.body+1, c.end) {
+	members := nestScan(c.file.code, c.body+1, c.end)
+	named := func(m nestMember) string {
 		if m.body < 0 {
-			continue
+			return ""
 		}
-		nm := nestMethodRe.FindStringSubmatch(c.file.code[m.start:m.body])
-		if len(nm) < 2 || !methods[nm[1]] {
+		if nm := nestMethodRe.FindStringSubmatch(c.file.code[m.start:m.body]); len(nm) > 1 {
+			return nm[1]
+		}
+		return ""
+	}
+	for _, m := range members {
+		name := named(m)
+		if name == "" || !methods[name] {
 			continue
 		}
 		out = append(out, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, m.body, m.end)...)
+		// One more level, within the same class: this.<method>(.
+		seen := map[string]bool{name: true}
+		for _, sc := range nestSelfCallRe.FindAllStringSubmatch(c.file.code[m.body:m.end], -1) {
+			if seen[sc[1]] {
+				continue
+			}
+			seen[sc[1]] = true
+			for _, m2 := range members {
+				if named(m2) == sc[1] {
+					out = append(out, passwordCheckSites(c.file.path, c.file.sans, c.file.lineStarts, m2.body, m2.end)...)
+				}
+			}
+		}
 	}
 	return out
 }
+
+var nestSelfCallRe = regexp.MustCompile(`\bthis\s*\.\s*([A-Za-z_$][\w$]*)\s*\(`)
 
 // nestClassBodies maps a class name to the comment-free text of its body, over
 // every Nest file, so a controller's injected service can be read one level.
@@ -576,7 +598,7 @@ func nestController(f *jsFile, c nestMember, g nestGlobals, classes map[string][
 		}
 		handler := f.sans[m.start:m.end]
 		known := true
-		var sites []siteRef
+		sites := passwordCheckSites(f.path, f.sans, f.lineStarts, m.body, m.end)
 		for _, tc := range nestThisCall.FindAllStringSubmatch(f.sans[m.start:m.end], -1) {
 			if class, resolved := services[tc[1]]; resolved {
 				for _, b := range classes[class] {
