@@ -42,6 +42,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/slop/feed"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
 	"github.com/nox-hq/nox/core/analyzers/templates"
+	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/analyzers/variants"
 	"github.com/nox-hq/nox/core/analyzers/weakcrypto"
 	"github.com/nox-hq/nox/core/baseline"
@@ -762,6 +763,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	protoAnalyzer := protopollution.NewAnalyzer()
 	errleakAnalyzer := errleak.NewAnalyzer()
 	logleakAnalyzer := logleak.NewAnalyzer()
+	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
 	variantsAnalyzer.RecordReasoningTo(reasons)
 	// A signature database that fails to parse leaves every VARIANT-* rule
@@ -930,6 +932,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"upload", func(c context.Context) error {
+			fs, err := uploadAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"slop", func(c context.Context) error {
 			fs, err := slopAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
@@ -1066,6 +1076,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"protopollution", protoAnalyzer.Rules()},
 		{"errleak", errleakAnalyzer.Rules()},
 		{"logleak", logleakAnalyzer.Rules()},
+		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
 		{"variants", variantsAnalyzer.Rules()},
 		{"taintflow", taintflowAnalyzer.Rules()},

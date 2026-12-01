@@ -30,6 +30,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
 	"github.com/nox-hq/nox/core/analyzers/templates"
+	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/analyzers/variants"
 	"github.com/nox-hq/nox/core/analyzers/weakcrypto"
 	"github.com/nox-hq/nox/core/rules"
@@ -86,6 +87,7 @@ func allRuleSets() []*rules.RuleSet {
 		protopollution.NewAnalyzer().Rules(),
 		errleak.NewAnalyzer().Rules(),
 		logleak.NewAnalyzer().Rules(),
+		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),
 	}
 }

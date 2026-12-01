@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- UPLOAD-001 (CWE-434, medium severity, medium confidence): unrestricted file
+  upload, new analyzer covering Python, JavaScript/TypeScript and Java. Inside
+  one function, an uploaded file, bytes read from it, or the raw request body
+  is written to the server's filesystem and nothing in the function checks its
+  type.
+  - **Uploads:** `request.files`/`request.FILES` (index, `get`, `getlist`,
+    loops), a FastAPI `UploadFile` parameter, `request.body`/`request.data`/
+    `get_data()`, a Django form bound to `request.FILES`; `req.file`,
+    `req.files`, `formData.get(...)` used as a File, a NestJS
+    `@UploadedFile()`, a `req.body` value decoded from base64; Spring
+    `MultipartFile`, servlet `Part`. Names derived from them (`read()`,
+    `arrayBuffer()`, `getBytes()`, `getInputStream()`, `.buffer`, `.stream`,
+    `.file`, re-assignment) are followed.
+  - **Writes:** `save`/`transferTo`/`mv`/`write` on the upload, a storage
+    `.save(name, upload)`, `Files.copy`/`Files.write`, `FileOutputStream`,
+    commons-io copy helpers, `fs.writeFile*`, pipes into `createWriteStream`,
+    `write_bytes`, a file opened for writing, `shutil.copyfileobj`, a Django
+    form's `.save()`.
+  - **Not reported:** a function that checks the type (an allowlist, an
+    `endswith`/`endsWith`, a compared `splitext`/`extname`, a compared content
+    type, magic-byte sniffing, multer `fileFilter`, Django validators,
+    `clean_<field>`, a `validate_file`/`isImage` helper); a write whose
+    receiver or argument is not the upload (a model or repository `.save()`,
+    PIL `image.save(buffer)`, the file's name); client-side and vendored code,
+    test paths and generated files.
+
 - AUTHN-005 (CWE-204, medium): account enumeration. A login, sign-in or
   password-reset path (named so, or registered on such a route, or Spring's
   `loadUserByUsername`) answers that the account does not exist: "No account

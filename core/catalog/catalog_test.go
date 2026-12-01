@@ -161,8 +161,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// KDF below its work-factor floor, CWE-916).
 	// 1530 -> 1531 adds AUTHN-005 (an authentication path that answers that
 	// the account does not exist, CWE-204).
-	if got := len(cat); got != 1531 {
-		t.Errorf("Catalog() returned %d rules, want 1531", got)
+	// 1531 -> 1532 adds UPLOAD-001 (an uploaded file written to the filesystem
+	// with no type check, CWE-434).
+	if got := len(cat); got != 1532 {
+		t.Errorf("Catalog() returned %d rules, want 1532", got)
 	}
 }
 
