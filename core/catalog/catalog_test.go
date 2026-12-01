@@ -163,8 +163,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// the account does not exist, CWE-204).
 	// 1531 -> 1532 adds UPLOAD-001 (an uploaded file written to the filesystem
 	// with no type check, CWE-434).
-	if got := len(cat); got != 1532 {
-		t.Errorf("Catalog() returned %d rules, want 1532", got)
+	// 1532 -> 1533 adds APPCFG-011 (a credential set to a well-known default
+	// or dictionary password, CWE-798).
+	if got := len(cat); got != 1533 {
+		t.Errorf("Catalog() returned %d rules, want 1533", got)
 	}
 }
 
