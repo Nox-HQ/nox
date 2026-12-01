@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AUTHN-006 (CWE-613, medium): password changed without ending the user's other
+  sessions or tokens, in JavaScript/TypeScript and Python (Java is left out:
+  `setPassword` setters measured about 90% noise). Inside one function, a
+  password hash is written to a user record (`user.passwordHash = ...`,
+  `passwordHash: ...` or `{ passwordHash }` in update data, `UPDATE ... SET
+  password_hash`, Python `set_password(...)`, `hashed_password = ...`, or a
+  `const passwordHash = await hash(...)` that goes on into an update), the
+  function persists with an update-shaped call (`.update(`, `.save(`, `.set(`,
+  `.commit(`, `UPDATE ... SET`), and nothing in it invalidates sessions or
+  tokens. Reported at the write (at the local for a hash local).
+  - **Not reported:** a function that deletes, destroys, revokes or invalidates
+    sessions or tokens, calls a helper whose name says so, bumps a
+    `tokenVersion`/`sessionVersion`/`authVersion`/`securityStamp`, records
+    `passwordChangedAt`/`tokensValidAfter`/`credentialsChangedAt`, rotates a
+    `jti`, or calls Django's `update_session_auth_hash`; clearing only a
+    password-reset or verification token does not count; account creation
+    (register, signup, `.create(`, insert, `new User(`); a hash local that only
+    feeds a lookup; destructuring that strips the hash; seed, migration,
+    fixture, test, mock, declaration, generated, minified and client-side files.
 - APPCFG-011 (CWE-798, high severity, medium confidence): a credential set to a
   well-known default or dictionary password in source or deployment
   configuration. Unlike the secrets rules, which treat `password`, `admin` and
