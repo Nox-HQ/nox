@@ -1877,6 +1877,15 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// the vulnerability once instead of twice.
 	allFindings.SuppressDuplicateVulnClass("TAINT-")
 
+	// APPCFG-011 (a default password) yields where another rule already reports
+	// a hardcoded credential on the same line: IAC-225 reports every password
+	// literal in YAML, APPCFG-007 a secret's fallback. Measured on the
+	// RealVuln dev split, 150 of 235 APPCFG-011 findings repeated such a line
+	// and none of them added a true positive the other rule missed.
+	withheld("default password already reported as a hardcoded credential on this line", func() {
+		allFindings.SuppressCoveredCWE(appconfig.RuleDefaultCredential)
+	})
+
 	allFindings.Deduplicate()
 	allFindings.SortDeterministic()
 

@@ -628,6 +628,64 @@ func (fs *FindingSet) SuppressDuplicateVulnClass(suppressRulePrefix string) {
 	fs.items = kept
 }
 
+// SuppressCoveredCWE drops a finding of ruleID when a finding of another rule
+// at the same file and line names one of the same CWEs in its "cwe" metadata.
+// It is for a rule whose claim another rule already makes at that line in a
+// broader form: APPCFG-011 (a default password) on a line IAC-225 (any
+// password literal in YAML) or APPCFG-007 (a secret's fallback) already
+// reports. The other rule's finding stays, so the line is reported once and
+// nothing is hidden; a lone finding, or one whose CWE no co-located finding
+// names, is never touched.
+func (fs *FindingSet) SuppressCoveredCWE(ruleID string) {
+	type locKey struct {
+		file string
+		line int
+	}
+	covered := make(map[locKey]map[string]struct{})
+	for i := range fs.items {
+		f := &fs.items[i]
+		if f.RuleID == ruleID {
+			continue
+		}
+		k := locKey{f.Location.FilePath, f.Location.StartLine}
+		for _, c := range cweIDs(f.Metadata["cwe"]) {
+			if covered[k] == nil {
+				covered[k] = make(map[string]struct{})
+			}
+			covered[k][c] = struct{}{}
+		}
+	}
+	kept := make([]Finding, 0, len(fs.items))
+	for i := range fs.items {
+		f := fs.items[i]
+		if f.RuleID == ruleID && coveredAt(covered[locKey{f.Location.FilePath, f.Location.StartLine}], cweIDs(f.Metadata["cwe"])) {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	fs.items = kept
+}
+
+func coveredAt(classes map[string]struct{}, cwes []string) bool {
+	for _, c := range cwes {
+		if _, ok := classes[c]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// cweIDs splits a "cwe" metadata value ("CWE-259, CWE-798") into its IDs.
+func cweIDs(v string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+		if strings.HasPrefix(part, "CWE-") && len(part) > 4 {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
 // SortDeterministic orders findings by RuleID, then FilePath, then StartLine,
 // then Fingerprint. This guarantees stable, reproducible output regardless of
 // the order in which analyzers emit their results.

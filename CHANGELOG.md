@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     docs, generated and vendored files; comparisons with empty/None/null or
     another identifier; a password-named literal that is not in the dictionary
     (the secrets rules' claim). The value is never put in the finding.
+  - **Reported once.** Where another rule already reports a hardcoded
+    credential (CWE-798) on the same line, such as IAC-225 for any password literal in
+    YAML or APPCFG-007 for a secret's fallback, APPCFG-011 yields, and the scan
+    records the withheld finding with its reason. On the RealVuln dev split 150
+    of 235 APPCFG-011 findings repeated such a line, and none was a true
+    positive the other rule missed.
 
 - UPLOAD-001 (CWE-434, medium severity, medium confidence): unrestricted file
   upload, new analyzer covering Python, JavaScript/TypeScript and Java. Inside
