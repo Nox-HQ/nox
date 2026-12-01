@@ -63,6 +63,7 @@ var familyRules = []familyRule{
 	{"PROTO-", RuleFamily{"prototype-pollution", "Prototype Pollution"}},
 	{"ERRLEAK-", RuleFamily{"error-disclosure", "Error Disclosure"}},
 	{"LOGLEAK-", RuleFamily{"sensitive-logging", "Sensitive Data in Logs"}},
+	{"UPLOAD-", RuleFamily{"file-upload", "File Upload"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},
