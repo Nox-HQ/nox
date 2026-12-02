@@ -65,6 +65,7 @@ func TestRecentRulesLandOnTheirControls(t *testing.T) {
 		{"MCP-025", "A.8.27"}, {"MCP-025", "A.5.21"},
 		{"AI-AGENT-009", "A.8.27"}, {"AI-AGENT-009", "A.8.28"},
 		{"AUTHZ-001", "A.8.28"},
+		{"APPCFG-012", "A.8.24"},
 	}
 	for _, c := range cases {
 		in := inputs()["clean"]

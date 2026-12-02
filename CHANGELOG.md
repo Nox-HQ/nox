@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- APPCFG-012 (CWE-523, high severity, medium confidence): a credential sent to
+  a plain `http://` endpoint. Anyone on the network path reads it, and a
+  credential in a query string is also logged by every proxy.
+  - **Reported:** in JS/TS, Python, Java and Kotlin, a request whose URL is an
+    `http://` literal (an argument of the request call, or assigned to a name,
+    including the fallback default of an environment lookup, that a request in
+    the same function or block uses; one alias hop is followed) to a
+    non-local host, where that same request carries a credential: a query
+    parameter (`api_key`, `token`, `password`, `secret`, ...), an
+    `Authorization` or `X-Api-Key` header, basic or bearer authentication,
+    userinfo in the URL, or a credential-named parameter or body field. A host
+    that is an interpolation (`http://${HOST}/...`) is reported. Reported at
+    the `http://` literal, one finding per literal; metadata names the carriers
+    seen (query, header, auth, body). The credential is never in the finding.
+  - **Not reported:** `https://`; an http URL whose request carries no
+    credential, or whose credential belongs to another request in the same
+    function; localhost, 127.x, 0.0.0.0, `[::1]`, `*.local`, `*.localhost`,
+    `host.docker.internal`, `*.svc`, `*.cluster.local` and bare container host
+    names (`http://billing:8080`); `*.internal` and private IP ranges are still
+    reported; XML namespace and schema URLs; URLs in comments, inside HTML or
+    e-mail template strings or sentences, and scheme tests or replacements
+    (`startsWith("http://")`); minified, bundled, vendored, built, generated,
+    test, fixture, example, mock, seed, story and static files.
+  - **Known false negatives:** Go, C#, PHP and Ruby; headers set by a separate
+    statement (`setRequestProperty`, `headers["Authorization"] = ...`); a base
+    URL set on a client constructor or axios `baseURL`; more than two aliases;
+    a bare container host name that is a real remote host.
+  - Maps to ISO 27001 A.8.24 through its CWE.
 - AUTHN-006 (CWE-613, medium): password changed without ending the user's other
   sessions or tokens, in JavaScript/TypeScript and Python (Java is left out:
   `setPassword` setters measured about 90% noise). Inside one function, a

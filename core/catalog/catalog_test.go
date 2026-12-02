@@ -167,8 +167,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// or dictionary password, CWE-798).
 	// 1533 -> 1534 adds AUTHN-006 (a password changed without ending the
 	// user's other sessions or tokens, CWE-613).
-	if got := len(cat); got != 1534 {
-		t.Errorf("Catalog() returned %d rules, want 1534", got)
+	// 1534 -> 1535 adds APPCFG-012 (a credential sent to a plain-HTTP
+	// endpoint, CWE-523).
+	if got := len(cat); got != 1535 {
+		t.Errorf("Catalog() returned %d rules, want 1535", got)
 	}
 }
 

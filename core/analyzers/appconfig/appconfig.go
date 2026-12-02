@@ -85,7 +85,7 @@ func (r rule) conf() findings.Confidence {
 
 // allRules is every rule the analyzer reports: settings, cookie flags,
 // signing keys, secret fallbacks in configuration.
-var allRules = append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...)
+var allRules = append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...)
 
 var (
 	py   = []lexctx.Lang{lexctx.LangPython}
@@ -253,7 +253,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 // starts in code: the raw text is matched so literals such as "*" are visible,
 // and a match whose first byte is inside a comment or string is dropped.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
-	return append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
+	return append(append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...), scanPlainHTTPCred(path, lang, content)...)
 }
 
 func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.Finding {
