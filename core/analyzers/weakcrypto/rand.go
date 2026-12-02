@@ -632,6 +632,30 @@ func isBareCode(words []string) bool {
 	return false
 }
 
+// identifierWords mark a value that identifies rather than authenticates: a
+// member `id`, a request `ref`, a `slug`, a file `name`. A random six-digit
+// number is how such a value is routinely made unique, so these veto the code
+// SHAPE (and only the shape: a security word beside them still accuses).
+// `key` is deliberately absent; keys stay security.
+var identifierWords = map[string]bool{
+	"id": true, "ids": true, "uid": true, "uuid": true, "guid": true,
+	"identifier": true, "ref": true, "reference": true, "slug": true,
+	"suffix": true, "prefix": true, "name": true, "filename": true,
+	"tag": true, "label": true,
+}
+
+// hasIdentifierName reports an identifier-style word in any context name.
+func hasIdentifierName(names []ctxName) bool {
+	for _, c := range names {
+		for _, w := range identWords(c.name) {
+			if identifierWords[w] || identifierWords[singular(w)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // shapeOnlyHit names a finding that rests on the draw's shape alone.
 const shapeOnlyHit = "one_time_code_shape"
 
@@ -648,6 +672,9 @@ const shapeOnlyHit = "one_time_code_shape"
 // on its own when nothing vetoes, because a six-digit draw is a code however
 // its variable is named.
 func classifyShape(names []ctxName, indexDraw bool, shape drawShape) (hit string, vetoed bool) {
+	if shape != shapeNone && hasIdentifierName(names) {
+		shape = shapeNone
+	}
 	valueQuantity := false
 	for _, c := range names {
 		words := identWords(c.name)

@@ -32,7 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Math.floor(Math.random() * 1000000)`, `(long)(Math.random() * 1_000_000_000L)`)
     is a code, not a choice: it lets a bare `code` accuse, and accuses on its own
     unless a benign word, a quantity name or a `len()`/subscript pick says
-    otherwise. A Python string joined from an alphabet
+    otherwise. Identifier-style names (`id`, `uid`, `uuid`, `ref`, `reference`,
+    `slug`, `prefix`, `suffix`, `name`, `filename`, `tag`, `label`, as words:
+    `memberId`, `orderReference`) veto the shape, since a random six-digit
+    number is how such values are made unique; a security word beside them
+    still accuses. A Python string joined from an alphabet
     (`"".join(random.choice(alphabet) …)`) assigned to `code` counts too.
   - **Java**: commons-lang `RandomUtils.next*` and a `ThreadLocalRandom.current()`
     held in a local are now drawn from, alongside `Math.random`,
