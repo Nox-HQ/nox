@@ -75,6 +75,16 @@ func TestRecentRulesLandOnTheirControls(t *testing.T) {
 	}
 }
 
+// APPCFG-012 reaches Use of cryptography through its CWE (CWE-523), as a
+// real scan's finding carries it, not through its rule prefix.
+func TestPlainHTTPCredentialLandsOnCryptography(t *testing.T) {
+	in := inputs()["clean"]
+	in.Report.Findings = []findings.Finding{finding("APPCFG-012", "high", findings.StatusNew, map[string]string{"cwe": "CWE-523"})}
+	if got := byID(t, Assess(in), "A.8.24"); got.Status != OpenIssues {
+		t.Errorf("APPCFG-012 does not open A.8.24 (status %s)", got.Status)
+	}
+}
+
 // Authorization leads are hints. They must not be counted as findings, and
 // they must not vanish from the control they bear on either.
 func TestAuthorizationLeadsAreNamedAsUnconfirmedOnSecureCoding(t *testing.T) {
