@@ -11,7 +11,7 @@ measuring changed it.
 ## Where the migration actually stands
 
 `core/migration` measures this, and `TestMigrationCoverageIsMeasuredNotAsserted`
-re-runs it. The metric is deliberately narrow: not "has claims" — every finding
+re-runs it (`NOX_MEASURE=1 go test ./core -run TestMigrationCoverageIsMeasuredNotAsserted -v`). The metric is deliberately narrow: not "has claims" — every finding
 has claims, because the scan records an observation for each one, and a metric
 that is true by construction measures nothing.
 

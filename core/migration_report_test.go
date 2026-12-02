@@ -1,12 +1,21 @@
 package core
 
 import (
+	"os"
 	"testing"
 
 	"github.com/nox-hq/nox-core/evidence"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/migration"
 )
+
+// requireMeasure skips a report-only measurement unless NOX_MEASURE is set.
+func requireMeasure(t *testing.T) {
+	t.Helper()
+	if os.Getenv("NOX_MEASURE") == "" {
+		t.Skip("report-only measurement; run with NOX_MEASURE=1")
+	}
+}
 
 func measureOn(t *testing.T, target string) migration.Report {
 	t.Helper()
@@ -31,7 +40,13 @@ func measureOn(t *testing.T, target string) migration.Report {
 // The report is logged rather than asserted against a target. A threshold here
 // would be a number somebody picked, and the useful thing is the trend and the
 // breakdown, read by a person deciding what to do next.
+//
+// Because it asserts nothing, it runs only when asked: NOX_MEASURE=1. Scanning
+// the whole repository under -race on every CI run cost minutes and pushed the
+// core package against go test's 10-minute default, while the number it prints
+// was read by nobody there.
 func TestMigrationCoverageIsMeasuredNotAsserted(t *testing.T) {
+	requireMeasure(t)
 	for _, target := range []string{"..", "../testdata/precision-suite"} {
 		r := measureOn(t, target)
 		t.Logf("=== %s — %d findings, %d above heuristic, %d earned ===",
