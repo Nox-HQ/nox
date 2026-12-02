@@ -97,7 +97,7 @@ var (
 
 	cryptoCWEs = []string{
 		"CWE-261", "CWE-295", "CWE-311", "CWE-312", "CWE-319", "CWE-321",
-		"CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-759", "CWE-916",
+		"CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-523", "CWE-759", "CWE-916",
 	}
 )
 

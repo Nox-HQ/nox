@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1534 built-in rules** across five analyzer suites:
+Nox ships with **1535 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
