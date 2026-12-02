@@ -389,6 +389,9 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 	return rs
 }
 
+// jsRandExts are the JavaScript and TypeScript extensions CRYPTO-002 scans.
+var jsRandExts = map[string]bool{".js": true, ".jsx": true, ".ts": true, ".tsx": true, ".mjs": true, ".cjs": true}
+
 // ScanArtifacts reports weak-primitive construction across discovered sources.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
@@ -401,8 +404,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		re, weakOK := weakByExt[ext]
 		// Insecure randomness (CRYPTO-002): Go (rand.go), Python
-		// (rand_python.go) and Java (rand_java.go).
-		randOK := ext == ".go" || ext == ".py" || ext == ".java"
+		// (rand_python.go), Java (rand_java.go) and JavaScript/TypeScript
+		// (rand_javascript.go).
+		randOK := ext == ".go" || ext == ".py" || ext == ".java" || jsRandExts[ext]
 		// Password hashing with too little work (CRYPTO-003, pwhash.go).
 		_, pwOK := pwFamilyByExt[ext]
 		if !weakOK && !randOK && !pwOK {
@@ -430,6 +434,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			scanInsecureRandom(fs, art, content)
 		case randOK && ext == ".java":
 			scanInsecureRandomJava(fs, art, content)
+		case jsRandExts[ext]:
+			scanInsecureRandomJS(fs, art, content)
 		case randOK:
 			scanInsecureRandomPython(fs, art, content)
 		}

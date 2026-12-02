@@ -20,6 +20,12 @@
 // converts it into `rememberMeKey`, and writes that into the session. The
 // forward hop through the neutral local is what finds it.
 //
+// ONE-TIME CODES. `inviteCode`, `accessCode`, `otpCode`, `pin` and the like
+// accuse by name (codeQualifiers), including a method called `generateCouponCode`
+// that appends random digits to a builder; a bare `code` accuses only when the
+// draw has the shape of a code -- a numeric range of six or more digits
+// (`nextInt(100000, 1000000)`, `(long) (Math.random() * 1_000_000_000L)`).
+//
 // KNOWN FALSE NEGATIVES. A generator passed in as a field or parameter, a value
 // that reaches a secret through a helper method, and a security use more than
 // one assignment away.
@@ -41,7 +47,8 @@ var (
 	javaMathRandom  = regexp.MustCompile(`\b(?:java\s*\.\s*lang\s*\.\s*)?Math\s*\.\s*(random)\s*\(`)
 	javaThreadLocal = regexp.MustCompile(`\bThreadLocalRandom\s*\.\s*current\s*\(\s*\)\s*\.\s*(` + javaDrawMethods + `)\s*\(`)
 	javaRandomUtils = regexp.MustCompile(`\bRandomStringUtils\s*\.\s*(random\w*)\s*\(`)
-	javaRngDecl     = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*=\s*new\s+(?:java\s*\.\s*util\s*\.\s*)?Random\s*\(`)
+	javaRngDecl     = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*=\s*(?:new\s+(?:java\s*\.\s*util\s*\.\s*)?Random\s*\(|ThreadLocalRandom\s*\.\s*current\s*\(\s*\)\s*[;,)])`)
+	javaRandomUtil  = regexp.MustCompile(`\bRandomUtils\s*\.\s*(next\w+)\s*\(`)
 	javaOtherRandom = regexp.MustCompile(`(?m)^\s*import\s+(?:static\s+)?([\w.]+)\.Random\s*;`)
 	javaMethodHead  = regexp.MustCompile(`([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?$`)
 	javaIndexBound  = regexp.MustCompile(`\.\s*(?:size\s*\(\s*\)|length\b)`)
@@ -135,7 +142,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 			fn string
 		}
 		var draws []draw
-		for _, re := range []*regexp.Regexp{javaNewRandom, javaMathRandom, javaThreadLocal, javaRandomUtils} {
+		for _, re := range []*regexp.Regexp{javaNewRandom, javaMathRandom, javaThreadLocal, javaRandomUtils, javaRandomUtil} {
 			if re == javaNewRandom && !bareRandomOK && !strings.Contains(text, "java") {
 				continue
 			}
@@ -161,7 +168,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 			if target == "" {
 				target = javaDeclaredName(text[:d.at])
 			}
-			args := javaCallArgs(masked, at, st.end)
+			args, tail := javaCallSpan(masked, at, st.end)
 			if d.fn == "nextBytes" {
 				// Like Go's Read: the buffer argument is what becomes random.
 				if buf := trailingPyName(strings.TrimSpace(args)); buf != "" {
@@ -177,7 +184,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 			}
 			indexDraw := strings.HasPrefix(d.fn, "nextInt") && javaIndexBound.MatchString(args) ||
 				isIndexName(target)
-			hit, vetoed := classify(names, indexDraw)
+			hit, vetoed := classifyShape(names, indexDraw, shapeOf(args, tail))
 			if vetoed || hit == "" {
 				continue
 			}
@@ -219,10 +226,11 @@ func javaDeclaredName(head string) string {
 	return name
 }
 
-// javaCallArgs returns the argument text of the last call in the chain that
-// starts at `at` -- the draw's own arguments in `new Random(seed).nextInt(n)`.
-func javaCallArgs(masked []byte, at, end int) string {
-	args := ""
+// javaCallSpan returns the argument text of the last call in the chain that
+// starts at `at` -- the draw's own arguments in `new Random(seed).nextInt(n)` --
+// and the statement text after that call's closing parenthesis, where
+// `Math.random() * 1_000_000` keeps its range.
+func javaCallSpan(masked []byte, at, end int) (args, tail string) {
 	for i := at; i < end; {
 		open := strings.IndexByte(string(masked[i:end]), '(')
 		if open < 0 {
@@ -234,18 +242,25 @@ func javaCallArgs(masked []byte, at, end int) string {
 			break
 		}
 		args = string(masked[open+1 : closing])
-		rest := strings.TrimLeft(string(masked[closing+1:end]), " \t\n")
+		tail = string(masked[closing+1 : end])
+		rest := strings.TrimLeft(tail, " \t\n")
 		if !strings.HasPrefix(rest, ".") {
 			break
 		}
 		i = closing + 1
 	}
-	return args
+	return args, tail
 }
 
 // javaForwardUses gathers the context of each later use of `name` in the same
 // block, up to its next reassignment -- the Java counterpart of pyForwardUses.
 func javaForwardUses(content, masked []byte, stmts []javaStmt, from int, name string) []ctxName {
+	return forwardUses(content, masked, stmts, from, name, false)
+}
+
+// forwardUses is javaForwardUses for any brace language; js reads JavaScript
+// object-literal keys as names.
+func forwardUses(content, masked []byte, stmts []javaStmt, from int, name string, js bool) []ctxName {
 	useRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
 	depth := stmts[from].depth
 	var out []ctxName
@@ -264,7 +279,7 @@ func javaForwardUses(content, masked []byte, stmts []javaStmt, from int, name st
 			if loc[0] > 0 && text[loc[0]-1] == '.' {
 				continue
 			}
-			names, enclosing, _ := contextAt(content, masked, st.start, st.start+loc[0])
+			names, enclosing, _ := contextAtLang(content, masked, st.start, st.start+loc[0], js)
 			if anyLookup(enclosing) {
 				continue
 			}
@@ -277,6 +292,18 @@ func javaForwardUses(content, masked []byte, stmts []javaStmt, from int, name st
 // javaEnclosingMethod returns the name of the method whose body holds
 // statement si, or "".
 func javaEnclosingMethod(masked []byte, stmts []javaStmt, si int) string {
+	return enclosingHeaderName(masked, stmts, si, func(head string) string {
+		m := javaMethodHead.FindStringSubmatch(head)
+		if len(m) == 2 && !javaControlWords[m[1]] {
+			return m[1]
+		}
+		return ""
+	})
+}
+
+// enclosingHeaderName walks outward through the block headers that hold
+// statement si and returns the first name headName reads from one.
+func enclosingHeaderName(masked []byte, stmts []javaStmt, si int, headName func(head string) string) string {
 	depth := stmts[si].depth
 	for i := si - 1; i >= 0; i-- {
 		st := stmts[i]
@@ -284,9 +311,8 @@ func javaEnclosingMethod(masked []byte, stmts []javaStmt, si int) string {
 			continue
 		}
 		depth = st.depth
-		m := javaMethodHead.FindStringSubmatch(strings.TrimSpace(string(masked[st.start:st.end])))
-		if len(m) == 2 && !javaControlWords[m[1]] {
-			return m[1]
+		if name := headName(strings.TrimSpace(string(masked[st.start:st.end]))); name != "" {
+			return name
 		}
 	}
 	return ""
