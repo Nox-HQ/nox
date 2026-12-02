@@ -136,7 +136,13 @@ jobs:
           # The pnpm fix oracle fails rather than skips where pnpm was
           # installed for it (the step above, Linux only).
           NOX_REQUIRE_PNPM: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-        run: go test -race -coverprofile=coverage.out ./...
+        # The per-package budget is stated, not go test's unstated 10m default.
+        # Under -race, core took 263-600 s on the same commit depending on the
+        # runner (macOS arm64 queued onto slow capacity), so the default turned
+        # runner speed into a red PR. 20m is twice the slowest observed run; a
+        # real hang still fails, and report-only measurements are opt-in
+        # (NOX_MEASURE=1) rather than paid for on every run.
+        run: go test -race -timeout 20m -coverprofile=coverage.out ./...
 
       - name: Coverage summary
         if: matrix.os == 'ubuntu-latest'

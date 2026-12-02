@@ -143,8 +143,10 @@ var commentRe = regexp.MustCompile(`^\s*(//|#|--|;;|\*|/\*)`)
 // produce no taint flows at all, because then it is measuring nothing. Re-run
 // it if the taint engine's recall changes materially — the recommendation
 // (do not adopt SMT) rests on flows being 1% of findings, and that is the
-// number that would move.
+// number that would move. Run it with NOX_MEASURE=1; like every report-only
+// measurement it is skipped otherwise.
 func TestSMTSpikeMeasureGuards(t *testing.T) {
+	requireMeasure(t)
 	if testing.Short() {
 		t.Skip("scans many repositories; skipped in -short")
 	}
