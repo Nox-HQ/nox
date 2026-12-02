@@ -43,7 +43,25 @@ import (
 // The message says so, and the confirming test is the one an attacker runs.
 //
 // WHERE IT IS REPORTED: at the route registration, or at the view a Django
-// URL pattern names, where the limiting decorator belongs.
+// URL pattern names, where the limiting decorator belongs; and also at each
+// password check the handler makes or reaches, where attempt counting belongs
+// -- two different places, so a check in the handler's own body is reported
+// too, unless it is on the very line the route finding is on. Only a
+// credential route reports a check (not AUTHN-003, not Spring's formLogin),
+// once per line however many routes reach it, and never in a test or example
+// file. The handler's callees are resolved one level, as the handler text is,
+// and a callee's own callee one more level where it stays in the callee's
+// file (JavaScript, Python, Django) or class (NestJS, Spring/JAX-RS, through
+// this, self or an unqualified call); nothing deeper. Callees: Express/Fastify
+// (a named function or a method of an imported module), NestJS (a method of an
+// injected service the handler calls through `this.<field>.<method>(`; only a
+// route whose path names a credential, because Nest hands every route every
+// service class), Django function views, Flask and FastAPI (a function called
+// by name), and Spring and JAX-RS (a method called through a field or
+// parameter whose declared type is a class, or the implementation of an
+// interface, in the repository). A Next.js route handler reads the checks in its
+// own file only (imports are not followed). Known gap: Laravel, Go, ASP.NET,
+// Rails and Actix report no check site.
 
 // BruteForceRuleID is AUTHN-002.
 const BruteForceRuleID = "AUTHN-002"
@@ -82,6 +100,19 @@ var globalLimiterRe = regexp.MustCompile(`(?i)\.use\(\s*(?:['"]/['"]\s*,\s*)?\w*
 	`|useGlobalGuards\([^)]*Throttler` +
 	`|['"]axes['"]|\bAxesMiddleware\b|\bAxesBackend\b|\bAxesStandaloneBackend\b` +
 	`|\bDEFAULT_THROTTLE_CLASSES\b|\bdefault_limits\s*=|\bSlowAPIMiddleware\b|\bRatelimitMiddleware\b`)
+
+// lockClearRe is an expression that CLEARS a lock or a failure count: a
+// password reset unlocks the account, and a login resets the count on success.
+// That is the opposite of limiting attempts, though it names the same fields.
+var lockClearRe = regexp.MustCompile(`(?i)\bset(?:locked(?:[_-]?until)?|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*\(\s*(?:null|nil|none|undefined|false|0)\s*\)` +
+	`|\b(?:locked[_-]?until|is[_-]?locked|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*[:=]\s*(?:null|nil|none|undefined|false|0)\b`)
+
+// limitsAttempts reports whether text limits or counts attempts, reading it
+// without its lock-clearing expressions: only the clearing expression itself
+// is set aside, so a function that also counts or sets a lock still limits.
+func limitsAttempts(text string) bool {
+	return limiterRe.MatchString(lockClearRe.ReplaceAllString(text, " "))
+}
 
 // credentialSegments name a route that checks a credential by its path.
 var credentialSegments = setOf(
@@ -190,6 +221,46 @@ func issueRoute(v routeView) (string, bool) {
 type bruteForceHit struct {
 	rule, file, route, kind string
 	line                    int
+	// sites are the password checks in functions the handler calls.
+	sites []siteRef
+	// site: the hit is one of those checks, not the route.
+	site bool
+}
+
+// passwordCheckSites returns the line of each password check in text[from:to].
+// A declaration of a function named like a check (`function checkPassword(`) is
+// not a check.
+func passwordCheckSites(file, text string, lineStarts []int, from, to int) []siteRef {
+	if from < 0 || to > len(text) || from >= to {
+		return nil
+	}
+	var out []siteRef
+	for _, loc := range passwordCheckRe.FindAllStringIndex(text[from:to], -1) {
+		at := from + loc[0]
+		if declaresFunction(text, at, from+loc[1]-1) {
+			continue
+		}
+		out = append(out, siteRef{file, lineAt(lineStarts, at)})
+	}
+	return out
+}
+
+var declKeywordRe = regexp.MustCompile(`\b(?:def|function|func|fn)\s+$`)
+
+// declaresFunction reports whether the call-shaped match at [at, open] is a
+// declaration: preceded by a function keyword, or its parameter list is
+// followed by a body.
+func declaresFunction(text string, at, open int) bool {
+	lineStart := strings.LastIndexByte(text[:at], '\n') + 1
+	if declKeywordRe.MatchString(text[lineStart:at]) {
+		return true
+	}
+	end := matchClose(text, open)
+	if end < 0 {
+		return false
+	}
+	rest := strings.TrimLeft(text[end+1:min(len(text), end+1+64)], " \t\r\n")
+	return strings.HasPrefix(rest, "{")
 }
 
 // unlimitedCredentialRoute reports whether v meets the proposition of
@@ -201,6 +272,7 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 	}
 	rule := BruteForceRuleID
 	kind, byPath, ok := credentialRoute(v)
+	credential := ok
 	if !ok {
 		if kind, ok = issueRoute(v); !ok {
 			return bruteForceHit{}, false
@@ -215,10 +287,23 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 	if r.Authn != "" && !inline || inline && !byPath && principalReadRe.MatchString(v.handler) {
 		return bruteForceHit{}, false
 	}
-	if limiterRe.MatchString(v.chain) || limiterRe.MatchString(v.handler) {
+	if limitsAttempts(v.chain) || limitsAttempts(v.handler) || limitsAttempts(v.extraText) {
 		return bruteForceHit{}, false
 	}
+	sites := v.checkSites
+	if v.resolveCallees != nil && credential {
+		text, found := v.resolveCallees()
+		if limitsAttempts(text) {
+			return bruteForceHit{}, false
+		}
+		sites = append(append([]siteRef(nil), sites...), found...)
+	}
 	h := bruteForceHit{rule: rule, file: r.FilePath, line: r.Line, route: strings.TrimSpace(r.Method + " " + r.Path), kind: kind}
+	// NestJS hands every route every service class it injects; only a route
+	// whose path names a credential can own a check found in one.
+	if credential && (v.framework != "nestjs" || byPath) {
+		h.sites = sites
+	}
 	if v.defFile != "" {
 		h.file, h.line = v.defFile, v.defLine
 	}
@@ -227,7 +312,7 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 
 // bruteForceHits runs AUTHN-002 over the route views, one hit per location.
 func bruteForceHits(views []routeView, globalLimiter bool) []bruteForceHit {
-	var out []bruteForceHit
+	var out, sites []bruteForceHit
 	seen := map[string]bool{}
 	for _, v := range views {
 		h, ok := unlimitedCredentialRoute(v, globalLimiter)
@@ -235,6 +320,20 @@ func bruteForceHits(views []routeView, globalLimiter bool) []bruteForceHit {
 		if ok && !seen[key] {
 			seen[key] = true
 			out = append(out, h)
+		}
+		if ok {
+			sites = append(sites, h)
+		}
+	}
+	// A check is reported once, after every route, however many routes reach it.
+	for _, h := range sites {
+		for _, s := range h.sites {
+			key := fmt.Sprintf("%s:%d", s.file, s.line)
+			if seen[key] || nonProductionPath(s.file) {
+				continue
+			}
+			seen[key] = true
+			out = append(out, bruteForceHit{rule: h.rule, file: s.file, line: s.line, route: h.route, kind: h.kind, site: true})
 		}
 	}
 	return out
@@ -286,6 +385,17 @@ func buildBruteForceFinding(h bruteForceHit) findings.Finding {
 			Metadata: map[string]string{"cwe": "CWE-770", "route": h.route},
 		}
 	}
+	if h.site {
+		return findings.Finding{
+			RuleID:     BruteForceRuleID,
+			Severity:   findings.SeverityMedium,
+			Confidence: findings.ConfidenceMedium,
+			Location:   findings.Location{FilePath: h.file, StartLine: h.line, EndLine: h.line},
+			Message: fmt.Sprintf("%s checks a password here (%s:%d is reached from that route) with no rate limit, throttle or lockout that this reader can see on the route, its router, the application or the code it calls: unlimited guessing (CWE-307). Count failed attempts here or limit the route. A limit in a proxy or gateway is not visible here.",
+				h.route, h.file, h.line),
+			Metadata: map[string]string{"cwe": "CWE-307", "route": h.route, "site": "credential check"},
+		}
+	}
 	return findings.Finding{
 		RuleID:     BruteForceRuleID,
 		Severity:   findings.SeverityMedium,
@@ -296,6 +406,7 @@ func buildBruteForceFinding(h bruteForceHit) findings.Finding {
 		Metadata: map[string]string{
 			"cwe":   "CWE-307",
 			"route": h.route,
+			"site":  "route",
 		},
 	}
 }

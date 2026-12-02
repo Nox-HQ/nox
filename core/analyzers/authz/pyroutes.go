@@ -67,6 +67,12 @@ type pyFunc struct {
 	bodyStart, bodyEnd int
 }
 
+// pyFuncRef is a function located in a file.
+type pyFuncRef struct {
+	file *pyFile
+	fn   pyFunc
+}
+
 type pyRoute struct {
 	file      *pyFile
 	offset    int
@@ -91,7 +97,7 @@ type pyIndex struct {
 	routes   []pyRoute
 	// funcText indexes every function's comment-free text by name, built on
 	// first use.
-	funcText map[string][]string
+	funcText map[string][]pyFuncRef
 	// bySuffix maps a module path, slash-separated without .py, to the files
 	// in order whose stem is it or ends in "/" and it (see resolveModule).
 	bySuffix map[string][]string

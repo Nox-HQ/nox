@@ -565,6 +565,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- AUTHN-002 also reports each password check a credential route makes or
+  reaches (`bcrypt.compare`, `passwordEncoder.matches`, `check_password`),
+  with metadata `site: credential check` (the route finding carries
+  `site: route`). The route is where a limiter goes; the check is where
+  attempt counting goes, so a check in the handler's own body is reported too,
+  unless it is on the route finding's own line. The handler's callees are read
+  one level, and a callee's own callee one more level within its file
+  (JavaScript, Python, Django) or class (NestJS, Spring/JAX-RS, through
+  `this`, `self` or an unqualified call). Covers Express/Fastify, Next.js
+  route handlers (their own file), NestJS, Django function views, Flask,
+  FastAPI and Spring/JAX-RS. A check reached from several routes is reported
+  once, nothing is reported in test or example files, and a limit or lockout
+  in anything the handler reads removes the route finding as well, but an
+  expression that clears a lock or a failure count (`setLockedUntil(null)`,
+  `failed_attempts = 0`) is not a limit. Laravel, Go, ASP.NET, Rails and Actix
+  report no check site.
+
 - Java XSS (TAINT-003): `append`, `printf` and `format` on a response
   writer are sinks, inline (`response.getWriter().format(...)`) or on a local
   assigned from `getWriter()`. Alone the names are `StringBuilder.append`
