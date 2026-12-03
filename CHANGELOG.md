@@ -9,6 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CRYPTO-002 (CWE-338) covers JavaScript/TypeScript, one-time codes and the
+  six-digit code shape.** Found on the RealVuln dev split, where the code was
+  plainly generating a guessable secret and the rule said nothing.
+  - **JavaScript and TypeScript** (`.js .jsx .ts .tsx .mjs .cjs`):
+    `Math.random()` and `crypto.pseudoRandomBytes` producing a value named for a
+    security use — `const resetToken = Math.random().toString(36)…`, an
+    object-literal key, a callback body, or a producer function such as
+    `issueChangeToken() { return Math.random()… }`. An element pick
+    (`items[Math.floor(Math.random() * items.length)]`), a JSX `key={…}`,
+    animation, colour, jitter, delay and retry stay quiet, as do test, spec,
+    fixture, seed, mock, story and minified files. `crypto.randomInt`,
+    `randomBytes`, `randomUUID` and `getRandomValues` never fire.
+  - **One-time codes, in every language.** `pin`, and `code` as a word beside
+    `access`, `invite`, `verification`, `reset`, `recovery`, `login`, `confirm`,
+    `activation`, `release`, `unlock`, `redeem`, `otp`, `sms`, `mfa`, `coupon`,
+    `voucher`, `promo` or `one-time`, now count as security names
+    (`inviteCode`, `smsCode`, `generateCouponCode()`). A bare `code`
+    (`statusCode`, `errorCode`, `countryCode`, `zipCode`) still does not.
+  - **The code shape.** A numeric draw over six or more decimal digits
+    (`nextInt(100000, 1000000)`, `random.randint(100000, 999999)`,
+    `Math.floor(Math.random() * 1000000)`, `(long)(Math.random() * 1_000_000_000L)`)
+    is a code, not a choice: it lets a bare `code` accuse, and accuses on its own
+    unless a benign word, a quantity name or a `len()`/subscript pick says
+    otherwise. Identifier-style names (`id`, `uid`, `uuid`, `ref`, `reference`,
+    `slug`, `prefix`, `suffix`, `name`, `filename`, `tag`, `label`, as words:
+    `memberId`, `orderReference`) veto the shape, since a random six-digit
+    number is how such values are made unique; a security word beside them
+    still accuses. A Python string joined from an alphabet
+    (`"".join(random.choice(alphabet) …)`) assigned to `code` counts too.
+  - **Java**: commons-lang `RandomUtils.next*` and a `ThreadLocalRandom.current()`
+    held in a local are now drawn from, alongside `Math.random`,
+    `ThreadLocalRandom.current().nextInt`, `new Random().nextInt` and
+    `RandomStringUtils.random*`.
+  - The finding is still CWE-338, high severity, medium confidence. Presentation
+    words (animation, particle, colour, opacity, confetti, spawn, hue) now veto
+    in every language. The rule count is unchanged.
+
 - APPCFG-012 (CWE-523, high severity, medium confidence): a credential sent to
   a plain `http://` endpoint. Anyone on the network path reads it, and a
   credential in a query string is also logged by every proxy.

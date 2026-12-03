@@ -43,6 +43,11 @@
 // `password`, `credential`, `apikey`, `nonce` — so `monkey` and `hotkey` stay
 // single words and silent.
 //
+// ONE-TIME CODES. A name such as `invite_code`, `otp_code` or `pin` accuses (see
+// codeQualifiers); a bare `code` accuses only when the draw has the shape of a
+// code — a numeric range of six or more digits (`randint(100000, 999999)`) or
+// random characters joined into a string (`"".join(random.choice(alphabet)…)`).
+//
 // KNOWN FALSE NEGATIVES. numpy.random, a generator passed in as a parameter, a
 // value laundered through a helper, and a security use more than one
 // assignment away are not seen.
@@ -96,6 +101,7 @@ var (
 	pyStringKeyRe  = regexp.MustCompile(`\[\s*[rbuRBU]?["'](\w+)["']\s*\]`)
 	pyIdentRe      = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 	pyLenCallRe    = regexp.MustCompile(`(?:^|[^\w.])len\s*\(`)
+	jsKeyRe        = regexp.MustCompile(`^\s*([A-Za-z_$][\w$]*)\s*:`)
 )
 
 // pyRandBindings is what a file binds to the predictable generator.
@@ -149,8 +155,17 @@ func scanInsecureRandomPython(fs *findings.FindingSet, art discovery.Artifact, c
 			if fn := pyEnclosingFunc(masked, lines, li); fn != "" {
 				names = append(names, ctxName{name: funcContext(fn), role: roleFunc})
 			}
-			args := string(masked[ln.start+loc[1] : pyCloseOf(masked, ln.start+loc[1]-1)])
-			hit, vetoed := classify(names, pyIndexDraw(fn, enclosing, args) || isIndexName(target))
+			closing := pyCloseOf(masked, ln.start+loc[1]-1)
+			args := string(masked[ln.start+loc[1] : closing])
+			tail := ""
+			if closing < ln.end {
+				tail = string(masked[closing+1 : ln.end])
+			}
+			shape := shapeOf(args, tail)
+			if shape == shapeNone && pyPickFns[fn] && hasJoin(enclosing) {
+				shape = shapeString
+			}
+			hit, vetoed := classifyShape(names, pyIndexDraw(fn, enclosing, args) || isIndexName(target), shape)
 			if vetoed || hit == "" {
 				continue
 			}
@@ -170,6 +185,17 @@ func scanInsecureRandomPython(fs *findings.FindingSet, art discovery.Artifact, c
 			})
 		}
 	}
+}
+
+// hasJoin reports a `join` among the enclosing calls: random picks assembled
+// into a string.
+func hasJoin(enclosing []string) bool {
+	for _, e := range enclosing {
+		if e == "join" {
+			return true
+		}
+	}
+	return false
 }
 
 // weakCall reports whether a call head (`random.randint(`, `rng.random(`,
@@ -268,6 +294,13 @@ func pyImportItem(item string) (name, local string) {
 // returns the enclosing call names (for pyIndexDraw) and, when the value is
 // assigned to one plain name, that name (for the forward hop).
 func contextAt(content, masked []byte, lineStart, at int) (names []ctxName, enclosing []string, target string) {
+	return contextAtLang(content, masked, lineStart, at, false)
+}
+
+// contextAtLang is contextAt with JavaScript's object-literal keys
+// (`{ resetToken: … }`, bare identifiers) read as names, and a JSX attribute
+// (`<li key={…}>`) not mistaken for an assignment.
+func contextAtLang(content, masked []byte, lineStart, at int, js bool) (names []ctxName, enclosing []string, target string) {
 	add := func(n string, r role) {
 		if n != "" {
 			names = append(names, ctxName{name: unglue(n), role: r})
@@ -297,6 +330,10 @@ func contextAt(content, masked []byte, lineStart, at int) (names []ctxName, encl
 			}
 			if m := pyDictKeyRe.FindStringSubmatch(string(content[from:child])); m != nil && masked[i] == '{' {
 				add(m[2], roleValue)
+			} else if js && masked[i] == '{' {
+				if m := jsKeyRe.FindStringSubmatch(seg); m != nil {
+					add(m[1], roleValue)
+				}
 			}
 			child, segStart = i, -1
 			if masked[i] != '(' {
@@ -331,6 +368,9 @@ func contextAt(content, masked []byte, lineStart, at int) (names []ctxName, encl
 	lhs := strings.TrimRight(stmt[:eq], "+-*/%&|^@<> \t") // augmented: `key += …`
 	if c := strings.Index(lhs, ":"); c >= 0 && !strings.Contains(lhs, "[") {
 		lhs = lhs[:c] // annotated assignment: `token: str = …`
+	}
+	if js && strings.Contains(lhs, "<") {
+		return names, enclosing, "" // a JSX attribute, not an assignment
 	}
 	targets := strings.Split(lhs, ",")
 	for _, t := range targets {
@@ -494,7 +534,7 @@ func topLevelAssign(s string) int {
 			if depth != 0 {
 				continue
 			}
-			if i+1 < len(s) && s[i+1] == '=' {
+			if i+1 < len(s) && (s[i+1] == '=' || s[i+1] == '>') { // `==`, and JavaScript's `=>`
 				i++
 				continue
 			}

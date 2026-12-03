@@ -30,6 +30,20 @@
 // Benign beating security is deliberate: every ambiguous case resolves to
 // silence.
 //
+// LANGUAGES. Go is parsed (this file); Python (rand_python.go), Java
+// (rand_java.go) and JavaScript/TypeScript (rand_javascript.go) are read from
+// lexically masked source with the same context rules and the same classifier.
+//
+// ONE-TIME CODES. A one-time code is a secret that is short on purpose, so its
+// predictability matters more, not less. `pin` is a security word; `code` is one
+// only as a word in a compound with a qualifier (`inviteCode`, `verification_code`,
+// `smsCode`, `releaseCode` — codeQualifiers), because a bare `code` is a status,
+// country, error or zip code far more often than a secret. The draw's own SHAPE
+// is a second signal (rand_shape.go): a numeric range of six or more decimal
+// digits is a code, not a choice, and lets a bare `code` accuse, and accuses on
+// its own when nothing vetoes it. A benign word, a quantity name and a
+// `len(…)`/subscript pick still win over the shape.
+//
 // Four further discriminators exist because measurement demanded them, not by
 // anticipation; each is documented at its declaration below:
 //
@@ -50,7 +64,9 @@
 // simulation call already carrying a `//nolint:gosec` explaining why it is
 // fine. That the rule is silent on all 9 is the point of it.
 //
-// KNOWN FALSE NEGATIVES, stated plainly. A generator with no descriptive names
+// KNOWN FALSE NEGATIVES, stated plainly. A numeric code drawn through a helper
+// with neutral names and no six-digit literal in sight (`randDigits(6)`), and a
+// code under six digits with a bare `code` name, are not caught. A generator with no descriptive names
 // (`b := make([]byte, 16); rand.Read(b)` in `func gen()`) is not caught. Nor is
 // a value laundered through a neutrally-named helper in another file, nor an
 // interface-typed RNG, nor a dot-import of math/rand. This rule catches the
@@ -102,6 +118,9 @@ var securityWords = map[string]bool{
 	"session": true, "iv": true, "apikey": true, "credential": true,
 	"csrf": true, "xsrf": true, "otp": true, "auth": true,
 	"jwt": true, "hmac": true,
+	// A PIN is a short secret by definition. `code` is NOT here: it needs a
+	// qualifier or a draw shaped like a code (see codeWords and drawShape).
+	"pin": true,
 }
 
 // producerWords mark a function whose JOB is to produce a value. The enclosing
@@ -166,6 +185,11 @@ var benignWords = map[string]bool{
 	// "reset" is deliberately absent: resetPassword generates one.
 	"close": true, "destroy": true, "dispose": true, "wipe": true,
 	"scrub": true, "erase": true, "zeroize": true, "cleanup": true,
+	// Presentation: a random colour, particle or animation frame is not a
+	// secret, and matters now that a 6-digit-range draw can accuse alone.
+	"animation": true, "animate": true, "particle": true, "color": true,
+	"colour": true, "opacity": true, "confetti": true, "spawn": true,
+	"hue": true,
 }
 
 // randRule describes CRYPTO-002 for the rule catalogue.
@@ -186,13 +210,14 @@ func randRule() *rules.Rule {
 	return &rules.Rule{
 		ID:          randRuleID,
 		Version:     "1.0",
-		Description: "Predictable randomness (Go math/rand, Python random) used for a security-bearing value",
+		Description: "Predictable randomness (Go math/rand, Python random, Java Random/Math.random, JavaScript Math.random) used for a security-bearing value",
 		Severity:    findings.SeverityHigh,
 		Confidence:  findings.ConfidenceMedium,
 		Tags:        []string{"crypto", "weak-random", "owasp-a02"},
 		Remediation: "`math/rand` is a deterministic PRNG: its output is predictable from a small number of observed values, so a token, key, nonce, salt, password or session identifier derived from it is guessable. " +
 			"Use `crypto/rand` instead — `crypto/rand.Read` for raw bytes, `crypto/rand.Int` for a bounded integer, or `crypto/rand.Text` (Go 1.24+) for a random string — and encode the bytes with `encoding/hex` or `encoding/base64` rather than deriving characters with a modulo. " +
 			"In Python, use the `secrets` module (`secrets.token_urlsafe`, `secrets.token_hex`, `secrets.randbelow`, `secrets.choice`) or `random.SystemRandom`; the `random` module's functions and `random.Random` are a Mersenne Twister whose state is recoverable from its output. " +
+			"In Java, use `java.security.SecureRandom`. In JavaScript and TypeScript, use `crypto.randomInt` for a bounded integer (a one-time code), `crypto.randomBytes`, `crypto.randomUUID`, or `crypto.getRandomValues`; `Math.random()` is not cryptographically secure. " +
 			"This rule fires only where the surrounding names say the value is security-bearing, so `math/rand` for jitter, backoff, sampling, shuffling or load balancing is not reported and needs no change; conversely, a security-bearing generator whose variables are named neutrally will NOT be caught, so this finding's absence is not evidence a file is clean. " +
 			"If the value here genuinely is not security-bearing, suppress it with a nox:ignore comment recording that reason.",
 		References: []string{
@@ -259,15 +284,16 @@ func scanInsecureRandom(fs *findings.FindingSet, art discovery.Artifact, content
 		}
 
 		ctx := contextNames(call, stack)
-		hit, vetoed := classify(ctx, isIndexDraw(call))
-		if !vetoed && hit == "" {
+		shape := goDrawShape(call, stack)
+		hit, vetoed := classifyShape(ctx, isIndexDraw(call), shape)
+		if !vetoed && (hit == "" || hit == shapeOnlyHit) {
 			// A draw into a neutral name (`value := rand.Float64()`) takes its
 			// meaning from where that name goes next, as in the Java rule:
 			// `rememberMeKey := fmt.Sprintf("%.0f", value)`. One hop, the first
 			// later assignment in the function that reads it; every name on the
 			// way can still veto.
 			if next := forwardHop(call, stack); len(next) > 0 {
-				hit, vetoed = classify(append(ctx, next...), isIndexDraw(call))
+				hit, vetoed = classifyShape(append(ctx, next...), isIndexDraw(call), shape)
 			}
 		}
 		if vetoed || hit == "" {
@@ -458,6 +484,33 @@ func contextNames(call *ast.CallExpr, stack []ast.Node) []ctxName {
 	return names
 }
 
+// goDrawShape reports a numeric draw over a code-sized range: a big literal
+// among the call's arguments, or multiplied or added to the call
+// (`float64(rand.Float64()*1000000)`, `rand.Intn(900000) + 100000`).
+func goDrawShape(call *ast.CallExpr, stack []ast.Node) drawShape {
+	big := func(e ast.Expr) bool {
+		lit, ok := e.(*ast.BasicLit)
+		return ok && (lit.Kind == token.INT || lit.Kind == token.FLOAT) && isCodeRangeLiteral(lit.Value)
+	}
+	for _, arg := range call.Args {
+		if big(arg) {
+			return shapeNumeric
+		}
+	}
+	for i := len(stack) - 1; i >= 0 && i >= len(stack)-3; i-- {
+		switch p := stack[i].(type) {
+		case *ast.ParenExpr, *ast.CallExpr:
+			continue
+		case *ast.BinaryExpr:
+			if (p.Op == token.MUL || p.Op == token.ADD) && (big(p.X) || big(p.Y)) {
+				return shapeNumeric
+			}
+		}
+		break
+	}
+	return shapeNone
+}
+
 // isProducer reports whether a function name claims to MAKE something.
 func isProducer(name string) bool {
 	for _, w := range identWords(name) {
@@ -523,13 +576,106 @@ func trailingName(e ast.Expr) string {
 	return ""
 }
 
-// classify splits every context identifier into words and reports the
+// drawShape is what the draw expression itself looks like, independent of any
+// name. A numeric draw over a range of six or more decimal digits is a code, not
+// a choice (`nextInt(100000, 1000000)`, `Math.random() * 1_000_000`); a string
+// assembled by joining random picks from an alphabet is a generated string, not
+// a pick. See hasCodeShape.
+type drawShape int
+
+const (
+	shapeNone drawShape = iota
+	// shapeString: random characters joined into a string.
+	shapeString
+	// shapeNumeric: a draw over >= 6 decimal digits.
+	shapeNumeric
+)
+
+// codeQualifiers are the words that make `code` a one-time or redeemable
+// secret: `inviteCode`, `verification_code`, `resetCode`, `smsCode`. A bare
+// `code` is far too ambiguous (status, country, error, zip) to accuse by name.
+var codeQualifiers = map[string]bool{
+	"access": true, "invite": true, "verification": true, "verify": true,
+	"reset": true, "recovery": true, "login": true, "confirm": true,
+	"confirmation": true, "activation": true, "activate": true, "release": true,
+	"unlock": true, "redeem": true, "sms": true, "mfa": true, "onetime": true,
+	"coupon": true, "voucher": true, "promo": true, "gift": true, "referral": true,
+}
+
+// isCodeCompound reports `code` used as a word together with a qualifier
+// (or `one` + `time`): the developer stating the value is a one-time code.
+func isCodeCompound(words []string) bool {
+	hasCode, qualified, one, tm := false, false, false, false
+	for _, w := range words {
+		w = singular(w)
+		switch {
+		case w == "code":
+			hasCode = true
+		case codeQualifiers[w]:
+			qualified = true
+		case w == "one":
+			one = true
+		case w == "time":
+			tm = true
+		}
+	}
+	return hasCode && (qualified || one && tm)
+}
+
+// isBareCode reports `code` as a word at all.
+func isBareCode(words []string) bool {
+	for _, w := range words {
+		if singular(w) == "code" {
+			return true
+		}
+	}
+	return false
+}
+
+// identifierWords mark a value that identifies rather than authenticates: a
+// member `id`, a request `ref`, a `slug`, a file `name`. A random six-digit
+// number is how such a value is routinely made unique, so these veto the code
+// SHAPE (and only the shape: a security word beside them still accuses).
+// `key` is deliberately absent; keys stay security.
+var identifierWords = map[string]bool{
+	"id": true, "ids": true, "uid": true, "uuid": true, "guid": true,
+	"identifier": true, "ref": true, "reference": true, "slug": true,
+	"suffix": true, "prefix": true, "name": true, "filename": true,
+	"tag": true, "label": true,
+}
+
+// hasIdentifierName reports an identifier-style word in any context name.
+func hasIdentifierName(names []ctxName) bool {
+	for _, c := range names {
+		for _, w := range identWords(c.name) {
+			if identifierWords[w] || identifierWords[singular(w)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shapeOnlyHit names a finding that rests on the draw's shape alone.
+const shapeOnlyHit = "one_time_code_shape"
+
+// classifyShape splits every context identifier into words and reports the
 // security word that justifies a finding, plus whether a benign word vetoes it.
 //
 // The veto is evaluated over ALL names, not just the closest one, and wins
 // outright. `sessionRetryDelay` and a jitter computed inside `refreshAuthToken`
 // both stay silent. Losing those to a false negative is the cheaper error.
-func classify(names []ctxName, indexDraw bool) (hit string, vetoed bool) {
+//
+// The draw's own shape is an extra signal. A
+// shape never overrides a veto and never rescues a name that measures rather
+// than holds. A bare `code` accuses only with a shape; a numeric shape accuses
+// on its own when nothing vetoes, because a six-digit draw is a code however
+// its variable is named.
+func classifyShape(names []ctxName, indexDraw bool, shape drawShape) (hit string, vetoed bool) {
+	if shape != shapeNone && hasIdentifierName(names) {
+		shape = shapeNone
+	}
+	valueQuantity := false
 	for _, c := range names {
 		words := identWords(c.name)
 		quantity := false
@@ -541,8 +687,11 @@ func classify(names []ctxName, indexDraw bool) (hit string, vetoed bool) {
 				quantity = true
 			}
 		}
+		if quantity && c.role == roleValue {
+			valueQuantity = true
+		}
 		accuses := c.role == roleValue && !indexDraw ||
-			c.role == roleFunc && isProducer(c.name)
+			c.role == roleFunc && (isProducer(c.name) || isCodeCompound(words))
 		if hit != "" || !accuses || quantity {
 			continue
 		}
@@ -552,6 +701,12 @@ func classify(names []ctxName, indexDraw bool) (hit string, vetoed bool) {
 				break
 			}
 		}
+		if hit == "" && (isCodeCompound(words) || shape != shapeNone && isBareCode(words)) {
+			hit = c.name
+		}
+	}
+	if hit == "" && shape == shapeNumeric && !indexDraw && !valueQuantity {
+		hit = shapeOnlyHit
 	}
 	return hit, false
 }
