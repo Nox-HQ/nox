@@ -84,6 +84,14 @@ import (
 // that never saves it.
 const RuleCleartextStore = "DATA-013"
 
+// newCleartextStoreRule returns a fresh copy of the rule for a RuleSet. Add
+// writes derived fields onto the *Rule it receives, so the package-level value
+// is never handed to one.
+func newCleartextStoreRule() *rules.Rule {
+	r := *cleartextStoreRule
+	return &r
+}
+
 var cleartextStoreRule = &rules.Rule{
 	ID:          RuleCleartextStore,
 	Version:     "1.0",
