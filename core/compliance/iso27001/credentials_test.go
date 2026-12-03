@@ -85,6 +85,18 @@ func TestPlainHTTPCredentialLandsOnCryptography(t *testing.T) {
 	}
 }
 
+// DATA-013 reaches Use of cryptography through its CWE (CWE-312) and the
+// privacy control through its prefix, as a real scan's finding carries them.
+func TestCleartextStoreLandsOnCryptographyAndPrivacy(t *testing.T) {
+	in := inputs()["clean"]
+	in.Report.Findings = []findings.Finding{finding("DATA-013", "medium", findings.StatusNew, map[string]string{"cwe": "CWE-312", "identifier": "ssn"})}
+	for _, id := range []string{"A.8.24", "A.5.34"} {
+		if got := byID(t, Assess(in), id); got.Status != OpenIssues {
+			t.Errorf("DATA-013 does not open %s (status %s)", id, got.Status)
+		}
+	}
+}
+
 // Authorization leads are hints. They must not be counted as findings, and
 // they must not vanish from the control they bear on either.
 func TestAuthorizationLeadsAreNamedAsUnconfirmedOnSecureCoding(t *testing.T) {

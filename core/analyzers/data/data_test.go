@@ -33,8 +33,8 @@ func writeFile(t *testing.T, dir, name, content string) string {
 func TestBuiltinDataRules(t *testing.T) {
 	a := NewAnalyzer()
 	rules := a.Rules().Rules()
-	if len(rules) != 12 {
-		t.Errorf("expected 12 data rules, got %d", len(rules))
+	if len(rules) != 13 {
+		t.Errorf("expected 13 data rules, got %d", len(rules))
 	}
 }
 

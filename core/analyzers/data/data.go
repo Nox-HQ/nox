@@ -39,7 +39,17 @@ func NewAnalyzer() *Analyzer {
 }
 
 // Rules returns the analyzer's RuleSet for catalog aggregation.
-func (a *Analyzer) Rules() *rules.RuleSet { return a.engine.Rules() }
+//
+// DATA-013 reads code rather than matching a pattern, so it is added to a copy
+// of the engine's set: the engine would otherwise try to match it.
+func (a *Analyzer) Rules() *rules.RuleSet {
+	rs := rules.NewRuleSet()
+	for _, r := range a.engine.Rules().Rules() {
+		rs.Add(r)
+	}
+	rs.Add(cleartextStoreRule)
+	return rs
+}
 
 // ScanFile delegates to the underlying rules engine to scan the given file
 // content and returns any data sensitivity findings.
@@ -49,7 +59,8 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 		return nil, err
 	}
 	got = dropDigitsInsideDecimals(got, content)
-	return dropPublishedContactEmails(got, path, content), nil
+	got = dropPublishedContactEmails(got, path, content)
+	return append(got, scanCleartextStore(path, content)...), nil
 }
 
 // packageManifests name a project's own authors and maintainers. An address in

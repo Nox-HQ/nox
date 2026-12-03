@@ -169,8 +169,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// user's other sessions or tokens, CWE-613).
 	// 1534 -> 1535 adds APPCFG-012 (a credential sent to a plain-HTTP
 	// endpoint, CWE-523).
-	if got := len(cat); got != 1535 {
-		t.Errorf("Catalog() returned %d rules, want 1535", got)
+	// 1535 -> 1536 adds DATA-013 (a sensitive identifier persisted in
+	// cleartext, CWE-312).
+	if got := len(cat); got != 1536 {
+		t.Errorf("Catalog() returned %d rules, want 1536", got)
 	}
 }
 
