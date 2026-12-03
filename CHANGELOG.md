@@ -12,19 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DATA-013 (CWE-312, medium severity, medium confidence): a highly sensitive
   personal or financial identifier persisted in cleartext.
   - **Reported:** in Python, JS/TS, Java and Kotlin, a social security number,
-    card number or CVV, bank account or routing number or IBAN, or a tax,
+    card number or CVV, bank account number or IBAN, or a tax,
     passport or national ID (matched as words of a field, key or variable name
     in any case style; `pan` and `tin` only as the whole name) written to a
     database (ORM insert, create, update or save, `.values({...})`,
     `data: {...}`, `INSERT INTO` / `UPDATE ... SET`), a file (`write_text`,
     `json.dump`, `writeFile`) or browser storage (`localStorage.setItem`), with
     no encryption, hashing, tokenization or masking in the value. Also a field
-    assigned on an entity (`account.routingNumber = x`, `entity.setSsn(x)`),
+    assigned on an entity (`account.ssn = x`, `entity.setSsn(x)`),
     a constructor keyword or a builder call whose object is saved in the same
     function. Reported at the line of the sensitive name, one finding per
     line; metadata carries `cwe`, `identifier` (ssn, card, bank, government)
     and `store`. The value is never in the finding.
-  - **Not reported:** a value passed through encrypt, cipher, fernet, kms,
+  - **Not reported:** a bank routing number or sort code (a public
+    identifier of the bank, not of an account); a value truncated to its last
+    four characters (`.slice(-4)`, `x[-4:]`, `takeLast(4)`, `right(x, 4)`); a value passed through encrypt, cipher, fernet, kms,
     vault, seal, hash, hmac, tokenize, mask, redact or last4, or assigned from
     one earlier; a name that says it is protected (`ssnEncrypted`, `ssn_hash`,
     `ssnLast4`, `cardToken`) or is a flag; reads and criteria (`where`,

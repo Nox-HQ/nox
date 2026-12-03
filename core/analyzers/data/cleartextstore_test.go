@@ -23,9 +23,10 @@ func TestCleartextStoreReported(t *testing.T) {
 		kind            string
 	}{
 		{"py write_text json dumps", "intake.py", "def save(ref, request):\n    target.write_text(json.dumps({\n        \"ref\": ref,\n        \"ssn\": request.GET.get(\"ssn\", \"\"),\n        \"note\": 1,\n    }))\n", []int{4}, "ssn"},
-		{"drizzle shorthand", "payout.ts", "export async function add(workerId: string, bankAccountNumber: string, bankRoutingNumber: string) {\n  await db.insert(workerPayoutMethods).values({\n    workerId,\n    bankAccountNumber,\n    bankRoutingNumber,\n  });\n}\n", []int{4, 5}, "bank"},
-		{"prisma update data", "vendor.ts", "export async function upd(req) {\n  return prisma.vendor.update({\n    where: { id: req.params.id },\n    data: { taxId: req.body.taxId, payoutRouting: req.body.bankRoutingNumber },\n  });\n}\n", []int{4}, "bank,government"},
-		{"ts assignment then save", "acct.ts", "async function go(req) {\n  const account = new Account();\n  account.routingNumber = req.body.routingNumber;\n  await repo.save(account);\n}\n", []int{3}, "bank"},
+		{"drizzle shorthand", "payout.ts", "export async function add(workerId: string, bankAccountNumber: string, bankRoutingNumber: string) {\n  await db.insert(workerPayoutMethods).values({\n    workerId,\n    bankAccountNumber,\n    bankRoutingNumber,\n  });\n}\n", []int{4}, "bank"},
+		{"prisma update data", "vendor.ts", "export async function upd(req) {\n  return prisma.vendor.update({\n    where: { id: req.params.id },\n    data: { taxId: req.body.taxId, payoutRouting: req.body.bankRoutingNumber },\n  });\n}\n", []int{4}, "government"},
+		{"value-named member", "v.ts", "await db.insert(t).values({ payout: req.body.bankAccountNumber });\n", []int{1}, "bank"},
+		{"ts assignment then save", "acct.ts", "async function go(req) {\n  const account = new Account();\n  account.bankAccountNumber = req.body.n;\n  await repo.save(account);\n}\n", []int{3}, "bank"},
 		{"django create kwarg", "views.py", "def intake(ssn, name):\n    Patient.objects.create(\n        name=name,\n        ssn=ssn,\n    )\n", []int{4}, "ssn"},
 		{"sqlalchemy ctor then add", "pay.py", "def add_payout(db, n):\n    p = Payout(bank_account_number=n)\n    db.add(p)\n    db.commit()\n", []int{2}, "bank"},
 		{"sqlalchemy add ctor inline", "pay.py", "def add_payout(db, n):\n    db.add(Payout(bank_account_number=n))\n", []int{2}, "bank"},
@@ -44,6 +45,7 @@ func TestCleartextStoreReported(t *testing.T) {
 		{"ctor new then save", "m.js", "async function go(b) {\n  const p = new Patient({ ssn: b.ssn });\n  await p.save();\n}\n", []int{2}, "ssn"},
 		{"social security number key", "a.py", "Person.objects.create(social_security_number=sn)\n", []int{1}, "ssn"},
 		{"django self save", "m.py", "class P(models.Model):\n    def intake(self, ssn):\n        self.ssn = ssn\n        self.save()\n", []int{3}, "ssn"},
+		{"update set second assignment", "r.py", "cur.execute(\"UPDATE p SET name = %s, ssn = %s WHERE id = 1\", a)\n", []int{1}, "ssn"},
 		{"update first arg is data when where follows", "s.js", "await User.update({ ssn: v }, { where: { id } });\n", []int{1}, "ssn"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -142,6 +144,16 @@ func TestCleartextStoreNotReported(t *testing.T) {
 		{"go syntax under a go path", "a.go", "db.insert(map[string]any{\"ssn\": ssn})\n"},
 		{"getter is a read", "S.java", "class S {\n  void go(Dto d) {\n    repository.save(build(d.getSsn()));\n  }\n}\n"},
 		{"non-builder call named for the identifier", "S.java", "class S {\n  void go(Dto d) {\n    check.ssn(d.input());\n    repository.save(p);\n  }\n}\n"},
+		{"routing number is public", "a.ts", "await db.insert(t).values({ routingNumber: r, bank_routing_number: r2 });\n"},
+		{"routing number assignment", "a.ts", "async function go(req) {\n  account.routingNumber = req.body.routingNumber;\n  await repo.save(account);\n}\n"},
+		{"sql routing column", "a.py", "cur.execute(\"INSERT INTO b (name, routing_number) VALUES (%s, %s)\", a)\n"},
+		{"js slice -4", "a.ts", "await db.insert(t).values({ ssn: String(ownerSsn).slice(-4) });\n"},
+		{"js substring length-4", "a.ts", "await db.insert(t).values({ ssn: ownerSsn.substring(ownerSsn.length - 4) });\n"},
+		{"py negative slice", "a.py", "Patient.objects.create(ssn=ssn[-4:])\n"},
+		{"kotlin takeLast", "S.kt", "class S {\n  fun go(d: Dto) {\n    entity.ssn = d.ssn.takeLast(4)\n    repository.save(entity)\n  }\n}\n"},
+		{"kotlin takeLast keyword", "S.kt", "fun go(d: Dto) {\n  repository.save(Patient(ssn = d.ssn.takeLast(4)))\n}\n"},
+		{"sql right", "a.py", "cur.execute(\"UPDATE p SET ssn = RIGHT(%s, 4) WHERE id = 1\", a)\n"},
+		{"slice in storage", "a.js", "localStorage.setItem('cardNumber', n.slice(-4));\n"},
 		{"go file", "a.go", "db.Create(&P{SSN: ssn})\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,7 +168,7 @@ func TestIdentifierKindWords(t *testing.T) {
 	for name, want := range map[string]string{
 		"ssn": "ssn", "SSN": "ssn", "userSsn": "ssn", "social_security_number": "ssn", "socialSecurityNo": "ssn",
 		"card_number": "card", "cardNumber": "card", "CARD-NUMBER": "card", "cvv": "card", "cardCVV": "card", "card_cvc": "card", "pan": "card",
-		"bank_account": "bank", "bankAccountNumber": "bank", "routing_number": "bank", "bankRoutingNumber": "bank", "iban": "bank",
+		"bank_account": "bank", "bankAccountNumber": "bank", "routing_number": "", "bankRoutingNumber": "", "autopayRoutingNumber": "", "iban": "bank",
 		"tax_id": "government", "taxId": "government", "taxID": "government", "tin": "government", "passport": "government", "passportNumber": "government", "national_id": "government",
 		"account_number": "", "accountNumber": "", "dob": "", "date_of_birth": "", "email": "", "ssnLast4": "", "ssn_hash": "", "encryptedSsn": "", "cardToken": "",
 		"company": "", "tin_number": "", "tin_value": "", "user_pan": "", "pan_card_label": "", "tin_can": "", "taxIdType": "", "bankAccountId": "", "hasSsn": "", "card": "",

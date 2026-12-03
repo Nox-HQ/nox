@@ -19,7 +19,7 @@ import (
 // Storage of Sensitive Information).
 //
 // THE PROPOSITION. Application code persists a social security number, a card
-// number or CVV, a bank account or routing number or IBAN, or a tax,
+// number or CVV, a bank account number or IBAN, or a tax,
 // passport or national identifier -- to a database (an ORM insert, create,
 // update or save, a `.values({...})` or `data: {...}` object, an
 // INSERT INTO or UPDATE ... SET statement), to a file (`write_text`,
@@ -28,9 +28,12 @@ import (
 // database dump, a backup, a log export or a cross-site script then exposes
 // the identifier itself.
 //
+// A bank routing number (ABA) or sort code is deliberately NOT one: it names the
+// bank, is printed on every cheque and is public, so it identifies no account.
+//
 // The identifiers are WORDS of a field, key or variable name in any case style
 // (`ssn`, `social_security_number`, `cardNumber`, `cvv`, `bankAccountNumber`,
-// `routing_number`, `iban`, `taxId`, `passport_number`, `national_id`; `pan`
+// `iban`, `taxId`, `passport_number`, `national_id`; `pan`
 // and `tin` only as the whole name). A plain `account_number` (a customer
 // reference), a date of birth, an e-mail address, a phone number, an address
 // and a name are too ordinary to claim and are not read.
@@ -39,7 +42,7 @@ import (
 //
 //   - the name is a key, keyword argument, shorthand property or builder call
 //     inside the arguments of a write call (the call's name is the sink);
-//   - the name is a field assigned on an entity (`account.routingNumber = x`,
+//   - the name is a field assigned on an entity (`account.ssn = x`,
 //     `entity.setSsn(x)`) that is passed to a save call in the same function;
 //   - the name is a constructor keyword (`Payout(bank_account_number=n)`,
 //     `new Patient({ ssn })`) and a save call follows in the same function;
@@ -75,7 +78,7 @@ import (
 // and written in another; a dict or object assembled in a variable and passed
 // to the write call (`json.dump(record, f)`); `get_or_create` and
 // `update_or_create` lookup keywords; an ORM call this list does not name; a
-// name outside the word list (`payoutRouting` holding a routing number, unless
+// name outside the word list (`payoutAccount` holding an account number, unless
 // its value is a member named for one); `f.write(...)` and a stream's `write`,
 // which cannot be told from an HTTP response; an entity assigned in a helper
 // that never saves it.
@@ -84,7 +87,7 @@ const RuleCleartextStore = "DATA-013"
 var cleartextStoreRule = &rules.Rule{
 	ID:          RuleCleartextStore,
 	Version:     "1.0",
-	Description: "A highly sensitive personal or financial identifier (social security, card number or CVV, bank account or routing number, IBAN, tax, passport or national ID) is written to a database, file or browser storage without application-level encryption, hashing, tokenization or masking",
+	Description: "A highly sensitive personal or financial identifier (social security, card number or CVV, bank account number, IBAN, tax, passport or national ID) is written to a database, file or browser storage without application-level encryption, hashing, tokenization or masking",
 	Severity:    findings.SeverityMedium,
 	Confidence:  findings.ConfidenceMedium,
 	Tags:        []string{"data-sensitivity", "pii", "cleartext", "storage"},
@@ -222,7 +225,6 @@ var idPatterns = []idPattern{
 	{[]string{"cvc"}, "card", false},
 	{[]string{"pan"}, "card", true},
 	{[]string{"bank", "account"}, "bank", false},
-	{[]string{"routing", "number"}, "bank", false},
 	{[]string{"iban"}, "bank", false},
 	{[]string{"tax", "id"}, "government", false},
 	{[]string{"tin"}, "government", true},
@@ -286,7 +288,11 @@ func identifierKind(name string) string {
 }
 
 // protectRe finds a value that has been through a protecting transformation.
-var protectRe = regexp.MustCompile(`(?i)encrypt|cipher|fernet|\bkms|vault|seal|hash|hmac|tokeni|token|mask|redact|last_?4|digest|crypt|argon|pbkdf|\baes|gpg|pgp|anonymi|pseudonym|obfusc|sodium|\btink\b|protect|scrub|sha\d|md5|blake`)
+var protectRe = regexp.MustCompile(`(?i)encrypt|cipher|fernet|\bkms|vault|seal|hash|hmac|tokeni|token|mask|redact|last_?4|digest|crypt|argon|pbkdf|\baes|gpg|pgp|anonymi|pseudonym|obfusc|sodium|\btink\b|protect|scrub|sha\d|md5|blake|` + truncatedRe)
+
+// truncatedRe is truncation to the last four characters, which is masking:
+// `.slice(-4)`, `.substring(x.length - 4)`, `x[-4:]`, `takeLast(4)`, `right(x, 4)`.
+const truncatedRe = `\.(?:slice|substring|substr)\([^)]*-\s*4\b|\[\s*-\s*4\s*:|take_?last\(\s*4\b|\bright\([^)]*,\s*4\s*\)`
 
 var literalValueRe = regexp.MustCompile(`^\s*(?:null|None|nil|undefined|true|false|True|False|NULL|-?\d[\d_.]*|"[^"]*"|'[^']*'|` + "`[^`$]*`" + `)\s*[,)}]?\s*$`)
 
@@ -295,7 +301,7 @@ var simpleChainRe = regexp.MustCompile(`^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*[
 var lastSegRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)(?:\(\s*\))?\s*$`)
 
 // valueKind is the identifier a value names when it is a plain member access
-// or getter whose last segment is one (`req.body.bankRoutingNumber`,
+// or getter whose last segment is one (`req.body.bankAccountNumber`,
 // `dto.getSsn()`).
 func valueKind(value string) string {
 	if !simpleChainRe.MatchString(value) {
@@ -422,7 +428,7 @@ func scanCleartextStore(path string, content []byte) []findings.Finding {
 
 // storePrefilter is a cheap test: a file naming none of the identifiers
 // cannot match.
-var storePrefilter = regexp.MustCompile(`(?i)ssn|social|card|cvv|cvc|\bpan\b|bank|routing|iban|tax|\btin\b|passport|national`)
+var storePrefilter = regexp.MustCompile(`(?i)ssn|social|card|cvv|cvc|\bpan\b|bank|iban|tax|\btin\b|passport|national`)
 
 // ---------------------------------------------------------------------------
 // Bracket helpers (on the masked text)
@@ -731,7 +737,7 @@ func (t *storeText) consider(nameOff int, name, value string, valueOff int, stor
 	kind := identifierKind(name)
 	if kind == "" {
 		// A member named for the identifier carries it under another key:
-		// `payoutRouting: req.body.bankRoutingNumber`.
+		// `payoutAccount: req.body.bankAccountNumber`.
 		if k := valueKind(value); k != "" && !hasProtectedWord(name) {
 			kind = k
 		}
@@ -1123,7 +1129,8 @@ func (t *storeText) scanSQL() {
 		if i := bytes.Index(bytes.ToUpper(setPart), []byte("WHERE")); i >= 0 {
 			setPart = setPart[:i]
 		}
-		for _, a := range bytes.Split(setPart, []byte{','}) {
+		for _, r := range topLevelArgs(setPart, 0, len(setPart)) {
+			a := setPart[r[0]:r[1]]
 			eq := bytes.IndexByte(a, '=')
 			if eq < 0 {
 				continue
