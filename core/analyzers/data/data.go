@@ -22,6 +22,11 @@ import (
 // Analyzer wraps a rules.Engine pre-loaded with data sensitivity detection rules.
 type Analyzer struct {
 	engine *rules.Engine
+	// catalog is the engine's rules plus DATA-013, built once here. It cannot
+	// be built per Rules() call: RuleSet.Add writes derived fields onto the
+	// *Rule it is given, so re-adding shared rules on every call raced with
+	// concurrent scans.
+	catalog *rules.RuleSet
 }
 
 // NewAnalyzer creates an Analyzer with built-in data sensitivity detection
@@ -33,13 +38,25 @@ func NewAnalyzer() *Analyzer {
 	for _, r := range builtins {
 		rs.Add(r)
 	}
+	catalog := rules.NewRuleSet()
+	for _, r := range builtinDataRules() {
+		catalog.Add(r)
+	}
+	catalog.Add(newCleartextStoreRule())
 	return &Analyzer{
-		engine: rules.NewEngine(rs),
+		engine:  rules.NewEngine(rs),
+		catalog: catalog,
 	}
 }
 
 // Rules returns the analyzer's RuleSet for catalog aggregation.
-func (a *Analyzer) Rules() *rules.RuleSet { return a.engine.Rules() }
+//
+// DATA-013 reads code rather than matching a pattern, so it lives in a separate
+// catalog set built from fresh rules in NewAnalyzer: the engine would otherwise
+// try to match it, and the engine's own *Rule values are never re-added.
+func (a *Analyzer) Rules() *rules.RuleSet {
+	return a.catalog
+}
 
 // ScanFile delegates to the underlying rules engine to scan the given file
 // content and returns any data sensitivity findings.
@@ -49,7 +66,8 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 		return nil, err
 	}
 	got = dropDigitsInsideDecimals(got, content)
-	return dropPublishedContactEmails(got, path, content), nil
+	got = dropPublishedContactEmails(got, path, content)
+	return append(got, scanCleartextStore(path, content)...), nil
 }
 
 // packageManifests name a project's own authors and maintainers. An address in
