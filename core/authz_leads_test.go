@@ -100,8 +100,10 @@ func TestAuthzLeadsLeaveNoTraceInMachineOutputs(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s differs between the app with a lead and without one", name)
 		}
-		if bytes.Contains(got, []byte("AUTHZ")) {
-			t.Errorf("%s mentions AUTHZ in default mode", name)
+		// AUTHZ-002 is default-on and is listed in the rule catalogue; only the
+		// opt-in object-level rule must stay out of the machine outputs.
+		if bytes.Contains(got, []byte("AUTHZ-001")) {
+			t.Errorf("%s mentions AUTHZ-001 in default mode", name)
 		}
 	}
 	if len(withLead.Findings.Findings()) == 0 {

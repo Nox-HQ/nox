@@ -579,6 +579,9 @@ var needsByRule = map[string]string{
 	"AUTHN-004": "Which CSRF defence fits the application: a synchronizer token (Flask-WTF CSRFProtect, csrf-csrf) " +
 		"in every form and fetch, or SameSite=Lax on the session cookie if no flow needs a cross-site POST. Submit a form to the " +
 		"route from another origin while signed in: if it succeeds, add the defence.",
+	"AUTHZ-002": "Where the privilege should come from: the session, a token's verified claims, or the user record loaded by id. " +
+		"Send the request with the header, cookie or parameter set to the privileged literal and no credentials: if the " +
+		"privileged branch runs, decide from the server's own record instead.",
 	"AUTHN-005": "Which answer the login and reset paths should give for an unknown account: the same message, status and " +
 		"timing as for a known one. Send the request for a registered address and an unregistered one: if the answers " +
 		"differ, make them the same.",

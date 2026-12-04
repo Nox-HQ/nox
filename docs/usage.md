@@ -1141,7 +1141,9 @@ scan:
     # cookie in a Flask or Express application with no CSRF protection
     # (CWE-352), and AUTHN-006, a function that writes a user's new password
     # hash and does not end that user's other sessions or tokens (CWE-613;
-    # JavaScript/TypeScript and Python). A limit enforced in a gateway is not visible to
+    # JavaScript/TypeScript and Python), and AUTHZ-002, a role-like value read from
+    # a header, cookie or query string and compared with a literal to grant access
+    # (CWE-807). A limit enforced in a gateway is not visible to
     # either; waive with that reason. SEC-951, the generic "credential-named key with a
     # random-looking value" rule, runs by default at medium severity and low
     # confidence; `disable` above switches it off.

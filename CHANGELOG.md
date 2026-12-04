@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AUTHZ-002 (CWE-807, high severity, medium confidence): an access decision made
+  on a client-controlled value. A role- or privilege-like value (name or literal
+  says role, admin, badge, tier, scope, staff, executive, trusted_*, ...) read
+  from an HTTP header, a cookie or the query string, directly or through a local
+  and one alias, and compared with a string literal (`==`, `===`, `!=`, `.equals`,
+  `in (...)`) in an `if`, `elif` or ternary. Any caller sets that header or
+  cookie, so the branch grants whatever it guards. Covers, per language:
+  Python (Django, Flask, FastAPI `Header`/`Cookie`/`Query`), JavaScript/TypeScript
+  (Express, Next, NestJS, `switch`), Java (servlet, Spring `@RequestHeader`,
+  `@CookieValue`, `@RequestParam` on GET), Kotlin (Spring in `name: Type` form,
+  Ktor `call.request.headers/cookies/queryParameters`, `when`), Go (`net/http`,
+  gin, echo, fiber; `if v := ...; v == ".."`, `strings.EqualFold`, `switch`;
+  `FormValue` only in a handler that checks for GET), C# (`Request.Headers/
+  Cookies/Query`, `TryGetValue`, `[FromHeader]`, `[FromQuery]`, `Equals`, `switch`),
+  PHP (`$_COOKIE`, `$_GET`, `$_SERVER["HTTP_*"]`, `getallheaders()`, Laravel and
+  Symfony request accessors, `in_array`, `switch`) and Ruby (`cookies[:x]`,
+  `request.headers`, `request.env["HTTP_*"]`, `params[:x]` only inside an
+  index/show/search-style action, `%w[..].include?`, `case`/`when`; signed and
+  encrypted cookies are not sources). Rust, Scala, Swift, C/C++ and the other
+  languages are not read.
+  Not reported: values from the session, a verified token or the user record; the
+  request body; null, typeof and membership checks; a branch that only builds a
+  query filter; sort/format/lang names and Accept, Authorization, CSRF headers;
+  test, example, docs, vendored and browser-side files. Known false negatives:
+  helper functions (`isAdmin(req)`), switch/match, Java `getCookies()` loops,
+  a comparison assigned to a boolean. The finding carries the source kind and
+  the value's name, never the value. Maps to ISO 27001 A.8.28.
 - DATA-013 (CWE-312, medium severity, medium confidence): a highly sensitive
   personal or financial identifier persisted in cleartext.
   - **Reported:** in Python, JS/TS, Java and Kotlin, a social security number,
