@@ -225,10 +225,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		lang, ok := langByExt[ext]
+		extra, extraOK := plainHTTPExtraExt[ext]
 		// APPCFG-011 also reads .env, shell, Dockerfile, Terraform, TOML and
 		// INI files and a few more languages; no other rule does.
 		credFile := credFileKind(art.Path, ok) != credNone
-		if !ok && !configExt[ext] && !credFile {
+		if !ok && !extraOK && !configExt[ext] && !credFile {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
@@ -239,8 +240,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		found = append(found, scanDebugConfig(art.Path, content)...)
 		if ok {
 			found = ScanFile(art.Path, lang, content)
-		} else if credFile {
-			found = append(found, scanDefaultCredFile(art.Path, content)...)
+		} else {
+			if credFile {
+				found = append(found, scanDefaultCredFile(art.Path, content)...)
+			}
+			if extraOK {
+				found = append(found, scanPlainHTTPCred(art.Path, extra, content)...)
+			}
 		}
 		for _, f := range found {
 			fs.Add(f)
