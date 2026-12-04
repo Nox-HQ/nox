@@ -385,6 +385,20 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-613"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          ClientValueRuleID,
+		Version:     "1.0",
+		Description: "Access decision on a client-controlled value: a role- or privilege-like value read from an HTTP header, a cookie or the query string is compared with a string literal to grant or deny access, and any caller can set it (CWE-807)",
+		Severity:    findings.SeverityHigh,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authorization", "untrusted-input", "privilege-escalation", "owasp-a01"},
+		Remediation: "Decide from what the server knows: the session, the claims of a token the server verified, or the user record loaded by id. Never from a header, cookie or query parameter the caller chose: any client can send X-Role: admin. If a gateway sets the header and strips it from outside requests, waive the finding with that reason. To confirm before changing code: send the request with the header, cookie or parameter set to the privileged literal and no credentials; if the privileged branch runs, the finding holds.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/807.html",
+			"https://owasp.org/Top10/A01_2021-Broken_Access_Control/",
+		},
+		Metadata: map[string]string{"cwe": "CWE-807"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          CSRFRouteRuleID,
 		Version:     "1.0",
 		Description: "POST route reached with the session cookie in a Flask or Express application with no CSRF protection: no CSRF library or token check, and a session cookie not set SameSite (CWE-352)",
@@ -432,7 +446,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations, passwordChanges []findings.Finding
+	var enumerations, passwordChanges, clientValues []findings.Finding
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -447,6 +461,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		art := ordered[i]
 		ext := strings.ToLower(filepath.Ext(art.Path))
+		if lang, ok := clientValueOnlyLang(ext); ok && art.Type == discovery.Source && !nsource.IsTestPath(art.Path) {
+			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
+				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
+			}
+		}
 		if ext == ".sql" && !rls {
 			if b, err := os.ReadFile(art.AbsPath); err == nil && rlsRe.Match(b) {
 				rls = true
@@ -500,6 +519,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			enumLang = lexctx.LangJava
 		}
 		enumerations = append(enumerations, scanEnumeration(p, enumLang, raw)...)
+		cvLang := enumLang
+		if ext == ".kt" {
+			cvLang = lexctx.LangKotlin
+		}
+		clientValues = append(clientValues, scanClientValue(p, cvLang, raw)...)
 		if ext == ".py" || jsExt[ext] {
 			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
 		}
@@ -591,6 +615,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		fs.Add(f)
 	}
 	for _, f := range passwordChanges {
+		fs.Add(f)
+	}
+	for _, f := range clientValues {
 		fs.Add(f)
 	}
 	if !globalLimiter {
