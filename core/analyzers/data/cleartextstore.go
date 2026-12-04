@@ -74,7 +74,18 @@ import (
 // (`ssn`, `card`, `bank`, `government`) and the store (database, file,
 // browser). The value is never read into the finding.
 //
-// KNOWN FALSE NEGATIVES: Go, C#, PHP and Ruby; a record built in one function
+// LANGUAGES: Python, JavaScript/TypeScript, Java, Kotlin, and Go, C#, PHP and
+// Ruby. The last four spell the same writes differently (GORM, EF Core,
+// Eloquent and Doctrine, ActiveRecord, `File.write`, `os.WriteFile`); see
+// cleartextstore_langs.go. Ruby `encrypts`/`attr_encrypted`/`lockbox` and PHP
+// `encrypted` casts protect that attribute only within the file that declares
+// them; a controller writing an attribute whose model is declared in another
+// file is a known false positive.
+//
+// KNOWN FALSE NEGATIVES: Ruby calls without parentheses (`User.create ssn: x`);
+// a PHP array built in a variable and passed to `create($data)`; a Go `map` or
+// struct built in one statement and written in another (except a literal bound
+// to a variable that is saved in the same function); a record built in one function
 // and written in another; a dict or object assembled in a variable and passed
 // to the write call (`json.dump(record, f)`); `get_or_create` and
 // `update_or_create` lookup keywords; an ORM call this list does not name; a
@@ -112,7 +123,7 @@ const (
 
 func storeLang(l lexctx.Lang) bool {
 	switch l {
-	case lexctx.LangJavaScript, lexctx.LangPython, lexctx.LangJava, lexctx.LangKotlin:
+	case lexctx.LangJavaScript, lexctx.LangPython, lexctx.LangJava, lexctx.LangKotlin, lexctx.LangGo, lexctx.LangCSharp, lexctx.LangPHP, lexctx.LangRuby:
 		return true
 	}
 	return false
@@ -135,6 +146,7 @@ var storeSkipDirs = map[string]bool{
 	"stories": true, "storybook": true, "static": true, "public": true, "plugins": true, "vendor": true,
 	"dist": true, "build": true, "out": true, "target": true, "generated": true, "node_modules": true,
 	"bower_components": true, "third_party": true, "site-packages": true, "assets": true,
+	"migrate": true, "factories": true, "factory": true,
 }
 
 // storeSkipPath is a file whose writes are not the application's own: tests,
@@ -300,11 +312,13 @@ var protectRe = regexp.MustCompile(`(?i)encrypt|cipher|fernet|\bkms|vault|seal|h
 
 // truncatedRe is truncation to the last four characters, which is masking:
 // `.slice(-4)`, `.substring(x.length - 4)`, `x[-4:]`, `takeLast(4)`, `right(x, 4)`.
-const truncatedRe = `\.(?:slice|substring|substr)\([^)]*-\s*4\b|\[\s*-\s*4\s*:|take_?last\(\s*4\b|\bright\([^)]*,\s*4\s*\)`
+const truncatedRe = `\.(?:slice|substring|substr)\([^)]*-\s*4\b|\[\s*-\s*4\s*:|take_?last\(\s*4\b|\bright\([^)]*,\s*4\s*\)|` +
+	// Go `s[len(s)-4:]`, C# `s[^4..]`, Ruby `s[-4..]` and `.last(4)`, PHP `substr($s, -4)`.
+	`\[\s*len\([^)]*\)\s*-\s*4\s*:|\[\s*\^\s*4\s*\.\.|\[\s*-\s*4\s*\.\.|\.last\(\s*4\b|\bsubstr\([^)]*,\s*-\s*4\b`
 
 var literalValueRe = regexp.MustCompile(`^\s*(?:null|None|nil|undefined|true|false|True|False|NULL|-?\d[\d_.]*|"[^"]*"|'[^']*'|` + "`[^`$]*`" + `)\s*[,)}]?\s*$`)
 
-var simpleChainRe = regexp.MustCompile(`^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*[.?]+\s*[A-Za-z_$][\w$]*)*(?:\(\s*\))?\s*$`)
+var simpleChainRe = regexp.MustCompile(`^\s*(?:await\s+)?[A-Za-z_$&@][\w$]*(?:\s*(?:[.?]+|->|::)\s*[A-Za-z_$][\w$]*)*(?:\(\s*\))?\s*$`)
 
 var lastSegRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)(?:\(\s*\))?\s*$`)
 
@@ -338,6 +352,7 @@ type storeText struct {
 	lineStart []int
 	depth     []int32 // brace depth before each byte, built on first use
 	hits      map[int]*storeHit
+	prot      map[string]bool // attributes the file declares encrypted
 }
 
 type storeHit struct {
@@ -541,7 +556,7 @@ var processorRe = regexp.MustCompile(`(?i)stripe|paypal|braintree|plaid|adyen|sq
 
 var addRecvRe = regexp.MustCompile(`(?i)(?:session\w*|sess|db|em|entitymanager|\w*repo\w*|\w*dao|\w*store|conn\w*|tx|transaction|manager)\s*\.\s*$`)
 
-var declPrefixRe = regexp.MustCompile(`(?:\b(?:def|function|fun)\s+)$`)
+var declPrefixRe = regexp.MustCompile(`(?:\b(?:def|function|fun|func)\s+)$`)
 
 var skipKeyRe = regexp.MustCompile(`\b(?:where|filter|select|include|orderBy|order_by|query|having|criteria|conditions|lookup)["'` + "`" + `]?\s*:\s*\{`)
 
@@ -559,8 +574,17 @@ func (t *storeText) stmtPrefix(off int) string {
 }
 
 func (t *storeText) scanSinks() {
-	for _, m := range storeSinkRe.FindAllSubmatchIndex(t.masked, -1) {
+	sinkRe, extra := storeSinkRe, newStoreLang(t.lang)
+	if extra {
+		sinkRe = storeSinkReX
+	}
+	for _, m := range sinkRe.FindAllSubmatchIndex(t.masked, -1) {
 		name := string(t.masked[m[2]:m[3]])
+		if extra {
+			if name = xSinkName(name); name == "" {
+				continue
+			}
+		}
 		open := m[1] - 1
 		for t.masked[open] != '(' {
 			open--
@@ -572,6 +596,16 @@ func (t *storeText) scanSinks() {
 		prefix := t.stmtPrefix(nameStart)
 		dotted := strings.HasSuffix(strings.TrimRight(prefix, " \t\n"), ".")
 		if declPrefixRe.MatchString(prefix) || processorRe.MatchString(prefix) {
+			continue
+		}
+		if extra {
+			store, ok := t.xSinkStore(name, prefix, dotted)
+			if !ok {
+				continue
+			}
+			if end := closeOf(t.masked, open); end >= 0 {
+				t.scanSpanX(open+1, end, name, store)
+			}
 			continue
 		}
 		switch name {
@@ -679,10 +713,7 @@ func (t *storeText) scanKeys(from, to int, store string) {
 			continue
 		}
 		in := open[nameStart-from]
-		switch {
-		case sep == ':' && in != '{':
-			continue
-		case sep == '=' && ((in != '(' && in != 0) || (t.lang != lexctx.LangPython && t.lang != lexctx.LangKotlin)):
+		if !t.keywordSepOK(sep, in, nameEnd) {
 			continue
 		}
 		name := string(t.content[nameStart:nameEnd])
@@ -693,6 +724,7 @@ func (t *storeText) scanKeys(from, to int, store string) {
 		ve := valueEnd(t.masked, vs)
 		t.consider(nameStart, name, string(t.code[vs:ve]), vs, store)
 	}
+	t.scanRockets(span, from, open, skipped, store)
 	// { key, other }
 	if t.lang == lexctx.LangJavaScript {
 		for _, m := range shortRe.FindAllSubmatchIndex(span, -1) {
@@ -759,6 +791,9 @@ func (t *storeText) consider(nameOff int, name, value string, valueOff int, stor
 	if name == "passport" && passportLib.Match(t.content) {
 		return
 	}
+	if t.nameProtected(name) {
+		return
+	}
 	t.record(nameOff, kind, store)
 }
 
@@ -790,7 +825,7 @@ func (t *storeText) assignedProtected(off int, ident string) bool {
 		return false
 	}
 	from := max(0, off-6000)
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(ident) + `\s*(?::[^=\n]{0,40})?=[^=][^\n;]*`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(ident) + `\s*(?:,\s*[\w$]+\s*)*(?::[^=\n]{0,40})?=[^=][^\n;]*`)
 	for _, m := range re.FindAll(t.code[from:off], -1) {
 		if protectRe.Match(m) {
 			return true
@@ -826,14 +861,17 @@ func (t *storeText) braceDepths() []int32 {
 // where the enclosing function or method body closes.
 func (t *storeText) windowEnd(off int) int {
 	limit := min(len(t.masked), off+8000)
-	if t.lang == lexctx.LangPython {
+	if t.lang == lexctx.LangPython || t.lang == lexctx.LangRuby {
 		return t.pythonWindowEnd(off, limit)
 	}
 	depth := t.braceDepths()
 	d := depth[off]
 	endDepth := min(d, 1)
-	if t.lang == lexctx.LangJava || t.lang == lexctx.LangKotlin {
+	switch t.lang {
+	case lexctx.LangJava, lexctx.LangKotlin, lexctx.LangPHP:
 		endDepth = min(d, 2)
+	case lexctx.LangCSharp:
+		endDepth = min(d, 3)
 	}
 	for i := off; i < limit; i++ {
 		if depth[i] < endDepth {
@@ -928,6 +966,10 @@ var (
 )
 
 func (t *storeText) scanAssignments() {
+	if newStoreLang(t.lang) {
+		t.scanAssignmentsX()
+		return
+	}
 	for _, m := range assignRe.FindAllSubmatchIndex(t.masked, -1) {
 		recv := string(t.masked[m[2]:m[3]])
 		nameStart, nameEnd := m[6], m[7]
@@ -985,6 +1027,10 @@ var ctorRe = regexp.MustCompile(`(?:^|[^\w$.])(?:new\s+)?([A-Z][A-Za-z0-9_]*)\s*
 // scanBuilders reads a constructor's keywords, or a builder chain, whose
 // object is saved later in the same function.
 func (t *storeText) scanBuilders() {
+	if newStoreLang(t.lang) {
+		t.scanBuildersX()
+		return
+	}
 	for _, m := range ctorRe.FindAllSubmatchIndex(t.masked, -1) {
 		open := m[1] - 1
 		if t.masked[m[2]] != t.content[m[2]] || ctorNotEntity[string(t.masked[m[2]:m[3]])] || declPrefixRe.MatchString(string(t.masked[max(0, m[2]-12):m[2]])) ||

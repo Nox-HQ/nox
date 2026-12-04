@@ -141,7 +141,6 @@ func TestCleartextStoreNotReported(t *testing.T) {
 		{"top-level _test file", "intake_test.py", "Patient.objects.create(ssn=ssn)\n"},
 		{"typeorm criteria is not data", "a.ts", "await repo.update({ ssn: old }, { name: n });\n"},
 		{"protected key with sensitive value", "a.ts", "await db.insert(t).values({ ssnHash: req.body.ssn });\n"},
-		{"go syntax under a go path", "a.go", "db.insert(map[string]any{\"ssn\": ssn})\n"},
 		{"getter is a read", "S.java", "class S {\n  void go(Dto d) {\n    repository.save(build(d.getSsn()));\n  }\n}\n"},
 		{"non-builder call named for the identifier", "S.java", "class S {\n  void go(Dto d) {\n    check.ssn(d.input());\n    repository.save(p);\n  }\n}\n"},
 		{"routing number is public", "a.ts", "await db.insert(t).values({ routingNumber: r, bank_routing_number: r2 });\n"},
@@ -154,7 +153,6 @@ func TestCleartextStoreNotReported(t *testing.T) {
 		{"kotlin takeLast keyword", "S.kt", "fun go(d: Dto) {\n  repository.save(Patient(ssn = d.ssn.takeLast(4)))\n}\n"},
 		{"sql right", "a.py", "cur.execute(\"UPDATE p SET ssn = RIGHT(%s, 4) WHERE id = 1\", a)\n"},
 		{"slice in storage", "a.js", "localStorage.setItem('cardNumber', n.slice(-4));\n"},
-		{"go file", "a.go", "db.Create(&P{SSN: ssn})\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, _ := storeLines(c.path, c.src); len(got) != 0 {
