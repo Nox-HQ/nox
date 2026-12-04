@@ -10,7 +10,11 @@ import (
 )
 
 func plainHTTPFile(path string, content []byte) []findings.Finding {
-	lang, ok := langByExt[strings.ToLower(filepath.Ext(path))]
+	ext := strings.ToLower(filepath.Ext(path))
+	lang, ok := langByExt[ext]
+	if !ok {
+		lang, ok = plainHTTPExtraExt[ext]
+	}
 	if !ok {
 		return nil
 	}
@@ -119,7 +123,6 @@ func TestPlainHTTPCredentialNotReported(t *testing.T) {
 		{"mock file", "mock_api.py", "requests.get('http://api.vendor.example/x?token=' + t)\n"},
 		{"seed file", "seeds/a.js", "fetch('http://api.vendor.example/x?token=' + t);\n"},
 		{"stories file", "a.stories.tsx", "fetch('http://api.vendor.example/x?token=' + t);\n"},
-		{"go is a known gap", "a.go", "http.Get(\"http://api.vendor.example/x?token=\" + t)\n"},
 		{"unrelated call with url", "a.js", "cache.set('http://api.vendor.example/x', { token: t });\n"},
 		{"host from config only", "a.js", "fetch(`${process.env.API}/x?token=${t}`);\n"},
 		{"scheme prefix only", "a.js", "const isPlain = u === 'http://';\nfetch(u, { headers: { Authorization: t } });\n"},

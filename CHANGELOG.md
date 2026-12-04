@@ -100,11 +100,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     e-mail template strings or sentences, and scheme tests or replacements
     (`startsWith("http://")`); minified, bundled, vendored, built, generated,
     test, fixture, example, mock, seed, story and static files.
-  - **Known false negatives:** Go, C#, PHP and Ruby; headers set by a separate
-    statement (`setRequestProperty`, `headers["Authorization"] = ...`); a base
+  - **Known false negatives:** in JS/TS, Python, Java and Kotlin, headers set by
+    a separate statement (`setRequestProperty`, `headers["Authorization"] = ...`); a base
     URL set on a client constructor or axios `baseURL`; more than two aliases;
     a bare container host name that is a real remote host.
   - Maps to ISO 27001 A.8.24 through its CWE.
+- APPCFG-012 now covers Go, C#, PHP and Ruby: `net/http` and resty, `HttpClient`,
+  `HttpRequestMessage`, `WebClient` and RestSharp, `file_get_contents`, curl,
+  Guzzle and Laravel `Http`, `Net::HTTP`, HTTParty, Faraday and RestClient. For
+  these four the credential may be set on the request object in a later
+  statement of the same function (`req.Header.Set("Authorization", ...)`,
+  `request.Headers.Add(...)`, `curl_setopt($ch, CURLOPT_HTTPHEADER, ...)`,
+  `req["Authorization"] = ...`, `client.DefaultRequestHeaders`); a credential on
+  a different request object in the function is not counted.
 - AUTHN-006 (CWE-613, medium): password changed without ending the user's other
   sessions or tokens, in JavaScript/TypeScript and Python (Java is left out:
   `setPassword` setters measured about 90% noise). Inside one function, a
