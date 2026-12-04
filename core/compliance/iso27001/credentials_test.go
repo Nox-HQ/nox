@@ -155,3 +155,13 @@ func TestEveryLiteralCredentialRuleIsMappedOrExcludedWithAReason(t *testing.T) {
 		}
 	}
 }
+
+// AUTHZ-002 lands on Secure coding by its rule ID, with the cwe metadata a real
+// scan's finding carries.
+func TestClientControlledAuthorizationLandsOnSecureCoding(t *testing.T) {
+	in := inputs()["clean"]
+	in.Report.Findings = []findings.Finding{finding("AUTHZ-002", "high", findings.StatusNew, map[string]string{"cwe": "CWE-807", "source": "header", "name": "x-role"})}
+	if got := byID(t, Assess(in), "A.8.28"); got.Status != OpenIssues {
+		t.Errorf("AUTHZ-002 does not open A.8.28 (status %s)", got.Status)
+	}
+}

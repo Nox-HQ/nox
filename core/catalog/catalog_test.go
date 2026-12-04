@@ -171,8 +171,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// endpoint, CWE-523).
 	// 1535 -> 1536 adds DATA-013 (a sensitive identifier persisted in
 	// cleartext, CWE-312).
-	if got := len(cat); got != 1536 {
-		t.Errorf("Catalog() returned %d rules, want 1536", got)
+	// 1536 -> 1537 adds AUTHZ-002 (an access decision made on a client-
+	// controlled header, cookie or query value, CWE-807).
+	if got := len(cat); got != 1537 {
+		t.Errorf("Catalog() returned %d rules, want 1537", got)
 	}
 }
 
