@@ -212,3 +212,19 @@ Measured before building (dev only):
 - [ ] Archive `nox-plugin-llm-triage` after the consolidation is released
 - [ ] Deterministic authorization: keep looking for shapes a reader can state
   precisely (each measured on dev before building)
+
+### M4 recall rules — insufficient session expiration (CWE-613, 2026-12-05)
+
+CWE-613 had 75 dev false negatives at the time. Two rules, all eight
+languages, anchored on what the code states:
+
+- [x] APPCFG-013, a JWT whose expiry is not enforced: the verifier
+  switches the check off or widens it to a year, or a token is signed with
+  no expiry (#1221). Fastify and NestJS registrations are read project-wide.
+- [x] APPCFG-014, a session or token lifetime beyond NIST SP 800-63B rev 4
+  AAL2: more than 1 hour idle or more than 24 hours absolute; exactly at
+  the limit is not reported.
+- Both measured together on dev against main: tp 1675 -> 1701, fp
+  7100 -> 7147, F3 32.6 -> 33.1 (APPCFG-013 8 TP / 29 FP, APPCFG-014
+  18 TP / 18 FP). The unlabelled hits read are the stated defect. 13 real
+  repositories: one finding, a correct 14-day session TTL.
