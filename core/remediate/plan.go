@@ -593,6 +593,10 @@ var needsByRule = map[string]string{
 		"or a gateway that enforces a maximum age. Take a token this code issued, wait past the intended lifetime and call an " +
 		"authenticated route: if it still works, add exp (expiresIn, setExpiration, withExpiresAt) to the token and stop " +
 		"disabling the expiry check when verifying.",
+	"APPCFG-014": "Whether this lifetime is the session's or a refresh or remember-me token's, and whether anything else " +
+		"forces re-authentication sooner (a gateway, an identity provider session, a step-up check). Sign in, leave the " +
+		"session idle for more than an hour and make an authenticated request; then try it again after 24 hours of use: " +
+		"if either still works, lower the idle timeout to at most 1 hour and the absolute lifetime to at most 24 hours.",
 	"AUTHN-003": "Whether a proxy, gateway or WAF in front of this application already throttles this route, and how " +
 		"many accounts or messages per client and per address are acceptable. Send 50 requests in a minute: if every " +
 		"one creates an account or sends a message, add a limit in the application.",

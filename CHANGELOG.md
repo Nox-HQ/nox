@@ -65,6 +65,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Maps to ISO 27001 A.8.28 and the STRIDE categories spoofing and elevation
     of privilege. The rule count goes from 1537 to 1538.
 
+- APPCFG-014 (CWE-613, low severity, medium confidence): a session or token
+  lifetime written in configuration or code that exceeds the NIST SP 800-63B
+  rev 4 AAL2 re-authentication limits, more than 1 hour idle or more than 24
+  hours absolute. Exactly 1 hour idle and exactly 24 hours absolute are not
+  reported. Read in all eight languages: Spring Boot session timeouts and
+  session cookie max-age, Sa-Token `timeout` (`-1` is reported as unbounded)
+  and `active-timeout`, JWT expiration keys under a jwt, token or auth parent,
+  php.ini and `ini_set` `session.gc_maxlifetime`, Laravel `config/session.php`
+  `lifetime`, Django `SESSION_COOKIE_AGE`, Flask `PERMANENT_SESSION_LIFETIME`,
+  express-session and cookie-session `maxAge`, `res.cookie` and `set_cookie`
+  on a session or token cookie, Rails `expire_after`, ASP.NET Core
+  `ExpireTimeSpan` and `IdleTimeout`, gorilla/sessions `MaxAge`, scs
+  `Lifetime` and `IdleTimeout`, and named session, login, auth, token and
+  cookie lifetime constants whose unit the code states. Metadata carries
+  `kind` (idle or absolute), `configured` and `hours`. Not reported: refresh
+  tokens and remember-me cookies (long-lived by design), invitation, reset,
+  verification, OTP, API key, cache and lock lifetimes, connection and I/O
+  timeouts, a number whose unit cannot be told (`SESSION_TIMEOUT = 30`), a
+  whole number of hours of milliseconds under a unit-less JWT key
+  (`86400000`), a disabled Sa-Token idle check, configuration named for
+  development, local use, tests or CI, and test, fixture and example files.
+  A framework default the code never states (Django's two weeks, Sa-Token's
+  30 days) is not reported.
 - AUTHN-006 now covers Go, C#, PHP, Ruby, Kotlin and Java, with the same
   proposition and counterexamples (a function writes a user's new password hash
   and persists it without ending that user's other sessions or tokens; account
