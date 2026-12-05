@@ -19,12 +19,16 @@ import (
 //	a token -- the attacker the user is changing the password to lock out --
 //	stays logged in (CWE-613, insufficient session expiration).
 //
-// Languages: JavaScript/TypeScript and Python. Java is left out on purpose:
-// measured, Java `setPassword` setters were about 90% noise (entity mappers
-// and form binders, not password changes), and no shape separated the rest.
+// Languages: JavaScript/TypeScript, Python (this file), and Go, C#, PHP, Ruby,
+// Kotlin and Java (passwordchange_langs.go, with the idioms of each). Java and
+// Kotlin are read more narrowly on purpose: measured, bare `setPassword`
+// setters were about 90% noise (entity mappers and form binders, not password
+// changes), and nothing separated the rest except what the passwordchange_langs
+// header lists: a hash call in the same method, a persist call in the same
+// method, and not account creation.
 //
 // THE WRITE, inside one function (the enclosing function, method or arrow
-// body; in Python the def, by indentation):
+// body; in Python the def, by indentation); the JavaScript and Python forms:
 //   - an attribute set to a hash (`user.passwordHash = ...`,
 //     `user.password_hash = ...`, `.hashed_password = ...`), Python
 //     `user.set_password(...)`, `.password = <hash call>`;
@@ -158,9 +162,12 @@ type pwSpan struct {
 	name       string
 }
 
-// scanPasswordChange reports AUTHN-006 in one JavaScript, TypeScript or Python
-// file.
+// scanPasswordChange reports AUTHN-006 in one source file; Go, C#, PHP, Ruby,
+// Kotlin and Java are read by scanPasswordChangeOther.
 func scanPasswordChange(path string, lang lexctx.Lang, raw []byte) []findings.Finding {
+	if pwOtherLang(lang) {
+		return scanPasswordChangeOther(path, lang, raw)
+	}
 	if (lang != lexctx.LangJavaScript && lang != lexctx.LangPython) || !mayChangePassword(raw) || skipPasswordChangePath(path, lang) {
 		return nil
 	}
@@ -307,19 +314,38 @@ func balanced(s string, open int) string {
 
 // invalidatesSessions reports whether the function ends sessions or tokens,
 // records that the credentials changed, or calls a helper that says it does.
-func invalidatesSessions(code, view string) bool {
+func invalidatesSessions(code, view string) bool { return invalidatesSessionsIn(code, view, false) }
+
+// invalidatesSessionsIn is invalidatesSessions; with chain set, the receiver
+// the call is made on is read with the match, so `resetTokenRepository
+// .delete(token)` is a reset token's deletion whichever way the argument is
+// named.
+func invalidatesSessionsIn(code, view string, chain bool) bool {
 	c := dbSessionRe.ReplaceAllString(code, "db.conn")
 	if invalNamesRe.MatchString(c) || invalSQLRe.MatchString(view) {
 		return true
 	}
 	for _, re := range []*regexp.Regexp{invalVerbNounRe, invalNounVerbRe} {
-		for _, m := range re.FindAllString(c, -1) {
-			if !notALoginTokenRe.MatchString(m) {
+		for _, m := range re.FindAllStringIndex(c, -1) {
+			text := c[m[0]:m[1]]
+			if chain {
+				text = receiverChain(c, m[0]) + text
+			}
+			if !notALoginTokenRe.MatchString(text) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// receiverChain returns the dotted identifier path that ends right before at.
+func receiverChain(s string, at int) string {
+	i := at
+	for i > 0 && (isIdentByte(s[i-1]) || s[i-1] == '.') {
+		i--
+	}
+	return s[i:at]
 }
 
 func mayChangePassword(raw []byte) bool {

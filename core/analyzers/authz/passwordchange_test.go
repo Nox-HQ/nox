@@ -189,7 +189,7 @@ func TestPasswordChangeNotReported(t *testing.T) {
 		{"react component", "src/components/ChangePassword.tsx", JS, change(""), nil},
 		{"public js", "public/js/profile.js", JS, change(""), nil},
 		{"static js", "app/static/profile.js", JS, change(""), nil},
-		{"another language", "Svc.java", lexctx.LangJava, change(""), nil},
+		{"another language", "svc.rs", lexctx.LangRust, change(""), nil},
 	} {
 		if got := pwLines(c.path, c.lang, c.src); !slices.Equal(got, c.want) {
 			t.Errorf("%s: lines %v, want %v", c.name, got, c.want)

@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AUTHN-006 now covers Go, C#, PHP, Ruby, Kotlin and Java, with the same
+  proposition and counterexamples (a function writes a user's new password hash
+  and persists it without ending that user's other sessions or tokens; account
+  creation, reset-token clearing and the rest are as before). Writes read: Go
+  `user.PasswordHash = hash`, `PasswordHash: hash` in an update, GORM
+  `Update("password_hash", ...)`/`Updates(`/`Save(`, `database/sql` and sqlx
+  `UPDATE ... SET password_hash`; C# `user.PasswordHash =
+  _hasher.HashPassword(...)` with `SaveChanges`/`UpdateAsync`, EF `SetProperty`;
+  PHP/Laravel `$user->password = Hash::make(...)`, `->update(['password' => ...])`,
+  `forceFill`, `setPassword`; Ruby/Rails `user.password = ...; user.save`,
+  `update(password: ...)`, `update_column(:password_digest, ...)`, Sinatra route
+  blocks. A column named `password` counts only when its value is produced in the
+  same function by a hash call (`bcrypt.GenerateFromPassword`, `Hash::make`,
+  `HashPassword`, `encoder.encode`), so a binder (`u.Password = req.Password`) is
+  not a change; Ruby is the exception because ActiveRecord hashes on assignment.
+  - **Java and Kotlin are narrower**, because bare `setPassword` setters measured
+    about 90% noise (entity mappers, form binders): the value must come from a
+    hash call in the same method (`passwordEncoder.encode(`, `BCrypt.hashpw(`,
+    Argon2 `hash(`), directly or through a local; the method must persist
+    (`save`, `saveAndFlush`, `merge`, `persist`, `update`, JdbcTemplate
+    `UPDATE ... SET`); and it must not be account creation (`create`, `register`,
+    `signup` in the name, `new User(`, `builder()` with no lookup before it).
+  - **Not reported:** invalidation per framework (`Delete(&Session{})`,
+    `TokenVersion++`; `UpdateSecurityStampAsync`, `Session.Clear`;
+    `Auth::logoutOtherDevices`, `session()->invalidate()`/`regenerate()`, Sanctum
+    `->tokens()->delete()`, `remember_token` rotation; `sign_out_all_scopes`,
+    `reset_session`, `user.sessions.destroy_all`, `regenerate_auth_token`;
+    `SessionRegistry`/`expireNow()`, `FindByIndexNameSessionRepository`,
+    `tokenRepository.deleteAllByUser`); APIs that rotate on their own (ASP.NET
+    Identity `ChangePasswordAsync`/`ResetPasswordAsync`/`AddPasswordAsync`, Devise
+    `update_with_password`/`reset_password` and any file declaring `devise
+    :database_authenticatable`); `bypass_sign_in` does not count, since it ends no
+    other session. A call on a reset token (`resetTokenRepository.delete(token)`)
+    does not count as invalidation in these languages either.
 - DATA-013 (cleartext storage of a sensitive identifier, CWE-312) now covers Go,
   C#, PHP and Ruby: GORM, EF Core, Eloquent/Doctrine and ActiveRecord writes,
   SQL strings, `os.WriteFile`/`File.WriteAllText`/`file_put_contents`/`File.write`,
@@ -146,8 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `req["Authorization"] = ...`, `client.DefaultRequestHeaders`); a credential on
   a different request object in the function is not counted.
 - AUTHN-006 (CWE-613, medium): password changed without ending the user's other
-  sessions or tokens, in JavaScript/TypeScript and Python (Java is left out:
-  `setPassword` setters measured about 90% noise). Inside one function, a
+  sessions or tokens, in JavaScript/TypeScript and Python (the entry above adds
+  Go, C#, PHP, Ruby, Kotlin and Java). Inside one function, a
   password hash is written to a user record (`user.passwordHash = ...`,
   `passwordHash: ...` or `{ passwordHash }` in update data, `UPDATE ... SET
   password_hash`, Python `set_password(...)`, `hashed_password = ...`, or a

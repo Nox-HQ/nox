@@ -464,6 +464,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if lang, ok := clientValueOnlyLang(ext); ok && art.Type == discovery.Source && !nsource.IsTestPath(art.Path) {
 			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
 				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
+				passwordChanges = append(passwordChanges, scanPasswordChange(filepath.ToSlash(art.Path), lang, raw)...)
 			}
 		}
 		if ext == ".sql" && !rls {
@@ -526,6 +527,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		clientValues = append(clientValues, scanClientValue(p, cvLang, raw)...)
 		if ext == ".py" || jsExt[ext] {
 			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
+		} else {
+			passwordChanges = append(passwordChanges, scanPasswordChange(p, cvLang, raw)...)
 		}
 		if ext == ".java" || ext == ".kt" {
 			jvmFiles = append(jvmFiles, newJVMFile(p, raw))
