@@ -173,8 +173,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// cleartext, CWE-312).
 	// 1536 -> 1537 adds AUTHZ-002 (an access decision made on a client-
 	// controlled header, cookie or query value, CWE-807).
-	if got := len(cat); got != 1537 {
-		t.Errorf("Catalog() returned %d rules, want 1537", got)
+	// 1537 -> 1538 adds APPCFG-013 (a JWT whose expiry is not enforced,
+	// CWE-613).
+	if got := len(cat); got != 1538 {
+		t.Errorf("Catalog() returned %d rules, want 1538", got)
 	}
 }
 

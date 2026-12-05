@@ -184,13 +184,14 @@ var strideByRule = map[string][]Category{
 	"AUTHZ-001": {ElevationOfPrivilege, InformationDisclosure},
 	// A route anyone can call is spoofing in the STRIDE sense (the caller is
 	// never established) and the privilege it exposes.
-	"AUTHN-001": {Spoofing, ElevationOfPrivilege},
-	"AUTHN-002": {Spoofing},
-	"AUTHN-003": {DenialOfService},
-	"AUTHN-004": {Spoofing, Tampering},
-	"AUTHZ-002": {ElevationOfPrivilege, Spoofing},
-	"AUTHN-005": {InformationDisclosure},
-	"AUTHN-006": {Spoofing, ElevationOfPrivilege},
+	"AUTHN-001":  {Spoofing, ElevationOfPrivilege},
+	"AUTHN-002":  {Spoofing},
+	"AUTHN-003":  {DenialOfService},
+	"AUTHN-004":  {Spoofing, Tampering},
+	"AUTHZ-002":  {ElevationOfPrivilege, Spoofing},
+	"AUTHN-005":  {InformationDisclosure},
+	"AUTHN-006":  {Spoofing, ElevationOfPrivilege},
+	"APPCFG-013": {Spoofing, ElevationOfPrivilege},
 	// A webhook payload nobody authenticated can be forged by anyone who can
 	// reach the URL.
 	"WEBHOOK-001": {Spoofing, Tampering},

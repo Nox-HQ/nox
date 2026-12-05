@@ -589,6 +589,10 @@ var needsByRule = map[string]string{
 		"token version every check compares, or record passwordChangedAt and reject older tokens. Sign in twice, change " +
 		"the password in one, and check the other can no longer make requests: if it can, add the invalidation " +
 		"(Django: update_session_auth_hash keeps only the current session).",
+	"APPCFG-013": "Whether anything else ends this token's life: a server-side session or revocation list with its own TTL, " +
+		"or a gateway that enforces a maximum age. Take a token this code issued, wait past the intended lifetime and call an " +
+		"authenticated route: if it still works, add exp (expiresIn, setExpiration, withExpiresAt) to the token and stop " +
+		"disabling the expiry check when verifying.",
 	"AUTHN-003": "Whether a proxy, gateway or WAF in front of this application already throttles this route, and how " +
 		"many accounts or messages per client and per address are acceptable. Send 50 requests in a minute: if every " +
 		"one creates an account or sends a message, add a limit in the application.",

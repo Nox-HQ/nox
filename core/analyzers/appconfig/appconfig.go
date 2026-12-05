@@ -74,6 +74,8 @@ type rule struct {
 	patterns                                   []pattern
 	// confidence defaults to high: the setting is written as a literal.
 	confidence findings.Confidence
+	// references are cited in addition to the rule's CWE page.
+	references []string
 }
 
 func (r rule) conf() findings.Confidence {
@@ -85,7 +87,7 @@ func (r rule) conf() findings.Confidence {
 
 // allRules is every rule the analyzer reports: settings, cookie flags,
 // signing keys, secret fallbacks in configuration.
-var allRules = append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...)
+var allRules = append(append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...), jwtExpiryRules...)
 
 var (
 	py   = []lexctx.Lang{lexctx.LangPython}
@@ -192,7 +194,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 			Confidence:  r.conf(),
 			Tags:        r.tags,
 			Remediation: r.remediation,
-			References:  []string{"https://cwe.mitre.org/data/definitions/" + strings.TrimPrefix(r.cwe, "CWE-") + ".html"},
+			References:  append([]string{"https://cwe.mitre.org/data/definitions/" + strings.TrimPrefix(r.cwe, "CWE-") + ".html"}, r.references...),
 			Metadata:    map[string]string{"cwe": r.cwe},
 		})
 	}
@@ -216,6 +218,10 @@ var triggers = [][]byte{[]byte("csrf"), []byte("CSRF"), []byte("MIDDLEWARE"), []
 // ScanArtifacts reports the settings across the discovered source files.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	// APPCFG-013 reads the project in two passes: a plugin's sign calls are
+	// judged against the registrations of every file, so they wait here.
+	var registry jwtRegistry
+	var pending []pendingJWT
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -239,7 +245,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		found := append(scanCookieConfig(art.Path, content), scanSecretFallback(art.Path, content)...)
 		found = append(found, scanDebugConfig(art.Path, content)...)
 		if ok {
-			found = ScanFile(art.Path, lang, content)
+			found = append(found, scanSourceFile(art.Path, lang, content)...)
 		} else {
 			if credFile {
 				found = append(found, scanDefaultCredFile(art.Path, content)...)
@@ -248,9 +254,21 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 				found = append(found, scanPlainHTTPCred(art.Path, extra, content)...)
 			}
 		}
+		if jl := lang; ok || extraOK {
+			if !ok {
+				jl = extra
+			}
+			js := scanJWTFile(art.Path, jl, content)
+			found = append(found, js.findings...)
+			registry.merge(js.registry)
+			pending = append(pending, js.pending...)
+		}
 		for _, f := range found {
 			fs.Add(f)
 		}
+	}
+	for _, f := range registry.resolve(pending) {
+		fs.Add(f)
 	}
 	return fs, nil
 }
@@ -259,6 +277,12 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 // starts in code: the raw text is matched so literals such as "*" are visible,
 // and a match whose first byte is inside a comment or string is dropped.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
+	return append(scanSourceFile(path, lang, content), scanJWTExpiryFile(path, lang, content)...)
+}
+
+// scanSourceFile is ScanFile without APPCFG-013, which needs the whole
+// project's plugin registrations and is read by ScanArtifacts in two passes.
+func scanSourceFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
 	return append(append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...), scanPlainHTTPCred(path, lang, content)...)
 }
 
