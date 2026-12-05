@@ -216,6 +216,17 @@ type csRouter struct {
 	prefix string
 	ev     csEvidence
 	opaque bool
+	// mw is the text of the rate limiting conventions applied to the group.
+	mw string
+}
+
+// middlewareText is the text of the conventions of r and the groups above it.
+func (r *csRouter) middlewareText() string {
+	var parts []string
+	for c := r; c != nil; c = c.parent {
+		parts = append(parts, c.mw)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (r *csRouter) fullPrefix() string {
@@ -260,6 +271,10 @@ type csProject struct {
 	hostGuard bool
 	handled   map[*csFunc]bool
 	memo      map[string]*csRouter
+	// methods caches methodsOf; global is globalLimiter's text.
+	methods    map[*csClass]map[string][]*csFunc
+	global     string
+	globalRead bool
 	// convs are the Razor Pages conventions, patterns the conventional MVC routes.
 	convs    []razorConv
 	patterns []mvcPattern
@@ -272,6 +287,11 @@ type csRec struct {
 	project     *csProject
 	line        int
 	ev          csEvidence
+	// body is the handler; owner the class it is a method of, if any; mw the
+	// text of the conventions applied to the endpoint.
+	body  codeBody
+	owner *csClass
+	mw    string
 }
 
 type csIndex struct {
@@ -678,7 +698,13 @@ func (ix *csIndex) action(p *csProject, c *csClass, m csMember, class csEvidence
 			}
 			rt := Route{Method: verb, Path: pth, FilePath: f.path, Line: line, Authn: ev.authn, Authz: ev.authz, Reader: ReaderASPNET}
 			ix.out = append(ix.out, rt)
-			ix.views = append(ix.views, routeView{route: rt, guardUnseen: guarded, declaredPublic: ev.public, framework: "aspnet"})
+			own := codeBody{path: f.path, sans: f.sans, lineStarts: f.lineStarts, from: m.declStart, to: m.end}
+			attrs := csAttrText(f, c.attrs) + csAttrText(f, m.attrs) + p.globalLimiter()
+			if bases := p.classes[c.base]; len(bases) == 1 {
+				attrs += csAttrText(bases[0].file, bases[0].attrs)
+			}
+			ix.views = append(ix.views, routeView{route: rt, guardUnseen: guarded, declaredPublic: ev.public, framework: "aspnet", extraText: attrs,
+				resolveCallees: func() (string, []siteRef) { return p.handlerCallees(own, c, f) }})
 		}
 	}
 }

@@ -3,6 +3,7 @@ package authz
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -60,8 +61,20 @@ import (
 // by name), and Spring and JAX-RS (a method called through a field or
 // parameter whose declared type is a class, or the implementation of an
 // interface, in the repository). A Next.js route handler reads the checks in its
-// own file only (imports are not followed). Known gap: Laravel, Go, ASP.NET,
-// Rails and Actix report no check site.
+// own file only (imports are not followed). Laravel, Go, ASP.NET, Rails and
+// Actix report the check the same way, from the handler's own body (a closure,
+// a controller action, an actix function) and from the functions it calls: in
+// the same file or class for a Laravel controller, a Rails controller (its
+// ancestors and modules), an ASP.NET controller or minimal API (a method of the
+// class, or of the class a field's declared type names), and an actix handler;
+// in the same package for a Go handler (a function or method called by name,
+// whose callee's own callee must stay in its file). An argon2 or scrypt key
+// derivation counts as a check in Go only when the same body compares it
+// (subtle.ConstantTimeCompare, bytes.Equal, hmac.Equal). Known gaps: Razor
+// Pages, axum (no route view of it), a service class outside the controllers
+// directory of a Laravel or Rails application, a limiter written in a model,
+// middleware class, initializer or proxy configuration this reader does not
+// open.
 
 // BruteForceRuleID is AUTHN-002.
 const BruteForceRuleID = "AUTHN-002"
@@ -90,7 +103,7 @@ var issueStepSegments = setOf("request", "issue", "send", "resend", "start")
 var otpSegments = setOf("otp", "mfa", "2fa", "totp", "code")
 
 // limiterRe is attempt limiting on a route chain or in a handler.
-var limiterRe = regexp.MustCompile(`(?i)rate[_-]?limit|ratelimit|throttl|\w*limiter\b|slow[_-]?down|express[_-]?brute|\bbrute\w*|lock[_-]?out|locked[_-]?until|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?|(?:login|auth|signin|password)[_-]?attempts?|max[_-]?attempts|attempt[_-]?count|captcha|turnstile|bucket4j|@RateLimiter\b|\baxes\b`)
+var limiterRe = regexp.MustCompile(`(?i)rate[_-]?limit|ratelimit|throttl|\w*limiter\b|slow[_-]?down|express[_-]?brute|\bbrute\w*|lock[_-]?out|locked[_-]?until|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?|(?:login|auth|signin|password)[_-]?attempts?|max[_-]?attempts|attempt[_-]?count|captcha|turnstile|bucket4j|@RateLimiter\b|\baxes\b|\block(?:able)\b|governor|\btollbooth\b|\bhttprate\b|\brack[_:-]*attack\b|\b(?:Check)?PasswordSignInAsync\s*\([^)]*,\s*true\s*\)`)
 
 // globalLimiterRe is attempt limiting applied to every request of the
 // application, wherever it is written.
@@ -105,7 +118,11 @@ var globalLimiterRe = regexp.MustCompile(`(?i)\.use\(\s*(?:['"]/['"]\s*,\s*)?\w*
 // password reset unlocks the account, and a login resets the count on success.
 // That is the opposite of limiting attempts, though it names the same fields.
 var lockClearRe = regexp.MustCompile(`(?i)\bset(?:locked(?:[_-]?until)?|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*\(\s*(?:null|nil|none|undefined|false|0)\s*\)` +
-	`|\b(?:locked[_-]?until|is[_-]?locked|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?)\s*[:=]\s*(?:null|nil|none|undefined|false|0)\b`)
+	`|\b(?:locked[_-]?until|is[_-]?locked|account[_-]?locked|failed[_-]?(?:login[_-]?)?attempts?|lockout[_-]?(?:end|enabled|on[_-]?failure)|should[_-]?lockout)\s*[:=]\s*(?:null|nil|none|undefined|false|0)\b` +
+	// ASP.NET Identity, Rails and Laravel name the clearing call, not a field
+	// (ResetAccessFailedCountAsync names none of limiterRe's words, so it needs no entry).
+	`|\bSetLockoutEndDateAsync\s*\(\s*\w+\s*,\s*(?:null|DateTimeOffset\s*\.\s*MinValue)\s*\)|\bSetLockoutEnabledAsync\s*\(\s*\w+\s*,\s*false\s*\)` +
+	`|\breset[_-]?failed[_-]?(?:login[_-]?)?attempts?\w*|\bRateLimiter\s*::\s*(?:clear|resetAttempts)\s*\(`)
 
 // limitsAttempts reports whether text limits or counts attempts, reading it
 // without its lock-clearing expressions: only the clearing expression itself
@@ -227,6 +244,40 @@ type bruteForceHit struct {
 	site bool
 }
 
+// The password checks the compiled and server-side languages add. They are
+// read only in a file of their own language: `.authenticate(` is a login in
+// Ruby and the name of a Passport middleware in JavaScript.
+var (
+	goCheckRe     = regexp.MustCompile(`\bbcrypt\s*\.\s*CompareHashAndPassword\s*\(|\bargon2id?\s*\.\s*ComparePasswordAndHash\s*\(`)
+	phpCheckRe    = regexp.MustCompile(`\bHash\s*::\s*check\s*\(|\bpassword_verify\s*\(|\bAuth\s*::\s*(?:guard\s*\([^)]*\)\s*->\s*)?attempt\s*\(|\bauth\s*\(\s*[^)]*\)\s*->\s*attempt\s*\(`)
+	csharpCheckRe = regexp.MustCompile(`\b(?:PasswordSignInAsync|CheckPasswordAsync|CheckPasswordSignInAsync|VerifyHashedPassword)\s*\(|\bBCrypt\s*\.\s*(?:Enhanced)?Verify\s*\(`)
+	rubyCheckRe   = regexp.MustCompile(`\.\s*authenticate\s*\(|\bvalid_password\?\s*\(|\bBCrypt::Password\s*\.\s*new\s*\([^)]*\)\s*==|\bauthenticate_by\s*\(`)
+	rustCheckRe   = regexp.MustCompile(`\bbcrypt\s*::\s*verify\s*\(|\bpbkdf2\s*::\s*\w*(?:verify|check)\w*\s*\(|\bscrypt\s*::\s*scrypt_check\s*\(`)
+	// goDeriveRe derives a key from a password; it is a check only where the
+	// same body compares the result.
+	goDeriveRe  = regexp.MustCompile(`\bargon2\s*\.\s*(?:IDKey|Key)\s*\(|\bscrypt\s*\.\s*Key\s*\(`)
+	goCompareRe = regexp.MustCompile(`\bsubtle\s*\.\s*ConstantTimeCompare\s*\(|\bbytes\s*\.\s*Equal\s*\(|\bhmac\s*\.\s*Equal\s*\(`)
+)
+
+// checkPatterns are the regexps that find a password check in a file of the
+// given path, and whether Go's key derivations count there.
+func checkPatterns(file string) (res []*regexp.Regexp, derive bool) {
+	lower := strings.ToLower(file)
+	switch {
+	case strings.HasSuffix(lower, ".go"):
+		return []*regexp.Regexp{passwordCheckRe, goCheckRe}, true
+	case strings.HasSuffix(lower, ".php"):
+		return []*regexp.Regexp{passwordCheckRe, phpCheckRe}, false
+	case strings.HasSuffix(lower, ".cs"):
+		return []*regexp.Regexp{passwordCheckRe, csharpCheckRe}, false
+	case strings.HasSuffix(lower, ".rb"):
+		return []*regexp.Regexp{passwordCheckRe, rubyCheckRe}, false
+	case strings.HasSuffix(lower, ".rs"):
+		return []*regexp.Regexp{passwordCheckRe, rustCheckRe}, false
+	}
+	return []*regexp.Regexp{passwordCheckRe}, false
+}
+
 // passwordCheckSites returns the line of each password check in text[from:to].
 // A declaration of a function named like a check (`function checkPassword(`) is
 // not a check.
@@ -234,25 +285,39 @@ func passwordCheckSites(file, text string, lineStarts []int, from, to int) []sit
 	if from < 0 || to > len(text) || from >= to {
 		return nil
 	}
-	var out []siteRef
-	for _, loc := range passwordCheckRe.FindAllStringIndex(text[from:to], -1) {
-		at := from + loc[0]
-		if declaresFunction(text, at, from+loc[1]-1) {
-			continue
-		}
-		out = append(out, siteRef{file, lineAt(lineStarts, at)})
+	res, derive := checkPatterns(file)
+	if derive && goCompareRe.MatchString(text[from:to]) {
+		res = append(res[:len(res):len(res)], goDeriveRe)
 	}
+	var out []siteRef
+	seen := map[int]bool{}
+	for _, re := range res {
+		for _, loc := range re.FindAllStringIndex(text[from:to], -1) {
+			at := from + loc[0]
+			if seen[at] || declaresFunction(text, at, from+loc[1]-1) {
+				continue
+			}
+			seen[at] = true
+			out = append(out, siteRef{file, lineAt(lineStarts, at)})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].line < out[j].line })
 	return out
 }
 
-var declKeywordRe = regexp.MustCompile(`\b(?:def|function|func|fn)\s+$`)
+var declKeywordRe = regexp.MustCompile(`\b(?:def\s+(?:self\s*\.\s*)?|def\s+self\s*|function\s+&?|func\s*(?:\([^)]*\)\s*)?|fn\s+)$`)
+
+// declModifierRe: modifiers and a return type before a name, `public async
+// Task<bool> `, which a call never has.
+var declModifierRe = regexp.MustCompile(`\b(?:public|private|protected|internal|static|async|override|virtual|abstract|sealed|extern|unsafe|pub)\s+(?:[\w<>\[\],.?:&*]+\s+)*$`)
 
 // declaresFunction reports whether the call-shaped match at [at, open] is a
-// declaration: preceded by a function keyword, or its parameter list is
-// followed by a body.
+// declaration: preceded by a function keyword or by modifiers and a type, or
+// its parameter list is followed by a body.
 func declaresFunction(text string, at, open int) bool {
 	lineStart := strings.LastIndexByte(text[:at], '\n') + 1
-	if declKeywordRe.MatchString(text[lineStart:at]) {
+	before := text[lineStart:at]
+	if declKeywordRe.MatchString(before) || declModifierRe.MatchString(before) {
 		return true
 	}
 	end := matchClose(text, open)

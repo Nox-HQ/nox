@@ -96,6 +96,8 @@ type rsCtx struct {
 	prefix       string
 	authn, authz string
 	opaque       bool
+	// mw is the text of every wrap the route sits under, for attempt limiting.
+	mw string
 }
 
 type rsRec struct {
@@ -104,6 +106,9 @@ type rsRec struct {
 	line         int
 	authn, authz string
 	opaque       bool
+	// body is the handler, mw the text of the wraps over it.
+	body codeBody
+	mw   string
 }
 
 type rsIndex struct {
@@ -410,6 +415,7 @@ func (ix *rsIndex) build(f *rsFile, ch rsChain, parent rsCtx, depth int) {
 			if len(args) > 0 {
 				n, z := rsMiddleware(f.sans[args[0].start:args[0].end])
 				ctx.authn, ctx.authz = firstNonEmpty(ctx.authn, n), firstNonEmpty(ctx.authz, z)
+				ctx.mw += " " + f.sans[args[0].start:args[0].end]
 			}
 		}
 	}
@@ -475,6 +481,7 @@ func (ix *rsIndex) service(f *rsFile, arg span, ctx rsCtx, depth int) {
 			if r.wrap != "" {
 				n, z := rsMiddleware(r.wrap)
 				rctx.authn, rctx.authz = firstNonEmpty(rctx.authn, n), firstNonEmpty(rctx.authz, z)
+				rctx.mw += " " + r.wrap
 			}
 			ix.record(fn.file, rctx, r.method, r.path, r.line, ev)
 		}
@@ -506,14 +513,18 @@ func (ix *rsIndex) route(f *rsFile, ctx rsCtx, path string, _ bool, expr span, l
 	}
 }
 
-type rsEvidence struct{ authn string }
+type rsEvidence struct {
+	authn string
+	body  codeBody
+}
 
 func (ix *rsIndex) fnEvidence(fn *rsFn) rsEvidence {
 	params := rsOptionRe.ReplaceAllString(fn.file.sans[fn.params.start:fn.params.end], "")
+	ev := rsEvidence{body: codeBody{path: fn.file.path, sans: fn.file.sans, lineStarts: fn.file.lineStarts, from: fn.body.start, to: fn.body.end}}
 	if rsAuthTypeRe.MatchString(params) || (fn.body.end > fn.body.start && rsInlineRe.MatchString(fn.file.sans[fn.body.start:fn.body.end])) {
-		return rsEvidence{authn: inlineAuthLabel}
+		ev.authn = inlineAuthLabel
 	}
-	return rsEvidence{}
+	return ev
 }
 
 // handlerEvidence reads the handler argument of `.to(...)`: a function of the tree or a closure.
@@ -521,10 +532,11 @@ func (ix *rsIndex) handlerEvidence(f *rsFile, arg span) rsEvidence {
 	arg = trimSpan(f.code, arg)
 	text := f.sans[arg.start:arg.end]
 	if strings.HasPrefix(text, "|") || strings.HasPrefix(text, "move") || strings.HasPrefix(text, "async") {
+		ev := rsEvidence{body: codeBody{path: f.path, sans: f.sans, lineStarts: f.lineStarts, from: arg.start, to: arg.end}}
 		if rsInlineRe.MatchString(text) || rsAuthTypeRe.MatchString(rsOptionRe.ReplaceAllString(text, "")) {
-			return rsEvidence{authn: inlineAuthLabel}
+			ev.authn = inlineAuthLabel
 		}
-		return rsEvidence{}
+		return ev
 	}
 	if fn := ix.resolve(text, f); fn != nil {
 		return ix.fnEvidence(fn)
@@ -539,7 +551,7 @@ func (ix *rsIndex) record(f *rsFile, ctx rsCtx, method, rel string, line int, ev
 		return
 	}
 	ix.seen[key] = true
-	ix.recs = append(ix.recs, rsRec{method: method, path: p, file: f, line: line, authn: firstNonEmpty(ctx.authn, ev.authn), authz: ctx.authz, opaque: ctx.opaque})
+	ix.recs = append(ix.recs, rsRec{method: method, path: p, file: f, line: line, authn: firstNonEmpty(ctx.authn, ev.authn), authz: ctx.authz, opaque: ctx.opaque, body: ev.body, mw: ctx.mw})
 }
 
 // rsMiddleware judges a wrap argument by its name: `HttpAuthentication::bearer(v)`.
@@ -573,7 +585,39 @@ func (ix *rsIndex) routes() ([]Route, []routeView) {
 	for _, r := range ix.recs {
 		rt := Route{Method: r.method, Path: r.path, FilePath: r.file.path, Line: r.line, Authn: r.authn, Authz: r.authz, Reader: ReaderActix}
 		routes = append(routes, rt)
-		views = append(views, routeView{route: rt, guardUnseen: r.opaque, framework: "actix"})
+		views = append(views, routeView{route: rt, guardUnseen: r.opaque, framework: "actix", extraText: r.mw,
+			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(r.body) }})
 	}
 	return routes, views
+}
+
+var rsCallNameRe = regexp.MustCompile(`(?:self\s*\.\s*)?((?:\w+\s*::\s*)*[A-Za-z_]\w*)\s*\(`)
+
+// handlerCallees reads an actix handler's own body and the functions it calls
+// by name (in the tree), and the functions those call in their own file.
+func (ix *rsIndex) handlerCallees(own codeBody) (string, []siteRef) {
+	files := map[string]*rsFile{}
+	for _, f := range ix.files {
+		files[f.path] = f
+	}
+	return readHops(own, func(b codeBody, hop int) []codeBody {
+		f := files[b.path]
+		if f == nil {
+			return nil
+		}
+		var out []codeBody
+		seen := map[*rsFn]bool{}
+		for _, name := range receiverlessCalls(rsCallNameRe, b.text()) {
+			fn := ix.resolve(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.ReplaceAll(name, " ", ""), "crate::"), "self::"), "Self::"), f)
+			if fn == nil || seen[fn] || fn.body.end <= fn.body.start || (hop > 1 && fn.file != f) {
+				continue
+			}
+			seen[fn] = true
+			out = append(out, codeBody{path: fn.file.path, sans: fn.file.sans, lineStarts: fn.file.lineStarts, from: fn.body.start, to: fn.body.end})
+			if len(out) >= maxCallees {
+				break
+			}
+		}
+		return out
+	})
 }

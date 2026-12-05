@@ -272,6 +272,8 @@ func (e *csExec) links(cur *csRouter, segs []seg) *csRouter {
 			cur.ev.authn = firstNonEmpty(cur.ev.authn, ".RequireAuthorization()")
 		case name == "AllowAnonymous" && cur != nil && cur.parent != nil:
 			cur.ev.public = true
+		case strings.Contains(name, "RateLimit") && cur != nil && cur.parent != nil:
+			cur.mw += " " + name
 		case name == "UseEndpoints" && len(args) == 1:
 			e.useEndpoints(args[0])
 		default:
@@ -342,9 +344,23 @@ func (e *csExec) endpoint(rt *csRouter, sg seg, args []span) int {
 		}
 	}
 	h := args[len(args)-1]
-	rec := csRec{rt: rt, method: method, rel: rel, file: e.f, project: e.p, line: lineAt(e.f.lineStarts, sg.start), ev: e.handlerEvidence(h)}
+	body, owner := e.handlerBody(h)
+	rec := csRec{rt: rt, method: method, rel: rel, file: e.f, project: e.p, line: lineAt(e.f.lineStarts, sg.start), ev: e.handlerEvidence(h), body: body, owner: owner}
 	e.ix.recs = append(e.ix.recs, rec)
 	return len(e.ix.recs) - 1
+}
+
+// handlerBody locates the delegate passed to MapGet: the lambda in place, or
+// the method a method group names and the class it belongs to.
+func (e *csExec) handlerBody(h span) (codeBody, *csClass) {
+	h = trimSpan(e.code, h)
+	if segs, ok := parseChain(e.code, h); ok && !segs[len(segs)-1].call {
+		if fn := e.p.funcs[segs[len(segs)-1].name]; fn != nil && !fn.dup {
+			return csFuncBody(fn), e.p.classOf(fn)
+		}
+		return codeBody{}, nil
+	}
+	return codeBody{path: e.f.path, sans: e.f.sans, lineStarts: e.f.lineStarts, from: h.start, to: h.end}, nil
 }
 
 // handlerEvidence reads the delegate passed to MapGet: attributes on a lambda,
@@ -375,6 +391,7 @@ func (e *csExec) handlerEvidence(h span) csEvidence {
 
 // convention applies .RequireAuthorization() and .AllowAnonymous() to the endpoint just mapped.
 func (e *csExec) convention(rec *csRec, sg seg) {
+	rec.mw += " " + sg.name
 	switch sg.name {
 	case "RequireAuthorization":
 		rec.ev.authn = firstNonEmpty(rec.ev.authn, ".RequireAuthorization()")
@@ -421,7 +438,10 @@ func (ix *csIndex) routes() ([]Route, []routeView) {
 		seen[key] = true
 		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: ev.authn, Authz: ev.authz, Reader: ReaderASPNET}
 		ix.out = append(ix.out, rt)
-		ix.views = append(ix.views, routeView{route: rt, guardUnseen: (opaque || rec.project.guarded) && !ev.public, declaredPublic: ev.public, framework: "aspnet"})
+		rec := rec
+		ix.views = append(ix.views, routeView{route: rt, guardUnseen: (opaque || rec.project.guarded) && !ev.public, declaredPublic: ev.public, framework: "aspnet",
+			extraText:      rec.mw + " " + rec.rt.middlewareText() + rec.project.globalLimiter(),
+			resolveCallees: func() (string, []siteRef) { return rec.project.handlerCallees(rec.body, rec.owner, rec.file) }})
 	}
 	ix.razorRoutes()
 	return ix.out, ix.views
