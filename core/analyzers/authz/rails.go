@@ -562,6 +562,8 @@ type rbClass struct {
 	lex      []string // enclosing scopes, outermost first
 	ops      []rbOp
 	actions  map[string]string
+	// actionAt is the offset in the file's sans of the text in actions.
+	actionAt map[string]int
 	opaque   bool
 	dynamic  bool // defines actions at run time: "not defined" proves nothing
 }
@@ -709,6 +711,7 @@ func (ix *rbIndex) addFile(f *rbFile) {
 					fr.cls, fr.action = c, m[1]
 					if st.opens == st.ends {
 						c.actions[m[1]] = st.sans(f)
+						c.actionAt[m[1]] = st.start
 					}
 				}
 			}
@@ -731,7 +734,7 @@ func (ix *rbIndex) declare(f *rbFile, name, super string, module bool, lex []str
 	if !strings.HasPrefix(name, "::") && len(lex) > 0 {
 		fqn = lex[len(lex)-1] + "::" + name
 	}
-	c := &rbClass{file: f, fqn: fqn, isModule: module, super: strings.TrimPrefix(super, "::"), lex: lex, actions: map[string]string{}, dynamic: rbDynamicRe.MatchString(f.code)}
+	c := &rbClass{file: f, fqn: fqn, isModule: module, super: strings.TrimPrefix(super, "::"), lex: lex, actions: map[string]string{}, actionAt: map[string]int{}, dynamic: rbDynamicRe.MatchString(f.code)}
 	ix.classes[rbKey(fqn)] = append(ix.classes[rbKey(fqn)], c)
 	kind := "class"
 	if module {
@@ -759,6 +762,9 @@ func (ix *rbIndex) classStatement(f *rbFile, st rbStmt, c *rbClass, cond, inIncl
 		ix.addCallbacks(c, f, st, "add", args, cond, &fr)
 	case rbSkipRe.MatchString(head):
 		ix.addCallbacks(c, f, st, "skip", args, cond, &fr)
+	case head == "rate_limit":
+		// Rails 7.2: a throttle on the controller's actions, named so that a limiter is visible.
+		c.ops = append(c.ops, rbOp{kind: "add", name: head, only: rbSet(args.kw["only"]), except: rbSet(args.kw["except"]), conditional: cond || rbUncertain(args)})
 	case head == "allow_unauthenticated_access":
 		c.ops = append(c.ops, rbOp{kind: "skip", name: "require_authentication", only: rbSet(args.kw["only"]), except: rbSet(args.kw["except"]), conditional: cond || rbUncertain(args)})
 	case head == "http_basic_authenticate_with", head == "acts_as_token_authentication_handler_for":
@@ -831,6 +837,7 @@ func (ix *rbIndex) pop(f *rbFile, stack []rbFrame, st rbStmt) []rbFrame {
 	case "def":
 		if fr.cls != nil && fr.action != "" {
 			fr.cls.actions[fr.action] = f.sans[fr.start:st.end]
+			fr.cls.actionAt[fr.action] = fr.start
 		}
 	case "cb":
 		if rbHasInlineAuth(f.sans[fr.start:st.end]) {
@@ -852,6 +859,10 @@ type rbEvidence struct {
 	// paramsRead: a callback that runs for the action reads `params`, so what
 	// the action renders can depend on the request, whatever its own body says.
 	paramsRead bool
+	// chain and mods are the classes and modules the action's definitions come
+	// from; callbacks is the text of the callbacks that run for it.
+	chain, mods []*rbClass
+	callbacks   string
 }
 
 type rbState struct {
@@ -959,10 +970,14 @@ func (ix *rbIndex) evidence(c *rbClass, action string) rbEvidence {
 		}
 		ix.expand(cls, st, action, 0)
 	}
-	ev := rbEvidence{unseen: st.unseen, defined: st.defined, complete: !st.incomplete}
+	ev := rbEvidence{unseen: st.unseen, defined: st.defined, complete: !st.incomplete, chain: chain, mods: st.mods}
 	defs := rbDefs(chain, st.mods)
+	var callbacks strings.Builder
 	for _, n := range st.order {
 		op, ok := st.active[n]
+		if ok {
+			callbacks.WriteString(" " + n + " " + defs[n])
+		}
 		if !ok || ix.optionalPair(chain, n) {
 			continue
 		}
@@ -990,10 +1005,57 @@ func (ix *rbIndex) evidence(c *rbClass, action string) rbEvidence {
 	for i := len(chain) - 1; i >= 0 && ev.body == ""; i-- {
 		ev.body = chain[i].actions[action]
 	}
+	ev.callbacks = callbacks.String()
 	if ev.authn == "" && ev.authz == "" && rbHasInlineAuth(ev.body) {
 		ev.authn = inlineAuthLabel
 	}
 	return ev
+}
+
+// rbBodyOf finds the definition of a method in the classes and modules of an
+// action's controller: the leaf class wins, then its ancestors, then modules.
+func rbBodyOf(chain, mods []*rbClass, name string) (codeBody, bool) {
+	pools := make([]*rbClass, 0, len(chain)+len(mods))
+	for i := len(chain) - 1; i >= 0; i-- {
+		pools = append(pools, chain[i])
+	}
+	pools = append(pools, mods...)
+	for _, c := range pools {
+		if text, ok := c.actions[name]; ok {
+			at := c.actionAt[name]
+			return codeBody{path: c.file.path, sans: c.file.sans, lineStarts: c.file.lineStarts, from: at, to: at + len(text)}, true
+		}
+	}
+	return codeBody{}, false
+}
+
+// rbCallRe finds a method called with no receiver, or on self.
+var rbCallRe = regexp.MustCompile(`(?:self\s*\.\s*)?([a-z_]\w*[?!]?)`)
+
+// handlerCallees reads an action's own body and the methods of its controller
+// (its ancestors and modules) that it calls without a receiver, and those
+// methods' own callees; the password checks in all of them.
+func (ev rbEvidence) handlerCallees(action string) (string, []siteRef) {
+	own, ok := rbBodyOf(ev.chain, ev.mods, action)
+	if !ok {
+		return "", nil
+	}
+	names := map[string]string{own.key(): action}
+	return readHops(own, func(b codeBody, _ int) []codeBody {
+		var out []codeBody
+		seen := map[string]bool{names[b.key()]: true}
+		for _, name := range receiverlessCalls(rbCallRe, b.text()) {
+			if seen[name] || len(out) >= maxCallees {
+				continue
+			}
+			seen[name] = true
+			if cb, found := rbBodyOf(ev.chain, ev.mods, name); found {
+				names[cb.key()] = name
+				out = append(out, cb)
+			}
+		}
+		return out
+	})
 }
 
 var rbParamsRe = regexp.MustCompile(`\bparams\b`)
@@ -1096,7 +1158,7 @@ func (ix *rbIndex) optionalPair(chain []*rbClass, name string) bool {
 
 // readRails reads every Rails routes file in files and joins its routes to
 // their controllers.
-func readRails(files map[string]*rbFile, order []string) ([]Route, []routeView) {
+func readRails(files map[string]*rbFile, order []string, global string) ([]Route, []routeView) {
 	ix := &rbIndex{classes: map[string][]*rbClass{}}
 	for _, p := range order {
 		if rbControllerFileRe.MatchString(p) {
@@ -1114,6 +1176,7 @@ func readRails(files map[string]*rbFile, order []string) ([]Route, []routeView) 
 	statics := make([]bool, len(parser.routes))
 	for i, r := range parser.routes {
 		rt, v, static := ix.finish(r)
+		v.extraText += " " + global
 		routes, views, statics[i] = append(routes, rt), append(views, v), static
 	}
 	rbMarkShells(parser.routes, views, statics)
@@ -1177,6 +1240,8 @@ func (ix *rbIndex) finish(r rbRoute) (Route, routeView, bool) {
 	}
 	v.route = rt
 	v.handler = ev.body
+	v.extraText = ev.callbacks
+	v.resolveCallees = func() (string, []siteRef) { return ev.handlerCallees(r.action) }
 	v.guardUnseen = v.guardUnseen || ev.unseen
 	if ev.complete && !ev.defined && r.method != "GET" && r.method != "ALL" {
 		v.guardUnseen = true // a route to an action nothing defines answers 404, not the data

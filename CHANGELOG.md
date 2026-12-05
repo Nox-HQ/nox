@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AUTHN-002 (CWE-307) now also reports each password-check site (`site:
+  credential check`) a login route makes or reaches in Laravel, Go (net/http,
+  gin, echo, chi, gorilla/mux), ASP.NET Core (controllers and minimal APIs),
+  Rails and actix-web, as it already did for Express, Fastify, Next, NestJS,
+  Django, Flask, FastAPI, Spring and JAX-RS. The handler's own body is read, one
+  hop of callees (a method of the same class, a function of the same Go
+  package, a service class a field's declared type names) and a second hop that
+  stays in the callee's file or class. New check idioms: `bcrypt.CompareHash
+  AndPassword`, `argon2.IDKey`/`scrypt.Key` compared in constant time,
+  `Hash::check`, `password_verify`, `Auth::attempt`, `PasswordSignInAsync`,
+  `CheckPasswordAsync`, `VerifyHashedPassword`, `BCrypt.Verify`, `.authenticate(`,
+  `valid_password?`, `authenticate_by`, `bcrypt::verify`, `verify_password`,
+  `pbkdf2::...verify`. The route is now also read for limiters in these
+  frameworks (`throttle:` middleware and `RateLimiter::`, `[EnableRateLimiting]`
+  and `.RequireRateLimiting`, Rails `rate_limit`, callbacks, `Rack::Attack` and
+  Devise `:lockable`, `httprate`/`tollbooth`/`rate.NewLimiter` middleware, actix
+  `Governor`), and `lockoutOnFailure: false`, `LockoutEnd = null`,
+  `ResetAccessFailedCount*` and `RateLimiter::clear` no longer count as one.
 - DATA-013 (cleartext storage of a sensitive identifier, CWE-312) now covers Go,
   C#, PHP and Ruby: GORM, EF Core, Eloquent/Doctrine and ActiveRecord writes,
   SQL strings, `os.WriteFile`/`File.WriteAllText`/`file_put_contents`/`File.write`,

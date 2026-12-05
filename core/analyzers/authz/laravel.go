@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -404,6 +405,7 @@ type phpRoute struct {
 	cls          string // class as written
 	action       string
 	inline       string // a closure handler's text
+	inlineAt     int    // where it starts in the file's sans
 	handlerKnown bool
 	mw           []phpMW
 	without      map[string]bool
@@ -737,6 +739,9 @@ func (p *laravelParser) verb(f *phpFile, methods []string, pathArg span, rest []
 		return // view, redirect, fallback... have no handler to read
 	}
 	r.cls, r.action, r.inline = cls, action, inline
+	if inline != "" {
+		r.inlineAt = rest[0].start + len(f.text(rest[0])) - len(strings.TrimLeft(f.text(rest[0]), " \t\r\n"))
+	}
 	r.handlerKnown = cls != "" || inline != ""
 	for _, m := range methods {
 		rr := r
@@ -849,8 +854,13 @@ type phpClass struct {
 	super   string // resolved, as written when unresolved
 	ops     []phpOp
 	actions map[string]string
-	traits  []string
-	opaque  bool
+	// actionAt is the offset of each action's body in the file's sans.
+	actionAt map[string]int
+	// mwText is the text of the constructor and of static middleware(), where
+	// a controller declares the middleware of its actions.
+	mwText string
+	traits []string
+	opaque bool
 }
 
 type phpIndex struct {
@@ -874,7 +884,7 @@ func (ix *phpIndex) addFile(p *laravelParser, f *phpFile, root string) {
 	}
 	for _, loc := range phpClassRe.FindAllStringSubmatchIndex(f.code, -1) {
 		name := f.sans[loc[2]:loc[3]]
-		c := &phpClass{file: f, fqn: strings.Trim(ns+"\\"+name, "\\"), actions: map[string]string{}}
+		c := &phpClass{file: f, fqn: strings.Trim(ns+"\\"+name, "\\"), actions: map[string]string{}, actionAt: map[string]int{}}
 		if loc[4] >= 0 {
 			c.super = phpResolve(f.sans[loc[4]:loc[5]], f.imports, ns)
 		}
@@ -948,6 +958,10 @@ func (ix *phpIndex) member(p *laravelParser, c *phpClass, f *phpFile, header str
 	}
 	body := span{bodyOpen + 1, end}
 	c.actions[m[1]] = f.sans[bodyOpen:end]
+	c.actionAt[m[1]] = bodyOpen
+	if m[1] == "__construct" || m[1] == "middleware" && strings.Contains(header, "static") {
+		c.mwText += " " + f.sans[bodyOpen:end]
+	}
 	switch {
 	case m[1] == "__construct":
 		p.constructorOps(c, f, body, root)
@@ -1446,10 +1460,12 @@ func (p *laravelParser) finish(files map[string]*phpFile, order []string) ([]Rou
 	for _, r := range p.routes {
 		rt := Route{Method: r.method, Path: r.path, FilePath: r.file.path, Line: r.line, Reader: ReaderLaravel}
 		v := routeView{framework: "laravel", guardUnseen: r.unseen || p.guarded(r)}
+		var mwText strings.Builder
 		for _, mw := range r.mw {
 			if r.without[strings.ToLower(mw.name)] || r.without[strings.ToLower(strings.SplitN(mw.name, ":", 2)[0])] {
 				continue
 			}
+			mwText.WriteString(" " + mw.name)
 			switch {
 			case mw.class == "authn" && rt.Authn == "":
 				rt.Authn = "middleware '" + mw.name + "'"
@@ -1460,6 +1476,10 @@ func (p *laravelParser) finish(files map[string]*phpFile, order []string) ([]Rou
 		switch {
 		case r.inline != "":
 			v.handler = r.inline
+			own := codeBody{path: r.file.path, sans: r.file.sans, lineStarts: r.file.lineStarts, from: r.inlineAt, to: r.inlineAt + len(r.inline)}
+			v.resolveCallees = func() (string, []siteRef) {
+				return readHops(own, func(codeBody, int) []codeBody { return nil })
+			}
 			if rt.Authn == "" && rt.Authz == "" && phpInlineAuth.MatchString(r.inline) {
 				rt.Authn = inlineAuthLabel
 			}
@@ -1479,6 +1499,8 @@ func (p *laravelParser) finish(files map[string]*phpFile, order []string) ([]Rou
 				rt.Authz = ev.authz
 			}
 			v.handler = ev.body
+			mwText.WriteString(" " + ix.constructorText(cls))
+			v.resolveCallees = func() (string, []siteRef) { return ix.handlerCallees(cls, r.action) }
 			v.guardUnseen = v.guardUnseen || ev.unseen
 			if ev.defined {
 				rt.HandlerFile, rt.HandlerFunc = cls.file.path, r.action
@@ -1488,7 +1510,105 @@ func (p *laravelParser) finish(files map[string]*phpFile, order []string) ([]Rou
 			}
 		}
 		v.route = rt
+		v.extraText = mwText.String()
 		routes, views = append(routes, rt), append(views, v)
 	}
 	return routes, views
+}
+
+// classChain is c and the controllers it extends, outermost first.
+func (ix *phpIndex) classChain(c *phpClass) []*phpClass {
+	var chain []*phpClass
+	seen := map[*phpClass]bool{}
+	for cur := c; cur != nil && !seen[cur]; {
+		seen[cur] = true
+		chain = append([]*phpClass{cur}, chain...)
+		if cur.super == "" {
+			break
+		}
+		next, ok := ix.lookup(cur.super)
+		if !ok {
+			break
+		}
+		cur = next
+	}
+	return chain
+}
+
+// constructorText is where the controller and the controllers it extends
+// declare middleware, for attempt limiting.
+func (ix *phpIndex) constructorText(c *phpClass) string {
+	var out strings.Builder
+	for _, cls := range ix.classChain(c) {
+		out.WriteString(cls.mwText)
+	}
+	return out.String()
+}
+
+var (
+	phpOwnCallRe  = regexp.MustCompile(`(?:\$this\s*->|\b(?:self|static)\s*::)\s*(\w+)\s*\(`)
+	phpFieldCall  = regexp.MustCompile(`\$this\s*->\s*(\w+)\s*->\s*(\w+)\s*\(`)
+	phpFieldTypeF = `\b([A-Z]\w*)\s+\$%s\b`
+)
+
+// actionBody finds the body of a method of c or of a controller it extends.
+func (ix *phpIndex) actionBody(c *phpClass, name string) (codeBody, *phpClass, bool) {
+	chain := ix.classChain(c)
+	for i := len(chain) - 1; i >= 0; i-- {
+		cls := chain[i]
+		if text, ok := cls.actions[name]; ok {
+			at := cls.actionAt[name]
+			return codeBody{path: cls.file.path, sans: cls.file.sans, lineStarts: cls.file.lineStarts, from: at, to: at + len(text)}, cls, true
+		}
+	}
+	return codeBody{}, nil, false
+}
+
+// handlerCallees reads an action's own body and the methods it calls: of its
+// own class and the controllers it extends (through $this, self or static), and
+// of a controller class held in a typed property ($this->auth->login()). The
+// second hop stays in the class the first was found in.
+func (ix *phpIndex) handlerCallees(c *phpClass, action string) (string, []siteRef) {
+	own, _, ok := ix.actionBody(c, action)
+	if !ok {
+		return "", nil
+	}
+	owners := map[string]*phpClass{own.key(): c}
+	return readHops(own, func(b codeBody, hop int) []codeBody {
+		cls := owners[b.key()]
+		if cls == nil {
+			return nil
+		}
+		var out []codeBody
+		add := func(target *phpClass, name string) {
+			if cb, _, found := ix.actionBody(target, name); found && len(out) < maxCallees && cb.key() != b.key() {
+				owners[cb.key()] = target
+				out = append(out, cb)
+			}
+		}
+		seen := map[string]bool{}
+		for _, m := range phpOwnCallRe.FindAllStringSubmatch(b.text(), -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				add(cls, m[1])
+			}
+		}
+		if hop > 1 {
+			return out
+		}
+		for _, m := range phpFieldCall.FindAllStringSubmatch(b.text(), -1) {
+			if seen[m[1]+"."+m[2]] {
+				continue
+			}
+			seen[m[1]+"."+m[2]] = true
+			tm := regexp.MustCompile(fmt.Sprintf(phpFieldTypeF, regexp.QuoteMeta(m[1]))).FindStringSubmatch(cls.file.code)
+			if tm == nil {
+				continue
+			}
+			if cands := ix.byShort[strings.ToLower(tm[1])]; len(cands) == 1 {
+				add(cands[0], m[2])
+			}
+		}
+		return out
+	})
 }

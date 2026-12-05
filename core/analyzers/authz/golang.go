@@ -107,6 +107,18 @@ type goRouter struct {
 	// late: gorilla/mux applies a router's middleware when a request matches
 	// one of its routes, so a Use covers the routes written before it too.
 	late string
+	// mwText is the text of every middleware passed to this router, whatever
+	// it is: AUTHN-002 reads it for a rate limiter.
+	mwText string
+}
+
+// middlewareText is the text of the middleware of r and the routers above it.
+func (r *goRouter) middlewareText() string {
+	var parts []string
+	for c := r; c != nil; c = c.parent {
+		parts = append(parts, c.mwText)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (r *goRouter) fullPrefix() string {
@@ -161,7 +173,16 @@ type goPkg struct {
 	all     []*goFunc
 }
 
+// goBodyRef is a handler's body in the file that holds it.
+type goBodyRef struct {
+	file     *goFile
+	from, to int
+}
+
 type goRec struct {
+	// body is the handler's body; mw the text of the middleware passed with it.
+	body                 goBodyRef
+	mw                   string
 	rt                   *goRouter
 	method, rel          string
 	file                 *goFile
@@ -701,6 +722,7 @@ func (e *goExec) literal(s span) (string, bool) {
 
 func (e *goExec) use(r *goRouter, args []span) {
 	if r.kind == goMux {
+		e.noteMiddleware(r, args)
 		for _, a := range args {
 			if authn, _ := e.mwEvidence(a); authn != "" && r.late == "" {
 				r.late = authn
@@ -709,6 +731,7 @@ func (e *goExec) use(r *goRouter, args []span) {
 		return
 	}
 	if r.kind == goEcho && r.engine {
+		e.noteMiddleware(r, args)
 		for _, a := range args {
 			if authn, _ := e.mwEvidence(a); authn != "" && r.root.late == "" {
 				r.root.late = authn
@@ -719,7 +742,15 @@ func (e *goExec) use(r *goRouter, args []span) {
 	e.applyMiddleware(r, args)
 }
 
+// noteMiddleware keeps the text of middleware passed to r.
+func (e *goExec) noteMiddleware(r *goRouter, args []span) {
+	for _, a := range args {
+		r.mwText += " " + e.file.sans[a.start:a.end]
+	}
+}
+
 func (e *goExec) applyMiddleware(r *goRouter, args []span) {
+	e.noteMiddleware(r, args)
 	for _, a := range args {
 		authn, authz := e.mwEvidence(a)
 		if r.authn == "" {
@@ -799,7 +830,7 @@ func (e *goExec) mwEvidence(a span) (authn, authz string) {
 // handlerEvidence reads a handler argument: a wrapping call such as
 // requireAuth(h) is middleware; a function literal or a function of the
 // scanned tree is judged by what it does with the caller.
-func (e *goExec) handlerEvidence(a span) (authn, authz, body string) {
+func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyRef) {
 	a = trimSpan(e.file.code, a)
 	for depth := 0; depth < 4; depth++ {
 		text := e.file.sans[a.start:a.end]
@@ -807,11 +838,11 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string) {
 			if goInlineAuthRe.MatchString(text) {
 				authn = firstNonEmpty(authn, inlineAuthLabel)
 			}
-			return authn, authz, text
+			return authn, authz, text, goBodyRef{e.file, a.start, a.end}
 		}
 		segs, ok := parseChain(e.file.code, a)
 		if !ok {
-			return authn, authz, ""
+			return authn, authz, "", ref
 		}
 		last := segs[len(segs)-1]
 		var names []string
@@ -822,11 +853,12 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string) {
 		if !last.call {
 			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil {
 				body = fn.file.sans[fn.body.start:fn.body.end]
+				ref = goBodyRef{fn.file, fn.body.start, fn.body.end}
 				if goInlineAuthRe.MatchString(body) {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 			}
-			return authn, authz, body
+			return authn, authz, body, ref
 		}
 		n, z := goMiddlewareClass(callee)
 		if n {
@@ -837,11 +869,11 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string) {
 		}
 		inner := splitArgs(e.file.code, last.args.start, last.args.end)
 		if len(inner) == 0 {
-			return authn, authz, ""
+			return authn, authz, "", ref
 		}
 		a = inner[0]
 	}
-	return authn, authz, ""
+	return authn, authz, "", ref
 }
 
 func firstNonEmpty(a, b string) string {
@@ -962,10 +994,14 @@ func (e *goExec) record(rt *goRouter, method, pat string, line int, handlers goH
 	for _, h := range handlers.mw {
 		n, z := e.mwEvidence(h)
 		rec.authn, rec.authz = firstNonEmpty(rec.authn, n), firstNonEmpty(rec.authz, z)
+		rec.mw += " " + e.file.sans[h.start:h.end]
 	}
 	for _, h := range handlers.handler {
-		n, z, _ := e.handlerEvidence(h)
+		n, z, _, ref := e.handlerEvidence(h)
 		rec.authn, rec.authz = firstNonEmpty(rec.authn, n), firstNonEmpty(rec.authz, z)
+		if rec.body.file == nil {
+			rec.body = ref
+		}
 	}
 	e.ix.recs = append(e.ix.recs, rec)
 }
@@ -1112,9 +1148,44 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader}
 		routes = append(routes, rt)
 		root := rec.rt.root
-		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go"})
+		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go",
+			extraText:      rec.mw + " " + rec.rt.middlewareText(),
+			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }})
 	}
 	return routes, views
+}
+
+// handlerCallees reads a handler's own body and the functions it calls: a
+// function or method of the package called by name, or of a scanned package it
+// imports; and, one level further, the functions those call in their own file.
+// It returns their text, for attempt limiting, and the password checks in them.
+func (ix *goIndex) handlerCallees(ref goBodyRef) (string, []siteRef) {
+	if ref.file == nil {
+		return "", nil
+	}
+	own := codeBody{path: ref.file.path, sans: ref.file.sans, lineStarts: ref.file.lineStarts, from: ref.from, to: ref.to}
+	files := map[string]*goFile{ref.file.path: ref.file}
+	return readHops(own, func(b codeBody, hop int) []codeBody {
+		f := files[b.path]
+		if f == nil {
+			return nil
+		}
+		var out []codeBody
+		seen := map[*goFunc]bool{}
+		for _, c := range findCalls(f.code, span{b.from, b.to}) {
+			fn, _ := ix.resolve(ix.pkgs[f.dir], f, c.callee)
+			if fn == nil || seen[fn] || (hop > 1 && fn.file != f) {
+				continue
+			}
+			seen[fn] = true
+			files[fn.file.path] = fn.file
+			out = append(out, codeBody{path: fn.file.path, sans: fn.file.sans, lineStarts: fn.file.lineStarts, from: fn.body.start, to: fn.body.end})
+			if len(out) >= maxCallees {
+				break
+			}
+		}
+		return out
+	})
 }
 
 // bodyStart finds the `{` of a function's body after its parameter list, which
