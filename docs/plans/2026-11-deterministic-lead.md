@@ -228,3 +228,20 @@ languages, anchored on what the code states:
   7100 -> 7147, F3 32.6 -> 33.1 (APPCFG-013 8 TP / 29 FP, APPCFG-014
   18 TP / 18 FP). The unlabelled hits read are the stated defect. 13 real
   repositories: one finding, a correct 14-day session TTL.
+
+### M4 recall rules — secrets in HTTP responses (CWE-200, 2026-12-05)
+
+CWE-200 had 133 dev false negatives, the largest class left outside
+authorization and business logic. Most are one-off "this field should not be
+in this view" judgements; one shape repeats and is stated in the code:
+
+- [x] RESPLEAK-001, a secret written into the HTTP response, all eight
+  languages: a stored secret read back to the client (signing secret, API
+  key, datasource password, internal key), or a reset token, verification
+  code or reset link returned to the requester. A credential returned once on
+  creation (201, POST handler) is the design and is not reported.
+- Measured on dev against main (APPCFG-013/014 merged): tp 1701 -> 1713,
+  fp 7147 -> 7152, F3 33.07 -> 33.29 (12 TP / 5 FP / 1 NS). The five
+  unlabelled hits are the stated defect: an SMS code and a debug OTP code
+  returned, a datasource password, a reset token returned outside production,
+  WebGoat's leaked-key lesson. 13 real repositories: no findings.

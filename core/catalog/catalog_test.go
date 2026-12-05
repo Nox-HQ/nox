@@ -177,8 +177,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// CWE-613).
 	// 1538 -> 1539 adds APPCFG-014 (a session or token lifetime beyond the
 	// NIST SP 800-63B AAL2 re-authentication limits, CWE-613).
-	if got := len(cat); got != 1539 {
-		t.Errorf("Catalog() returned %d rules, want 1539", got)
+	// 1539 -> 1540 adds RESPLEAK-001 (a stored secret or an out-of-band
+	// verifier written into the HTTP response, CWE-200).
+	if got := len(cat); got != 1540 {
+		t.Errorf("Catalog() returned %d rules, want 1540", got)
 	}
 }
 

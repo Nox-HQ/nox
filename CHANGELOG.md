@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- RESPLEAK-001 (CWE-200, secret written into the HTTP response), new analyzer.
+  Two shapes, both read from an expression that writes a response (Express
+  `res.json`/`res.send`, Fastify `reply.send`, `NextResponse.json`, a handler's
+  returned object, Flask `jsonify`, Django `JsonResponse`, a model's
+  `serialize()`/`to_dict()`/`toJSON()`, Spring `return Map.of(...)` /
+  `ResponseEntity` / `model.addAttribute` / a map filled in a controller, Kotlin
+  `mapOf`, Gin `c.JSON`, `json.NewEncoder(w).Encode`, ASP.NET `Ok(new {...})`,
+  Laravel `->json()`, Rails `render json:`):
+  - **stored secret read back:** a key such as `signingSecret`, `datasourcePwd`
+    or `apiKey` carrying a value, or a read such as `endpoint.getSecret()`,
+    `cfg.getSigningKey()`, `w.secret`.
+  - **out-of-band verifier returned:** `resetToken`, `verificationCode`, `otp`,
+    a reset or magic link, which belong in the e-mail or SMS to the account's
+    owner. Also read from a service's `return {...}` that carries a `message`
+    or `success` key (a NestJS service whose result the controller returns).
+  Not reported: a credential minted and returned once on creation (a 201, or a
+  handler registered for POST) — the design of API-key and webhook-secret
+  creation; masked or boolean reads (`getSecret() != null`, `slice(-4)`,
+  `mask(...)`); literals and object literals; a value that is undefined unless
+  generated; a secret passed into an ordinary call inside the response; a
+  `Map.of` built as an outbound request body.
+
 - APPCFG-013 (CWE-613, JWT expiry not enforced): a JSON Web Token that never
   stops working. One rule, two shapes, told apart by the `shape` metadata; both
   are reported at the line written, once per line.

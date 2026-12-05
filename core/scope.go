@@ -58,6 +58,7 @@ var analyzerScope = map[string]struct {
 	"protopollution": {ScopeCode, []string{"PROTO-*"}},
 	"errleak":        {ScopeCode, []string{"ERRLEAK-*"}},
 	"logleak":        {ScopeCode, []string{"LOGLEAK-*"}},
+	"respleak":       {ScopeCode, []string{"RESPLEAK-*"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},
 	"iac":            {ScopeIaC, []string{"IAC-*"}},
