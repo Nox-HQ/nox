@@ -79,6 +79,16 @@ func TestPasswordChangeOtherLanguagesKeepSessions(t *testing.T) {
 			"public class UserDao {\n    public void change(long id, String plain) {\n        jdbcTemplate.update(\"UPDATE users SET password = ? WHERE id = ?\", encoder.encode(plain), id);\n    }\n}\n", []int{3}},
 		{"java entityManager merge", "src/main/java/UserService.java", JV,
 			"public class UserService {\n    public void change(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        entityManager.merge(u);\n    }\n}\n", []int{3}},
+		{"java revoking a reset token record is not session revocation", "src/main/java/ResetService.java", JV,
+			"public class ResetService {\n    public void change(User u, String plain, ResetToken resetToken) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n        resetToken.setRevokedAt(Instant.now());\n    }\n}\n", []int{3}},
+		{"java setActive(true) on a session revokes nothing", "src/main/java/S.java", JV,
+			"public class S {\n    public void change(User u, String plain, AuthSession session) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n        session.setActive(true);\n    }\n}\n", []int{3}},
+		{"java setRevoked(false) revokes nothing", "src/main/java/S.java", JV,
+			"public class S {\n    public void change(User u, String plain, AuthSession session) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n        session.setRevoked(false);\n    }\n}\n", []int{3}},
+		{"java deactivating the user is not a session", "src/main/java/S.java", JV,
+			"public class S {\n    public void change(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        u.setActive(false);\n        userRepository.save(u);\n    }\n}\n", []int{3}},
+		{"java completePasswordReset is not registration", "src/main/java/S.java", JV,
+			"public class S {\n    public void completePasswordReset(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n    }\n}\n", []int{3}},
 		{"java reset clears only the reset token", "src/main/java/ResetService.java", JV,
 			"public class ResetService {\n    public void resetPassword(String token, String plain) {\n        User u = tokenRepo.findByToken(token).getUser();\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n        resetTokenRepository.delete(token);\n    }\n}\n", []int{4}},
 	} {
@@ -233,6 +243,25 @@ func TestPasswordChangeOtherLanguagesNotReported(t *testing.T) {
 		{"go sql receives the hash", "a.go", GO, "func (r *Repo) UpdatePassword(ctx context.Context, id int64, hash string) error {\n\t_, err := r.db.ExecContext(ctx, \"UPDATE users SET password_hash = $1 WHERE id = $2\", hash, id)\n\treturn err\n}\n", nil},
 		{"c# repository receives the hash", "A.cs", CS, "public async Task SetPassword(int id, string hash)\n{\n    await _db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, hash));\n}\n", nil},
 		{"php repository receives the hash", "a.php", PHP, "<?php\nclass R {\n    public function setHash($user, $hash) {\n        $user->password_hash = $hash;\n        $user->save();\n    }\n}\n", nil},
+
+		// Setter-form revocation of a session or token record.
+		{"java loop revokes sessions with setRevokedAt", "A.java", JV, "public class S {\n    public void resetPassword(User user, String plain) {\n        user.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(user);\n        for (AuthSession session : authSessionRepository.findAll()) {\n            if (session.getUserAccountId().equals(user.getId()) && session.getRevokedAt() == null) {\n                session.setRevokedAt(Instant.now());\n                authSessionRepository.save(session);\n            }\n        }\n    }\n}\n", nil},
+		{"java setRevoked(true) on a typed loop variable", "A.java", JV, "public class S {\n    public void change(User user, String plain) {\n        user.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(user);\n        for (RefreshToken t : tokens.findByUser(user)) {\n            t.setRevoked(true);\n        }\n    }\n}\n", nil},
+		{"java receiver named by its declared type", "A.java", JV, "public class S {\n    public void change(User user, String plain) {\n        user.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(user);\n        AuthSession s = store.latest(user);\n        s.setRevoked(true);\n    }\n}\n", nil},
+		{"java setExpired(true)", "A.java", JV, "public class S {\n    public void change(User user, String plain) {\n        user.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(user);\n        apiKey.setExpired(true);\n    }\n}\n", nil},
+		{"java setActive(false) on a session", "A.java", JV, "public class S {\n    public void change(User user, String plain) {\n        user.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(user);\n        session.setActive(false);\n    }\n}\n", nil},
+		{"kotlin revokedAt assignment on a session", "A.kt", KT, "class S {\n    fun change(user: User, plain: String) {\n        user.password = encoder.encode(plain)\n        repo.save(user)\n        sessions.forEach { s: AuthSession -> s.revokedAt = Instant.now() }\n        authSession.revokedAt = Instant.now()\n    }\n}\n", nil},
+		{"go RevokedAt on a session", "a.go", GO, "func Change(u *User, pw string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tu.PasswordHash = string(h)\n\tfor _, s := range sessions {\n\t\ts.RevokedAt = time.Now()\n\t}\n\treturn db.Save(u).Error\n}\n", nil},
+		{"c# RevokedAt on a session", "A.cs", CS, "class A {\n  public async Task Change(User u, string p) {\n    u.PasswordHash = _hasher.HashPassword(u, p);\n    foreach (var session in sessions) { session.RevokedAt = DateTime.UtcNow; }\n    await _db.SaveChangesAsync();\n  }\n}\n", nil},
+		{"php revoked_at on a session", "a.php", PHP, "<?php\nfunction change($u, $p) {\n    $u->password = Hash::make($p);\n    $session->revoked_at = now();\n    $u->save();\n}\n", nil},
+		{"ruby session update revoked_at", "a.rb", RB, "class S\n  def change(user, pw)\n    user.update(password: pw)\n    session.update(revoked_at: Time.current)\n  end\nend\n", nil},
+		// Invite acceptance and registration completion set a first password.
+		{"java acceptInvite", "A.java", JV, "public class S {\n    public void acceptInvite(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n    }\n}\n", nil},
+		{"go accept_invitation word match", "a.go", GO, "func AcceptInvitation(u *User, pw string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tu.PasswordHash = string(h)\n\treturn db.Save(u).Error\n}\n", nil},
+		{"php completeRegistration", "a.php", PHP, "<?php\nclass C {\n    public function completeRegistration($u, $p) {\n        $u->password = Hash::make($p);\n        $u->save();\n    }\n}\n", nil},
+		{"ruby complete_signup", "a.rb", RB, "class S\n  def complete_signup(user, pw)\n    user.update(password: pw)\n  end\nend\n", nil},
+		{"c# ActivateAccount", "A.cs", CS, "class A {\n  public async Task ActivateAccount(User u, string p) {\n    u.PasswordHash = _hasher.HashPassword(u, p);\n    await _db.SaveChangesAsync();\n  }\n}\n", nil},
+		{"kotlin finishOnboarding", "A.kt", KT, "class S {\n    fun finishOnboarding(u: User, plain: String) {\n        u.password = encoder.encode(plain)\n        repo.save(u)\n    }\n}\n", nil},
 
 		// Not server code under test.
 		{"go test file", "svc/user_test.go", GO, goChange(""), nil},

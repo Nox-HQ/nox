@@ -74,6 +74,16 @@ import (
 //   - account creation (Go `Register`, `.Create(`; C# `CreateAsync`, `.Add(`;
 //     PHP `::create(`; Ruby `User.new`, `.create`, an action named `create`).
 //
+// Setter-form revocation counts as invalidation: a setter or field write that
+// revokes a record whose receiver name, declared type or loop collection says
+// session, token or API key (`session.setRevokedAt(now)`, `t.setRevoked(true)`,
+// `s.RevokedAt = time.Now()`, `$session->revoked_at = now()`,
+// `session.update(revoked_at: ...)`); a reset or verification token does not
+// count. Invite acceptance, registration completion and account activation
+// (`acceptInvite`, `completeSignup`, `activateAccount`) set a first password,
+// like register; a bare `complete` or `reset` does not. The finish+onboarding
+// word match is redundant with the `onboard` creation name.
+//
 // ALSO NOT REPORTED, as known false negatives:
 //   - a function handed the hash that only persists it (a repository
 //     `UpdatePasswordHash(ctx, id, hash)`): the caller decides on
@@ -361,10 +371,103 @@ func notAWriteValue(value string) bool {
 }
 
 // provisioningName reports a name with a word of bootstrap, seed, provision,
-// import or sync in it (`DirectorySyncService`, `csv_import`, `seedAdmin`).
+// import or sync in it (`DirectorySyncService`, `csv_import`, `seedAdmin`), or
+// one that sets a first password: accept+invite, complete+registration or
+// signup, activate, finish+onboarding. A bare `complete` or `reset` does not.
 func provisioningName(name string) bool {
+	has := func(words []string, prefix string) bool {
+		for _, w := range words {
+			if strings.HasPrefix(w, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	var words []string
 	for _, w := range nameWordRe.FindAllString(name, -1) {
-		if provisionWordRe.MatchString(strings.ToLower(w)) {
+		w = strings.ToLower(w)
+		if provisionWordRe.MatchString(w) {
+			return true
+		}
+		words = append(words, w)
+	}
+	return has(words, "activate") ||
+		(has(words, "accept") && has(words, "invit")) ||
+		(has(words, "complete") && (has(words, "registration") || has(words, "signup") || has(words, "register") || has(words, "sign"))) ||
+		(has(words, "finish") && has(words, "onboard"))
+}
+
+// sessionSetterRe: a write on a session or token record that revokes it.
+var (
+	sessionRecvNameRe = regexp.MustCompile(`(?i)session|token|apikey|api_key`)
+	// A declaration whose type names a session or token: `AuthSession s`,
+	// `s: RefreshToken`, `for (ApiKey k : ...)`.
+	sessionDeclRe = regexp.MustCompile(`(?i)\b(\w*(?:session|token|apikey)\w*)(?:<[^<>]*>)?\s+(\$?\w+)\s*[:=;,)]|(\$?\w+)\s*:\s*(\w*(?:session|token|apikey)\w*)\b`)
+	// A loop variable over a collection of sessions or tokens: `for _, s :=
+	// range sessions`, `for (var s : sessions)`, `foreach ($sessions as $s)`,
+	// `sessions.forEach { s -> }`.
+	sessionLoopRes = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(\$?\w+)\s*:?=\s*range\s+[\w.]*(?:session|token|apikey)`),
+		regexp.MustCompile(`(?i)\b(?:for|foreach)\s*\(\s*(?:(?:var|val|final)\s+|[\w<>?]+\s+)?(\$?\w+)\s*(?::|\bin\b)\s*[\w.$>()-]*(?:session|token|apikey)`),
+		regexp.MustCompile(`(?i)\bforeach\s*\(\s*\$[\w>-]*(?:session|token|apikey)\w*\s+as\s+(?:\$\w+\s*=>\s*)?(\$\w+)`),
+		regexp.MustCompile(`(?i)(?:session|token|apikey)\w*(?:\(\))?\s*(?:\.|->)\s*(?:forEach|each|map|filter)\w*\s*(?:\(\s*)?\{?\s*\|?\(?\s*(\$?\w+)\s*\)?\s*(?:->|\|)`),
+	}
+	revokeWriteRe  = regexp.MustCompile(`(?i)(\$?\w+)\s*(?:\.|->)\s*(?:set_?)?(revoked\w*|expired\w*|expires_?at|expiry|expiration\w*|invalidated\w*|active|is_?active|logged_?out\w*)\s*(\(|=[^=>~])`)
+	revokeUpdateRe = regexp.MustCompile(`(?i)(\$?\w+)\s*(?:\.|->)\s*update\w*\s*\(`)
+	revokeKeyRe    = regexp.MustCompile(`(?i)\b(?:revoked|expired|invalidated)\w*\s*(?::|=>)`)
+)
+
+// revokesSessionRecord reports a setter or field write that revokes a
+// session, token or API-key record: `session.setRevokedAt(now)`,
+// `s.RevokedAt = time.Now()`, `$session->revoked_at = now()`,
+// `session.update(revoked_at: Time.current)`. The receiver is a session or
+// token by its name or its declared type; a reset, verification or one-time
+// token does not count.
+func revokesSessionRecord(body string) bool {
+	sessionish := func(name string) bool {
+		return sessionRecvNameRe.MatchString(name) && !notALoginTokenRe.MatchString(name)
+	}
+	recv := map[string]bool{}
+	for _, m := range sessionDeclRe.FindAllStringSubmatch(body, -1) {
+		typ, name := m[1], m[2]
+		if typ == "" {
+			typ, name = m[4], m[3]
+		}
+		if sessionish(typ) {
+			recv[name] = true
+		}
+	}
+	for _, re := range sessionLoopRes {
+		for _, m := range re.FindAllStringSubmatch(body, -1) {
+			recv[m[1]] = true
+		}
+	}
+	isRecv := func(name string) bool { return recv[name] || sessionish(name) }
+	for _, m := range revokeWriteRe.FindAllStringSubmatchIndex(body, -1) {
+		if !isRecv(body[m[2]:m[3]]) {
+			continue
+		}
+		prop := strings.ToLower(strings.ReplaceAll(body[m[4]:m[5]], "_", ""))
+		var value string
+		if body[m[6]:m[7]] == "(" {
+			value = balanced(body, m[7]-1)
+		} else {
+			value = body[m[7]-1 : stmtEnd(body, m[7])]
+			value = strings.TrimPrefix(value, "=")
+		}
+		v := strings.ToLower(strings.TrimSpace(value))
+		switch {
+		case strings.HasPrefix(prop, "active") || strings.HasPrefix(prop, "isactive"):
+			if v == "false" {
+				return true
+			}
+		case v == "false" || v == "nil" || v == "null" || v == "none" || v == "0":
+		default:
+			return true
+		}
+	}
+	for _, m := range revokeUpdateRe.FindAllStringSubmatchIndex(body, -1) {
+		if isRecv(body[m[2]:m[3]]) && revokeKeyRe.MatchString(balanced(body, m[1]-1)) {
 			return true
 		}
 	}
@@ -420,6 +523,9 @@ func otherPersists(lang lexctx.Lang, body, bodyView string) bool {
 // the framework APIs that rotate on their own.
 func otherInvalidates(lang lexctx.Lang, body, bodyView string) bool {
 	if invalidatesSessionsIn(body, bodyView, true) {
+		return true
+	}
+	if revokesSessionRecord(body) {
 		return true
 	}
 	var extra, extraView *regexp.Regexp
