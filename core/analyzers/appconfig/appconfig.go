@@ -87,7 +87,7 @@ func (r rule) conf() findings.Confidence {
 
 // allRules is every rule the analyzer reports: settings, cookie flags,
 // signing keys, secret fallbacks in configuration.
-var allRules = append(append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...), jwtExpiryRules...)
+var allRules = append(append(append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...), jwtExpiryRules...), sessionLifetimeRules...)
 
 var (
 	py   = []lexctx.Lang{lexctx.LangPython}
@@ -235,7 +235,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// APPCFG-011 also reads .env, shell, Dockerfile, Terraform, TOML and
 		// INI files and a few more languages; no other rule does.
 		credFile := credFileKind(art.Path, ok) != credNone
-		if !ok && !extraOK && !configExt[ext] && !credFile {
+		// APPCFG-014 also reads Spring and Sa-Token YAML and properties, php.ini
+		// and the source files of every language it covers.
+		sessFile, _ := sessionFile(art.Path)
+		if !ok && !extraOK && !configExt[ext] && !credFile && sessFile == sessNone {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
@@ -263,6 +266,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			registry.merge(js.registry)
 			pending = append(pending, js.pending...)
 		}
+		found = append(found, scanSessionLifetime(art.Path, content)...)
 		for _, f := range found {
 			fs.Add(f)
 		}

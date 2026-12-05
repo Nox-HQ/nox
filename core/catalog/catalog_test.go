@@ -175,8 +175,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// controlled header, cookie or query value, CWE-807).
 	// 1537 -> 1538 adds APPCFG-013 (a JWT whose expiry is not enforced,
 	// CWE-613).
-	if got := len(cat); got != 1538 {
-		t.Errorf("Catalog() returned %d rules, want 1538", got)
+	// 1538 -> 1539 adds APPCFG-014 (a session or token lifetime beyond the
+	// NIST SP 800-63B AAL2 re-authentication limits, CWE-613).
+	if got := len(cat); got != 1539 {
+		t.Errorf("Catalog() returned %d rules, want 1539", got)
 	}
 }
 

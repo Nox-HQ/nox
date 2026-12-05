@@ -192,6 +192,7 @@ var strideByRule = map[string][]Category{
 	"AUTHN-005":  {InformationDisclosure},
 	"AUTHN-006":  {Spoofing, ElevationOfPrivilege},
 	"APPCFG-013": {Spoofing, ElevationOfPrivilege},
+	"APPCFG-014": {Spoofing},
 	// A webhook payload nobody authenticated can be forged by anyone who can
 	// reach the URL.
 	"WEBHOOK-001": {Spoofing, Tampering},
