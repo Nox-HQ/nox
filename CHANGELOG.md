@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DATA-013 (cleartext storage of a sensitive identifier, CWE-312) now covers Go,
+  C#, PHP and Ruby: GORM, EF Core, Eloquent/Doctrine and ActiveRecord writes,
+  SQL strings, `os.WriteFile`/`File.WriteAllText`/`file_put_contents`/`File.write`,
+  with the same protections (encryption, hashing, last-4 truncation, `encrypts`
+  and `encrypted` casts declared in the same file).
 - AUTHZ-002 (CWE-807, high severity, medium confidence): an access decision made
   on a client-controlled value. A role- or privilege-like value (name or literal
   says role, admin, badge, tier, scope, staff, executive, trusted_*, ...) read
