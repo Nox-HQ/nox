@@ -24,7 +24,7 @@ func TestPasswordChangeOtherLanguagesKeepSessions(t *testing.T) {
 		{"go: plain Password column set to a hash local", "svc/user.go", GO,
 			"func (s *Service) ChangePassword(u *User, plain string) error {\n\thashed, _ := bcrypt.GenerateFromPassword([]byte(plain), 12)\n\tu.Password = string(hashed)\n\treturn s.db.Save(u).Error\n}\n", []int{3}},
 		{"go database/sql Exec", "store/users.go", GO,
-			"func (r *Repo) UpdatePassword(ctx context.Context, id int64, hash string) error {\n\t_, err := r.db.ExecContext(ctx, \"UPDATE users SET password_hash = $1 WHERE id = $2\", hash, id)\n\treturn err\n}\n", []int{2}},
+			"func (r *Repo) ChangePassword(ctx context.Context, id int64, plain string) error {\n\thash, _ := bcrypt.GenerateFromPassword([]byte(plain), 12)\n\t_, err := r.db.ExecContext(ctx, \"UPDATE users SET password_hash = $1 WHERE id = $2\", hash, id)\n\treturn err\n}\n", []int{3}},
 		{"go sqlx Exec with a plain column and a hash local", "store/users.go", GO,
 			"func (r *Repo) ChangePassword(id int64, plain string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(plain), 12)\n\t_, err := r.db.Exec(\"UPDATE users SET password = $1 WHERE id = $2\", h, id)\n\treturn err\n}\n", []int{3}},
 		{"go gin handler literal", "routes.go", GO,
@@ -37,9 +37,9 @@ func TestPasswordChangeOtherLanguagesKeepSessions(t *testing.T) {
 		{"c# UpdateAsync with a hash local", "Services/UserService.cs", CS,
 			"public async Task SetPassword(User user, string plain)\n{\n    var hash = _hasher.HashPassword(user, plain);\n    user.Password = hash;\n    await _repo.UpdateAsync(user);\n}\n", []int{4}},
 		{"c# ExecuteUpdate SetProperty", "Services/UserService.cs", CS,
-			"public async Task SetPassword(int id, string hash)\n{\n    await _db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, hash));\n}\n", []int{3}},
+			"public async Task SetPassword(int id, string plain)\n{\n    var hash = _hasher.HashPassword(null, plain);\n    await _db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, hash));\n}\n", []int{4}},
 		{"c# dapper sql", "Data/UserStore.cs", CS,
-			"public async Task Update(int id, string hash)\n{\n    await _conn.ExecuteAsync(\"UPDATE Users SET PasswordHash = @hash WHERE Id = @id\", new { hash, id });\n}\n", []int{3}},
+			"public async Task Change(int id, string plain)\n{\n    var hash = _hasher.HashPassword(null, plain);\n    await _conn.ExecuteAsync(\"UPDATE Users SET PasswordHash = @hash WHERE Id = @id\", new { hash, id });\n}\n", []int{4}},
 
 		{"laravel attribute and save", "app/Http/Controllers/PasswordController.php", PHP,
 			"<?php\nclass PasswordController {\n    public function update(Request $request) {\n        $user = $request->user();\n        $user->password = Hash::make($request->new);\n        $user->save();\n        return back();\n    }\n}\n", []int{5}},
@@ -176,7 +176,7 @@ func TestPasswordChangeOtherLanguagesNotReported(t *testing.T) {
 		// Account creation.
 		{"go Register", "a.go", GO, "func Register(c *gin.Context) {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tuser := User{Email: e, PasswordHash: string(h)}\n\tdb.Save(&user)\n}\n", nil},
 		{"go Create then Save", "a.go", GO, "func (s *Svc) Provision(e, pw string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tu := &User{Email: e}\n\tu.PasswordHash = string(h)\n\tif err := s.db.Create(u).Error; err != nil {\n\t\treturn err\n\t}\n\treturn s.db.Save(&Profile{UserID: u.ID}).Error\n}\n", nil},
-		{"go INSERT INTO with an attribute write", "a.go", GO, "func (r *Repo) Provision(u *User, h string) error {\n\tu.PasswordHash = h\n\t_, err := r.db.Exec(\"INSERT INTO users (email, password_hash) VALUES ($1, $2)\", u.Email, u.PasswordHash)\n\treturn err\n}\n", nil},
+		{"go INSERT INTO with an attribute write", "a.go", GO, "func (r *Repo) Provision(u *User, p string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(p), 12)\n\tu.PasswordHash = string(h)\n\t_, err := r.db.Exec(\"INSERT INTO users (email, password_hash) VALUES ($1, $2)\", u.Email, u.PasswordHash)\n\treturn err\n}\n", nil},
 		{"c# Signup", "A.cs", CS, "public async Task<IActionResult> Signup(Model m)\n{\n    var user = new ApplicationUser { Email = m.Email };\n    user.PasswordHash = _hasher.HashPassword(user, m.Password);\n    await _db.SaveChangesAsync();\n    return Ok();\n}\n", nil},
 		{"c# Users.Add", "A.cs", CS, "public async Task Provision(string e, string p)\n{\n    var u = new User();\n    u.PasswordHash = _hasher.HashPassword(u, p);\n    _db.Users.Add(u);\n    await _db.SaveChangesAsync();\n}\n", nil},
 		{"php User::create", "a.php", PHP, "<?php\nclass C {\n    public function store(Request $r) {\n        $user = User::create(['email' => $r->email, 'password' => Hash::make($r->password)]);\n        $user->save();\n    }\n}\n", nil},
@@ -213,6 +213,27 @@ func TestPasswordChangeOtherLanguagesNotReported(t *testing.T) {
 		{"go comment", "a.go", GO, "func F(u *User) {\n\t// u.PasswordHash = h; db.Save(u)\n\tdb.Save(u)\n}\n", nil},
 		{"php in a string", "a.php", PHP, "<?php\nfunction f($u) {\n    $doc = '$u->password_hash = x';\n    $u->save();\n}\n", nil},
 
+		// Invalidation recorded as a quoted key.
+		{"php quoted passwordChangedAt key", "a.php", PHP, "<?php\nfunction change($account, $new) {\n    $account->update(['password' => password_hash($new, PASSWORD_DEFAULT), 'passwordChangedAt' => gmdate('c')]);\n}\n", nil},
+		{"php quoted tokens_valid_after key", "a.php", PHP, "<?php\nfunction change($account, $new) {\n    $account->update([\"password\" => Hash::make($new), \"tokens_valid_after\" => now()]);\n}\n", nil},
+		{"go quoted password_changed_at in a map", "a.go", GO, "func Change(id int, pw string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\treturn db.Model(&User{}).Where(\"id = ?\", id).Updates(map[string]any{\"password_hash\": string(h), \"password_changed_at\": time.Now()}).Error\n}\n", nil},
+		{"ruby quoted token_version key", "a.rb", RB, "class S\n  def change(user, pw)\n    user.update(password: pw, 'token_version' => user.token_version + 1)\n  end\nend\n", nil},
+		// Creation through a constructed record, and provisioning contexts.
+		{"go Save of a User literal", "a.go", GO, "func (s *S) Apply(ctx context.Context, e, pw string) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tu, err := s.repo.Save(ctx, user.User{ID: id, Email: e, PasswordHash: string(h)})\n\t_ = u\n\treturn err\n}\n", nil},
+		{"go bootstrap function", "a.go", GO, "func EnsureBootstrapAdmin(ctx context.Context) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\tadmin.PasswordHash = string(h)\n\treturn db.Save(admin).Error\n}\n", nil},
+		{"go provisioning word in the name", "a.go", GO, "func provisionOperator(ctx context.Context) error {\n\th, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)\n\top.PasswordHash = string(h)\n\treturn db.Save(op).Error\n}\n", nil},
+		{"java sync service class", "DirectorySyncService.java", JV, "public class DirectorySyncService {\n    public void apply(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n    }\n}\n", nil},
+		{"java import method", "CsvService.java", JV, "public class CsvService {\n    public void importRow(User u, String plain) {\n        u.setPassword(passwordEncoder.encode(plain));\n        userRepository.save(u);\n    }\n}\n", nil},
+		{"kotlin bootstrap class", "BureauAccessBootstrap.kt", KT, "class BureauAccessBootstrap(val repo: R, val encoder: PasswordEncoder) {\n    fun run(u: User, plain: String) {\n        u.password = encoder.encode(plain)\n        repo.save(u)\n    }\n}\n", nil},
+		{"kotlin save of a User constructor", "A.kt", KT, "class S {\n    fun apply(e: String, plain: String) {\n        val hash = encoder.encode(plain)\n        draft.password = hash\n        repo.save(User(e, hash))\n    }\n}\n", nil},
+		{"java save of new User", "A.java", JV, "public class S {\n    public void apply(String plain) {\n        String h = passwordEncoder.encode(plain);\n        userRepository.save(new User(email, h));\n        other.setPassword(h);\n    }\n}\n", nil},
+		{"c# sync class", "UserSyncJob.cs", CS, "class UserSyncJob {\n  public async Task Apply(User u, string p) {\n    u.PasswordHash = _hasher.HashPassword(u, p);\n    await _db.SaveChangesAsync();\n  }\n}\n", nil},
+		// The repository layer: handed a hash, only persisting it.
+		{"go repository receives the hash", "a.go", GO, "func (r *UserRepo) UpdatePasswordHash(ctx context.Context, id uuid.UUID, hash []byte) error {\n\treturn r.q.UpdateUserPasswordHash(ctx, db.Params{ID: id, PasswordHash: hash})\n}\n", nil},
+		{"go sql receives the hash", "a.go", GO, "func (r *Repo) UpdatePassword(ctx context.Context, id int64, hash string) error {\n\t_, err := r.db.ExecContext(ctx, \"UPDATE users SET password_hash = $1 WHERE id = $2\", hash, id)\n\treturn err\n}\n", nil},
+		{"c# repository receives the hash", "A.cs", CS, "public async Task SetPassword(int id, string hash)\n{\n    await _db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, hash));\n}\n", nil},
+		{"php repository receives the hash", "a.php", PHP, "<?php\nclass R {\n    public function setHash($user, $hash) {\n        $user->password_hash = $hash;\n        $user->save();\n    }\n}\n", nil},
+
 		// Not server code under test.
 		{"go test file", "svc/user_test.go", GO, goChange(""), nil},
 		{"c# tests project", "App.Tests/AccountTests.cs", CS, csChange(""), nil},
@@ -237,7 +258,7 @@ func TestPasswordChangeOtherLanguagesNotReported(t *testing.T) {
 }
 
 func TestPasswordChangeOtherLanguagesFindingFields(t *testing.T) {
-	src := "func ChangePassword(u *User, h string) {\n\tu.PasswordHash = h\n\tdb.Save(u)\n}\n"
+	src := "func ChangePassword(u *User, p string) {\n\th, _ := bcrypt.GenerateFromPassword([]byte(p), 12)\n\tu.PasswordHash = string(h)\n\tdb.Save(u)\n}\n"
 	fs := scanPasswordChange("svc/user.go", lexctx.LangGo, []byte(src))
 	if len(fs) != 1 || fs[0].RuleID != StaleSessionRuleID || fs[0].Metadata["cwe"] != "CWE-613" || fs[0].Metadata["language"] == "" {
 		t.Errorf("findings = %+v", fs)
@@ -249,13 +270,13 @@ func TestPasswordChangeOtherLanguagesFindingFields(t *testing.T) {
 func TestPasswordChangeRunsInAScanForEveryLanguage(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
-		"h.go":     "package h\n\nfunc Change(u *User, h string) {\n\tu.PasswordHash = h\n\tdb.Save(u)\n}\n",
+		"h.go":     "package h\n\nfunc Change(u *User, p string) {\n\th, _ := bcrypt.GenerateFromPassword([]byte(p), 12)\n\tu.PasswordHash = string(h)\n\tdb.Save(u)\n}\n",
 		"A.cs":     "class A {\n  public async Task Change(User u, string p) {\n    u.PasswordHash = _hasher.HashPassword(u, p);\n    await _db.SaveChangesAsync();\n  }\n}\n",
 		"a.php":    "<?php\nclass A {\n  public function change($u, $p) {\n    $u->password = Hash::make($p);\n    $u->save();\n  }\n}\n",
 		"a.rb":     "class A\n  def change(u, p)\n    u.password = p\n    u.save\n  end\nend\n",
 		"T.java":   "class T {\n  void change(User u, String p) {\n    u.setPassword(passwordEncoder.encode(p));\n    userRepository.save(u);\n  }\n}\n",
 		"T.kt":     "class T {\n  fun change(u: User, p: String) {\n    u.password = encoder.encode(p)\n    repo.save(u)\n  }\n}\n",
-		"clean.go": "package h\n\nfunc Change(u *User, h string) {\n\tu.PasswordHash = h\n\tdb.Save(u)\n\tsessions.RevokeAll(u.ID)\n}\n",
+		"clean.go": "package h\n\nfunc Change(u *User, p string) {\n\th, _ := bcrypt.GenerateFromPassword([]byte(p), 12)\n\tu.PasswordHash = string(h)\n\tdb.Save(u)\n\tsessions.RevokeAll(u.ID)\n}\n",
 	}
 	for name, src := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {

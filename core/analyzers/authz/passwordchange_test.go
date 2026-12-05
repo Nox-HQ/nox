@@ -132,6 +132,8 @@ func TestPasswordChangeNotReported(t *testing.T) {
 		{"python revoke helper", "v.py", PY, pyChange("    revoke_all_sessions(user.id)\n"), nil},
 		{"flask session clear", "v.py", PY,
 			"def change_password():\n    current_user.password_hash = generate_password_hash(request.form['n'])\n    db.session.commit()\n    session.clear()\n", nil},
+		{"js quoted passwordChangedAt key", "r.js", JS, "async function changePassword(id, next) {\n  await users.update(id, { \"passwordHash\": await bcrypt.hash(next, 12), \"passwordChangedAt\": new Date() });\n}\n", nil},
+		{"python quoted password_changed_at key", "v.py", PY, "def change(uid, new):\n    users.update_one({\"_id\": uid}, {\"$set\": {\"password_hash\": bcrypt.hashpw(new, bcrypt.gensalt()), \"password_changed_at\": now()}})\n", nil},
 		// Account creation.
 		{"registration by name", "r.js", JS,
 			"async function register(req, res) {\n  const passwordHash = await bcrypt.hash(req.body.password, 12);\n  await db.save({ email: req.body.email, passwordHash });\n}\n", nil},

@@ -110,9 +110,14 @@ var (
 
 	// Versions and timestamps a token check compares against, and Django's
 	// own idiom.
-	invalNamesRe = regexp.MustCompile(`(?i)token_?version|session_?version|auth_?version|jwt_?version|security_?stamp|session_?epoch|` +
-		`tokens?_?valid_?(?:after|from)|sessions?_?valid_?after|password_?changed|pass_?changed_?at|credentials?_?changed|last_?password_?change|` +
+	invalMarkers = `token_?version|session_?version|auth_?version|jwt_?version|security_?stamp|session_?epoch|` +
+		`tokens?_?valid_?(?:after|from)|sessions?_?valid_?after|password_?changed|pass_?changed_?at|credentials?_?changed|last_?password_?change`
+	invalNamesRe = regexp.MustCompile(`(?i)` + invalMarkers + `|` +
 		`\bjti\b|update_session_auth_hash|invalidate_?before|log_?out_?(?:all|everywhere|other)|sign_?out_?(?:all|everywhere|other)`)
+	// The same markers as a quoted key (`'passwordChangedAt' => now()`,
+	// `"tokenVersion": 2`): the code view blanks the string, so the key is
+	// read from the view.
+	invalQuotedKeyRe = regexp.MustCompile(`(?i)["'\x60][\w.]*(?:` + invalMarkers + `)\w*["'\x60]\s*(?:=>|:)`)
 	// An invalidating verb and then a session or token, or the reverse:
 	// `revokeUserSessions(`, `prisma.session.deleteMany(`, `req.session.destroy(`,
 	// `Token.objects.filter(user=u).delete()`.
@@ -322,7 +327,7 @@ func invalidatesSessions(code, view string) bool { return invalidatesSessionsIn(
 // named.
 func invalidatesSessionsIn(code, view string, chain bool) bool {
 	c := dbSessionRe.ReplaceAllString(code, "db.conn")
-	if invalNamesRe.MatchString(c) || invalSQLRe.MatchString(view) {
+	if invalNamesRe.MatchString(c) || invalSQLRe.MatchString(view) || invalQuotedKeyRe.MatchString(view) {
 		return true
 	}
 	for _, re := range []*regexp.Regexp{invalVerbNounRe, invalNounVerbRe} {

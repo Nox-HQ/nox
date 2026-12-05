@@ -74,6 +74,20 @@ import (
 //   - account creation (Go `Register`, `.Create(`; C# `CreateAsync`, `.Add(`;
 //     PHP `::create(`; Ruby `User.new`, `.create`, an action named `create`).
 //
+// ALSO NOT REPORTED, as known false negatives:
+//   - a function handed the hash that only persists it (a repository
+//     `UpdatePasswordHash(ctx, id, hash)`): the caller decides on
+//     invalidation. In every language but Ruby the value must be produced in the
+//     same function by a hash call, directly or through a local;
+//   - creation through a constructed record: a persist call
+//     (`Save`/`Store`/`Add`/`Upsert`, `save`/`persist`/`merge`) whose argument is
+//     a literal of the user type (`repo.Save(ctx, user.User{...})`,
+//     `new User(...)`, `User(email, hash)`), and any function, class or file
+//     named for bootstrap, seed, provision, import, sync or backfill
+//     (`DirectorySyncService`, `CsvService.importRow`, `BureauAccessBootstrap`);
+//   - invalidation written as a quoted key (`'passwordChangedAt' => now()`,
+//     `"tokenVersion": 2`), in every language, JavaScript and Python included.
+//
 // Clearing only a password-reset token still reports, as in JavaScript.
 
 var (
@@ -111,14 +125,21 @@ var (
 	rubyPersistRe = regexp.MustCompile(`\.\s*(?:save!?|update!?|update_all|update_attribute|update_attributes!?|update_columns?|touch|upsert|execute|exec_update)\b|(?:^|[^\w.@$:])(?:save!?|update_columns?|update_attribute|update_all)\b`)
 	jvmPersistRe  = regexp.MustCompile(`\.\s*(?:save\w*|merge|persist|update\w*|executeUpdate|batchUpdate)\s*\(`)
 
-	goCreateRe   = regexp.MustCompile(`(?i)\.\s*(?:create|createuser|createaccount|createmany|createinbatches|insert\w*|register\w*)\s*\(|\binsert\s+into\b`)
-	csCreateRe   = regexp.MustCompile(`(?i)\.\s*(?:create|createasync|createuser\w*|createaccount\w*|add|addasync|insert\w*|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*[({]`)
-	phpCreateRe  = regexp.MustCompile(`(?i)(?:->|::)\s*(?:create|createuser\w*|createmany|insert\w*|firstOrCreate|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*\(`)
-	rubyCreateRe = regexp.MustCompile(`(?i)\.\s*(?:create!?|create_user|build|find_or_create_by!?|first_or_create!?|find_or_initialize_by|insert_all!?|upsert)\b|\b(?:User|Account|Member|Customer|Admin)\w*\s*\.\s*new\b|\bsign_up\b`)
-	jvmCreateRe  = regexp.MustCompile(`(?i)\.\s*(?:create|createuser\w*|createaccount\w*|insert\w*|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*[({]|\b(?:User|Account|Member|Customer|Admin)\w*\s*\(\s*[a-z]\w*\s*=`)
-	builderRe    = regexp.MustCompile(`\.\s*builder\s*\(\s*\)`)
-	lookupRe     = regexp.MustCompile(`(?i)\.\s*(?:find\w*|get(?:ById|ReferenceById|One|User\w*)|load\w*|read\w*|select\w*|fetch\w*|lookup\w*)\s*\(`)
-	createSQLRe2 = createSQLRe
+	// A persist call handed a literal of the user type is a new record.
+	goLiteralSaveRe  = regexp.MustCompile(`\.\s*(?:Save|Store|Put|Add|Persist|Upsert)\s*\([^;]{0,200}?\b\w*(?:User|Account|Member|Customer|Admin)\w*\s*\{`)
+	jvmLiteralSaveRe = regexp.MustCompile(`\.\s*(?:save\w*|persist|merge)\s*\(\s*(?:new\s+)?\w*(?:User|Account|Member|Customer|Admin)\w*\s*\(`)
+	// Provisioning contexts, by word of the method or class name.
+	provisionWordRe = regexp.MustCompile(`^(?:bootstrap|seed|provision|import|sync|backfill)\w*$`)
+	classDeclRe     = regexp.MustCompile(`\b(?:class|object|struct|interface|trait|module)\s+(\w+)`)
+	nameWordRe      = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
+	goCreateRe      = regexp.MustCompile(`(?i)\.\s*(?:create|createuser|createaccount|createmany|createinbatches|insert\w*|register\w*)\s*\(|\binsert\s+into\b`)
+	csCreateRe      = regexp.MustCompile(`(?i)\.\s*(?:create|createasync|createuser\w*|createaccount\w*|add|addasync|insert\w*|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*[({]`)
+	phpCreateRe     = regexp.MustCompile(`(?i)(?:->|::)\s*(?:create|createuser\w*|createmany|insert\w*|firstOrCreate|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*\(`)
+	rubyCreateRe    = regexp.MustCompile(`(?i)\.\s*(?:create!?|create_user|build|find_or_create_by!?|first_or_create!?|find_or_initialize_by|insert_all!?|upsert)\b|\b(?:User|Account|Member|Customer|Admin)\w*\s*\.\s*new\b|\bsign_up\b`)
+	jvmCreateRe     = regexp.MustCompile(`(?i)\.\s*(?:create|createuser\w*|createaccount\w*|insert\w*|register\w*)\s*\(|\bnew\s+\w*(?:User|Account|Member|Customer|Admin)\w*\s*[({]|\b(?:User|Account|Member|Customer|Admin)\w*\s*\(\s*[a-z]\w*\s*=`)
+	builderRe       = regexp.MustCompile(`\.\s*builder\s*\(\s*\)`)
+	lookupRe        = regexp.MustCompile(`(?i)\.\s*(?:find\w*|get(?:ById|ReferenceById|One|User\w*)|load\w*|read\w*|select\w*|fetch\w*|lookup\w*)\s*\(`)
+	createSQLRe2    = createSQLRe
 
 	otherCreationName = regexp.MustCompile(`(?i)register|signup|sign_up|createuser|create_user|createaccount|create_account|onboard|seed|^(?:create|store|new|add|insert)(?:async)?$`)
 	jvmCreationName   = regexp.MustCompile(`(?i)register|signup|sign_up|create|onboard|seed|enrol`)
@@ -285,7 +306,7 @@ func hasHashCall(lang lexctx.Lang, s string) bool {
 // otherwise.
 func firstOtherWrite(lang lexctx.Lang, sp pwSpan, code, view string, sites []pwCand) int {
 	body, bodyView := code[sp.start:sp.end], view[sp.start:sp.end]
-	if otherIsCreation(lang, sp.name, body, bodyView) || otherInvalidates(lang, body, bodyView) {
+	if provisioningName(sp.name) || provisioningName(enclosingType(code, sp.start)) || otherIsCreation(lang, sp.name, body, bodyView) || otherInvalidates(lang, body, bodyView) {
 		return -1
 	}
 	if !otherPersists(lang, body, bodyView) {
@@ -293,7 +314,10 @@ func firstOtherWrite(lang lexctx.Lang, sp pwSpan, code, view string, sites []pwC
 	}
 	locals := hashLocals(lang, body)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].at < sites[j].at })
-	strict := isJVM(lang)
+	// The value must be produced here: a function handed a hash and only
+	// persisting it is the repository layer, and its caller decides on
+	// invalidation. Ruby is the exception: the model hashes on assignment.
+	strict := lang != lexctx.LangRuby
 	for _, c := range sites {
 		if c.at < sp.start || c.at >= sp.end {
 			continue
@@ -336,13 +360,34 @@ func notAWriteValue(value string) bool {
 	return pwNotAValue[word] || word == "nil" || word == "null" || word == "none" || word == "_"
 }
 
+// provisioningName reports a name with a word of bootstrap, seed, provision,
+// import or sync in it (`DirectorySyncService`, `csv_import`, `seedAdmin`).
+func provisioningName(name string) bool {
+	for _, w := range nameWordRe.FindAllString(name, -1) {
+		if provisionWordRe.MatchString(strings.ToLower(w)) {
+			return true
+		}
+	}
+	return false
+}
+
+// enclosingType returns the name of the last class, object or struct declared
+// before at, or "".
+func enclosingType(code string, at int) string {
+	ms := classDeclRe.FindAllStringSubmatch(code[:at], -1)
+	if len(ms) == 0 {
+		return ""
+	}
+	return ms[len(ms)-1][1]
+}
+
 func otherIsCreation(lang lexctx.Lang, name, body, bodyView string) bool {
 	if createSQLRe2.MatchString(bodyView) {
 		return true
 	}
 	switch lang {
 	case lexctx.LangGo:
-		return otherCreationName.MatchString(name) || goCreateRe.MatchString(body)
+		return otherCreationName.MatchString(name) || goCreateRe.MatchString(body) || goLiteralSaveRe.MatchString(body)
 	case lexctx.LangCSharp:
 		return otherCreationName.MatchString(name) || csCreateRe.MatchString(body)
 	case lexctx.LangPHP:
@@ -350,7 +395,7 @@ func otherIsCreation(lang lexctx.Lang, name, body, bodyView string) bool {
 	case lexctx.LangRuby:
 		return otherCreationName.MatchString(name) || rubyCreateRe.MatchString(rubyHashCreateRe.ReplaceAllString(body, "Hasher.make"))
 	}
-	return jvmCreationName.MatchString(name) || jvmCreateRe.MatchString(body) ||
+	return jvmCreationName.MatchString(name) || jvmCreateRe.MatchString(body) || jvmLiteralSaveRe.MatchString(body) ||
 		(builderRe.MatchString(body) && !lookupRe.MatchString(body))
 }
 
