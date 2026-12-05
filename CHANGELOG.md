@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Devise `:lockable`, `httprate`/`tollbooth`/`rate.NewLimiter` middleware, actix
   `Governor`), and `lockoutOnFailure: false`, `LockoutEnd = null`,
   `ResetAccessFailedCount*` and `RateLimiter::clear` no longer count as one.
+- CRYPTO-002 (predictable randomness for a security value, CWE-338) now covers
+  C#, PHP, Ruby and Kotlin, with the same security-name binding, identifier-name
+  veto and six-digit code shape; `Guid.NewGuid()`, `Str::random`, `SecureRandom`
+  and `java.security.SecureRandom` are not reported.
 - DATA-013 (cleartext storage of a sensitive identifier, CWE-312) now covers Go,
   C#, PHP and Ruby: GORM, EF Core, Eloquent/Doctrine and ActiveRecord writes,
   SQL strings, `os.WriteFile`/`File.WriteAllText`/`file_put_contents`/`File.write`,
