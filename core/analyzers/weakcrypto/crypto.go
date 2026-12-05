@@ -405,8 +405,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		re, weakOK := weakByExt[ext]
 		// Insecure randomness (CRYPTO-002): Go (rand.go), Python
 		// (rand_python.go), Java (rand_java.go) and JavaScript/TypeScript
-		// (rand_javascript.go).
-		randOK := ext == ".go" || ext == ".py" || ext == ".java" || jsRandExts[ext]
+		// (rand_javascript.go), then C#, PHP, Ruby and Kotlin (rand_lang.go).
+		randOK := ext == ".go" || ext == ".py" || ext == ".java" || jsRandExts[ext] || langRandExts[ext] != nil
 		// Password hashing with too little work (CRYPTO-003, pwhash.go).
 		_, pwOK := pwFamilyByExt[ext]
 		if !weakOK && !randOK && !pwOK {
@@ -436,6 +436,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			scanInsecureRandomJava(fs, art, content)
 		case jsRandExts[ext]:
 			scanInsecureRandomJS(fs, art, content)
+		case langRandExts[ext] != nil:
+			scanInsecureRandomLang(fs, art, content, langRandExts[ext])
 		case randOK:
 			scanInsecureRandomPython(fs, art, content)
 		}

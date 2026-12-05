@@ -31,8 +31,9 @@
 // silence.
 //
 // LANGUAGES. Go is parsed (this file); Python (rand_python.go), Java
-// (rand_java.go) and JavaScript/TypeScript (rand_javascript.go) are read from
-// lexically masked source with the same context rules and the same classifier.
+// (rand_java.go), JavaScript/TypeScript (rand_javascript.go) and C#, PHP, Ruby
+// and Kotlin (rand_lang.go and its per-language files) are read from lexically
+// masked source with the same context rules and the same classifier.
 //
 // ONE-TIME CODES. A one-time code is a secret that is short on purpose, so its
 // predictability matters more, not less. `pin` is a security word; `code` is one
@@ -210,14 +211,14 @@ func randRule() *rules.Rule {
 	return &rules.Rule{
 		ID:          randRuleID,
 		Version:     "1.0",
-		Description: "Predictable randomness (Go math/rand, Python random, Java Random/Math.random, JavaScript Math.random) used for a security-bearing value",
+		Description: "Predictable randomness (Go math/rand, Python random, Java Random/Math.random, JavaScript Math.random, C# System.Random, PHP rand/mt_rand/uniqid, Ruby rand/Random, Kotlin kotlin.random.Random) used for a security-bearing value",
 		Severity:    findings.SeverityHigh,
 		Confidence:  findings.ConfidenceMedium,
 		Tags:        []string{"crypto", "weak-random", "owasp-a02"},
 		Remediation: "`math/rand` is a deterministic PRNG: its output is predictable from a small number of observed values, so a token, key, nonce, salt, password or session identifier derived from it is guessable. " +
 			"Use `crypto/rand` instead — `crypto/rand.Read` for raw bytes, `crypto/rand.Int` for a bounded integer, or `crypto/rand.Text` (Go 1.24+) for a random string — and encode the bytes with `encoding/hex` or `encoding/base64` rather than deriving characters with a modulo. " +
 			"In Python, use the `secrets` module (`secrets.token_urlsafe`, `secrets.token_hex`, `secrets.randbelow`, `secrets.choice`) or `random.SystemRandom`; the `random` module's functions and `random.Random` are a Mersenne Twister whose state is recoverable from its output. " +
-			"In Java, use `java.security.SecureRandom`. In JavaScript and TypeScript, use `crypto.randomInt` for a bounded integer (a one-time code), `crypto.randomBytes`, `crypto.randomUUID`, or `crypto.getRandomValues`; `Math.random()` is not cryptographically secure. " +
+			"In Java and Kotlin, use `java.security.SecureRandom`. In C#, use `RandomNumberGenerator` (`GetBytes`, `GetInt32`, `Fill`); `Guid.NewGuid()` is CSPRNG-backed and is not reported. In PHP, use `random_bytes` or `random_int`; `rand`, `mt_rand`, `lcg_value`, `uniqid`, `str_shuffle`, `array_rand` and a hash of the clock are predictable. In Ruby, use `SecureRandom` (`hex`, `uuid`, `urlsafe_base64`, `random_number`, `alphanumeric`); `Kernel#rand`, `Random` and `Array#sample` or `#shuffle` are predictable. In JavaScript and TypeScript, use `crypto.randomInt` for a bounded integer (a one-time code), `crypto.randomBytes`, `crypto.randomUUID`, or `crypto.getRandomValues`; `Math.random()` is not cryptographically secure. " +
 			"This rule fires only where the surrounding names say the value is security-bearing, so `math/rand` for jitter, backoff, sampling, shuffling or load balancing is not reported and needs no change; conversely, a security-bearing generator whose variables are named neutrally will NOT be caught, so this finding's absence is not evidence a file is clean. " +
 			"If the value here genuinely is not security-bearing, suppress it with a nox:ignore comment recording that reason.",
 		References: []string{
