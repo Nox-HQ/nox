@@ -9,6 +9,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- APPCFG-013 (CWE-613, JWT expiry not enforced): a JSON Web Token that never
+  stops working. One rule, two shapes, told apart by the `shape` metadata; both
+  are reported at the line written, once per line.
+  - **`verify-no-exp` (high severity, high confidence):** the code that verifies a
+    token switches the expiry check off or widens it to a year or more. Reported:
+    jsonwebtoken `ignoreExpiration: true` (also in an options object built on
+    its own lines and passed in, and as a quoted key); PyJWT and python-jose
+    `options={"verify_exp": False}`; C# `ValidateLifetime = false`; golang-jwt
+    `jwt.WithoutClaimsValidation()` and `SkipClaimsValidation: true`; ruby-jwt
+    `verify_expiration: false`; Java/Kotlin auth0 `acceptExpiresAt(N)` and jjwt
+    `setAllowedClockSkewSeconds(N)` / `clockSkewSeconds(N)` and PHP firebase
+    `JWT::$leeway = N`, where N is `Long.MAX_VALUE` or an integer (or a product
+    of integers, `86400 * 365`) of 31536000 seconds or more. Not reported: `false`
+    for `ignoreExpiration`, `True` for `verify_exp`, `ValidateLifetime = true`, a
+    tolerance of seconds or minutes, a tolerance held in a variable, and the same
+    words in a comment or a string that is not an options key.
+  - **`issued-no-exp` (medium severity, medium confidence):** a token is signed with no
+    expiry claim and no expiry option. Reported at the signing call (for a
+    builder chain, the line the chain starts): JS/TS `jwt.sign` /
+    `jsonwebtoken.sign` with no `expiresIn`, `exp` or `maxAge` in its arguments
+    (a payload variable is looked back through its function for an `exp` or
+    `expiresIn` key or assignment); Python `jwt.encode` of a dict literal or
+    payload variable with no `"exp"` (PyJWT, python-jose); Java/Kotlin jjwt
+    `Jwts.builder()...compact()` with no `setExpiration`/`expiration`/`claim("exp"`
+    and auth0 `JWT.create()...sign()` with no `withExpiresAt`/`withClaim("exp"`;
+    Go `jwt.NewWithClaims` of a `jwt.MapClaims` literal with no `"exp"` or of a
+    struct embedding `RegisteredClaims`/`StandardClaims` with no `ExpiresAt`
+    (a claims variable is followed to its literal in the same function); C#
+    `new JwtSecurityToken(...)` with no `expires:` and `new SecurityTokenDescriptor
+    { ... }` with no `Expires =`; Ruby `JWT.encode` of a hash with no `exp`; PHP
+    `JWT::encode` of an array with no `'exp' =>`.
+  - **Plugin defaults are read across the project.** Fastify
+    (`app.jwt.sign`, `fastify.jwt.sign`, `server.jwt.sign`,
+    `request.server.jwt.sign`, `reply.jwtSign`) and NestJS (`this.jwtService.sign`,
+    `this.jwt.sign`, `signAsync`) take a default expiry at registration, often in
+    another file. A sign call with no expiry of its own is reported only when the
+    project registers the plugin (`register(jwt, { secret })`,
+    `JwtModule.register({ secret })`, a `registerAsync` `useFactory`) and no
+    registration anywhere sets one (`sign: { expiresIn }`,
+    `signOptions: { expiresIn }`). Registered with an expiry in any file, registered with
+    options held in a variable, or not registered in any scanned file: nothing is
+    reported, because the default is not visible.
+  - **Not reported:** a Java/Kotlin class that also writes to a cache or Redis
+    with a TTL (`opsForValue().set(k, v, n, TimeUnit.X)`, `.expire(`,
+    `setCacheObject(k, v, n, TimeUnit.X)`, a `Duration`), where the store ends the
+    session; commented-out code; test, spec, fixture, example, mock, seed,
+    vendored, minified, bundled and generated files.
+  - **Known false negatives:** a payload built by a call or carrying a spread
+    (`jwt.sign(buildClaims(u), key)`, `{...user}`), an options variable that is a
+    parameter, a jjwt builder finished in another function, Go claims built by a
+    helper, and a verify tolerance that is not a product of integer literals. A
+    helper that signs a payload it is handed (`jwt.sign(payload, key)` with a
+    parameter) is reported at medium confidence.
+  - Maps to ISO 27001 A.8.28 and the STRIDE categories spoofing and elevation
+    of privilege. The rule count goes from 1537 to 1538.
+
 - AUTHN-006 now covers Go, C#, PHP, Ruby, Kotlin and Java, with the same
   proposition and counterexamples (a function writes a user's new password hash
   and persists it without ending that user's other sessions or tokens; account
