@@ -245,3 +245,26 @@ in this view" judgements; one shape repeats and is stated in the code:
   unlabelled hits are the stated defect: an SMS code and a debug OTP code
   returned, a datasource password, a reset token returned outside production,
   WebGoat's leaked-key lesson. 13 real repositories: no findings.
+
+### M4 recall rules — missing audit trail (CWE-778, 2026-12-06)
+
+CWE-778 had 68 dev false negatives and no true positives. The repeated shape is
+a privileged or destructive change -- a user deleted, a role granted, an account
+suspended, an API key revoked -- recorded only with `console.log`, in a service
+whose other changes write audit entries:
+
+- [x] AUDIT-001, all eight languages. A function that deletes through the data
+  layer or changes an account's role, status, access flag, permissions or owner,
+  makes no audit call, in a file that does.
+- The gate was measured both ways on dev: "the codebase keeps an audit trail"
+  (>= 3 audit calls anywhere) gave 27 TP / 177 FP; "this file audits its other
+  changes" gives 20 TP / 24 FP at the same F3. An offer-usage "audit" service in
+  one module is not a security trail in the next; the file gate is the claim.
+- Measured on dev against main (analyzer findings added to results-r01):
+  tp 1713 -> 1733, fp 7152 -> 7176, F3 33.29 -> 33.65. Most unlabelled hits are
+  the stated shape: a contact, organization, webhook, document or account
+  removed, or an account status changed, beside audited siblings.
+  21 real repositories: no findings (few of them keep an audit trail).
+- Open: a change audited by a database trigger or ORM hook is not seen; the
+  Java "privileged" judgement on non-account entities (dispute closure, grading
+  overrides) is not attempted.

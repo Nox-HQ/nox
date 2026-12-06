@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1540 built-in rules** across five analyzer suites:
+Nox ships with **1541 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -288,6 +288,7 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | ERRLEAK-001 | A caught exception's stack trace, object or traceback -- or the message of an exception of a generic type -- written into the HTTP response, in JavaScript/TypeScript, Python and Java (CWE-209) |
 | LOGLEAK-001 | A credential's value, an Authorization or cookie header, or a request's whole body passed to a log call in JavaScript/TypeScript, Python or Java; Django mail sent to the console outside development settings; sqlite statements traced to the log (CWE-532) |
 | RESPLEAK-001 | A stored secret (webhook signing secret, API key, password, private key) read back into an HTTP response or view, or a password-reset token, verification code or reset link returned to the requester, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a credential returned once on creation is not reported (CWE-200) |
+| AUDIT-001 | A handler or service that deletes a record, or changes an account's role, status, enabled/active flag, permissions or owner, without the audit call its own file makes for its other changes, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; registration, import, housekeeping deletes (sessions, tokens) and calls into a service that may audit are not reported (CWE-778) |
 | UPLOAD-001 | An uploaded file, bytes read from it or the raw request body written to the server's filesystem in Python, JavaScript/TypeScript or Java, with no extension, content-type, magic-byte or allowlist check in the function (CWE-434) |
 
 ## Configuration

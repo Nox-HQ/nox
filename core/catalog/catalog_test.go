@@ -179,8 +179,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// NIST SP 800-63B AAL2 re-authentication limits, CWE-613).
 	// 1539 -> 1540 adds RESPLEAK-001 (a stored secret or an out-of-band
 	// verifier written into the HTTP response, CWE-200).
-	if got := len(cat); got != 1540 {
-		t.Errorf("Catalog() returned %d rules, want 1540", got)
+	// 1540 -> 1541 adds AUDIT-001 (a privileged or destructive change with no
+	// audit record in a file that audits its other changes, CWE-778).
+	if got := len(cat); got != 1541 {
+		t.Errorf("Catalog() returned %d rules, want 1541", got)
 	}
 }
 
