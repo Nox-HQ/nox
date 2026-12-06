@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1540 built-in rules** across five analyzer suites:
+Nox ships with **1541 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -288,6 +288,7 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | ERRLEAK-001 | A caught exception's stack trace, object or traceback -- or the message of an exception of a generic type -- written into the HTTP response, in JavaScript/TypeScript, Python and Java (CWE-209) |
 | LOGLEAK-001 | A credential's value, an Authorization or cookie header, or a request's whole body passed to a log call in JavaScript/TypeScript, Python or Java; Django mail sent to the console outside development settings; sqlite statements traced to the log (CWE-532) |
 | RESPLEAK-001 | A stored secret (webhook signing secret, API key, password, private key) read back into an HTTP response or view, or a password-reset token, verification code or reset link returned to the requester, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a credential returned once on creation is not reported (CWE-200) |
+| DOS-001 | A count read from the request (query, body, header, or a parameter bound from one: Spring `@RequestParam int`, ASP.NET `[FromQuery] int`, a FastAPI route's `int`, NestJS `@Query()`) that bounds a loop or sizes an array, buffer or string with no upper limit, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a cap (`min`, `clamp`, `coerceAtMost`, `le=`, `@Max`, zod `.max()`, a comparison against a limit) is not reported (CWE-400) |
 | UPLOAD-001 | An uploaded file, bytes read from it or the raw request body written to the server's filesystem in Python, JavaScript/TypeScript or Java, with no extension, content-type, magic-byte or allowlist check in the function (CWE-434) |
 
 ## Configuration

@@ -245,3 +245,22 @@ in this view" judgements; one shape repeats and is stated in the code:
   unlabelled hits are the stated defect: an SMS code and a debug OTP code
   returned, a datasource password, a reset token returned outside production,
   WebGoat's leaked-key lesson. 13 real repositories: no findings.
+
+### M4 recall rules — request-controlled loop bounds (CWE-400, 2026-12-06)
+
+CWE-400 had 86 dev false negatives after RESPLEAK-001. Half are Java
+controllers returning an unpaginated `findAll()`, which is a judgement about
+data volume this reader does not make; the repeatable shape is a count the
+caller chooses:
+
+- [x] DOS-001, a count read from the request (or a request-bound numeric
+  parameter) bounding a loop or sizing an allocation with no cap, all eight
+  languages. Caps, validator bounds, a second stop condition and reads in
+  another function are not reported.
+- Measured on dev against main (RESPLEAK-001 merged): tp 1713 -> 1730,
+  fp 7152 -> 7175, F3 33.29 -> 33.60 (17 TP / 23 FP). All 23 unlabelled hits
+  are seeded "nonce" endpoints doing `range(int(request.GET["length"]))`: an
+  unbounded request-controlled loop, labelled there only as weak randomness.
+  21 real repositories: no findings.
+- Open: a count passed from a controller into a service method (NestJS,
+  Spring) is not followed; the unpaginated-export shape is not attempted.
