@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
+	"github.com/nox-hq/nox/core/analyzers/audittrail"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
 	"github.com/nox-hq/nox/core/analyzers/ai"
@@ -81,6 +82,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"logleak":        logleak.NewAnalyzer().Rules(),
 		"respleak":       respleak.NewAnalyzer().Rules(),
 		"loopbound":      loopbound.NewAnalyzer().Rules(),
+		"audittrail":     audittrail.NewAnalyzer().Rules(),
 		"upload":         upload.NewAnalyzer().Rules(),
 		"taintflow":      taintflow.NewAnalyzer().Rules(),
 		"weakcrypto":     weakcrypto.NewAnalyzer().Rules(),

@@ -60,6 +60,7 @@ var analyzerScope = map[string]struct {
 	"logleak":        {ScopeCode, []string{"LOGLEAK-*"}},
 	"respleak":       {ScopeCode, []string{"RESPLEAK-*"}},
 	"loopbound":      {ScopeCode, []string{"DOS-*"}},
+	"audittrail":     {ScopeCode, []string{"AUDIT-*"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},
 	"iac":            {ScopeIaC, []string{"IAC-*"}},

@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loop, a loop that also stops on another bound, a read in a different function
   or route, or a request collection's length. Dev split: F3 33.29 -> 33.60
   (+17 TP, +23 unlabelled hits that are the stated defect).
+- AUDIT-001 (CWE-778, privileged or destructive change with no audit record),
+  new analyzer. A handler, controller action or service method that deletes a
+  record through the data layer, or changes an account's role, status,
+  active/enabled/disabled flag, permissions or owner, and makes no audit call,
+  in a file whose other functions do (`auditLog.create`, `auditService.record`,
+  `createAuditEntry`, `AuditLog.objects.create`, `_db.AuditLogs.Add`,
+  `INSERT INTO audit_log`). JavaScript/TypeScript, Python, Java, Kotlin, Go,
+  C#, PHP and Ruby. Not reported: registration, import and provisioning;
+  housekeeping deletes of sessions, tokens and caches; a call into a service
+  method that may audit inside; login timestamps; DAO, repository, filter and
+  audit-module files. Dev split: F3 33.29 -> 33.65 (+20 TP, +24 FP).
 - RESPLEAK-001 (CWE-200, secret written into the HTTP response), new analyzer.
   Two shapes, both read from an expression that writes a response (Express
   `res.json`/`res.send`, Fastify `reply.send`, `NextResponse.json`, a handler's

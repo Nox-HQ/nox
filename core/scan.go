@@ -25,6 +25,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
 	"github.com/nox-hq/nox/core/analyzers/ai"
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
+	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/authz"
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
@@ -767,6 +768,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	logleakAnalyzer := logleak.NewAnalyzer()
 	respleakAnalyzer := respleak.NewAnalyzer()
 	loopboundAnalyzer := loopbound.NewAnalyzer()
+	audittrailAnalyzer := audittrail.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
 	variantsAnalyzer.RecordReasoningTo(reasons)
@@ -944,6 +946,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"audittrail", func(c context.Context) error {
+			fs, err := audittrailAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"logleak", func(c context.Context) error {
 			fs, err := logleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1098,6 +1108,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"logleak", logleakAnalyzer.Rules()},
 		{"respleak", respleakAnalyzer.Rules()},
 		{"loopbound", loopboundAnalyzer.Rules()},
+		{"audittrail", audittrailAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
 		{"variants", variantsAnalyzer.Rules()},

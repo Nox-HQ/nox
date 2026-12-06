@@ -181,8 +181,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// verifier written into the HTTP response, CWE-200).
 	// 1540 -> 1541 adds DOS-001 (a request-controlled loop bound or
 	// allocation size with no upper limit, CWE-400).
-	if got := len(cat); got != 1541 {
-		t.Errorf("Catalog() returned %d rules, want 1541", got)
+	// 1541 -> 1542 adds AUDIT-001 (a privileged or destructive change with no
+	// audit record in a file that audits its other changes, CWE-778).
+	if got := len(cat); got != 1542 {
+		t.Errorf("Catalog() returned %d rules, want 1542", got)
 	}
 }
 
