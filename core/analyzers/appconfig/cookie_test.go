@@ -90,3 +90,103 @@ func TestCookieFlagsInConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieFlagsMoreWays(t *testing.T) {
+	const (
+		ho  = RuleCookieHTTPOnly
+		sec = RuleCookieSecure
+	)
+	jsl, pyl, jl, gol := lexctx.LangJavaScript, lexctx.LangPython, lexctx.LangJava, lexctx.LangGo
+	csl, phl, rbl := lexctx.LangCSharp, lexctx.LangPHP, lexctx.LangRuby
+	for _, c := range []struct {
+		name, path string
+		lang       lexctx.Lang
+		src, rule  string
+		want       bool
+	}{
+		// Fastify, Hono, a Next.js cookie store in a variable.
+		{"fastify setCookie session", "r.ts", jsl, "reply.setCookie('portalQuickAccess', quickAccessId, { path: '/' });\n", ho, true},
+		{"fastify setCookie session id", "r.ts", jsl, "reply.setCookie(\"deviceSessionId\", freshSessionId, {\n  path: \"/\",\n  maxAge: 60,\n});\n", ho, true},
+		{"fastify setCookie token value", "r.ts", jsl, "reply.setCookie('contractorAccess', grantToken, { path: '/' });\n", sec, true},
+		{"fastify setCookie flags", "r.ts", jsl, "reply.setCookie('sid', sessionId, { path: '/', httpOnly: true, secure: true });\n", ho, false},
+		{"fastify setCookie theme", "r.ts", jsl, "reply.setCookie('theme', 'dark', { path: '/' });\n", ho, false},
+		{"next cookie store variable", "s.ts", jsl, "const cookieStore = await cookies();\ncookieStore.set(CO_TEACH_COOKIE, sessionId, {\n  path: '/',\n});\n", ho, true},
+		{"next cookie store flags", "s.ts", jsl, "const store = await cookies();\nstore.set('session', token, { httpOnly: true, secure: true });\n", ho, false},
+		{"next cookie store object", "s.ts", jsl, "const store = cookies();\nstore.set({ name: 'auth', value: jwt, path: '/' });\n", sec, true},
+		{"map set is not a cookie store", "s.ts", jsl, "const store = new Map();\nstore.set('session', token);\n", ho, false},
+		{"hono setCookie", "a.ts", jsl, "import { setCookie } from 'hono/cookie'\nsetCookie(c, 'session_id', sid, { path: '/' })\n", ho, true},
+		{"hono setCookie flags", "a.ts", jsl, "import { setCookie } from 'hono/cookie'\nsetCookie(c, 'session_id', sid, { httpOnly: true, secure: true })\n", ho, false},
+		{"setCookie without hono", "a.ts", jsl, "setCookie(c, 'session_id', sid, { path: '/' })\n", ho, false},
+
+		// A Set-Cookie value written out as a string, any language.
+		{"set-cookie header template", "a.ts", jsl, "reply.header('Set-Cookie', `device_trust=${deviceToken}; Path=/; Max-Age=2592000`);\n", ho, true},
+		{"set-cookie header template secure", "a.ts", jsl, "reply.header('Set-Cookie', `companion_session=${t}; Path=/m`);\n", sec, true},
+		{"set-cookie string in an array", "k.ts", jsl, "const cookies = [`kiosk_session=${sessionId}; Path=/`];\n", ho, true},
+		{"set-cookie flags written", "a.ts", jsl, "res.setHeader('Set-Cookie', `sid=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax`);\n", ho, false},
+		{"set-cookie flags written secure", "a.ts", jsl, "res.setHeader('Set-Cookie', `sid=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax`);\n", sec, false},
+		{"set-cookie preference", "a.ts", jsl, "res.setHeader('Set-Cookie', `theme=${t}; Path=/`);\n", ho, false},
+		{"set-cookie cleared", "a.ts", jsl, "res.setHeader('Set-Cookie', 'session=; Path=/; Max-Age=0');\n", ho, false},
+		{"set-cookie cleared by expiry", "a.ts", jsl, "res.setHeader('Set-Cookie', `session=x; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT`);\n", ho, false},
+		{"cookie request header", "a.ts", jsl, "fetch(u, { headers: { Cookie: `session=${sid}; theme=dark` } });\n", ho, false},
+		{"browser cookie", "a.ts", jsl, "document.cookie = `session=${sid}; path=/`;\n", ho, false},
+		{"set-cookie in a comment", "a.ts", jsl, "// res.setHeader('Set-Cookie', `sid=${sid}; Path=/`)\n", ho, false},
+		{"python format string", "h.py", pyl, "self.send_header('Set-Cookie', 'sessionid=%s; Path=/' % sid)\n", ho, true},
+		{"java concatenation", "S.java", jl, "response.setHeader(\"Set-Cookie\", \"JSESSIONID=\" + id + \"; Path=/; Secure\");\n", ho, true},
+		{"java concatenation secure kept", "S.java", jl, "response.setHeader(\"Set-Cookie\", \"JSESSIONID=\" + id + \"; Path=/; Secure\");\n", sec, false},
+		{"go sprintf", "h.go", gol, "w.Header().Set(\"Set-Cookie\", fmt.Sprintf(\"session=%s; Path=/; HttpOnly\", sid))\n", sec, true},
+		{"go sprintf httponly kept", "h.go", gol, "w.Header().Set(\"Set-Cookie\", fmt.Sprintf(\"session=%s; Path=/; HttpOnly\", sid))\n", ho, false},
+
+		// Go http.Cookie.
+		{"go cookie literal", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"session_token\", Value: tok, Path: \"/\"})\n", ho, true},
+		{"go cookie literal secure", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"session_token\", Value: tok, Path: \"/\"})\n", sec, true},
+		{"go cookie flags", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"session_token\", Value: tok, HttpOnly: true, Secure: true})\n", ho, false},
+		{"go cookie flags set after", "h.go", gol, "c := &http.Cookie{Name: \"sid\", Value: v}\nc.HttpOnly = true\nc.Secure = cfg.TLS\nhttp.SetCookie(w, c)\n", ho, false},
+		{"go cookie httponly false", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"lang\", Value: l, HttpOnly: false})\n", ho, true},
+		{"go cookie variable set on response", "h.go", gol, "c := &http.Cookie{Name: \"session_token\", Value: tok}\nhttp.SetCookie(w, c)\n", ho, true},
+		{"go cookie value variable set on response", "h.go", gol, "c := http.Cookie{Name: \"session_token\", Value: tok}\nhttp.SetCookie(w, &c)\n", sec, true},
+		{"go request cookie", "client.go", gol, "cookie0 := &http.Cookie{\n\tName:  \"__Host-session\",\n\tValue: v,\n}\nreq.AddCookie(cookie0)\n", ho, false},
+		{"go cookie never set", "h.go", gol, "c := &http.Cookie{Name: \"session_token\", Value: tok}\nreturn c\n", ho, false},
+		{"go preference cookie", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"lang\", Value: l})\n", ho, false},
+
+		// C#.
+		{"aspnet append no options", "C.cs", csl, "Response.Cookies.Append(\"AuthToken\", token);\n", ho, true},
+		{"aspnet append options", "C.cs", csl, "Response.Cookies.Append(\"AuthToken\", token, new CookieOptions { HttpOnly = true, Secure = true });\n", ho, false},
+		{"aspnet append options no secure", "C.cs", csl, "Response.Cookies.Append(\"AuthToken\", token, new CookieOptions { HttpOnly = true });\n", sec, true},
+		{"aspnet append options by name", "C.cs", csl, "Response.Cookies.Append(\"AuthToken\", token, opts);\n", ho, false},
+		{"aspnet httponly false", "C.cs", csl, "Response.Cookies.Append(\"lang\", l, new CookieOptions { HttpOnly = false });\n", ho, true},
+		{"aspnet preference", "C.cs", csl, "Response.Cookies.Append(\"lang\", l);\n", ho, false},
+		{"system.web HttpCookie", "C.cs", csl, "var c = new HttpCookie(\"SessionId\", sid);\nResponse.Cookies.Add(c);\n", ho, true},
+		{"system.web HttpCookie flags", "C.cs", csl, "var c = new HttpCookie(\"SessionId\", sid) { HttpOnly = true, Secure = true };\n", ho, false},
+
+		// PHP.
+		{"php setcookie", "a.php", phl, "<?php setcookie('session_token', $token, time() + 3600, '/');\n", ho, true},
+		{"php setcookie all flags", "a.php", phl, "<?php setcookie('session_token', $token, time() + 3600, '/', '', true, true);\n", ho, false},
+		{"php setcookie httponly false", "a.php", phl, "<?php setcookie('lang', $l, 0, '/', '', true, false);\n", ho, true},
+		{"php setcookie options", "a.php", phl, "<?php setcookie('auth', $jwt, ['expires' => 0, 'httponly' => true, 'secure' => true]);\n", ho, false},
+		{"php setcookie options no secure", "a.php", phl, "<?php setcookie('auth', $jwt, ['expires' => 0, 'httponly' => true]);\n", sec, true},
+		{"php preference", "a.php", phl, "<?php setcookie('lang', $l);\n", ho, false},
+		{"php method setcookie", "a.php", phl, "<?php $response->setcookie('session', $s);\n", ho, false},
+
+		// Ruby.
+		{"rails cookie plain", "c.rb", rbl, "cookies[:auth_token] = user.auth_token\n", ho, true},
+		{"rails cookie signed", "c.rb", rbl, "cookies.signed[:user_session] = session.id\n", sec, true},
+		{"rails cookie hash flags", "c.rb", rbl, "cookies[:auth_token] = { value: token, httponly: true, secure: true }\n", ho, false},
+		{"rails cookie hash no secure", "c.rb", rbl, "cookies[:auth_token] = { value: token, httponly: true }\n", sec, true},
+		{"rails cookie httponly false", "c.rb", rbl, "cookies[:lang] = { value: l, httponly: false }\n", ho, true},
+		{"rails preference", "c.rb", rbl, "cookies[:lang] = params[:lang]\n", ho, false},
+		{"rails comparison", "c.rb", rbl, "if cookies[:auth_token] == token\nend\n", ho, false},
+		{"rails cleared", "c.rb", rbl, "cookies[:auth_token] = nil\n", ho, false},
+		{"set-cookie secure from a variable", "a.ts", jsl, "reply.header('Set-Cookie', `device_trust=${t}; Path=/; HttpOnly; SameSite=Strict${secure}`);\n", sec, false},
+		{"set-cookie flags from a format", "h.py", pyl, "self.send_header('Set-Cookie', 'sessionid=%s; Path=/%s' % (sid, flags))\n", ho, false},
+		{"set-cookie empty value", "a.ts", jsl, "res.setHeader('Set-Cookie', 'session=; Path=/');\n", ho, false},
+		{"next cookie store options by name", "s.ts", jsl, "const store = await cookies();\nstore.set('session', token, cookieOpts);\n", ho, false},
+		{"go cookie flags secure", "h.go", gol, "http.SetCookie(w, &http.Cookie{Name: \"session_token\", Value: tok, HttpOnly: true, Secure: true})\n", sec, false},
+		{"aspnet append options secure", "C.cs", csl, "Response.Cookies.Append(\"AuthToken\", token, new CookieOptions { HttpOnly = true, Secure = true });\n", sec, false},
+		{"php setcookie positional secure", "a.php", phl, "<?php setcookie('session_token', $token, 0, '/', '', true);\n", sec, false},
+		{"rails cookie hash secure", "c.rb", rbl, "cookies[:auth_token] = { value: token, httponly: true, secure: true }\n", sec, false},
+	} {
+		if got := rulesIn(c.path, c.lang, c.src)[c.rule]; got != c.want {
+			t.Errorf("%s: %s reported = %v, want %v", c.name, c.rule, got, c.want)
+		}
+	}
+}

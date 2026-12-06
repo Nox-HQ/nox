@@ -255,6 +255,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			}
 			if extraOK {
 				found = append(found, scanPlainHTTPCred(art.Path, extra, content)...)
+				found = append(found, scanCookieSource(art.Path, extra, content)...)
 			}
 		}
 		if jl := lang; ok || extraOK {
