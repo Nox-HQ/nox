@@ -287,3 +287,23 @@ whose other changes write audit entries:
 - Open: a change audited by a database trigger or ORM hook is not seen; the
   Java "privileged" judgement on non-account entities (dispute closure, grading
   overrides) is not attempted.
+
+### M4 recall rules — session cookie flags in more frameworks (CWE-1004, 2026-12-06)
+
+CWE-1004 had 56 dev false negatives with APPCFG-004 already in place. Read one
+by one, they split into:
+
+- [x] Cookie APIs APPCFG-004/005 did not read: Fastify `reply.setCookie`, a
+  Next.js cookie store in a variable, and a Set-Cookie value written out as a
+  string (`` `kiosk_session=${id}; Path=/` ``). Added, and the same readers for
+  the languages the rule did not cover: Go, C#, PHP and Ruby.
+- Not changed: a preference or marker cookie (`preferences`, `portal_crumb`,
+  ~18): reporting every cookie without HttpOnly would fire on most cookie code,
+  and a cookie with no session in it exposes nothing to a script. The Spring
+  `http-only: false` lines are already reported; the ground truth labels each
+  twice, so one stays a false negative. `secure: false` labelled CWE-1004 only
+  is reported as CWE-614 (APPCFG-005), which it is.
+- Measured on dev (walker over the dev repos; the walker on main reproduces the
+  d02 scan's APPCFG-004/005 findings exactly): tp 1729 -> 1751, fp 7175 -> 7198,
+  F3 33.58 -> 33.98. 21 real repositories: no new findings, after a request
+  cookie in a generated Go API client (`req.AddCookie`) was excluded.

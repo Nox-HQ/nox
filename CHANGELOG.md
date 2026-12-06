@@ -882,6 +882,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- APPCFG-004 (HttpOnly, CWE-1004) and APPCFG-005 (Secure, CWE-614) read more
+  ways to set a cookie, by the same rule (an omitted flag only on a session or
+  credential cookie, a flag written as false on any cookie, a flag from a
+  variable never): Fastify `reply.setCookie`, Hono `setCookie(c, ...)`, a
+  Next.js cookie store held in a variable, a Set-Cookie value written out as a
+  string in any language (`` `sid=${id}; Path=/` ``, `"sid=%s; Path=/"`,
+  `"JSESSIONID=" + id + "; Path=/"`), Go `http.Cookie` literals passed to
+  `http.SetCookie`, ASP.NET Core `Response.Cookies.Append` and `HttpCookie`,
+  PHP `setcookie`, and Rails `cookies[...] =`. Not reported: a Cookie request
+  header, a cookie assigned to `document.cookie`, a cookie being cleared, a
+  cookie added to an outgoing request, attributes that interpolate a variable.
+  Dev split: F3 33.58 -> 33.98 (+22 TP, +23 unlabelled hits that are session
+  cookies without the flag).
+
 - AUTHN-002 also reports each password check a credential route makes or
   reaches (`bcrypt.compare`, `passwordEncoder.matches`, `check_password`),
   with metadata `site: credential check` (the route finding carries
