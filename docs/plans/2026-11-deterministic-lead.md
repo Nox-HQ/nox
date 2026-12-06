@@ -307,3 +307,29 @@ by one, they split into:
   d02 scan's APPCFG-004/005 findings exactly): tp 1729 -> 1751, fp 7175 -> 7198,
   F3 33.58 -> 33.98. 21 real repositories: no new findings, after a request
   cookie in a generated Go API client (`req.AddCookie`) was excluded.
+
+### M4 recall rules — two different rejections (CWE-204, 2026-12-06)
+
+CWE-204 had 65 dev false negatives with AUTHN-005 in place. Read one by one:
+
+- [x] ~40: a record looked up by an identifier the caller sent, answered one
+  way when missing and another way when found but refused (the seeded
+  "identity hint" handlers: `unknown handle` 404 vs `bad verifier` 403; e-mail
+  lookups answering 404 vs 400/403/409; "Invalid credentials" vs "Invalid
+  password"). The first reading needs "not found" words on an authentication
+  path; most of these have neither. Added as a second reading of AUTHN-005,
+  in every language the authz analyzer reads (JS/TS, Python, Java, Kotlin,
+  Go, C#, PHP, Ruby), and the message reading extended to Go, C#, PHP and Ruby
+  behind an identity-lookup gate.
+- Not changed: registration and availability checks ("already registered",
+  ~7), which the first reading also leaves out; 404 vs 403 on a resource
+  looked up by id (~5: a submission, a job, a notification), which is a
+  different claim (existence of an object, not of an account); duplicated
+  ground-truth entries on one line; exception handlers mapping messages to
+  codes.
+- Measured on dev (walker over the dev repos; the walker on main reproduces
+  the d02 scan's AUTHN-005 findings exactly): tp 1729 -> 1761, fp 7175 ->
+  7183, F3 33.58 -> 34.17. The 8 unlabelled hits are real enumerations. 21
+  real repositories plus 46 product repositories: no new findings, after the
+  Go message reading was gated (three "user not found" answers for the
+  session's own subject).

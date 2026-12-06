@@ -359,11 +359,11 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 	rs.Add(&rules.Rule{
 		ID:          EnumerationRuleID,
 		Version:     "1.0",
-		Description: "Account enumeration: a login, sign-in or password-reset path answers that the account does not exist (\"No account is registered with that address\", \"User not found\", \"用户不存在\"), so a caller can tell which accounts exist (CWE-204)",
+		Description: "Account enumeration: a login, sign-in or password-reset path answers that the account does not exist (\"No account is registered with that address\", \"User not found\", \"用户不存在\"), or a lookup by an e-mail address, username or handle the caller sent answers \"no such record\" differently from \"record refused\" (404 vs 403, \"Invalid credentials\" vs \"Invalid password\"), so a caller can tell which accounts exist (CWE-204)",
 		Severity:    findings.SeverityMedium,
 		Confidence:  findings.ConfidenceMedium,
 		Tags:        []string{"authentication", "account-enumeration", "owasp-a07"},
-		Remediation: "Give the same answer whether or not the account exists: \"Invalid email or password\" on login, and \"If that account exists, we sent a reset link\" on a reset request, with the same status code and, where practical, the same response time. Spring Security already does this for UsernameNotFoundException unless hideUserNotFoundExceptions is switched off; a custom exception carrying \"user not found\" bypasses it. To confirm before changing code: send the request for an e-mail that is registered and one that is not; if the answers differ, the finding holds.",
+		Remediation: "Give the same answer whether or not the account exists: \"Invalid email or password\" on login, and \"If that account exists, we sent a reset link\" on a reset request, with the same status code and, where practical, the same response time. Where a found account is then refused (wrong password, disabled, not eligible), give that refusal the same status, exception and text as the missing account, or check the secret first so the refusal reaches only a caller who already holds it. Spring Security already does this for UsernameNotFoundException unless hideUserNotFoundExceptions is switched off; a custom exception carrying \"user not found\" bypasses it. To confirm before changing code: send the request for an e-mail that is registered and one that is not; if the answers differ, the finding holds.",
 		References: []string{
 			"https://cwe.mitre.org/data/definitions/204.html",
 			"https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#authentication-and-error-messages",
@@ -465,6 +465,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
 				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordChanges = append(passwordChanges, scanPasswordChange(filepath.ToSlash(art.Path), lang, raw)...)
+				enumerations = append(enumerations, scanAllEnumeration(filepath.ToSlash(art.Path), lang, lang, raw)...)
 			}
 		}
 		if ext == ".sql" && !rls {
@@ -519,11 +520,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		case ".java", ".kt":
 			enumLang = lexctx.LangJava
 		}
-		enumerations = append(enumerations, scanEnumeration(p, enumLang, raw)...)
 		cvLang := enumLang
 		if ext == ".kt" {
 			cvLang = lexctx.LangKotlin
 		}
+		enumerations = append(enumerations, scanAllEnumeration(p, enumLang, cvLang, raw)...)
 		clientValues = append(clientValues, scanClientValue(p, cvLang, raw)...)
 		if ext == ".py" || jsExt[ext] {
 			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
