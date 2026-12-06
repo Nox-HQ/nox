@@ -35,6 +35,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/hardening"
 	"github.com/nox-hq/nox/core/analyzers/iac"
 	"github.com/nox-hq/nox/core/analyzers/logleak"
+	"github.com/nox-hq/nox/core/analyzers/loopbound"
 	"github.com/nox-hq/nox/core/analyzers/memsafe"
 	"github.com/nox-hq/nox/core/analyzers/protopollution"
 	"github.com/nox-hq/nox/core/analyzers/provenance"
@@ -766,6 +767,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	errleakAnalyzer := errleak.NewAnalyzer()
 	logleakAnalyzer := logleak.NewAnalyzer()
 	respleakAnalyzer := respleak.NewAnalyzer()
+	loopboundAnalyzer := loopbound.NewAnalyzer()
 	audittrailAnalyzer := audittrail.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -936,6 +938,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"loopbound", func(c context.Context) error {
+			fs, err := loopboundAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"audittrail", func(c context.Context) error {
 			fs, err := audittrailAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1097,6 +1107,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"errleak", errleakAnalyzer.Rules()},
 		{"logleak", logleakAnalyzer.Rules()},
 		{"respleak", respleakAnalyzer.Rules()},
+		{"loopbound", loopboundAnalyzer.Rules()},
 		{"audittrail", audittrailAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},

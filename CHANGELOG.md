@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DOS-001 (CWE-400, request-controlled loop bound or allocation size), new
+  analyzer. A count read from the request -- a query or body field, a header,
+  or a parameter a framework binds from one (Spring `@RequestParam int`,
+  ASP.NET `[FromQuery] int`, a FastAPI route's `int` parameter, NestJS
+  `@Query()`) -- that bounds a loop (`for (i < n)`, `range(n)`, `n.times`,
+  `IntStream.range`, `Enumerable.Range`, `0 until n`) or sizes an allocation
+  (`new Array(n)`, `new T[n]`, `make([]T, n)`, `[x] * n`, `str_repeat`) with no
+  upper limit, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and
+  Ruby. Not reported: a cap in the read (`min`, `clamp`, `coerceAtMost`,
+  FastAPI `le=`, `@Max`, zod `.max()`), a comparison against a limit before the
+  loop, a loop that also stops on another bound, a read in a different function
+  or route, or a request collection's length. Dev split: F3 33.29 -> 33.60
+  (+17 TP, +23 unlabelled hits that are the stated defect).
 - AUDIT-001 (CWE-778, privileged or destructive change with no audit record),
   new analyzer. A handler, controller action or service method that deletes a
   record through the data layer, or changes an account's role, status,
