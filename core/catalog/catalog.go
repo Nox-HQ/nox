@@ -23,6 +23,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/hardening"
 	"github.com/nox-hq/nox/core/analyzers/iac"
 	"github.com/nox-hq/nox/core/analyzers/logleak"
+	"github.com/nox-hq/nox/core/analyzers/loopbound"
 	"github.com/nox-hq/nox/core/analyzers/memsafe"
 	"github.com/nox-hq/nox/core/analyzers/protopollution"
 	"github.com/nox-hq/nox/core/analyzers/provenance"
@@ -89,6 +90,7 @@ func allRuleSets() []*rules.RuleSet {
 		errleak.NewAnalyzer().Rules(),
 		logleak.NewAnalyzer().Rules(),
 		respleak.NewAnalyzer().Rules(),
+		loopbound.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),
 	}

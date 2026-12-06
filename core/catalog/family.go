@@ -64,6 +64,7 @@ var familyRules = []familyRule{
 	{"ERRLEAK-", RuleFamily{"error-disclosure", "Error Disclosure"}},
 	{"LOGLEAK-", RuleFamily{"sensitive-logging", "Sensitive Data in Logs"}},
 	{"RESPLEAK-", RuleFamily{"response-disclosure", "Secrets in Responses"}},
+	{"DOS-", RuleFamily{"resource-exhaustion", "Resource Exhaustion"}},
 	{"UPLOAD-", RuleFamily{"file-upload", "File Upload"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
