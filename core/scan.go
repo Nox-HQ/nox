@@ -37,6 +37,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/memsafe"
 	"github.com/nox-hq/nox/core/analyzers/protopollution"
 	"github.com/nox-hq/nox/core/analyzers/provenance"
+	"github.com/nox-hq/nox/core/analyzers/respleak"
 	"github.com/nox-hq/nox/core/analyzers/secrets"
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/slop/feed"
@@ -763,6 +764,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	protoAnalyzer := protopollution.NewAnalyzer()
 	errleakAnalyzer := errleak.NewAnalyzer()
 	logleakAnalyzer := logleak.NewAnalyzer()
+	respleakAnalyzer := respleak.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
 	variantsAnalyzer.RecordReasoningTo(reasons)
@@ -924,6 +926,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"respleak", func(c context.Context) error {
+			fs, err := respleakAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"logleak", func(c context.Context) error {
 			fs, err := logleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1076,6 +1086,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"protopollution", protoAnalyzer.Rules()},
 		{"errleak", errleakAnalyzer.Rules()},
 		{"logleak", logleakAnalyzer.Rules()},
+		{"respleak", respleakAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
 		{"variants", variantsAnalyzer.Rules()},

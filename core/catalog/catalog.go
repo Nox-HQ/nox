@@ -26,6 +26,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/memsafe"
 	"github.com/nox-hq/nox/core/analyzers/protopollution"
 	"github.com/nox-hq/nox/core/analyzers/provenance"
+	"github.com/nox-hq/nox/core/analyzers/respleak"
 	"github.com/nox-hq/nox/core/analyzers/secrets"
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
@@ -87,6 +88,7 @@ func allRuleSets() []*rules.RuleSet {
 		protopollution.NewAnalyzer().Rules(),
 		errleak.NewAnalyzer().Rules(),
 		logleak.NewAnalyzer().Rules(),
+		respleak.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),
 	}

@@ -519,6 +519,7 @@ var needsByFamily = map[string]string{
 	"prototype-pollution":  "Whether this merge ever receives parsed or request data, which its callers decide.",
 	"sensitive-logging":    "Which fields your log lines need to tell events apart (ids, outcomes), so credentials, headers and request bodies can be left out; who reads the logs and how long they are kept.",
 	"file-upload":          "Which file types this endpoint should accept, how large they may be, and where on the server they may be stored outside the web root; the code does not state them.",
+	"response-disclosure":  "Which clients need to know the secret exists (return whether it is set and its last four characters) and which need its value, which is only its owner, once, when it is created; and which channel proves ownership for a reset token or code (e-mail, SMS) so the response can say the same thing whether or not the account exists.",
 	"error-disclosure":     "Which messages the client may see: a fixed text with a correlation id for unexpected errors, and the messages of your own exception types for the rest. Write the exception itself to the server log under that id.",
 	"agentic-dataflow":     "Which data this agent step may receive from, and pass to, the next one, and who vouches for it.",
 	"taint-flow":           "Where this input is validated before it is used, and what it is checked against; the flow is real but the safe boundary depends on your feature.",
