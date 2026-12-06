@@ -33,6 +33,10 @@ import (
 // A flag passed as anything but a literal (`secure: isProd`) is a deployment
 // switch, usually the right one, and is never reported. An options object
 // passed by name is not read.
+//
+// JavaScript (Express, Koa, Fastify, Hono, Next.js), Python and Java/Kotlin
+// are read here; Go, C#, PHP, Ruby and a Set-Cookie value written out as a
+// string in any language are read in cookie_more.go, by the same rule.
 const (
 	RuleCookieHTTPOnly = "APPCFG-004"
 	RuleCookieSecure   = "APPCFG-005"
@@ -42,8 +46,8 @@ var cookieRules = []rule{
 	{
 		id: RuleCookieHTTPOnly, cwe: "CWE-1004", severity: findings.SeverityMedium, confidence: findings.ConfidenceMedium,
 		message:     "Cookie holding a session or credential is readable by page scripts (HttpOnly not set)",
-		description: "Session or credential cookie set without HttpOnly, or HttpOnly switched off in writing (httpOnly: false, httponly=False, setHttpOnly(false), useHttpOnly=\"false\", http-only: false)",
-		remediation: "Set HttpOnly on every cookie that carries a session or a credential, so a script injected into the page cannot read it: Express res.cookie(name, v, { httpOnly: true }), Flask/Django set_cookie(..., httponly=True), Java cookie.setHttpOnly(true), Spring server.servlet.session.cookie.http-only: true.",
+		description: "Session or credential cookie set without HttpOnly, or HttpOnly switched off in writing (httpOnly: false, httponly=False, setHttpOnly(false), HttpOnly: false, HttpOnly = false, useHttpOnly=\"false\", http-only: false), in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby, or in a Set-Cookie value written out as a string",
+		remediation: "Set HttpOnly on every cookie that carries a session or a credential, so a script injected into the page cannot read it: Express res.cookie(name, v, { httpOnly: true }), Fastify reply.setCookie(name, v, { httpOnly: true }), Flask/Django set_cookie(..., httponly=True), Java cookie.setHttpOnly(true), Go http.Cookie{HttpOnly: true}, ASP.NET Core new CookieOptions { HttpOnly = true }, PHP setcookie(name, v, ['httponly' => true]), Rails cookies[:name] = { value: v, httponly: true }, a raw header \"name=v; Path=/; HttpOnly; Secure\", Spring server.servlet.session.cookie.http-only: true.",
 		tags:        []string{"cookie", "session", "owasp-a05"},
 		patterns: []pattern{
 			{langs: js, need: "httpOnly", re: regexp.MustCompile(`\bhttpOnly\s*:\s*false\b`)},
@@ -56,8 +60,8 @@ var cookieRules = []rule{
 	{
 		id: RuleCookieSecure, cwe: "CWE-614", severity: findings.SeverityMedium, confidence: findings.ConfidenceMedium,
 		message:     "Cookie holding a session or credential is sent over plain HTTP (Secure not set)",
-		description: "Session or credential cookie set without Secure, a session middleware without cookie.secure, or Secure switched off in writing in JavaScript cookie options, Django/Flask settings or Spring configuration",
-		remediation: "Set Secure on every cookie that carries a session or a credential: Express res.cookie(name, v, { secure: true }), express-session cookie: { secure: true }, set_cookie(..., secure=True), SESSION_COOKIE_SECURE = True, cookie.setSecure(true), Spring server.servlet.session.cookie.secure: true.",
+		description: "Session or credential cookie set without Secure (JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP, Ruby, or a Set-Cookie value written out as a string), a session middleware without cookie.secure, or Secure switched off in writing in JavaScript cookie options, Django/Flask settings or Spring configuration",
+		remediation: "Set Secure on every cookie that carries a session or a credential: Express res.cookie(name, v, { secure: true }), express-session cookie: { secure: true }, set_cookie(..., secure=True), SESSION_COOKIE_SECURE = True, cookie.setSecure(true), Go http.Cookie{Secure: true}, ASP.NET Core CookieOptions { Secure = true }, PHP setcookie(name, v, ['secure' => true]), Rails cookies[:name] = { value: v, secure: true }, a raw header \"name=v; Path=/; HttpOnly; Secure\", Spring server.servlet.session.cookie.secure: true.",
 		tags:        []string{"cookie", "session", "transport-security", "owasp-a05"},
 		patterns: []pattern{
 			// `secure: false` is also nodemailer's SMTP option: only a cookie's.
@@ -72,7 +76,7 @@ var cookieRules = []rule{
 var authCookie = regexp.MustCompile(`(?i)sess|token|auth|jwt|\bsid\b|_sid|sid_|login|remember|credential|bearer|access|refresh`)
 
 var (
-	jsCookieCall      = regexp.MustCompile(`\b(?:res|response|reply|ctx|resp)\s*\.\s*cookie\s*\(`)
+	jsCookieCall      = regexp.MustCompile(`\b(?:res|response|reply|ctx|resp)\s*\.\s*(?:cookie|setCookie)\s*\(`)
 	jsCookiesSet      = regexp.MustCompile(`\bcookies\s*(?:\(\s*\))?\s*\.\s*set\s*\(`)
 	jsSessionMW       = regexp.MustCompile(`\b(?:session|cookieSession)\s*\(\s*\{`)
 	pyCookieCall      = regexp.MustCompile(`\bset_cookie\s*\(`)
@@ -203,7 +207,17 @@ func scanCookies(path string, lang lexctx.Lang, content, masked []byte) []findin
 			}
 		}
 	}
+	scanMoreCookies(lang, content, masked, report)
 	return out
+}
+
+// scanCookieSource reads the cookies of a C#, PHP or Ruby file, which no
+// other APPCFG pattern reads.
+func scanCookieSource(path string, lang lexctx.Lang, content []byte) []findings.Finding {
+	if !bytes.Contains(content, []byte("ookie")) {
+		return nil
+	}
+	return scanCookies(path, lang, content, lexctx.MaskNonCode(lang, content))
 }
 
 // clearsCookie reports a value that deletes the cookie rather than setting
