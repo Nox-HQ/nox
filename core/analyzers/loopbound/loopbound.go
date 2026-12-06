@@ -298,7 +298,8 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 		out = append(out, taint{name: name, at: at, end: end})
 	}
 	add := func(name string, at int) { addSpan(name, at, statementEnd(lang, s, at)) }
-	direct := map[string]bool{}
+	direct := map[string]bool{} // names read straight from the request
+	directAt := map[int]bool{}  // the assignments that did so
 	for _, m := range spec.assign.FindAllStringSubmatchIndex(s, -1) {
 		rhs := s[m[4]:m[5]]
 		if strings.HasPrefix(rhs, "=") {
@@ -308,6 +309,7 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 			name := s[m[2]:m[3]]
 			add(name, m[0])
 			direct[name] = true
+			directAt[m[0]] = true
 		}
 	}
 	if lang == lexctx.LangJavaScript {
@@ -332,7 +334,7 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 	if len(direct) > 0 {
 		for _, m := range spec.assign.FindAllStringSubmatchIndex(s, -1) {
 			name, rhs := s[m[2]:m[3]], s[m[4]:m[5]]
-			if direct[name] || strings.HasPrefix(rhs, "=") || !convert.MatchString(rhs) {
+			if directAt[m[0]] || strings.HasPrefix(rhs, "=") || !convert.MatchString(rhs) {
 				continue
 			}
 			for src := range direct {

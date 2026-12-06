@@ -151,6 +151,18 @@ export class ReportsService {
     for (let d = 0; d < days; d++) { await this.count(d); }
   }
 }`, nil},
+		{"same name read directly in another handler does not hide the converted read", "controllers/notify.ts", lexctx.LangJavaScript, `
+export async function list(req, res) {
+  const requested = req.query.status;
+  res.json(await repo.find({ status: requested }));
+}
+export async function escalate(req, res) {
+  const { nudgeCount } = req.query;
+  const requested = parseInt(nudgeCount as string, 10) || 1;
+  for (let i = 0; i < requested; i++) {
+    await notify();
+  }
+}`, []int{9}},
 		{"allocation sized by the request", "routes/buf.js", lexctx.LangJavaScript, `
 app.get('/pad', (req, res) => {
   const size = Number(req.query.size);
