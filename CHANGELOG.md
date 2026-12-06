@@ -882,6 +882,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- AUTHN-005 (account enumeration, CWE-204) also reports a lookup by an
+  identifier the caller sent -- an e-mail address, username, login, handle or
+  phone number -- whose "no such record" branch answers differently from a
+  later refusal of the found record: a different status (404 vs 403), exception
+  type or message ("Invalid credentials" vs "Invalid password", "No borrower
+  found for that email" vs "Referral code is invalid"), whatever the words say.
+  The message reading now also runs on Go, C#, PHP and Ruby, where it needs an
+  identity lookup just above the message (a "user not found" for the session's
+  own subject or a path id tells a caller nothing). Not reported: the same
+  answer either way, a refusal that comes only after the secret was checked, a
+  lookup by id, a check of the input itself, a second condition about something
+  other than the record or a secret. Dev split: F3 33.58 -> 34.17 (+32 TP, +8
+  unlabelled hits that are real: an account's disabled state reported before
+  its password is checked, a missing vendor slug answered 404 and an existing
+  one 403).
 - APPCFG-004 (HttpOnly, CWE-1004) and APPCFG-005 (Secure, CWE-614) read more
   ways to set a cookie, by the same rule (an omitted flag only on a session or
   credential cookie, a flag written as false on any cookie, a flag from a
