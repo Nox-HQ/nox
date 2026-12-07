@@ -13,6 +13,7 @@ import (
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
+	"github.com/nox-hq/nox/core/analyzers/filectl"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
 	"github.com/nox-hq/nox/core/analyzers/ai"
@@ -93,6 +94,7 @@ func allRuleSets() []*rules.RuleSet {
 		respleak.NewAnalyzer().Rules(),
 		loopbound.NewAnalyzer().Rules(),
 		audittrail.NewAnalyzer().Rules(),
+		filectl.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),
 	}

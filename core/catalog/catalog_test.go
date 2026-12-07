@@ -183,8 +183,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// allocation size with no upper limit, CWE-400).
 	// 1541 -> 1542 adds AUDIT-001 (a privileged or destructive change with no
 	// audit record in a file that audits its other changes, CWE-778).
-	if got := len(cat); got != 1542 {
-		t.Errorf("Catalog() returned %d rules, want 1542", got)
+	// 1542 -> 1543 adds FILEPATH-001 (a file written under the function's
+	// base directory joined with a name it was handed, CWE-73).
+	if got := len(cat); got != 1543 {
+		t.Errorf("Catalog() returned %d rules, want 1543", got)
 	}
 }
 

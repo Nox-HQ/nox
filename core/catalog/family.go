@@ -67,6 +67,7 @@ var familyRules = []familyRule{
 	{"DOS-", RuleFamily{"resource-exhaustion", "Resource Exhaustion"}},
 	{"AUDIT-", RuleFamily{"audit-trail", "Missing Audit Trail"}},
 	{"UPLOAD-", RuleFamily{"file-upload", "File Upload"}},
+	{"FILEPATH-", RuleFamily{"file-name-control", "File Name Control"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},

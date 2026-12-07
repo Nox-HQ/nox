@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- FILEPATH-001 (CWE-73, external control of a written file's name), new
+  analyzer. A function writes, creates or appends to a file at its own base
+  directory (a constant, a field, a configured root, a literal) joined with a
+  name it was handed -- a parameter or a property of one (`fileName`,
+  `dto.memoName`, an upload's `originalname`/`getOriginalFilename()`), a
+  request field, or a property of a local bound to the request
+  (`f = request.files["doc"]; f.filename`) -- with no leaf reduction
+  (`basename`, `getFileName()`, `secure_filename`, `Path.GetFileName`,
+  `filepath.Base`) or containment check (`normalize().startsWith`,
+  `path.relative`, `realpath`, `filepath.IsLocal`, a character allowlist), in
+  JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby. Catches
+  the service-layer writes the intraprocedural taint engine cannot see, where
+  the request is read in a controller one file away. Not reported: ids, keys
+  and numeric/UUID parameters, a name derived through a call or mixed with a
+  generated value, a base directory that is itself a parameter, a whole path
+  handed in, and CLI, example, script, test and experiment code. Yields to a
+  TAINT-004 finding that already reports the same line as CWE-73. Dev split:
+  F3 33.58 -> 34.22 (+36 TP; most of the 55 unlabelled hits are uploads saved
+  under the client's name, which RealVuln labels CWE-434).
+
 - DOS-001 (CWE-400, request-controlled loop bound or allocation size), new
   analyzer. A count read from the request -- a query or body field, a header,
   or a parameter a framework binds from one (Spring `@RequestParam int`,

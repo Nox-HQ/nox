@@ -333,3 +333,28 @@ CWE-204 had 65 dev false negatives with AUTHN-005 in place. Read one by one:
   real repositories plus 46 product repositories: no new findings, after the
   Go message reading was gated (three "user not found" answers for the
   session's own subject).
+
+### M4 recall rules — a written file's name (CWE-73, 2026-12-07)
+
+CWE-73 had 58 dev false negatives. 83 of the 84 CWE-73 labels on dev are a
+file *written* under a name from outside; CWE-22 labels are mostly reads. Read
+one by one:
+
+- [x] 22: TAINT-004 already reported the write, as CWE-22. Write sinks now
+  claim CWE-73 (#1228): dev F3 33.58 -> 33.85.
+- [x] ~30: a service method or handler joins a name it was handed (a
+  `fileName`/`label`/`reportName` parameter, `dto.memoName`, an upload's
+  `originalname`/`getOriginalFilename()`) onto its own export or upload
+  directory and writes, with no `basename` or containment check. The taint
+  engine does not see these: the request is read in a controller one file
+  away. New rule FILEPATH-001, all eight languages.
+- Not changed: a name derived through a call (a hash, Sprintf), ids and
+  numeric parameters, a base directory that is itself a parameter, and the
+  zip-slip entries (`new File(dir, entry.getName())`), which are a different
+  source (archive content, not the caller).
+- Measured on dev: FILEPATH-001 alone 33.58 -> 34.22 (+36 TP, +55 FP); with
+  #1228, 33.85 -> 34.31. Most of the unlabelled hits are real: uploads saved
+  under the client's file name and Django views writing `request.body` to
+  `request.GET["name"]`, labelled CWE-434/CWE-22 by RealVuln. 67 noise
+  repositories (fleet + products + corpus): 2 sites (a certbot vhost name, a
+  research script). Every guard falsified (31 mutations, all killed).
