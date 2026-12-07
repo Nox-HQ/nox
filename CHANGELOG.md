@@ -882,6 +882,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TAINT-004 (untrusted input in a file path) now reports CWE-73 (external
+  control of file name or path) when the sink creates or overwrites the file
+  it is given, and CWE-22 (path traversal) when it reads, serves, lists or
+  deletes one. Write sinks are `fs.writeFile`/`writeFileSync`/
+  `createWriteStream`/`fs.promises.writeFile`, Go `os.Create`/`os.WriteFile`/
+  `ioutil.WriteFile`/`os.Mkdir`/`os.MkdirAll`, Java `Files.write`/
+  `writeString`/`newOutputStream`/`newBufferedWriter`/`createFile`/
+  `createDirectory`/`createDirectories`, `FileOutputStream`, `FileWriter`, C#
+  `File.WriteAllText`/`StreamWriter`, Rust `fs::write`, C++ `ofstream` and
+  Swift `createFile`/`createDirectory`. Sinks that can do either (`open`,
+  `new File`, `Files.copy`, `shutil.copy`) stay CWE-22. Every finding carries
+  one CWE, as before; the rule and its findings are unchanged. Dev split: F3
+  33.58 -> 33.85 (14 write-sink findings that matched nothing now match a
+  CWE-73 label).
 - AUTHN-005 (account enumeration, CWE-204) also reports a lookup by an
   identifier the caller sent -- an e-mail address, username, login, handle or
   phone number -- whose "no such record" branch answers differently from a
