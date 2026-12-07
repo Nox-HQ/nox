@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1542 built-in rules** across five analyzer suites:
+Nox ships with **1543 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -291,6 +291,7 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | DOS-001 | A count read from the request (query, body, header, or a parameter bound from one: Spring `@RequestParam int`, ASP.NET `[FromQuery] int`, a FastAPI route's `int`, NestJS `@Query()`) that bounds a loop or sizes an array, buffer or string with no upper limit, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a cap (`min`, `clamp`, `coerceAtMost`, `le=`, `@Max`, zod `.max()`, a comparison against a limit) is not reported (CWE-400) |
 | AUDIT-001 | A handler or service that deletes a record, or changes an account's role, status, enabled/active flag, permissions or owner, without the audit call its own file makes for its other changes, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; registration, import, housekeeping deletes (sessions, tokens) and calls into a service that may audit are not reported (CWE-778) |
 | UPLOAD-001 | An uploaded file, bytes read from it or the raw request body written to the server's filesystem in Python, JavaScript/TypeScript or Java, with no extension, content-type, magic-byte or allowlist check in the function (CWE-434) |
+| FILEPATH-001 | A file created, overwritten or appended to under the function's own base directory joined with a name it was handed -- a parameter (or a property of one, such as `dto.memoName` or an upload's `originalname`), a request field or the uploaded file's client-side name -- with no leaf reduction (`basename`, `getFileName`, `secure_filename`) or containment check (`normalize().startsWith`, `path.relative`, `filepath.IsLocal`), in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; identifiers (ids, keys, numeric or UUID parameters), generated names, a whole path handed in, and CLI/example/script code are not reported (CWE-73) |
 
 ## Configuration
 

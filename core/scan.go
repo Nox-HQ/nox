@@ -30,6 +30,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/analyzers/errleak"
+	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/fileperms"
 	"github.com/nox-hq/nox/core/analyzers/flowunits"
 	"github.com/nox-hq/nox/core/analyzers/hardening"
@@ -769,6 +770,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	respleakAnalyzer := respleak.NewAnalyzer()
 	loopboundAnalyzer := loopbound.NewAnalyzer()
 	audittrailAnalyzer := audittrail.NewAnalyzer()
+	filectlAnalyzer := filectl.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
 	variantsAnalyzer.RecordReasoningTo(reasons)
@@ -954,6 +956,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"filectl", func(c context.Context) error {
+			fs, err := filectlAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"logleak", func(c context.Context) error {
 			fs, err := logleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1109,6 +1119,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"respleak", respleakAnalyzer.Rules()},
 		{"loopbound", loopboundAnalyzer.Rules()},
 		{"audittrail", audittrailAnalyzer.Rules()},
+		{"filectl", filectlAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
 		{"variants", variantsAnalyzer.Rules()},
@@ -1917,6 +1928,13 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// and none of them added a true positive the other rule missed.
 	withheld("default password already reported as a hardcoded credential on this line", func() {
 		allFindings.SuppressCoveredCWE(appconfig.RuleDefaultCredential)
+	})
+
+	// FILEPATH-001 (a write under a name the function was handed) yields where
+	// a taint flow already reports the same write as CWE-73: TAINT-004 traced
+	// the request to that sink, which is the stronger claim about one line.
+	withheld("file-name write already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(filectl.RuleID)
 	})
 
 	allFindings.Deduplicate()
