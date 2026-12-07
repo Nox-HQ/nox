@@ -44,7 +44,7 @@ const (
 	VulnCodeInjection         VulnClass = "code_injection"         // CWE-95
 	VulnXSS                   VulnClass = "xss"                    // CWE-79
 	VulnSSTI                  VulnClass = "ssti"                   // CWE-1336
-	VulnPathTraversal         VulnClass = "path_traversal"         // CWE-22
+	VulnPathTraversal         VulnClass = "path_traversal"         // CWE-22; CWE-73 on sinks that create or overwrite the file
 	VulnSSRF                  VulnClass = "ssrf"                   // CWE-918
 	VulnUnsafeDeserialization VulnClass = "unsafe_deserialization" // CWE-502
 	VulnPromptInjection       VulnClass = "prompt_injection"       // CWE-77 / CWE-200

@@ -1375,7 +1375,7 @@
         {
           "call": "fs.writeFile",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -1758,7 +1758,7 @@
         {
           "call": "fs.writeFileSync",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -1788,7 +1788,7 @@
         {
           "call": "fs.createWriteStream",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -1800,7 +1800,7 @@
         {
           "call": "fs.promises.writeFile",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -2698,7 +2698,7 @@
         {
           "call": "os.Create",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -2716,13 +2716,13 @@
         {
           "call": "os.WriteFile",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "ioutil.WriteFile",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -2740,13 +2740,13 @@
         {
           "call": "os.Mkdir",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "os.MkdirAll",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -4811,25 +4811,25 @@
         {
           "call": "Files.write",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "Files.writeString",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "Files.newOutputStream",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "Files.newBufferedWriter",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -4865,13 +4865,13 @@
         {
           "call": "FileOutputStream",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
           "call": "FileWriter",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -5135,21 +5135,21 @@
         {
           "call": "Files.createDirectories",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004",
           "note": "java.nio.file.Files.createDirectories: reaches the filesystem at the given path"
         },
         {
           "call": "Files.createDirectory",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004",
           "note": "java.nio.file.Files.createDirectory: reaches the filesystem at the given path"
         },
         {
           "call": "Files.createFile",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004",
           "note": "java.nio.file.Files.createFile: reaches the filesystem at the given path"
         },
@@ -5552,7 +5552,7 @@
         {
           "call": "fs.write",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -5959,7 +5959,7 @@
         {
           "call": "File.WriteAllText",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -5989,7 +5989,7 @@
         {
           "call": "StreamWriter",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -6248,7 +6248,7 @@
         {
           "call": "ofstream",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -7348,7 +7348,7 @@
         {
           "call": "createFile.atPath",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004",
           "note": "FileManager.default.createFile(atPath:contents:) creates or overwrites a file at the path"
         },
@@ -7389,7 +7389,7 @@
         {
           "call": "createDirectory.atPath",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004"
         },
         {
@@ -7429,7 +7429,7 @@
         {
           "call": "createDirectory.at",
           "vuln_class": "path_traversal",
-          "cwe": "CWE-22",
+          "cwe": "CWE-73",
           "rule_id": "TAINT-004",
           "note": "createDirectory(at:withIntermediateDirectories:) with a URL built from tainted input"
         },

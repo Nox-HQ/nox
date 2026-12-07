@@ -98,7 +98,7 @@ Untrusted-input entry points. Catalog kinds:
 | unsafe_deserialization    | CWE-502    | TAINT-005     | `pickle.loads`, `yaml.load`, `marshal.loads`               | (n/a in catalog v1)                                  |
 | xss                       | CWE-79     | TAINT-003     | `Markup`, `mark_safe`                                       | `.innerHTML`, `document.write`, `res.send`, `dangerouslySetInnerHTML` |
 | ssti                      | CWE-1336   | TAINT-003     | `render_template_string`, `jinja2.Template`                | `handlebars.compile`                                 |
-| path_traversal            | CWE-22     | TAINT-004     | `open`, `os.path.join`, `send_file`, `shutil.copy`         | `fs.readFile`, `res.sendFile`, `path.join`           |
+| path_traversal            | CWE-22, CWE-73 on write sinks | TAINT-004 | `open`, `os.path.join`, `send_file`, `shutil.copy`         | `fs.readFile`, `res.sendFile`, `path.join`           |
 | ssrf                      | CWE-918    | TAINT-006     | `requests.get/post`, `urllib.request.urlopen`, `httpx.get` | `axios.get`, `fetch`, `http.get`, `request`          |
 | prompt_injection (LLM)    | CWE-77/200 | TAINT-AI-001/002 | `chat.completions.create`, `messages.create`, `generate_content`, `embeddings.create` | `openai.chat.completions.create`, `generateContent`, `embeddings.create` |
 
