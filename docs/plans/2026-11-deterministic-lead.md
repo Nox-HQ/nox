@@ -357,4 +357,7 @@ one by one:
   under the client's file name and Django views writing `request.body` to
   `request.GET["name"]`, labelled CWE-434/CWE-22 by RealVuln. 67 noise
   repositories (fleet + products + corpus): 2 sites (a certbot vhost name, a
-  research script). Every guard falsified (31 mutations, all killed).
+  research script); the rule-diff corpus showed 2 more in hackathon-starter, a
+  `files.reduce(async (acc, file) =>` callback over a directory listing,
+  fixed by not counting a callback's parameters. Every guard falsified (32
+  mutations, all killed).

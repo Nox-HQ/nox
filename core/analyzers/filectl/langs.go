@@ -491,16 +491,31 @@ func arrowFunctions(code string, params func(string) map[string]bool) []fn {
 		if end < 0 {
 			continue
 		}
-		out = append(out, fn{start: i, end: end + 1, params: params(code[i+1 : cl])})
+		out = append(out, fn{start: i, end: end + 1, params: callbackParams(code, i, params(code[i+1:cl]))})
 	}
 	for _, m := range bareArrow.FindAllStringSubmatchIndex(code, -1) {
 		end := body(m[1])
 		if end < 0 {
 			continue
 		}
-		out = append(out, fn{start: m[2], end: end + 1, params: params(code[m[2]:m[3]])})
+		out = append(out, fn{start: m[2], end: end + 1, params: callbackParams(code, m[2], params(code[m[2]:m[3]]))})
 	}
 	return out
+}
+
+var asyncTail = regexp.MustCompile(`\basync\s*$`)
+
+// callbackParams drops the parameters of an arrow passed as an argument --
+// files.reduce(async (acc, file) => ...), names.map(n => ...): the caller
+// iterates its own values into them, nothing hands them in. A route
+// handler's (req, res) are not names either way; the request is read
+// directly.
+func callbackParams(code string, start int, ps map[string]bool) map[string]bool {
+	prefix := strings.TrimRight(asyncTail.ReplaceAllString(strings.TrimRight(code[max(0, start-40):start], " \t\n"), ""), " \t\n")
+	if strings.HasSuffix(prefix, "(") || strings.HasSuffix(prefix, ",") {
+		return map[string]bool{}
+	}
+	return ps
 }
 
 var pyDef = regexp.MustCompile(`(?m)^([ \t]*)(?:async[ \t]+)?def[ \t]+\w+\s*\(`)

@@ -172,6 +172,20 @@ export async function save(req: Request, name: string) {
   await fs.writeFile(path.join(req.body.folder, name), 'x');
 }
 `, nil},
+		{"callback over a directory listing", "controllers/ai.js", `
+exports.ingest = async (req, res) => {
+  const files = fs.readdirSync(inputDir);
+  await files.reduce(async (promise, file) => {
+    await promise;
+    fs.renameSync(path.join(inputDir, file), path.join(ingestedDir, file));
+  }, Promise.resolve());
+};
+`, nil},
+		{"named arrow keeps its parameters", "src/files/store.ts", `
+export const store = async (fileName: string, body: string) => {
+  await fs.writeFile(path.join(ROOT, fileName), body);
+};
+`, []int{3}},
 		{"read is not a write", "src/files/files.service.ts", `
 export class FilesService {
   async load(name: string) {
