@@ -27,6 +27,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/authz"
+	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/analyzers/errleak"
@@ -771,6 +772,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	loopboundAnalyzer := loopbound.NewAnalyzer()
 	audittrailAnalyzer := audittrail.NewAnalyzer()
 	filectlAnalyzer := filectl.NewAnalyzer()
+	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
 	variantsAnalyzer.RecordReasoningTo(reasons)
@@ -964,6 +966,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"credstore", func(c context.Context) error {
+			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"logleak", func(c context.Context) error {
 			fs, err := logleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1120,6 +1130,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"loopbound", loopboundAnalyzer.Rules()},
 		{"audittrail", audittrailAnalyzer.Rules()},
 		{"filectl", filectlAnalyzer.Rules()},
+		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
 		{"variants", variantsAnalyzer.Rules()},

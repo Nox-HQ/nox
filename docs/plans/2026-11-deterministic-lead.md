@@ -361,3 +361,30 @@ one by one:
   `files.reduce(async (acc, file) =>` callback over a directory listing,
   fixed by not counting a callback's parameters. Every guard falsified (32
   mutations, all killed).
+
+### M4 recall rules — a credential stored as it came (CWE-256, 2026-12-08)
+
+CWE-256 had 41 dev false negatives (50 labels accept it). Read one by one:
+
+- [x] ~25 are credentials: a password column in an app that never hashes
+  one, and plaintext reset/invite tokens, API keys and webhook signing
+  secrets in entities and migrations. New rule CRYPTO-004, all eight
+  languages, read from declarations: the column is where the value lives,
+  and the write is usually one file away. Password writes were prototyped
+  and dropped (+1 TP, +13 FP: the declaration already satisfies the label).
+- Not claimed: ~16 labels on regulated identifiers (account numbers,
+  national, tax and insurance ids) that RealVuln files under CWE-256. They
+  are CWE-312 and belong to DATA-013; claiming CWE-256 for them would trade
+  a correct CWE for a score.
+- Found on the way: `source.IsGenerated` matched `@generated` inside JPA's
+  `@GeneratedValue`, so every entity with a generated id was skipped by the
+  18 analyzers that ask. Fixed; A/B over the 27 dev repos with such files
+  shows identical findings for every existing rule.
+- Measured on dev: 33.85 -> 34.06 (+14 TP, +86 FP). Noise set (fleet 21 +
+  products 46): 11 sites in 5 fleet repos (TOTP and MFA secrets, an
+  LLM provider key, invite codes -- plaintext as declared, with no comment
+  saying otherwise; encryption done elsewhere in application code is not
+  visible at the column) and 64 in the benchmark cases (Sentry API
+  tokens and client secrets, Keycloak client secrets, a Prisma OAuth model).
+  36 guard mutations, all killed.
+

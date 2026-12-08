@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CRYPTO-004 (CWE-256, plaintext storage of a password), new analyzer. A
+  database column holds a credential as it came: a password column in a
+  repository that hashes no password anywhere (no bcrypt, scrypt, Argon2,
+  PBKDF2 or framework hasher, no digest of a password-named value, no Django
+  user model), or a password reset, invite or verification token, an API key,
+  a client, webhook or TOTP secret, or a third-party password (smtp_password)
+  whose model or table neither hashes nor encrypts it and that no line in the
+  repository digests on its way in. Read from declarations in all eight
+  languages: SQLAlchemy and Django fields, JPA/Hibernate entities (Java,
+  Kotlin), TypeORM, Mongoose, Sequelize and Prisma, GORM/sqlx/bson-tagged Go
+  structs, EF Core entities, Doctrine and Laravel migrations, Rails
+  migrations, and CREATE TABLE / ALTER TABLE ADD in .sql files and in strings.
+  Not reported: names that say hash, digest, prefix, expiry or id; forms,
+  DTOs and request models; `@Transient` fields; a converter or encrypting type
+  on the model; a comment on the column or its table saying it is encrypted,
+  sealed or hashed; Devise and Laravel token tables, which those frameworks
+  digest; database dumps; tests, examples and docs. Regulated identifiers
+  (account numbers, national IDs) stay with DATA-013 under CWE-312. Dev
+  split: F3 33.85 -> 34.06 (+14 TP, +86 FP; most unlabelled hits are real
+  plaintext reset tokens, webhook secrets and API keys, and the migration
+  declaring the same column as the entity). Every guard falsified (36
+  mutations, all killed).
+
 - FILEPATH-001 (CWE-73, external control of a written file's name), new
   analyzer. A function writes, creates or appends to a file at its own base
   directory (a constant, a field, a configured root, a literal) joined with a
@@ -1060,6 +1083,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   precision 0.14 -> 0.21), held-out 11.2 -> 11.5.
 
 ### Fixed
+
+- A JPA entity with a generated id (`@GeneratedValue`) was read as a
+  generated file by every analyzer that skips them: the `@generated` banner
+  was matched as a substring. A banner now has to end where a word ends;
+  `@Generated("tool")` and `/* @generated */` still mark a file. Measured
+  inert for the existing rules (27 dev repositories with such files,
+  identical findings before and after); CRYPTO-004 is the first rule that
+  reads entity classes as such.
 
 - A plugin's environment allowlist is enforced. A plugin process inherited
   the whole host environment, so cloud keys, `GITHUB_TOKEN` and every other
