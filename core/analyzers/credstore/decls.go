@@ -214,7 +214,7 @@ func jsColumns(f *file, add func(string, int, string), at func(int) string) {
 		}
 		rest := f.code[from:min(len(f.code), from+300)]
 		pm := typeormPropRe.FindStringSubmatchIndex(rest)
-		if pm == nil || !strings.Contains(rest[pm[4]:pm[5]], "string") {
+		if len(pm) < 6 || !strings.Contains(rest[pm[4]:pm[5]], "string") {
 			continue
 		}
 		add(rest[pm[2]:pm[3]], from+pm[2], at(from))
@@ -265,7 +265,7 @@ func phpColumns(f *file, add func(string, int, string), at func(int) string) {
 		end := min(len(raw), m[1]+400)
 		attr := raw[m[1]:end]
 		pm := phpPropRe.FindStringSubmatchIndex(attr)
-		if pm == nil || phpNotTextCol.MatchString(attr[:pm[0]]) {
+		if len(pm) < 4 || phpNotTextCol.MatchString(attr[:pm[0]]) {
 			continue
 		}
 		add(attr[pm[2]:pm[3]], m[1]+pm[2], at(m[0]))

@@ -144,12 +144,11 @@ func classify(name, owner string) string {
 
 // repoFacts are what the rule needs to know about the whole repository.
 type repoFacts struct {
-	pwHashed  bool
-	digests   map[string]bool // normalised identifiers on a line that hashes
-	dbSets    map[string]bool // C# entity types (DbSet<T>)
-	devise    bool            // Rails Devise digests its token columns
-	laravel   bool            // Laravel hashes its password reset tokens
-	framework map[string]bool // token tables a framework manages
+	pwHashed bool
+	digests  map[string]bool // normalised identifiers on a line that hashes
+	dbSets   map[string]bool // C# entity types (DbSet<T>)
+	devise   bool            // Rails Devise digests its token columns
+	laravel  bool            // Laravel hashes its password reset tokens
 }
 
 // pwAPI is a password hasher, a framework user model that hashes, or a
@@ -262,7 +261,7 @@ func protected(f *file, d decl) bool {
 		return true
 	}
 	lines := strings.Split(string(f.raw), "\n")
-	if d.line-1 < len(lines) && saysProtected.MatchString(lines[d.line-1]) {
+	if d.line <= len(lines) && saysProtected.MatchString(lines[d.line-1]) {
 		return true
 	}
 	return saysProtected.MatchString(commentAbove(lines, d.line-1)) ||
