@@ -136,8 +136,8 @@ func scanPasswordLiteral(path string, lang lexctx.Lang, raw []byte) []findings.F
 			RuleID:     HasherLiteralRuleID,
 			Severity:   findings.SeverityHigh,
 			Confidence: findings.ConfidenceMedium,
-			Message: "Hard-coded password: " + hasherName(name) + " hashes a password written in the source, so anyone who reads the code " +
-				"can sign in to the account it sets (CWE-798)",
+			Message: "Hard-coded credential -- " + hasherName(name) + " hashes a password written in the source, so anyone who reads " +
+				"the code can sign in to the account it sets (CWE-798)",
 			Location: findings.Location{FilePath: path, StartLine: line, EndLine: line},
 			Metadata: map[string]string{"cwe": "CWE-798", "hasher": hasherName(name)},
 		})
