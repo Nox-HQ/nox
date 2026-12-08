@@ -185,8 +185,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// audit record in a file that audits its other changes, CWE-778).
 	// 1542 -> 1543 adds FILEPATH-001 (a file written under the function's
 	// base directory joined with a name it was handed, CWE-73).
-	if got := len(cat); got != 1543 {
-		t.Errorf("Catalog() returned %d rules, want 1543", got)
+	// 1543 -> 1544 adds CRYPTO-004 (a credential column stored in plaintext,
+	// CWE-256).
+	if got := len(cat); got != 1544 {
+		t.Errorf("Catalog() returned %d rules, want 1544", got)
 	}
 }
 

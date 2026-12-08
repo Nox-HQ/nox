@@ -82,6 +82,30 @@ var generatedBanners = []string{
 	"do not modify this file",
 }
 
+// hasBanner reports a generated-file banner in lower-cased text. A banner
+// must end where a word ends: "@generated" is the marker, "@generatedvalue"
+// (JPA's id strategy, on every entity with a generated id) is not.
+func hasBanner(lower string) bool {
+	for _, banner := range generatedBanners {
+		for from := 0; ; {
+			i := strings.Index(lower[from:], banner)
+			if i < 0 {
+				break
+			}
+			end := from + i + len(banner)
+			if end == len(lower) || !isWordByte(lower[end]) {
+				return true
+			}
+			from = end
+		}
+	}
+	return false
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
 // maxGeneratedLineLen is the line length above which a file is treated as
 // minified/bundled output rather than human-authored source.
 const maxGeneratedLineLen = 5000
@@ -100,11 +124,8 @@ func IsGenerated(content []byte) bool {
 	if len(head) > generatedScanBytes {
 		head = head[:generatedScanBytes]
 	}
-	lower := strings.ToLower(string(head))
-	for _, banner := range generatedBanners {
-		if strings.Contains(lower, banner) {
-			return true
-		}
+	if hasBanner(strings.ToLower(string(head))) {
+		return true
 	}
 	// Minified/bundled detection scans the WHOLE file: a bundle's giant line can
 	// sit past the header window.
@@ -158,11 +179,8 @@ func IsGeneratedHeader(content []byte) bool {
 		}
 		break
 	}
-	lower := strings.ToLower(block.String())
-	for _, banner := range generatedBanners {
-		if strings.Contains(lower, banner) {
-			return true
-		}
+	if hasBanner(strings.ToLower(block.String())) {
+		return true
 	}
 	return hasMinifiedLine(content)
 }
