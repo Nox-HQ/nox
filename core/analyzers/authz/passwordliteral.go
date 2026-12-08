@@ -47,6 +47,8 @@ import (
 //   - test code, test helpers and test-data factories (testutils, factories/,
 //     factories.py), fixtures, examples, documentation;
 //   - the call in a comment, or inside a string (a docstring showing usage).
+
+// HasherLiteralRuleID is AUTHN-007, a password hasher applied to a literal.
 const HasherLiteralRuleID = "AUTHN-007"
 
 // pwLit is a string literal that is a whole argument on its own: quoted, on
