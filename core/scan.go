@@ -714,7 +714,12 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			// outage. The answer comes back marked degraded, which the source
 			// records as a blocking intel_incomplete degradation, so the scan
 			// is honest about it rather than failing over to nothing.
-			intel := osvsource.NewNamed("nox-intelligence", endpoint, intelHTTPClient(), deg).
+			//
+			// Its client retries, splits out the kernel, re-asks what the
+			// service answered incompletely and does not re-fetch advisories
+			// the batch already carried (intel.NewLookupClient). The reference
+			// below keeps a plain client: it is the check, not the answer.
+			intelSrc := osvsource.NewNamed("nox-intelligence", endpoint, intel.NewLookupClient(), deg).
 				WithAcceptDegraded().
 				WithCache(advisoryCache)
 			// mirror-lag lets the service answer from its synced OSV corpus
@@ -725,9 +730,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			// unverified scan declares nothing and is answered live as before.
 			// Never sent to the OSV.dev reference, which does not know it.
 			if verify {
-				intel = intel.WithCapabilities(osvsource.CapabilityMirrorLag)
+				intelSrc = intelSrc.WithCapabilities(osvsource.CapabilityMirrorLag)
 			}
-			return intel
+			return intelSrc
 		}
 
 		var src vulnsource.Source
