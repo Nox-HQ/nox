@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AUTHN-007 (CWE-798, hard-coded credentials, high). A password hasher is
+  applied to a string literal, so the account the code creates or resets has
+  a password anyone who reads the source knows: a seeded admin, every user a
+  CSV import creates, a bootstrap operator. Read in all eight languages:
+  bcrypt/bcryptjs/argon2 hash and hashSync and an application's
+  hashPassword-style helper (JavaScript/TypeScript); bcrypt.hashpw,
+  make_password, generate_password_hash, passlib and set_password (Python); a
+  Spring PasswordEncoder's encode and jBCrypt (Java, Kotlin); password_hash,
+  Hash::make and bcrypt() (PHP); BCrypt::Password.create (Ruby);
+  HashPassword (C#); bcrypt.GenerateFromPassword (Go). The literal must be the
+  whole argument. Not reported: a hash computed as a timing decoy for a missing
+  user, encoders that are not password encoders (URLEncoder, Base64), tests,
+  test helpers (testutils), test-data factories, fixtures, examples and docs.
+  The password never appears in the finding.
+
 - CRYPTO-004 (CWE-256, plaintext storage of a password), new analyzer. A
   database column holds a credential as it came: a password column in a
   repository that hashes no password anywhere (no bcrypt, scrypt, Argon2,

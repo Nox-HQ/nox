@@ -385,6 +385,20 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-613"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          HasherLiteralRuleID,
+		Version:     "1.0",
+		Description: "Hard-coded password: a password hasher (bcrypt, make_password, a Spring PasswordEncoder, password_hash, Identity's HashPassword) is applied to a string literal, so the account the code seeds, imports or resets has a password anyone who reads the source knows (CWE-798)",
+		Severity:    findings.SeverityHigh,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authentication", "hard-coded-credentials", "default-credentials", "owasp-a07"},
+		Remediation: "Do not give an account a password from the source. For a seeded or bootstrap account, read the password from the environment or a secret store at deploy time and refuse to start without it, or create the account with no usable password and send a one-time set-password link. For accounts an import or an admin creates, generate a random password per account (or none) and require the user to set their own through a reset link before first sign-in. Demo seeds that must ship a known password belong in a script that cannot run against production. To confirm before changing code: sign in to the seeded or imported account with the literal.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/798.html",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html",
+		},
+		Metadata: map[string]string{"cwe": "CWE-798"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          ClientValueRuleID,
 		Version:     "1.0",
 		Description: "Access decision on a client-controlled value: a role- or privilege-like value read from an HTTP header, a cookie or the query string is compared with a string literal to grant or deny access, and any caller can set it (CWE-807)",
@@ -446,7 +460,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations, passwordChanges, clientValues []findings.Finding
+	var enumerations, passwordChanges, passwordLiterals, clientValues []findings.Finding
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -465,6 +479,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
 				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordChanges = append(passwordChanges, scanPasswordChange(filepath.ToSlash(art.Path), lang, raw)...)
+				passwordLiterals = append(passwordLiterals, scanPasswordLiteral(filepath.ToSlash(art.Path), lang, raw)...)
 				enumerations = append(enumerations, scanAllEnumeration(filepath.ToSlash(art.Path), lang, lang, raw)...)
 			}
 		}
@@ -526,6 +541,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		enumerations = append(enumerations, scanAllEnumeration(p, enumLang, cvLang, raw)...)
 		clientValues = append(clientValues, scanClientValue(p, cvLang, raw)...)
+		passwordLiterals = append(passwordLiterals, scanPasswordLiteral(p, cvLang, raw)...)
 		if ext == ".py" || jsExt[ext] {
 			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
 		} else {
@@ -619,6 +635,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		fs.Add(f)
 	}
 	for _, f := range passwordChanges {
+		fs.Add(f)
+	}
+	for _, f := range passwordLiterals {
 		fs.Add(f)
 	}
 	for _, f := range clientValues {

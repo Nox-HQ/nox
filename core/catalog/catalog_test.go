@@ -187,8 +187,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// base directory joined with a name it was handed, CWE-73).
 	// 1543 -> 1544 adds CRYPTO-004 (a credential column stored in plaintext,
 	// CWE-256).
-	if got := len(cat); got != 1544 {
-		t.Errorf("Catalog() returned %d rules, want 1544", got)
+	// 1544 -> 1545 adds AUTHN-007 (a password hasher applied to a string
+	// literal, CWE-798).
+	if got := len(cat); got != 1545 {
+		t.Errorf("Catalog() returned %d rules, want 1545", got)
 	}
 }
 
