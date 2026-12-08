@@ -1061,6 +1061,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dependency lookups through NOX Intelligence no longer fall back to osv.dev
+  alone ("nox-intelligence unreachable", gate DEGRADED) because one slow
+  answer ran out of a 30 s client timeout. An image with the Linux kernel
+  (about 2,450 Debian advisories, which OSV pages 1,000 at a time) took
+  15-30 s per `/v1/querybatch`. The intelligence client now gives each
+  attempt its own 45 s deadline and retries a timeout, a 502/503/504 or a
+  dropped connection after about 2 s and then 5 s; sends the kernel, and any
+  package the service answered incompletely, in a request of its own, so it
+  cannot hold the other packages' answer hostage, and a failure there costs
+  only that package (reported as not checked, answered by osv.dev); asks once
+  more for a package marked `nox_coverage: incomplete`, which stays reported
+  as incomplete if the second answer is too; and no longer fetches
+  `/v1/vulns/{id}` for an advisory the batch already sent in full (about
+  3,000 requests for one Debian image). Gate policy is unchanged, and the
+  osv.dev reference keeps its plain client.
+
 - A plugin's environment allowlist is enforced. A plugin process inherited
   the whole host environment, so cloud keys, `GITHUB_TOKEN` and every other
   credential in the shell reached every plugin, whatever its track allowed;
