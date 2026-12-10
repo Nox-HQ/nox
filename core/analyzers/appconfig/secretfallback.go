@@ -15,7 +15,8 @@ import (
 // `JWT_SECRET: ${JWT_SECRET:-...}` in Compose. The placeholder reads as
 // configuration taken from the environment, and the secrets rules treat it as
 // a reference; the default is what the application runs with wherever the
-// variable is unset, and it is in the repository. A placeholder without a
+// variable is unset, and it is in the repository. The same lookup written in
+// source code is read by scanSecretFallbackCode (secretfallback_code.go). A placeholder without a
 // default, with an empty one, with `:?` (Compose: the variable is required) or
 // defaulting to another placeholder is not reported, nor is a setting that
 // holds something about a secret rather than the secret (a TTL, a header name,
@@ -26,8 +27,8 @@ var secretFallbackRules = []rule{{
 	id: RuleSecretFallback, cwe: "CWE-798", severity: findings.SeverityMedium,
 	confidence:  findings.ConfidenceMedium,
 	message:     "Secret setting falls back to a literal when its environment variable is unset",
-	description: "A password, secret, token, API key or credential in Spring application/bootstrap configuration or a Compose file is an environment placeholder with a literal default (${VAR:default}, ${VAR:-default})",
-	remediation: "Remove the default so startup fails when the variable is missing (Spring: ${VAR}; Compose: ${VAR:?message}), and rotate the value that was committed.",
+	description: "A password, secret, token, API key or credential is read from the environment with a literal default: an environment placeholder in Spring application/bootstrap configuration or a Compose file (${VAR:default}, ${VAR:-default}), or a lookup in source code (process.env.VAR || 'x', os.getenv(\"VAR\", \"x\"), getOrDefault, ENV.fetch, getenv() ?:, GetEnvironmentVariable() ??, cmp.Or)",
+	remediation: "Remove the default so startup fails when the variable is missing (Spring: ${VAR}; Compose: ${VAR:?message}; in code, fail when the lookup returns nothing), and rotate the value that was committed.",
 	tags:        []string{"secrets", "configuration", "owasp-a07"},
 }}
 
