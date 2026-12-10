@@ -256,6 +256,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			if extraOK {
 				found = append(found, scanPlainHTTPCred(art.Path, extra, content)...)
 				found = append(found, scanCookieSource(art.Path, extra, content)...)
+				found = append(found, scanSecretFallbackCode(art.Path, extra, content)...)
 			}
 		}
 		if jl := lang; ok || extraOK {
@@ -288,7 +289,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 // scanSourceFile is ScanFile without APPCFG-013, which needs the whole
 // project's plugin registrations and is read by ScanArtifacts in two passes.
 func scanSourceFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
-	return append(append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...), scanPlainHTTPCred(path, lang, content)...)
+	out := append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
+	out = append(out, scanSecretFallbackCode(path, lang, content)...)
+	return append(out, scanPlainHTTPCred(path, lang, content)...)
 }
 
 func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.Finding {

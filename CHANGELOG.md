@@ -940,6 +940,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- APPCFG-007 (CWE-798) also reads source code. An environment lookup for a
+  credential with a literal default runs with that literal wherever the
+  variable is unset, the same as `${VAR:default}` in Spring configuration:
+  `process.env.X || 'x'`, `??`, `import.meta.env` and `Deno.env.get`
+  (JavaScript/TypeScript); `os.getenv`, `os.environ.get`, django-environ and
+  python-decouple defaults (Python); `System.getenv().getOrDefault`,
+  `Optional.ofNullable(System.getenv(..)).orElse`, `System.getProperty` with a
+  default and Kotlin's `?:` (Java, Kotlin); `cmp.Or(os.Getenv(..), ..)` (Go);
+  `ENV.fetch` and `ENV[..] ||` (Ruby); `getenv() ?:` and `$_ENV[..] ??`
+  (PHP); `GetEnvironmentVariable() ??` (C#); and a project's own two-argument
+  `env`/`getEnv`/`envOr` helper (Laravel and the rest). The variable's name
+  decides: a password, secret, token, API key, credential, or a name ending in
+  KEY. Not reported: a variable about a credential (`_FILE`, `_TTL`,
+  `_HEADER`, `PUBLIC_KEY`, `CACHE_KEY`, CSRF names), a default that is empty,
+  interpolated, a template, another variable's name or a `<placeholder>`,
+  example files and tests. A secret or signing-key name in JavaScript or
+  Python stays APPCFG-006's (CWE-321). The value never appears in the
+  finding.
+
 - TAINT-004 (untrusted input in a file path) now reports CWE-73 (external
   control of file name or path) when the sink creates or overwrites the file
   it is given, and CWE-22 (path traversal) when it reads, serves, lists or
