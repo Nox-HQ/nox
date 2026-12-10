@@ -101,7 +101,8 @@ var configFieldRules = func() map[string]bool {
 // `,` `"imap_password"` — a field, a separator, a quoted value. But a comment
 // contains prose describing configuration, not configuration, so there is no
 // assignment for the rule to have found. Applying a Terraform rule to a Go doc
-// comment compounds the error.
+// comment compounded the error; SEC-240 now runs on Terraform files only, and
+// the comment half still holds for every other config-field rule.
 //
 // This is scoped to the assignment-shaped rules on purpose. The secrets analyzer
 // deliberately keeps comment matches for PROVIDER rules, where the token itself
