@@ -593,6 +593,9 @@ var needsByRule = map[string]string{
 		"token version every check compares, or record passwordChangedAt and reject older tokens. Sign in twice, change " +
 		"the password in one, and check the other can no longer make requests: if it can, add the invalidation " +
 		"(Django: update_session_auth_hash keeps only the current session).",
+	"AUTHN-007": "Where this account's password should come from instead: the environment or a secret store at deploy " +
+		"time, a random password per account, or no usable password and a set-password link. Sign in to the seeded or " +
+		"imported account with the literal: if it works wherever this code ran, change that password and remove the literal.",
 	"APPCFG-013": "Whether anything else ends this token's life: a server-side session or revocation list with its own TTL, " +
 		"or a gateway that enforces a maximum age. Take a token this code issued, wait past the intended lifetime and call an " +
 		"authenticated route: if it still works, add exp (expiresIn, setExpiration, withExpiresAt) to the token and stop " +
