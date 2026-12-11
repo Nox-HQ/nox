@@ -617,6 +617,80 @@ FPR 8.5), above cognium-dev's 73.5.
   languages use the continuation rule instead of a grammar, as decided
   2026-11-27.
 
+## M4 gate, 2026-12-11
+
+nox at `eb95aa7`, the same offline default configuration. All 203
+repositories were rescanned with a build of that commit, three at a time; all
+203 scans exited normally (41 minutes). The changes since the 2026-11-27 gate
+are the M4 recall rules (#1199–#1235): AUTHN-006/007, APPCFG-007 and 011–014,
+CRYPTO-004, RESPLEAK-001, DOS-001, AUDIT-001, FILEPATH-001, CWE-73 on
+TAINT-004 write sinks, the cookie and account-enumeration extensions, the
+eight-language backfills, and the SEC-240/SEC-080 precision fixes.
+
+**Held-out labels read between the two gates, disclosed:**
+- An AUTHN-006 prototype was scored once with `--side holdout` (2 matched,
+  4 unmatched). The rule's design was settled on dev before and after; no
+  change followed from it.
+- For the CRYPTO-002 Kotlin backfill (#1218) the three
+  `*-property-management-kotlin-thymeleaf` repositories, all held-out, were
+  scanned as "real Kotlin code" for a noise check. One unmatched finding seen
+  there (a cache-busting `java.util.Random` in an asset-version service) was
+  deliberately not fixed.
+
+**Both targets are met:**
+
+| | target | dev | held-out | all 203 |
+|---|---:|---:|---:|---:|
+| F3, 2026-11-27 | ≥ 25 | 28.4 | 20.8 | 25.8 |
+| F3, now | ≥ 25 | **36.6** | **26.3** | **33.1** |
+
+| nox at `eb95aa7` | precision | recall | F3 |
+|---|---:|---:|---:|
+| dev, Python | 0.390 | 0.504 | 49.0 |
+| dev, JS/TS | 0.236 | 0.460 | 42.0 |
+| dev, Java | 0.123 | 0.292 | 25.7 |
+| held-out, Python | 0.428 | 0.429 | 42.9 |
+| held-out, JS/TS | 0.159 | 0.302 | 27.7 |
+| held-out, Java | 0.066 | 0.196 | 16.4 |
+
+Against the tools RealVuln publishes, each scored with this matcher on
+exactly the repositories that tool was run on (Semgrep's and SonarQube's
+figures reproduce the published ones):
+
+| tool, repositories | dev | held-out | all | nox dev | nox held-out | nox all |
+|---|---:|---:|---:|---:|---:|---:|
+| Semgrep `--config auto`, 140 (Python + JS/TS) | 10.7 | 8.7 | 10.0 | 45.1 | 34.1 | 41.4 |
+| SonarQube, 66 | 15.1 | 13.0 | 14.5 | 49.0 | 42.9 | 47.0 |
+| Claude Sonnet 5, agentic, 203 | 35.6 | 35.3 | 35.5 | 36.6 | 26.3 | 33.1 |
+| GPT daybreak-blue, Codex CLI, 203 | 59.6 | 59.5 | 59.6 | 36.6 | 26.3 | 33.1 |
+| kolega-devsec-max v0.1.0, 203 | 75.4 | 70.4 | 73.7 | 36.6 | 26.3 | 33.1 |
+
+nox is a deterministic scanner, and the first and second rows are the
+comparison it is built for: 3.2–4.2 times the F3 of both on every split. The
+agentic rows read code with a model. nox passes Claude Sonnet 5's agentic run
+on dev but not on held-out, where the gap is the classes below. kolega-devsec-max
+is the benchmark authors' own tool, tuned against this ground truth
+(`reports/kolega-devsec-max-target-86.5.json`).
+
+Recall by class:
+
+| class | labels dev / held-out | dev | held-out |
+|---|---:|---:|---:|
+| injection | 1,261 / 630 | 54.5% | 38.7% |
+| crypto, secrets, config | 1,008 / 440 | 57.2% | 49.1% |
+| information exposure | 402 / 224 | 43.3% | 33.0% |
+| authentication, session | 527 / 273 | 38.3% | 27.5% |
+| mass assignment | 121 / 56 | 28.9% | 23.2% |
+| business logic | 286 / 155 | 5.9% | 3.9% |
+| authorization | 463 / 293 | 0.2% | 0.0% |
+| other | 664 / 312 | 30.3% | 22.1% |
+
+**Where the held-out gap is.** Authorization and business logic are 448 of
+2,383 held-out labels (19%) and nox finds 6 of them. Held-out injection recall
+is 38.7% against dev's 54.5%, and held-out Java precision is 0.066. Those
+three, not more rules of the kinds M4 added, are what separates held-out
+from dev.
+
 ## Measured and rejected: dropping through-call flows
 
 Most of the unmatched findings the framework sources added (#1140) are a

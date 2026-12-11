@@ -388,3 +388,16 @@ CWE-256 had 41 dev false negatives (50 labels accept it). Read one by one:
   tokens and client secrets, Keycloak client secrets, a Prisma OAuth model).
   36 guard mutations, all killed.
 
+
+### M4 gate (2026-12-11)
+
+- [x] Gate on `eb95aa7`, all 203 rescanned: F3 dev 28.4 -> **36.6**, held-out
+  20.8 -> **26.3** (target 25, **met** for the first time), all 203 25.8 ->
+  **33.1**. Against Semgrep on its 140 repositories 45.1 / 34.1 (Semgrep
+  10.7 / 8.7); against SonarQube on its 66, 49.0 / 42.9 (15.1 / 13.0). Ahead
+  of Claude Sonnet 5's agentic run on dev (36.6 vs 35.6), behind on held-out
+  (26.3 vs 35.3). Two held-out reads between gates disclosed. See
+  docs/benchmarks/2026-11-21-realvuln/README.md#m4-gate-2026-12-11
+- [ ] Held-out gap, in order of size: authorization and business logic (448
+  held-out labels, 6 found), held-out injection recall 38.7% against dev's
+  54.5%, held-out Java precision 0.066.
