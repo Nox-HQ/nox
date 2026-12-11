@@ -58,9 +58,11 @@ var refutationCases = []refutationCase{
 		wantReason: "embedded data blob",
 	},
 	{
-		name:       "assignment-shaped rule in a comment",
-		file:       "doc.go",
-		content:    "package p\n\n// \"bot_token\" pops a password input, \"imap_password\" pops an app-password wizard.\nfunc F() {}\n",
+		name: "assignment-shaped rule in a comment",
+		file: "doc.go",
+		// Once SEC-240's candidate ("imap_password" after "password input,");
+		// SEC-240 is now Terraform-only, so SEC-188 (Discord) carries the case.
+		content:    "package p\n\n// Configure it as {\"discord_bot\": \"open_the_bot_token_wizards_first\"}.\nfunc F() {}\n",
 		wantReason: "within a comment region",
 	},
 	{

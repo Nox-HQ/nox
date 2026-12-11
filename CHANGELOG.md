@@ -1118,6 +1118,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SEC-240 (HashiCorp Terraform password field) reports only in `.tf`,
+  `.tfvars` and `.hcl` files. It is Gitleaks' `hashicorp-tf-password`, which
+  Gitleaks applies to Terraform files only; imported without that path, its
+  pattern was any quoted value after "password", so it named Java constants,
+  Vue form defaults and Go rule-ID strings Terraform fields. On the RealVuln
+  dev split it reported 76 findings, 1 of them true and none in a Terraform
+  file; a quoted password outside Terraform stays SEC-080's to report.
+- SEC-080 (generic password assignment) no longer reads the code between two
+  string literals as the password, as in `"Password: " + encode(pw) + "..."`,
+  `"password=" . $pw . "&"` or `print("password: ", pw, ...)`. The keyword and
+  separator sat inside the first literal, so the quote taken as opening the
+  value was the one closing it. All 5 such matches on the RealVuln dev split
+  were code; together with SEC-240, dev false positives fall by 80 and F3
+  rises from 36.5 to 36.6.
 - Dependency lookups through NOX Intelligence no longer fall back to osv.dev
   alone ("nox-intelligence unreachable", gate DEGRADED) because one slow
   answer ran out of a 30 s client timeout. An image with the Linux kernel

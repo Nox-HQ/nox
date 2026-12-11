@@ -47,6 +47,10 @@ type secretRule struct {
 	// genericFallback ranks the rule below every other on a shared span (see
 	// classifyRuleSpecificity), so it only reports what nothing else does.
 	genericFallback bool
+	// filePatterns restricts the rule to files matching these globs (see
+	// rules.Rule.FilePatterns). For a rule whose format is only meaningful in
+	// one kind of file, such as a Terraform attribute name.
+	filePatterns []string
 }
 
 // sec371Pattern is SEC-371's JWT pattern, defined once. SEC-371 leaves every
@@ -895,6 +899,7 @@ func builtinSecretRules() []*rules.Rule {
 			pattern:     `(?i)(password|passwd|pwd)\s*[=:]\s*['"][^'"\n]{8,}['"]`,
 			description: "Generic password assignment detected",
 			cwe:         "CWE-798", keywords: []string{"password", "passwd", "pwd"},
+			validate:    isQuotedPasswordValue,
 			remediation: "Use environment variables or a secrets manager for passwords.",
 			references:  []string{"https://cwe.mitre.org/data/definitions/798.html"},
 		},
@@ -2404,9 +2409,13 @@ func builtinSecretRules() []*rules.Rule {
 			pattern:     `(?i)[\w.-]{0,50}?(?:administrator_login_password|password)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}("[a-z0-9=_\-]{8,20}")(?:[\x60'"\s;]|\\[nr]|$)`,
 			description: "Identified a HashiCorp Terraform password field, risking unauthorized infrastructure configuration and security breaches.",
 			cwe:         "CWE-798", keywords: []string{"administrator_login_password", "password"},
-			// Pattern imported from Gitleaks: hashicorp-tf-password.
-			remediation: "Rotate the exposed credential immediately",
-			references:  []string{"https://cwe.mitre.org/data/definitions/798.html"},
+			// Pattern imported from Gitleaks: hashicorp-tf-password, whose path
+			// is (?i)\.(?:tf|hcl)$. The pattern alone is any quoted value after
+			// "password", so without the path it named Java and Go constants
+			// Terraform fields; outside Terraform that is SEC-080's to report.
+			filePatterns: []string{"*.tf", "*.tfvars", "*.hcl"},
+			remediation:  "Rotate the exposed credential immediately",
+			references:   []string{"https://cwe.mitre.org/data/definitions/798.html"},
 		},
 
 		{
@@ -4414,6 +4423,7 @@ func builtinSecretRules() []*rules.Rule {
 			RequireContextKeywords: requireContext,
 			ValidateMatch:          d.validate,
 			OptIn:                  d.optIn,
+			FilePatterns:           d.filePatterns,
 			Tags:                   tags,
 			Metadata:               md,
 			Remediation:            d.remediation,
