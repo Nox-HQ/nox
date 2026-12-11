@@ -397,6 +397,11 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 		// hex run inside a URL path is how that URL names something. See
 		// hexlabel.go: between them they account for 121 of the 122
 		// SEC-163 findings measured across the rule-diff corpus.
+		if isPublishedAlphabet(content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the value is a published encoding alphabet (bech32, base32, base58 and the like), printed in its specification; a secret drawn from it repeats characters and is never the alphabet itself")
+			continue
+		}
 		if isLabelledDigest(content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"the value is labelled as a digest by the field or variable it sits under, so it is the output of a hash function rather than key material; entropy cannot tell the two apart because both are uniform over the same 16 symbols")
