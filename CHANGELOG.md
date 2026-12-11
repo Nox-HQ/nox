@@ -1118,6 +1118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Built with Go 1.27.5 and golang.org/x/net v0.64.0. Go 1.27.4 has six
+  advisories published on 2026-12-10 (GO-2026-7037, -7038, -7039, -7049,
+  -7051, -7052: allocation and CPU exhaustion in `net/http`,
+  `mime/multipart`, `encoding/json` and `httputil`, and an HTTPS proxy's
+  HTTP/2 connection pooled under the target's authority); x/net v0.62.0 has
+  two. Building from source needs Go 1.27.5 or later.
 - SEC-240 (HashiCorp Terraform password field) reports only in `.tf`,
   `.tfvars` and `.hcl` files. It is Gitleaks' `hashicorp-tf-password`, which
   Gitleaks applies to Terraform files only; imported without that path, its

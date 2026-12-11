@@ -1,6 +1,6 @@
 module github.com/nox-hq/nox
 
-go 1.27.4
+go 1.27.5
 
 // v1.38.0 was tagged, and recorded by the Go checksum database, but never
 // released: its release was cancelled before publishing when verification found
@@ -62,8 +62,8 @@ require (
 	go.opentelemetry.io/otel/sdk v1.47.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260819154853-08b0e4226688 // indirect
 )
