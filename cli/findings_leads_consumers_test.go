@@ -26,6 +26,9 @@ func TestFindingsJSONWithLeadsIsToleratedByEveryConsumer(t *testing.T) {
 			"router.get('/:id', requireAuth, async (req, res) => {\n" +
 			"  const { rows } = await db.query(\"SELECT * FROM invoices WHERE id = $1\", [req.params.id]);\n" +
 			"  res.json(rows[0]);\n});\n\nmodule.exports = router;\n",
+		// AUTHZ-001 reports findings by default; disabled, it holds the route
+		// as the lead this test needs.
+		".nox.yaml": "scan:\n  rules:\n    disable: [AUTHZ-001]\n",
 	}
 	for name, content := range files {
 		p := filepath.Join(dir, name)

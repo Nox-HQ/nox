@@ -146,8 +146,8 @@ const RuleID = "AUTHZ-001"
 // Analyzer is the object-level authorization analyzer.
 //
 // It runs on every scan that includes application code. What it produces
-// depends on whether AUTHZ-001 is enabled: enabled, each route that meets the
-// proposition is a finding; not enabled (the default), each is a Lead, which
+// depends on whether AUTHZ-001 is enabled: enabled (a scan's default), each
+// route that meets the proposition is a finding; not enabled, each is a Lead, which
 // the scan carries beside the findings and the assessment presents as
 // something to test. A lead is never a finding: it does not reach
 // findings.json, SARIF, the exit code or a fingerprint.
@@ -262,9 +262,25 @@ func (a *Analyzer) Routes() []Route { return a.routeList }
 // so stage accounting can count AUTHZ candidates against what was refuted.
 func (a *Analyzer) RecordReasoningTo(store *reasoning.Store) { a.reasoning = store }
 
-// NewAnalyzer returns the analyzer. AUTHZ-001 is opt-in: it reports findings
-// only when EnableOptIn names it (scan.rules.enable), and leads otherwise.
+// NewAnalyzer returns the analyzer in lead mode. A scan enables AUTHZ-001
+// unless scan.rules.disable names it (see EnabledByDefault); EnableOptIn
+// turns it on for a caller that builds the analyzer itself.
 func NewAnalyzer() *Analyzer { return &Analyzer{} }
+
+// EnabledByDefault reports whether a scan should enable AUTHZ-001: always,
+// unless disabled names it. Since the M4 gate (2026-12-11) AUTHZ-001 reports
+// findings by default: enabled on the RealVuln dev split it matched 13 labels
+// for 50 unmatched findings, about nox's average precision, where as leads it
+// matched nothing. Disabling it keeps the routes as leads, so the assessment
+// still names what to test.
+func EnabledByDefault(disabled []string) bool {
+	for _, id := range disabled {
+		if id == RuleID {
+			return false
+		}
+	}
+	return true
+}
 
 // EnableOptIn turns AUTHZ-001 on when ids names it.
 func (a *Analyzer) EnableOptIn(ids []string) {
@@ -287,7 +303,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Description: "Possible broken object-level authorization: an authenticated route loads a record by a caller-supplied id with no visible check that the record belongs to the caller (OWASP API1:2023, IDOR)",
 		Severity:    findings.SeverityMedium,
 		Confidence:  findings.ConfidenceLow,
-		OptIn:       true,
+		OptIn:       false,
 		Tags:        []string{"authorization", "bola", "idor", "owasp-a01", "express", "fastify", "flask", "fastapi"},
 		Remediation: "Scope the lookup to the caller (`WHERE id = $1 AND owner_id = $2` with the principal's id, `{ where: { id, ownerId: req.user.id } }`, `Order.query.filter_by(id=order_id, user_id=current_user.id)`, or `select(Item).where(Item.id == id, Item.owner_id == user.id)`), or load the record and reject the request when it does not belong to the caller (`if (doc.ownerId !== req.user.id) return res.sendStatus(404)`, `if item.owner_id != current_user.id: raise HTTPException(status_code=404)`), or route it through your policy layer. A Depends(get_current_user) dependency authenticates the caller; it does not scope the record. If the resource is shared by design, waive the finding with that reason. To confirm before changing code: create a record as user A, request it with user B's credentials; a 200 with A's data confirms the finding.",
 		References: []string{
