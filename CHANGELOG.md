@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CMDI-001 (CWE-78, high): a shell command built from a value that is not a
+  constant and run through a shell -- `execSync(\`pandoc ${src} -t ${format}\`)`,
+  `spawn(cmd, { shell: true })`, `spawn('sh', ['-c', cmd])`,
+  `os.system`/`os.popen`/`subprocess.*(..., shell=True)`,
+  `Runtime.exec(cmd)`, `new ProcessBuilder("sh", "-c", ... + name)`,
+  `exec.Command("sh", "-c", ...)`, Ruby `system("... #{x}")`, PHP
+  `shell_exec`/`system`/`exec`, C# `Process.Start("cmd.exe", "/c " + x)`.
+  TAINT-002 reports command injection when it can trace a request value to
+  the call; on the RealVuln dev split 59 went unreported, nearly all a service
+  method interpolating a format or path handed in from a controller in another
+  file. CMDI-001 states the sink: an argument vector with no shell, a
+  constant command, a value coerced to a number or shell-escaped (inline or
+  where it is bound: `parseInt`, `int()`, `toInt()`, `shlex.quote`,
+  `escapeshellarg`), `RegExp.exec` and other `.exec` methods, task-runner
+  files, and operator, test and vendored code (`scripts/`, `cmd/`,
+  `site-packages/`) are not reported, and it yields to TAINT-002 on the same
+  line. Measured on dev: 54 labels matched, 5 unmatched (F3 36.8 -> 37.8;
+  JS/TS 42.5 -> 44.7, Java 25.7 -> 26.3); no finding on the precision suites
+  or on nox itself.
 - AUTHN-007 (CWE-798, hard-coded credentials, high). A password hasher is
   applied to a string literal, so the account the code creates or resets has
   a password anyone who reads the source knows: a seeded admin, every user a

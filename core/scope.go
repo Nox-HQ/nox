@@ -62,6 +62,7 @@ var analyzerScope = map[string]struct {
 	"loopbound":      {ScopeCode, []string{"DOS-*"}},
 	"audittrail":     {ScopeCode, []string{"AUDIT-*"}},
 	"filectl":        {ScopeCode, []string{"FILEPATH-*"}},
+	"shellcmd":       {ScopeCode, []string{"CMDI-*"}},
 	"credstore":      {ScopeCode, []string{"CRYPTO-004"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},

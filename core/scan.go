@@ -43,6 +43,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/provenance"
 	"github.com/nox-hq/nox/core/analyzers/respleak"
 	"github.com/nox-hq/nox/core/analyzers/secrets"
+	"github.com/nox-hq/nox/core/analyzers/shellcmd"
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/slop/feed"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
@@ -777,6 +778,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	loopboundAnalyzer := loopbound.NewAnalyzer()
 	audittrailAnalyzer := audittrail.NewAnalyzer()
 	filectlAnalyzer := filectl.NewAnalyzer()
+	shellcmdAnalyzer := shellcmd.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -974,6 +976,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"shellcmd", func(c context.Context) error {
+			fs, err := shellcmdAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1138,6 +1148,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"loopbound", loopboundAnalyzer.Rules()},
 		{"audittrail", audittrailAnalyzer.Rules()},
 		{"filectl", filectlAnalyzer.Rules()},
+		{"shellcmd", shellcmdAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -1954,6 +1965,13 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// the request to that sink, which is the stronger claim about one line.
 	withheld("file-name write already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(filectl.RuleID)
+	})
+
+	// CMDI-001 (a shell command built from a non-constant value) yields where
+	// a taint flow already reports the same call as CWE-78: TAINT-002 traced
+	// the request to that sink, which is the stronger claim about one line.
+	withheld("shell command already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(shellcmd.RuleID)
 	})
 
 	allFindings.Deduplicate()

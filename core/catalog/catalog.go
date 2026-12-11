@@ -15,6 +15,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
+	"github.com/nox-hq/nox/core/analyzers/shellcmd"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
 	"github.com/nox-hq/nox/core/analyzers/ai"
@@ -96,6 +97,7 @@ func allRuleSets() []*rules.RuleSet {
 		loopbound.NewAnalyzer().Rules(),
 		audittrail.NewAnalyzer().Rules(),
 		filectl.NewAnalyzer().Rules(),
+		shellcmd.NewAnalyzer().Rules(),
 		credstore.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),

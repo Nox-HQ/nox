@@ -189,8 +189,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// CWE-256).
 	// 1544 -> 1545 adds AUTHN-007 (a password hasher applied to a string
 	// literal, CWE-798).
-	if got := len(cat); got != 1545 {
-		t.Errorf("Catalog() returned %d rules, want 1545", got)
+	// 1545 -> 1546 adds CMDI-001 (a shell command built from a non-constant
+	// value, CWE-78).
+	if got := len(cat); got != 1546 {
+		t.Errorf("Catalog() returned %d rules, want 1546", got)
 	}
 }
 
