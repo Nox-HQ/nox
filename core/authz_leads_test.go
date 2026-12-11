@@ -8,16 +8,17 @@ import (
 	"testing"
 )
 
-// The routes AUTHZ-001 holds are leads by default, not findings, and a lead
+// With AUTHZ-001 in scan.rules.disable, the routes it holds are leads, not
+// findings (by default since 2026-12-11 it reports findings), and a lead
 // must leave no trace among the findings of a machine output: not in the
 // findings array, not in SARIF (results or rule catalogue), not in the exit
 // code or a fingerprint. So the same app with and without an unscoped lookup
-// renders byte-identical reports in default mode, except that findings.json
+// renders byte-identical reports in lead mode, except that findings.json
 // records the lead under its own "leads" key (so core/change can tell a later
 // run that a route is new), and ScanResult.Leads tells them apart.
-// Enabled, the rule reports the finding exactly as before and holds no lead
-// for it.
+// By default the rule reports the finding and holds no lead for it.
 func TestAuthzLeadsLeaveNoTraceInMachineOutputs(t *testing.T) {
+	const leadMode = "scan:\n  rules:\n    disable: [AUTHZ-001]\n"
 	t.Setenv("SOURCE_DATE_EPOCH", "1700000000")
 
 	const unscoped = `db.query("SELECT * FROM invoices WHERE id = $1", [req.params.id])`
@@ -71,8 +72,8 @@ func TestAuthzLeadsLeaveNoTraceInMachineOutputs(t *testing.T) {
 		return result, out
 	}
 
-	withLead, leadOut := scan(t, app(t, unscoped, ""))
-	without, cleanOut := scan(t, app(t, scoped, ""))
+	withLead, leadOut := scan(t, app(t, unscoped, leadMode))
+	without, cleanOut := scan(t, app(t, scoped, leadMode))
 	if len(withLead.Leads) != 1 || withLead.Leads[0].Route != "GET /api/invoices/:id" ||
 		withLead.Leads[0].FilePath != "src/routes/invoices.js" || withLead.Leads[0].Line != 7 {
 		t.Fatalf("leads = %+v, want GET /api/invoices/:id at src/routes/invoices.js:7", withLead.Leads)
@@ -110,7 +111,7 @@ func TestAuthzLeadsLeaveNoTraceInMachineOutputs(t *testing.T) {
 		t.Fatal("the app no longer produces any finding; the comparison would prove nothing")
 	}
 
-	enabled, enabledOut := scan(t, app(t, unscoped, "scan:\n  rules:\n    enable: [AUTHZ-001]\n"))
+	enabled, enabledOut := scan(t, app(t, unscoped, ""))
 	if len(enabled.Leads) != 0 {
 		t.Errorf("an enabled rule also held a lead: %+v", enabled.Leads)
 	}

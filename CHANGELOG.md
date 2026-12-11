@@ -940,6 +940,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- AUTHZ-001 (broken object-level authorization, CWE-639: a route loads a
+  record by a caller-supplied id with no visible check that it belongs to the
+  caller) reports findings by default; it was opt-in and otherwise reported
+  each route as an assessment lead. Enabled on the RealVuln dev split it
+  matched 13 labels for 50 unmatched findings (F3 36.6 -> 36.8, authorization
+  recall 1 -> 14 of 463), about nox's average precision; read, the unmatched
+  are a mix of unlabelled lookups of user-owned records by id and reference
+  data that is public by design (products, regions). `scan.rules.disable:
+  [AUTHZ-001]` restores the leads. AUTHN-001 stays opt-in.
 - APPCFG-007 (CWE-798) also reads source code. An environment lookup for a
   credential with a literal default runs with that literal wherever the
   variable is unset, the same as `${VAR:default}` in Spring configuration:

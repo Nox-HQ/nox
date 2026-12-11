@@ -795,6 +795,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	agentflowAnalyzer := agentflow.NewAnalyzer()
 	authzAnalyzer := authz.NewAnalyzer()
 	authzAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
+	if authz.EnabledByDefault(cfg.Scan.Rules.Disable) {
+		authzAnalyzer.EnableOptIn([]string{authz.RuleID})
+	}
 	authzAnalyzer.RecordReasoningTo(reasons)
 	provenanceAnalyzer := provenance.NewAnalyzer()
 

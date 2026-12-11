@@ -1147,7 +1147,10 @@ scan:
     # either; waive with that reason. SEC-951, the generic "credential-named key with a
     # random-looking value" rule, runs by default at medium severity and low
     # confidence; `disable` above switches it off.
-    enable: []   # e.g. [TAINT-011, AUTHZ-001, AUTHN-001]
+    # AUTHZ-001 (record loaded by a caller-supplied id with no visible
+    # ownership check) reports findings by default; naming it in `disable`
+    # keeps those routes as assessment leads instead.
+    enable: []   # e.g. [TAINT-011, AUTHN-001]
 
     # Override severity for specific rules
     severity_override:

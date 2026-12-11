@@ -124,20 +124,27 @@ func TestSafeFixturesAreCounterexamples(t *testing.T) {
 	}
 }
 
-// AUTHZ-001 is opt-in: silent unless scan.rules.enable names it, and its rule
-// says so in the catalogue.
+// The analyzer alone is in lead mode: silent until EnableOptIn names
+// AUTHZ-001. A scan enables it unless scan.rules.disable names it, and the
+// catalogue lists it as default-on; AUTHN-001 stays opt-in.
 func TestOptInByDefault(t *testing.T) {
 	dir := filepath.Join("testdata", "vulnerable", "inline_sql_route_auth")
 	if got := scanRoot(t, dir, false); len(got) != 0 {
-		t.Fatalf("reported without being enabled: %v", gotLines(got))
+		t.Fatalf("the analyzer reported without being enabled: %v", gotLines(got))
+	}
+	if !EnabledByDefault(nil) || !EnabledByDefault([]string{"SEC-001"}) {
+		t.Error("a scan with no AUTHZ-001 in scan.rules.disable does not enable it")
+	}
+	if EnabledByDefault([]string{"SEC-001", RuleID}) {
+		t.Error("scan.rules.disable naming AUTHZ-001 does not keep it as leads")
 	}
 	rs := NewAnalyzer().Rules().Rules()
 	optIn := map[string]bool{}
 	for _, r := range rs {
 		optIn[r.ID] = r.OptIn
 	}
-	if len(rs) != 10 || optIn[HasherLiteralRuleID] || !optIn[RuleID] || !optIn[AuthnRuleID] || optIn[WebhookRuleID] || optIn[BruteForceRuleID] || optIn[UnthrottledIssueRuleID] || optIn[CSRFRouteRuleID] || optIn[EnumerationRuleID] || optIn[StaleSessionRuleID] || optIn[ClientValueRuleID] {
-		t.Fatalf("rule catalogue = %v, want opt-in %s and %s and default-on %s, %s, %s, %s, %s, %s, %s and %s", optIn, RuleID, AuthnRuleID, WebhookRuleID, BruteForceRuleID, UnthrottledIssueRuleID, CSRFRouteRuleID, EnumerationRuleID, StaleSessionRuleID, HasherLiteralRuleID, ClientValueRuleID)
+	if len(rs) != 10 || optIn[HasherLiteralRuleID] || optIn[RuleID] || !optIn[AuthnRuleID] || optIn[WebhookRuleID] || optIn[BruteForceRuleID] || optIn[UnthrottledIssueRuleID] || optIn[CSRFRouteRuleID] || optIn[EnumerationRuleID] || optIn[StaleSessionRuleID] || optIn[ClientValueRuleID] {
+		t.Fatalf("rule catalogue = %v, want opt-in %s and default-on %s, %s, %s, %s, %s, %s, %s, %s and %s", optIn, AuthnRuleID, RuleID, WebhookRuleID, BruteForceRuleID, UnthrottledIssueRuleID, CSRFRouteRuleID, EnumerationRuleID, StaleSessionRuleID, HasherLiteralRuleID, ClientValueRuleID)
 	}
 }
 
