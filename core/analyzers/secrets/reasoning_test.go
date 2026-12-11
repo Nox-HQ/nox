@@ -66,6 +66,12 @@ var refutationCases = []refutationCase{
 		wantReason: "within a comment region",
 	},
 	{
+		name:       "published encoding alphabet",
+		file:       "codec.go",
+		content:    "package codec\n\nconst bech32Charset = \"qpzry9x8gf2tvdw0s3jn54khce6mua7l\"\n",
+		wantReason: "published encoding alphabet",
+	},
+	{
 		name:       "service-account document without a key",
 		file:       "sa.template.json",
 		content:    "{\n  \"type\": \"" + "service_account\",\n  \"private_key\": \"...\"\n}\n",
