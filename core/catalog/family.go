@@ -69,6 +69,7 @@ var familyRules = []familyRule{
 	{"UPLOAD-", RuleFamily{"file-upload", "File Upload"}},
 	{"FILEPATH-", RuleFamily{"file-name-control", "File Name Control"}},
 	{"CMDI-", RuleFamily{"command-injection", "Command Injection"}},
+	{"SSRF-", RuleFamily{"server-side-request", "Server-Side Request Forgery"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},
