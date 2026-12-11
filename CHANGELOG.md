@@ -1118,6 +1118,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Built with Go 1.27.5 and golang.org/x/net v0.64.0. Go 1.27.4 has six
+  advisories published on 2026-12-10 (GO-2026-7037, -7038, -7039, -7049,
+  -7051, -7052: allocation and CPU exhaustion in `net/http`,
+  `mime/multipart`, `encoding/json` and `httputil`, and an HTTPS proxy's
+  HTTP/2 connection pooled under the target's authority); x/net v0.62.0 has
+  two. Building from source needs Go 1.27.5 or later.
+- The container image runs on distroless `static-debian13` (was
+  `static-debian12`, whose newest build still carries tzdata 2026b and
+  ca-certificates 20250419~deb12u1, both under Debian LTS advisories
+  DLA-4792-1, DLA-4854-1, DLA-4867-1 and DLA-4845-1). The builder image moves
+  to the `golang:1.27-alpine` build with OpenSSL 3.5.10, BusyBox 1.38.0 and
+  zlib 1.4, clearing 13 Alpine advisories reported against the build stage.
+- The VS Code extension uses vscode-languageclient 12.0.0, the first release
+  that accepts minimatch 11; minimatch moves from 10.2.6 to 11.0.12, which
+  fixes GHSA-c859-jr93-m5j4 and GHSA-g3hv-75wg-m249.
+- SEC-161 no longer reports a published encoding alphabet (bech32, RFC 4648
+  base32 and base32hex, Crockford and z-base-32, Bitcoin and Ripple base58)
+  as a possible secret. Every character of an alphabet is distinct, so it
+  scores the highest entropy a string over its symbols can; nox's own
+  checksum code tripped it on BIP-173's charset. Only the exact published
+  strings are exempt: a value drawn from an alphabet repeats characters and
+  stays reported.
+- nox scans itself clean: no active finding on code, dependencies or either
+  Dockerfile stage. `vex.json` holds no statements; all 30 had stopped
+  matching a finding, and most waived a rule for the whole product (SEC-003,
+  SEC-161, MCP-002 and others), which would have hidden any real finding of
+  that rule anywhere in nox. The 61 remaining suppressions are inline
+  `nox:ignore` waivers, each with its reason beside the line it covers.
+- CI no longer grants `contents: write` to every job. It existed for a
+  coverage-badge commit that never landed: the workflow installed
+  `github.com/pterm/coverctl@latest`, a module that does not exist, so every
+  run skipped the badge, and the first module published at that path would
+  have run with a write token on main. coverctl now installs from
+  `go.klarlabs.de/coverctl@v1.20.0`, and the badge commit is removed (main
+  requires signed commits, which a bot push does not carry).
 - SEC-240 (HashiCorp Terraform password field) reports only in `.tf`,
   `.tfvars` and `.hcl` files. It is Gitleaks' `hashicorp-tf-password`, which
   Gitleaks applies to Terraform files only; imported without that path, its
