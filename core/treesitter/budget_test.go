@@ -2,6 +2,7 @@ package treesitter
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"strings"
 	"testing"
@@ -125,13 +126,15 @@ func TestParseFileStopsAtCertainError(t *testing.T) {
 	for i := range junk {
 		junk[i] = byte(1 + r.Intn(255))
 	}
-	start := time.Now()
 	tree, lim := p.ParseFile(ctx, "javascript", junk, Budget{})
 	if lim == nil || lim.Reason != ReasonErrorTree || tree != nil {
 		t.Fatalf("tree=%v limitation=%v, want no tree and ReasonErrorTree", tree != nil, lim)
 	}
-	if el := time.Since(start); el > 5*time.Second {
-		t.Errorf("the stop took %v; it should come within the first checks", el)
+	// The stop comes within the first checks, counted rather than timed: with
+	// a budget of 20 checks the parse ends at the recovery, not at the budget.
+	// (This was a 5 s wall-clock bound; a loaded Windows runner took 5.27 s.)
+	if _, err := p.parse(ctx, "javascript", junk, bounds{maxChecks: 20, stopAtError: true}); !errors.Is(err, ErrRecovery) {
+		t.Errorf("with 20 checks: %v, want ErrRecovery -- the stop should come within the first checks", err)
 	}
 	full, err := p.Parse(ctx, "javascript", junk[:16<<10])
 	if err != nil {
