@@ -195,8 +195,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// URL, CWE-918).
 	// 1547 -> 1548 adds PATH-001 (a read of a path joined with an unconfined
 	// value, CWE-22).
-	if got := len(cat); got != 1548 {
-		t.Errorf("Catalog() returned %d rules, want 1548", got)
+	// 1548 -> 1549 adds XXE-001 (an XML parser left able to resolve
+	// external entities, CWE-611).
+	if got := len(cat); got != 1549 {
+		t.Errorf("Catalog() returned %d rules, want 1549", got)
 	}
 }
 

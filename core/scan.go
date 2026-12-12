@@ -53,6 +53,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/analyzers/variants"
 	"github.com/nox-hq/nox/core/analyzers/weakcrypto"
+	"github.com/nox-hq/nox/core/analyzers/xmlentity"
 	"github.com/nox-hq/nox/core/baseline"
 	"github.com/nox-hq/nox/core/callgraph"
 	"github.com/nox-hq/nox/core/capability"
@@ -783,6 +784,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	shellcmdAnalyzer := shellcmd.NewAnalyzer()
 	outboundAnalyzer := outbound.NewAnalyzer()
 	pathjoinAnalyzer := pathjoin.NewAnalyzer()
+	xmlentityAnalyzer := xmlentity.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -1004,6 +1006,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"xmlentity", func(c context.Context) error {
+			fs, err := xmlentityAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1171,6 +1181,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"shellcmd", shellcmdAnalyzer.Rules()},
 		{"outbound", outboundAnalyzer.Rules()},
 		{"pathjoin", pathjoinAnalyzer.Rules()},
+		{"xmlentity", xmlentityAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -2006,6 +2017,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// reports the same read as CWE-22 (TAINT-004).
 	withheld("joined-path read already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(pathjoin.RuleID)
+	})
+
+	// XXE-001 (a parser left able to resolve external entities) yields where
+	// a taint flow already reports the same parse as CWE-611.
+	withheld("XML parser already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(xmlentity.RuleID)
 	})
 
 	allFindings.Deduplicate()

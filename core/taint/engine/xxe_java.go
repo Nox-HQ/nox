@@ -106,6 +106,11 @@ func javaXMLParserBindings(content []byte) map[string]string {
 	return out
 }
 
+// JavaXMLHardened reports whether a Java file hardens its XML parsers, by the
+// same judgment the XXE taint sinks use (see javaXMLHardened). Analyzers that
+// report an unhardened factory share it, so "hardened" means one thing.
+func JavaXMLHardened(content []byte) bool { return javaXMLHardened(content) }
+
 // javaXMLHardened reports whether the file names a hardening switch anywhere
 // other than in a setter that opens it up.
 func javaXMLHardened(content []byte) bool {
