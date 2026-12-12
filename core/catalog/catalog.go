@@ -18,6 +18,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/outbound"
 	"github.com/nox-hq/nox/core/analyzers/pathjoin"
 	"github.com/nox-hq/nox/core/analyzers/shellcmd"
+	"github.com/nox-hq/nox/core/analyzers/sqltext"
 	"github.com/nox-hq/nox/core/analyzers/xmlentity"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
@@ -104,6 +105,7 @@ func allRuleSets() []*rules.RuleSet {
 		outbound.NewAnalyzer().Rules(),
 		pathjoin.NewAnalyzer().Rules(),
 		xmlentity.NewAnalyzer().Rules(),
+		sqltext.NewAnalyzer().Rules(),
 		credstore.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),

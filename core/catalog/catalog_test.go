@@ -197,8 +197,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// value, CWE-22).
 	// 1548 -> 1549 adds XXE-001 (an XML parser left able to resolve
 	// external entities, CWE-611).
-	if got := len(cat); got != 1549 {
-		t.Errorf("Catalog() returned %d rules, want 1549", got)
+	// 1549 -> 1550 adds SQLI-001 (SQL text built from a non-constant value
+	// and run as a query, CWE-89).
+	if got := len(cat); got != 1550 {
+		t.Errorf("Catalog() returned %d rules, want 1550", got)
 	}
 }
 

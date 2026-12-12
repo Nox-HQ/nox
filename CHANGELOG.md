@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- SQLI-001 (CWE-89, high): SQL text built from a value that is not a
+  constant and run as a query -- concatenation, an f-string, %- or .format
+  formatting, a template or Sprintf on a statement that calls
+  query/execute/$queryRawUnsafe/createNativeQuery (or assigned to a name such
+  a call takes within 25 lines, reported where it runs), raw text handed to a builder
+  (``sql.raw(`...${v}`)``, ``qb.andWhere(`a.${f} = '${v}'`)``), and a quoted
+  template comparison (`= '${v}'`) in a file that runs raw queries.
+  TAINT-001 cannot see the service-method shape: the value arrives from a
+  controller in another file. Bind parameters, constants, placeholder lists,
+  clause fragments, tagged templates (`sql`, `sql<T>`), values in the
+  bind-parameter array, ORM chains and XPath predicates are not reported;
+  a query a taint flow already reports yields to it. Python, JS/TS, Java,
+  Kotlin, Go, C#, PHP, Ruby. Dev split: 36 labels matched, 57 unmatched
+  (F3 39.0 -> 39.6; Python 50.1 -> 51.2, JS/TS 46.3 -> 47.0, Java 27.7 -> 27.9).
 - XXE-001 (CWE-611, high): XML external entity resolution the code sets up
   itself. Java and Kotlin: a JDK parser factory (DocumentBuilderFactory,
   SAXParserFactory, XMLInputFactory, TransformerFactory, SchemaFactory) made
