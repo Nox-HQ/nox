@@ -15,6 +15,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/outbound"
 	"github.com/nox-hq/nox/core/analyzers/pathjoin"
 	"github.com/nox-hq/nox/core/analyzers/shellcmd"
+	"github.com/nox-hq/nox/core/analyzers/xmlentity"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
 	"github.com/nox-hq/nox/core/analyzers/ai"
@@ -92,6 +93,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"shellcmd":       shellcmd.NewAnalyzer().Rules(),
 		"outbound":       outbound.NewAnalyzer().Rules(),
 		"pathjoin":       pathjoin.NewAnalyzer().Rules(),
+		"xmlentity":      xmlentity.NewAnalyzer().Rules(),
 		"credstore":      credstore.NewAnalyzer().Rules(),
 		"upload":         upload.NewAnalyzer().Rules(),
 		"taintflow":      taintflow.NewAnalyzer().Rules(),

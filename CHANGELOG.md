@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- XXE-001 (CWE-611, high): XML external entity resolution the code sets up
+  itself. Java and Kotlin: a JDK parser factory (DocumentBuilderFactory,
+  SAXParserFactory, XMLInputFactory, TransformerFactory, SchemaFactory) made
+  and used to parse in a file that hardens nothing -- the JDK resolves
+  external entities by default, and the document often arrives as a
+  service-method parameter TAINT-010 cannot follow. "Hardened" is the taint
+  engine's own judgment. JavaScript/TypeScript: a hand-written expander that
+  matches `<!ENTITY x SYSTEM "...">` and passes the identifier to
+  `fs.readFile`. A factory that only builds a document (`newDocument()`), or
+  parses a resource bundled on the classpath, is not reported; a parse a
+  taint flow already reports yields to it. Dev split: 25 labels matched, 26
+  unmatched (F3 38.6 -> 39.0; Java 27.1 -> 27.7, JS/TS 45.6 -> 46.3).
 - PATH-001 (CWE-22, high): a file read, stat or listing whose path is a
   base directory joined with a value the code does not confine --
   `readFileSync(path.join(TEMPLATE_DIR, `${templateName}.md`))`,
