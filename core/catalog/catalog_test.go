@@ -193,8 +193,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// value, CWE-78).
 	// 1546 -> 1547 adds SSRF-001 (a request to a stored or caller-supplied
 	// URL, CWE-918).
-	if got := len(cat); got != 1547 {
-		t.Errorf("Catalog() returned %d rules, want 1547", got)
+	// 1547 -> 1548 adds PATH-001 (a read of a path joined with an unconfined
+	// value, CWE-22).
+	if got := len(cat); got != 1548 {
+		t.Errorf("Catalog() returned %d rules, want 1548", got)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
+	"github.com/nox-hq/nox/core/analyzers/pathjoin"
 	"github.com/nox-hq/nox/core/analyzers/shellcmd"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
@@ -90,6 +91,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"filectl":        filectl.NewAnalyzer().Rules(),
 		"shellcmd":       shellcmd.NewAnalyzer().Rules(),
 		"outbound":       outbound.NewAnalyzer().Rules(),
+		"pathjoin":       pathjoin.NewAnalyzer().Rules(),
 		"credstore":      credstore.NewAnalyzer().Rules(),
 		"upload":         upload.NewAnalyzer().Rules(),
 		"taintflow":      taintflow.NewAnalyzer().Rules(),

@@ -70,6 +70,7 @@ var familyRules = []familyRule{
 	{"FILEPATH-", RuleFamily{"file-name-control", "File Name Control"}},
 	{"CMDI-", RuleFamily{"command-injection", "Command Injection"}},
 	{"SSRF-", RuleFamily{"server-side-request", "Server-Side Request Forgery"}},
+	{"PATH-", RuleFamily{"path-traversal", "Path Traversal"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},
