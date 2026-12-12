@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PATH-001 (CWE-22, high): a file read, stat or listing whose path is a
+  base directory joined with a value the code does not confine --
+  `readFileSync(path.join(TEMPLATE_DIR, `${templateName}.md`))`,
+  `Files.newInputStream(root.resolve(docRef))`, `(EXPORT_DIR / ref).read_text()`
+  -- with no containment check (startsWith on the resolved path, a basename,
+  an allowlist, a pattern match) between the join and the read. TAINT-004
+  cannot see the service-method shape: the name arrives from a controller in
+  another file. Writes are not reported (on the dev split, uploads stored
+  under generated names: 10 labels for 167 unlabelled), nor generated,
+  stored (`doc.filePath`), configured (`@Value`, env, base-directory
+  constants) or single-argument paths. Only a project whose manifest names a
+  server framework is read -- nox, warden and certbot gave 47 CLI reads and
+  no traversal. All languages; yields to TAINT-004 on the same line.
+  Measured on the RealVuln dev split: 29 labels matched, 57 unmatched (F3
+  38.1 -> 38.6; Python 49.4 -> 50.1, JS/TS 45.0 -> 45.6, Java 26.8 -> 27.1).
+  No finding on nox or the precision suites.
 - SSRF-001 (CWE-918, high): a server-side request to a URL a user controls
   -- a saved webhook, callback, feed or source URL read back from its record
   (`fetch(webhook.url)`, `restTemplate.postForEntity(wh.getTargetUrl(), ...)`,

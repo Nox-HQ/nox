@@ -64,6 +64,7 @@ var analyzerScope = map[string]struct {
 	"filectl":        {ScopeCode, []string{"FILEPATH-*"}},
 	"shellcmd":       {ScopeCode, []string{"CMDI-*"}},
 	"outbound":       {ScopeCode, []string{"SSRF-*"}},
+	"pathjoin":       {ScopeCode, []string{"PATH-*"}},
 	"credstore":      {ScopeCode, []string{"CRYPTO-004"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},

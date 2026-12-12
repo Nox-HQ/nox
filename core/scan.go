@@ -40,6 +40,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/loopbound"
 	"github.com/nox-hq/nox/core/analyzers/memsafe"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
+	"github.com/nox-hq/nox/core/analyzers/pathjoin"
 	"github.com/nox-hq/nox/core/analyzers/protopollution"
 	"github.com/nox-hq/nox/core/analyzers/provenance"
 	"github.com/nox-hq/nox/core/analyzers/respleak"
@@ -781,6 +782,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	filectlAnalyzer := filectl.NewAnalyzer()
 	shellcmdAnalyzer := shellcmd.NewAnalyzer()
 	outboundAnalyzer := outbound.NewAnalyzer()
+	pathjoinAnalyzer := pathjoin.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -994,6 +996,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"pathjoin", func(c context.Context) error {
+			fs, err := pathjoinAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1160,6 +1170,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"filectl", filectlAnalyzer.Rules()},
 		{"shellcmd", shellcmdAnalyzer.Rules()},
 		{"outbound", outboundAnalyzer.Rules()},
+		{"pathjoin", pathjoinAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -1989,6 +2000,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// taint flow already reports the same request as CWE-918 (TAINT-006).
 	withheld("outbound request already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(outbound.RuleID)
+	})
+
+	// PATH-001 (a read of a joined path) yields where a taint flow already
+	// reports the same read as CWE-22 (TAINT-004).
+	withheld("joined-path read already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(pathjoin.RuleID)
 	})
 
 	allFindings.Deduplicate()

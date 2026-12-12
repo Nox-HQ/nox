@@ -16,6 +16,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
+	"github.com/nox-hq/nox/core/analyzers/pathjoin"
 	"github.com/nox-hq/nox/core/analyzers/shellcmd"
 
 	"github.com/nox-hq/nox/core/analyzers/agentflow"
@@ -100,6 +101,7 @@ func allRuleSets() []*rules.RuleSet {
 		filectl.NewAnalyzer().Rules(),
 		shellcmd.NewAnalyzer().Rules(),
 		outbound.NewAnalyzer().Rules(),
+		pathjoin.NewAnalyzer().Rules(),
 		credstore.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),
