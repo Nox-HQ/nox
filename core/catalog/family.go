@@ -72,6 +72,7 @@ var familyRules = []familyRule{
 	{"SSRF-", RuleFamily{"server-side-request", "Server-Side Request Forgery"}},
 	{"PATH-", RuleFamily{"path-traversal", "Path Traversal"}},
 	{"XXE-", RuleFamily{"xml-external-entity", "XML External Entities"}},
+	{"SQLI-", RuleFamily{"sql-injection", "SQL Injection"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},

@@ -48,6 +48,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/shellcmd"
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/slop/feed"
+	"github.com/nox-hq/nox/core/analyzers/sqltext"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
 	"github.com/nox-hq/nox/core/analyzers/templates"
 	"github.com/nox-hq/nox/core/analyzers/upload"
@@ -785,6 +786,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	outboundAnalyzer := outbound.NewAnalyzer()
 	pathjoinAnalyzer := pathjoin.NewAnalyzer()
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
+	sqltextAnalyzer := sqltext.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -1014,6 +1016,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"sqltext", func(c context.Context) error {
+			fs, err := sqltextAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1182,6 +1192,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"outbound", outboundAnalyzer.Rules()},
 		{"pathjoin", pathjoinAnalyzer.Rules()},
 		{"xmlentity", xmlentityAnalyzer.Rules()},
+		{"sqltext", sqltextAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -2023,6 +2034,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// a taint flow already reports the same parse as CWE-611.
 	withheld("XML parser already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(xmlentity.RuleID)
+	})
+
+	// SQLI-001 (SQL text built from a non-constant value) yields where a
+	// taint flow already reports the same query as CWE-89 (TAINT-001).
+	withheld("spliced SQL already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(sqltext.RuleID)
 	})
 
 	allFindings.Deduplicate()
