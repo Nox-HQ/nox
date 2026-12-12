@@ -14,6 +14,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
+	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
 	"github.com/nox-hq/nox/core/analyzers/pathjoin"
@@ -106,6 +107,7 @@ func allRuleSets() []*rules.RuleSet {
 		pathjoin.NewAnalyzer().Rules(),
 		xmlentity.NewAnalyzer().Rules(),
 		sqltext.NewAnalyzer().Rules(),
+		deserial.NewAnalyzer().Rules(),
 		credstore.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),

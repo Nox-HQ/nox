@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a query a taint flow already reports yields to it. Python, JS/TS, Java,
   Kotlin, Go, C#, PHP, Ruby. Dev split: 36 labels matched, 57 unmatched
   (F3 39.0 -> 39.6; Python 50.1 -> 51.2, JS/TS 46.3 -> 47.0, Java 27.7 -> 27.9).
+- DESER-001 (CWE-502, high): data handed to a deserializer that builds
+  arbitrary objects -- pickle/marshal/jsonpickle/joblib, `yaml.unsafe_load`
+  and `yaml.load_all` without a safe loader, `ObjectInputStream.readObject` or `XMLDecoder`
+  without a class filter, XStream without type permissions, SnakeYAML
+  without `SafeConstructor`, Jackson or Json.NET with polymorphic typing and
+  no validator or binder, `BinaryFormatter`, PHP `unserialize` without
+  `allowed_classes`, Ruby `Marshal.load`/`Oj.load`, node-serialize. These
+  formats choose the classes to build while decoding, so whoever supplies
+  the bytes runs code whatever their origin; TAINT-005 reports only the
+  calls it can trace to a request. Literal arguments and hardened files are
+  not reported; a call a taint flow already reports yields to it. Dev split:
+  30 labels matched, 20 unmatched (F3 39.6 -> 40.2; Java 27.9 -> 28.8,
+  Python 51.2 -> 51.6, JS/TS 47.0 -> 47.2).
+- VARIANT-002 (PyYAML `yaml.load` without a safe loader) states its
+  weakness: variant signatures take an optional `cwe`, carried as the rule's
+  and the finding's `cwe` metadata, so DESER-001 leaves `yaml.load` to it
+  (it resolves a `Loader=` name the file binds to a safe loader) and a
+  report filtered by CWE-502 includes it.
 - XXE-001 (CWE-611, high): XML external entity resolution the code sets up
   itself. Java and Kotlin: a JDK parser factory (DocumentBuilderFactory,
   SAXParserFactory, XMLInputFactory, TransformerFactory, SchemaFactory) made

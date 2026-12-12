@@ -30,6 +30,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
+	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/errleak"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/fileperms"
@@ -787,6 +788,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	pathjoinAnalyzer := pathjoin.NewAnalyzer()
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
 	sqltextAnalyzer := sqltext.NewAnalyzer()
+	deserialAnalyzer := deserial.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -1024,6 +1026,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"deserial", func(c context.Context) error {
+			fs, err := deserialAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1193,6 +1203,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"pathjoin", pathjoinAnalyzer.Rules()},
 		{"xmlentity", xmlentityAnalyzer.Rules()},
 		{"sqltext", sqltextAnalyzer.Rules()},
+		{"deserial", deserialAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -2040,6 +2051,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// taint flow already reports the same query as CWE-89 (TAINT-001).
 	withheld("spliced SQL already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(sqltext.RuleID)
+	})
+
+	// DESER-001 (an unsafe deserializer given non-constant data) yields where
+	// a taint flow already reports the same call as CWE-502 (TAINT-005).
+	withheld("deserializer already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(deserial.RuleID)
 	})
 
 	allFindings.Deduplicate()
