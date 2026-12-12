@@ -202,9 +202,15 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if methodCall(mask, m[0]+leadingSkip(mask, m[0])) {
 				continue // query.find()\n  .exec(cb): a method of the line above
 			}
+			if lang == lexctx.LangJavaScript && ownFunction(text, mask, m[0], open) {
+				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
+			}
 			args := splitTop(mask, text, open+1, end)
 			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) || neutralized(text, m[0], args[cmdIndex(sp, args)]) {
 				continue
+			}
+			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {
+				continue // Runtime.exec(String[]) runs the program directly, with no shell
 			}
 			line := lexctx.LineForOffset(content, m[0]+leadingSkip(mask, m[0]))
 			if seen[line] {
@@ -223,6 +229,57 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 		}
 	}
 	return out
+}
+
+// calleeName is the identifier that ends just before the opening parenthesis.
+func calleeName(mask []byte, open int) string {
+	end := open
+	for end > 0 && (mask[end-1] == ' ' || mask[end-1] == '\t') {
+		end--
+	}
+	start := end
+	for start > 0 && isIdent(mask[start-1]) {
+		start--
+	}
+	return string(mask[start:end])
+}
+
+func isIdent(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// ownFunction reports whether a bare JS call names a function this file
+// declares rather than child_process's: the file defines a function of that
+// name (which also covers the match being that declaration) and the call is
+// not made through a child_process handle.
+func ownFunction(text string, mask []byte, at, open int) bool {
+	name := calleeName(mask, open)
+	if name == "" {
+		return false
+	}
+	if before := strings.TrimRight(string(mask[max(0, open-len(name)-40):open-len(name)]), " \t"); strings.HasSuffix(before, ".") {
+		return false // child_process.exec(...): the handle names the module
+	}
+	q := regexp.QuoteMeta(name)
+	defined := regexp.MustCompile(`\bfunction\s*\*?\s*` + q + `\s*\(|\b(?:const|let|var)\s+` + q + `\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`)
+	return defined.MatchString(string(mask))
+}
+
+// argvVariable reports whether the nearest declaration of name before the
+// call gives it an array or list type: Runtime.exec(String[]) and
+// exec(List) run a program with arguments, not a shell.
+func argvVariable(before, name string) bool {
+	if !regexp.MustCompile(`^[A-Za-z_]\w*$`).MatchString(name) {
+		return false
+	}
+	q := regexp.QuoteMeta(name)
+	decl := regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>|\bArray<String>)\s+` + q + `\b|\bval\s+` + q + `\s*=\s*(arrayOf|listOf)\(`)
+	all := decl.FindAllStringSubmatch(before, -1)
+	if len(all) == 0 {
+		return false
+	}
+	last := all[len(all)-1]
+	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
 }
 
 // reported decides a matched call from its arguments.

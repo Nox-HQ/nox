@@ -110,3 +110,32 @@ func TestMessageNamesTheCommand(t *testing.T) {
 		t.Fatalf("got %+v", fs)
 	}
 }
+
+// The rule-diff corpus and dev split showed two shapes that are not a shell:
+// a JS library's own function named execSync (shelljs declares and calls it),
+// and Runtime.exec given a String[] -- the overload that runs a program with
+// arguments, no shell.
+func TestNotAShell(t *testing.T) {
+	neg := []struct{ name, path, src string }{
+		{"declaration", "src/exec.js", "function execSync(cmd, opts, pipe) {\n  return run(cmd);\n}\n"},
+		{"call to the file's own function", "src/exec.js", "function execAsync(cmd, opts) { return 1; }\nreturn execAsync(command, options);\n"},
+		{"arrow function of the same name", "src/run.js", "const exec = (c) => log(c);\nexec(userCmd);\n"},
+		{"java String[] parameter", "src/Exec.java", "static String run(String[] command) throws IOException {\n  Process p = Runtime.getRuntime().exec(command);\n}\n"},
+		{"java String[] local", "src/Exec.java", "String[] command = new String[] { \"mysql\", host };\nproc = Runtime.getRuntime().exec(command);\n"},
+	}
+	for _, c := range neg {
+		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
+	}
+	pos := []struct{ name, path, src string }{
+		{"child_process handle beside a local function", "src/run.js", "function exec(c) { return 1; }\nchild_process.exec(userCmd);\n"},
+		{"imported exec", "src/run.js", "const { exec } = require('child_process');\nexec('ping ' + host);\n"},
+		{"java String overload after a String[] one", "src/Exec.java", "static void a(String[] command) {}\nstatic String run(String command) throws IOException {\n  Process p = Runtime.getRuntime().exec(command);\n}\n"},
+	}
+	for _, c := range pos {
+		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+}
