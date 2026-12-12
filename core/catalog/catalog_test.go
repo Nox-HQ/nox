@@ -199,8 +199,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// external entities, CWE-611).
 	// 1549 -> 1550 adds SQLI-001 (SQL text built from a non-constant value
 	// and run as a query, CWE-89).
-	if got := len(cat); got != 1550 {
-		t.Errorf("Catalog() returned %d rules, want 1550", got)
+	// 1550 -> 1551 adds DESER-001 (data handed to a deserializer that
+	// builds arbitrary objects, CWE-502).
+	if got := len(cat); got != 1551 {
+		t.Errorf("Catalog() returned %d rules, want 1551", got)
 	}
 }
 
