@@ -13,6 +13,7 @@ import (
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
+	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
@@ -108,6 +109,7 @@ func allRuleSets() []*rules.RuleSet {
 		xmlentity.NewAnalyzer().Rules(),
 		sqltext.NewAnalyzer().Rules(),
 		deserial.NewAnalyzer().Rules(),
+		codeeval.NewAnalyzer().Rules(),
 		credstore.NewAnalyzer().Rules(),
 		upload.NewAnalyzer().Rules(),
 		fileperms.NewAnalyzer().Rules(),

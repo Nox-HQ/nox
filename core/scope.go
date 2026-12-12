@@ -68,6 +68,7 @@ var analyzerScope = map[string]struct {
 	"xmlentity":      {ScopeCode, []string{"XXE-*"}},
 	"sqltext":        {ScopeCode, []string{"SQLI-*"}},
 	"deserial":       {ScopeCode, []string{"DESER-*"}},
+	"codeeval":       {ScopeCode, []string{"CODEINJ-*"}},
 	"credstore":      {ScopeCode, []string{"CRYPTO-004"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},
