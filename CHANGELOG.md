@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- SSRF-001 (CWE-918, high): a server-side request to a URL a user controls
+  -- a saved webhook, callback, feed or source URL read back from its record
+  (`fetch(webhook.url)`, `restTemplate.postForEntity(wh.getTargetUrl(), ...)`,
+  `requests.post(hook.url)`) or a caller's URL field (`fetch(body.sourceUrl)`)
+  -- with no allowlist or private-address check in the 40 lines before it.
+  TAINT-006 cannot see the stored case: no request reaches the call in the
+  same flow. URLs from configuration, the environment, a base URL or a
+  constant are not reported, nor browser code (`frontend/`, `client/`, .tsx
+  outside server directories), tests, mocks and operator code; it yields to
+  TAINT-006 on the same line. JS/TS, Python, Java and Kotlin. Measured on the
+  RealVuln dev split: 17 labels matched, 11 unmatched (F3 37.8 -> 38.1; Java
+  26.3 -> 26.8, JS/TS 44.7 -> 45.0); the unmatched read as unlabelled requests
+  to stored or submitted URLs. No finding on nox or the precision suites.
 - CMDI-001 (CWE-78, high): a shell command built from a value that is not a
   constant and run through a shell -- `execSync(\`pandoc ${src} -t ${format}\`)`,
   `spawn(cmd, { shell: true })`, `spawn('sh', ['-c', cmd])`,

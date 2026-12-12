@@ -191,8 +191,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// literal, CWE-798).
 	// 1545 -> 1546 adds CMDI-001 (a shell command built from a non-constant
 	// value, CWE-78).
-	if got := len(cat); got != 1546 {
-		t.Errorf("Catalog() returned %d rules, want 1546", got)
+	// 1546 -> 1547 adds SSRF-001 (a request to a stored or caller-supplied
+	// URL, CWE-918).
+	if got := len(cat); got != 1547 {
+		t.Errorf("Catalog() returned %d rules, want 1547", got)
 	}
 }
 

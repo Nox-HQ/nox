@@ -63,6 +63,7 @@ var analyzerScope = map[string]struct {
 	"audittrail":     {ScopeCode, []string{"AUDIT-*"}},
 	"filectl":        {ScopeCode, []string{"FILEPATH-*"}},
 	"shellcmd":       {ScopeCode, []string{"CMDI-*"}},
+	"outbound":       {ScopeCode, []string{"SSRF-*"}},
 	"credstore":      {ScopeCode, []string{"CRYPTO-004"}},
 	"upload":         {ScopeCode, []string{"UPLOAD-*"}},
 	"deps":           {ScopeDeps, []string{"VULN-*", "CONT-*", "LIC-*"}},
