@@ -143,3 +143,35 @@ func TestPyYAMLLoaderResolvedInFile(t *testing.T) {
 		}
 	}
 }
+
+// A signature's CWE is its findings' and rule's "cwe" metadata, so a rule
+// stating the same weakness at the same line (DESER-001 for VARIANT-002)
+// yields to it; a signature without one carries no "cwe" key.
+func TestSignatureCWEIsMetadata(t *testing.T) {
+	dir := t.TempDir()
+	abs := filepath.Join(dir, "load.py")
+	if err := os.WriteFile(abs, []byte("import yaml\ndata = yaml.load(untrusted)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAnalyzer()
+	fs, err := a.ScanArtifacts(context.Background(), []discovery.Artifact{{Path: "load.py", AbsPath: abs, Type: discovery.Source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := fs.Findings()
+	if len(items) != 1 || items[0].Metadata["cwe"] != "CWE-502" {
+		t.Fatalf("VARIANT-002 finding metadata: %+v", items)
+	}
+	for _, r := range a.Rules().Rules() {
+		switch r.ID {
+		case "VARIANT-002":
+			if r.Metadata["cwe"] != "CWE-502" {
+				t.Errorf("VARIANT-002 rule cwe = %q", r.Metadata["cwe"])
+			}
+		case "VARIANT-001":
+			if _, ok := r.Metadata["cwe"]; ok {
+				t.Errorf("VARIANT-001 has no CWE in its signature, got %q", r.Metadata["cwe"])
+			}
+		}
+	}
+}

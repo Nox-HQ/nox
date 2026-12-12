@@ -13,6 +13,7 @@
   {
     "id": "VARIANT-002",
     "cve": "CVE-2020-14343",
+    "cwe": "CWE-502",
     "title": "PyYAML full-loader deserialization (arbitrary object construction)",
     "severity": "high",
     "confidence": "medium",

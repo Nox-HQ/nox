@@ -42,6 +42,10 @@ type signature struct {
 	// Optional; when set it lets the pipeline dedup a signature against another
 	// analyzer's finding of the same class at the same location.
 	VulnClass string `json:"vuln_class,omitempty"`
+	// CWE is the weakness the signature's class belongs to ("CWE-502").
+	// Optional; when set it is the finding's "cwe" metadata, so a rule
+	// stating the same weakness at the same line yields to it.
+	CWE string `json:"cwe,omitempty"`
 
 	re      *regexp.Regexp
 	exclude *regexp.Regexp
@@ -129,7 +133,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 			Tags:        []string{"cve-variant", "sast", strings.ToLower(s.CVE)},
 			Remediation: s.Remediation,
 			References:  s.References,
-			Metadata:    map[string]string{"cve": s.CVE},
+			Metadata:    sigMetadata(s),
 		})
 	}
 	return rs
@@ -183,7 +187,7 @@ func (a *Analyzer) scanFile(fs *findings.FindingSet, path string, content []byte
 					evidence.KindStatic, "nox-scan", "variants", r.reason)
 				continue
 			}
-			meta := map[string]string{"cve": s.CVE}
+			meta := sigMetadata(*s)
 			if s.VulnClass != "" {
 				meta["vuln_class"] = s.VulnClass
 			}
@@ -211,4 +215,13 @@ func (s *signature) matchesExt(ext string) bool {
 		}
 	}
 	return false
+}
+
+// sigMetadata is the metadata a signature's rule and findings carry.
+func sigMetadata(s signature) map[string]string {
+	meta := map[string]string{"cve": s.CVE}
+	if s.CWE != "" {
+		meta["cwe"] = s.CWE
+	}
+	return meta
 }

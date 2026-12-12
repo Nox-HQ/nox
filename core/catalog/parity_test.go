@@ -11,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
+	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
 	"github.com/nox-hq/nox/core/analyzers/pathjoin"
@@ -96,6 +97,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"pathjoin":       pathjoin.NewAnalyzer().Rules(),
 		"xmlentity":      xmlentity.NewAnalyzer().Rules(),
 		"sqltext":        sqltext.NewAnalyzer().Rules(),
+		"deserial":       deserial.NewAnalyzer().Rules(),
 		"credstore":      credstore.NewAnalyzer().Rules(),
 		"upload":         upload.NewAnalyzer().Rules(),
 		"taintflow":      taintflow.NewAnalyzer().Rules(),
