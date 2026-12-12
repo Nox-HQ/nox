@@ -28,7 +28,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -161,10 +160,30 @@ var operatorDirs = map[string]bool{
 	"fixtures": true, "__tests__": true, "e2e": true, "site-packages": true, ".venv": true, "venv": true,
 	"node_modules": true, "vendor": true, "third_party": true, "mocks": true, "mock": true,
 	"frontend": true, "client": true, "ui": true, "browser": true, "build": true, "dist": true,
+	"public": true, "static": true, "assets": true, "wwwroot": true, "bower_components": true,
+}
+
+// component is a front-end component file: .tsx, .jsx or .vue outside a
+// server directory.
+func component(path string) bool {
+	p := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	if !strings.HasSuffix(p, ".tsx") && !strings.HasSuffix(p, ".jsx") && !strings.HasSuffix(p, ".vue") {
+		return false
+	}
+	for _, s := range strings.Split(p, "/") {
+		switch s {
+		case "api", "server", "routes", "controllers", "route", "handlers", "backend":
+			return false
+		}
+	}
+	return true
 }
 
 func skipped(path string, lang lexctx.Lang) bool {
-	if strings.HasSuffix(path, ".d.ts") || source.IsTestPath(path) || upload.ClientSide(path, lang) {
+	// upload.ClientSide reads any JS under lib/ as browser code; Next.js and
+	// Express keep their server services in src/lib/, so only its .tsx/.jsx/
+	// .vue outside server directories and the browser directories are skipped.
+	if strings.HasSuffix(path, ".d.ts") || strings.HasSuffix(path, ".min.js") || source.IsTestPath(path) || component(path) {
 		return true
 	}
 	segs := strings.Split(strings.ToLower(strings.ReplaceAll(path, "\\", "/")), "/")

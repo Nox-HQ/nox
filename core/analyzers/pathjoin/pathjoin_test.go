@@ -39,6 +39,8 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"csharp combine", "Files.cs", "var p = Path.Combine(Root, name);\nvar t = File.ReadAllText(p);\n"},
 		{"php concat", "files.php", "<?php\n$p = UPLOADS . '/' . $name;\n$t = file_get_contents($p);\n"},
 		{"ruby join", "app/files.rb", "p = File.join(BASE, name)\nFile.read(p)\n"},
+		{"next.js server lib", "src/lib/certificates.ts", "const themePath = path.join(THEMES, `${theme}.css`);\nreturn readFileSync(themePath, 'utf8');\n"},
+		{"api route component dir", "app/api/files/route.tsx", "const p = path.join(DIR, name);\nreturn readFileSync(p);\n"},
 	}
 	for _, c := range pos {
 		if got := count(c.path, c.src); got != 1 {
@@ -70,6 +72,8 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"test code", "src/a.test.ts", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
 		{"vendored", "lib/site-packages/pip/x.py", "p = os.path.join(BASE, name)\nopen(p)\n"},
 		{"front end", "frontend/src/load.ts", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"component", "src/components/Viewer.tsx", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"static bundle", "public/js/app.js", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
 	}
 	for _, c := range neg {
 		if got := count(c.path, c.src); got != 0 {
