@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -38,6 +39,8 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"go join", "internal/files/files.go", "p := filepath.Join(baseDir, name)\ndata, err := os.ReadFile(p)\n"},
 		{"csharp combine", "Files.cs", "var p = Path.Combine(Root, name);\nvar t = File.ReadAllText(p);\n"},
 		{"php concat", "files.php", "<?php\n$p = UPLOADS . '/' . $name;\n$t = file_get_contents($p);\n"},
+		{"listing of another variable above", "app/api/files/route.ts",
+			"const entries = await readdir(targetDir);\nconst items = entries.map((entry) => stat(join(targetDir, entry.name)));\nconst file = q.get('file');\nconst filePath = join(baseDir, file);\nconst content = await readFile(filePath);\n"},
 		{"ruby join", "app/files.rb", "p = File.join(BASE, name)\nFile.read(p)\n"},
 		{"next.js server lib", "src/lib/certificates.ts", "const themePath = path.join(THEMES, `${theme}.css`);\nreturn readFileSync(themePath, 'utf8');\n"},
 		{"api route component dir", "app/api/files/route.tsx", "const p = path.join(DIR, name);\nreturn readFileSync(p);\n"},
@@ -63,6 +66,16 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"single-argument Paths.get", "C.java", "String p = loc;\nreturn Files.readString(Paths.get(tokenFileLocation));\n"},
 		{"spring @Value field", "C.java",
 			"@Value(\"${mount.path}\")\nprivate String dockerMountPath;\nString read() {\n  return Files.readString(Paths.get(dockerMountPath, \"key.txt\"));\n}\n"},
+		{"go regexp checked", "internal/http/store.go",
+			"if !validHash.MatchString(hash) {\n\treturn\n}\ncontent, err := os.ReadFile(path.Join(s.config.DataPath, hash))\n"},
+		{"js regex tested", "src/a.ts", "if (!/^\\w+$/.test(name)) throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"qualified single-argument Path", "src/sdk/_files.py", "path = anyio.Path(file)\nreturn (path.name, path.read_bytes())\n"},
+		{"python open for writing", "app/out.py", "p = BASE / name\nwith p.open(mode=\"wb\") as f:\n    f.write(b)\n"},
+		{"name from a listing of the same directory", "src/a.ts",
+			"const files = fs.readdirSync(inputDir);\nfor (const file of files) {\n  const filePath = path.join(inputDir, file);\n  const b = fs.readFileSync(filePath);\n}\n"},
+		{"python loop over listdir", "app/a.py", "for name in os.listdir(BASE):\n    p = os.path.join(BASE, name)\n    open(p)\n"},
+		{"listing far above the read", "src/a.ts",
+			"const files = fs.readdirSync(inputDir);\n" + strings.Repeat("connect();\n", 25) + "for (const file of files) {\n  const filePath = path.join(inputDir, file);\n  const b = fs.readFileSync(filePath);\n}\n"},
 		{"module constant", "src/a.ts", "const DATA_FILE = path.join(DATA_DIR, fileName);\nreturn fs.readFileSync(DATA_FILE);\n"},
 		{"no variable piece", "src/a.ts", "const p = path.join(DATA_DIR, 'index.json');\nreturn fs.readFileSync(p);\n"},
 		{"python realpath check", "app/v.py",

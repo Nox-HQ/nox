@@ -267,7 +267,7 @@ var storedPiece = regexp.MustCompile(`^(?:[a-z]\w*\.)+(?:filePath|file_path|file
 var confined = regexp.MustCompile(`(?i)\.startsWith\s*\(|\.starts_with\s*\(|\.startswith\s*\(|is_relative_to|relative_to\(|commonpath|path\.relative\s*\(|filepath\.Rel\s*\(|` +
 	`realpath|basename\s*\(|getFileName\s*\(|Path\.GetFileName|File\.basename|secure_filename|sanitiz|safe_?(?:join|path|name|file)|` +
 	`isSafe|allow(?:ed|list)|whitelist|\.includes\s*\(|\.has\s*\(|\bin\s+(?:ALLOWED|VALID|\{)|containsKey\s*\(|\.contains\s*\(|` +
-	`\.matches\s*\(|re\.(?:fullmatch|match)\s*\(|/\^\[|Pattern\.compile|preg_match|\.\.\W|validate\w*(?:Path|Name|File)|assert\w*(?:Path|Inside|Within)|` +
+	`\.matches\s*\(|\.MatchString\s*\(|/[gimsuy]*\.test\s*\(|re\.(?:fullmatch|match)\s*\(|/\^\[|Pattern\.compile|preg_match|\.\.\W|validate\w*(?:Path|Name|File)|assert\w*(?:Path|Inside|Within)|` +
 	`isInside|isWithin|within\w*\(|normalize\(\)\.startsWith|getCanonicalPath`)
 
 // ScanFile returns the findings in one source file.
@@ -322,6 +322,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if spec.receiverReads != nil {
 		for _, m := range spec.receiverReads.FindAllSubmatchIndex(mask, -1) {
 			name := text[m[2]:m[3]]
+			if open := m[1] - 1; writeMode(text, mask, open) {
+				continue // path.open(mode="wb"): a write, which this rule does not report
+			}
 			if pieces, expr, ok := unconfined(spec, text, mask, m[0], name); ok {
 				report(m[0], expr, pieces)
 			}
@@ -374,7 +377,11 @@ func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (p
 	}
 	// The check may precede the build (an allowlist test on the name), so
 	// the window opens ten lines above it.
-	if confined.MatchString(text[linesAbove(text, from, 10) : at+lineEnd]) {
+	window := text[linesAbove(text, from, 10) : at+lineEnd]
+	// A listing usually opens the loop that reads its entries, further up the
+	// function than a check on the name, so it gets a wider window -- and it
+	// counts only for a piece that iterates over it.
+	if confined.MatchString(window) || fromListing(text[linesAbove(text, from, 40):at+lineEnd], pieces) {
 		return nil, "", false
 	}
 	return pieces, expr, true
@@ -385,8 +392,8 @@ func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (p
 // path, not joined onto a base -- a taint flow's question, not this rule's.
 func singleArgumentBuild(expr string) bool {
 	loc := callArgs.FindStringIndex(expr)
-	if len(loc) < 2 || loc[0] != 0 {
-		return false
+	if len(loc) < 2 || !qualifier.MatchString(expr[:loc[0]]) {
+		return false // anyio.Path(p), pathlib.Path(p): a module may qualify the call
 	}
 	end := closeIn(expr, loc[1]-1)
 	return end == len(expr)-1 && len(splitPlain(expr[loc[1]:end])) == 1
@@ -408,6 +415,59 @@ func injectedConfig(text string, pieces []string) []string {
 	}
 	return out
 }
+
+// listed is a directory listing: a name read from the directory it is
+// joined back onto cannot hold a separator or "..".
+var listed = regexp.MustCompile(`\b(?:readdirSync|readdir|opendir|listdir|scandir|iterdir|ReadDir|GetFiles|EnumerateFiles)\s*\(|\bFiles\.(?:list|walk|newDirectoryStream)\s*\(|\bDir\.(?:entries|children|glob)\b`)
+
+// listingResult is a name bound to a directory listing.
+var listingResult = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:await\s+)?[^;=]{0,80}?(?:` + listed.String() + `)`)
+
+// fromListing reports whether every piece iterates over a directory listing
+// in the window: for (const f of entries), entries.forEach((f) =>, for f in
+// os.listdir(d). A name read from the directory it is joined back onto holds
+// no separator or "..".
+func fromListing(window string, pieces []string) bool {
+	if !listed.MatchString(window) {
+		return false
+	}
+	sources := []string{`(?:` + listed.String() + `)`}
+	for _, m := range listingResult.FindAllStringSubmatch(window, -1) {
+		sources = append(sources, regexp.QuoteMeta(m[1])+`\b`)
+	}
+	over := strings.Join(sources, "|")
+	for _, p := range pieces {
+		root := regexp.QuoteMeta(leadName.FindString(strings.TrimPrefix(p, "$")))
+		if root == "" {
+			return false
+		}
+		loop := regexp.MustCompile(`\bfor\s*\(?\s*(?:const|let|var|final\s+\w+|[\w<>]+)?\s*` + root + `\s+(?:of|in|:)\s+[^\n]*?(?:` + over + `)|` +
+			`(?:` + over + `)[^\n]{0,40}?\.\s*(?:forEach|map|reduce|filter|flatMap|some|every)\s*\(\s*(?:async\s*)?\(?\s*(?:[\w$]+\s*,\s*)?` + root + `\b`)
+		if !loop.MatchString(window) {
+			return false
+		}
+	}
+	return true
+}
+
+var leadName = regexp.MustCompile(`^[A-Za-z_$][\w$]*`)
+
+// writeMode reports whether the call whose parenthesis opens at open is given
+// a write or append mode: open("w"), open(mode="ab").
+func writeMode(text string, mask []byte, open int) bool {
+	end := matchClose(mask, open)
+	if end < 0 {
+		return false
+	}
+	return openForWrite.MatchString(text[open:end])
+}
+
+var openForWrite = regexp.MustCompile(`["'][wax]\+?b?["']|mode\s*=\s*["'][wax]`)
+
+// qualifier is a module that qualifies a path call (anyio.Path, os.path.join,
+// java.nio.file.Paths.get) -- not a receiver: root.resolve(ref) joins ref
+// onto root, so it is a join with one argument.
+var qualifier = regexp.MustCompile(`^(?:(?:path|os\.path|posixpath|ntpath|filepath|anyio|pathlib|java\.nio\.file|java\.io|io)\.)?$`)
 
 var ident = regexp.MustCompile(`^\$?[A-Za-z_]\w*$`)
 
