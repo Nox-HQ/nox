@@ -61,6 +61,12 @@ var depTable = []depRow{
 	{match: "sqlite3", class: depStore, id: "sqlite", name: "SQLite"},
 	{match: "better-sqlite3", class: depStore, id: "sqlite", name: "SQLite"},
 	{match: "github.com/mattn/go-sqlite3", class: depStore, id: "sqlite", name: "SQLite"},
+	// Pure-Go SQLite drivers (#1251).
+	{match: "modernc.org/sqlite", class: depStore, id: "sqlite", name: "SQLite"},
+	{match: "github.com/glebarez/sqlite", class: depStore, id: "sqlite", name: "SQLite"},
+	{match: "github.com/glebarez/go-sqlite", class: depStore, id: "sqlite", name: "SQLite"},
+	{match: "zombiezen.com/go/sqlite", class: depStore, id: "sqlite", name: "SQLite"},
+	{match: "github.com/ncruces/go-sqlite3", class: depStore, id: "sqlite", name: "SQLite"},
 	{match: "@elastic/elasticsearch", class: depStore, id: "elasticsearch", name: "Elasticsearch"},
 	{match: "elasticsearch", class: depStore, id: "elasticsearch", name: "Elasticsearch"},
 

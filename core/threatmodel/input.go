@@ -18,6 +18,12 @@ import (
 type Dependency struct {
 	Name    string
 	Version string
+	// BuildTime marks a package only a Dockerfile build stage holds (CycloneDX
+	// scope "excluded"): it builds the image and does not ship in it.
+	BuildTime bool
+	// Imported is "true" or "false" when the scan read the project's non-test
+	// source for the package's ecosystem (nox:imported), "" when it could not.
+	Imported string
 }
 
 // SBOM is what the model needs from a software bill of materials: the package
@@ -82,8 +88,13 @@ func ParseSBOM(name string, data []byte) (*SBOM, Artifact, error) {
 		SpecVer    string `json:"specVersion"`
 		SPDXVer    string `json:"spdxVersion"`
 		Components []struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
+			Name       string `json:"name"`
+			Version    string `json:"version"`
+			Scope      string `json:"scope"`
+			Properties []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"properties"`
 		} `json:"components"`
 		Packages []struct {
 			Name        string `json:"name"`
@@ -99,7 +110,13 @@ func ParseSBOM(name string, data []byte) (*SBOM, Artifact, error) {
 	case doc.BomFormat == "CycloneDX":
 		out.Format = "CycloneDX " + doc.SpecVer
 		for _, c := range doc.Components {
-			out.Components = append(out.Components, Dependency{Name: c.Name, Version: c.Version})
+			d := Dependency{Name: c.Name, Version: c.Version, BuildTime: c.Scope == "excluded"}
+			for _, p := range c.Properties {
+				if p.Name == "nox:imported" {
+					d.Imported = p.Value
+				}
+			}
+			out.Components = append(out.Components, d)
 		}
 	case doc.SPDXVer != "":
 		out.Format = doc.SPDXVer

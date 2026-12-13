@@ -129,6 +129,9 @@ type PackageInventory struct {
 	mu    sync.Mutex
 	pkgs  []Package
 	vulns map[int][]Vulnerability
+	// facts holds what is known about whether a package ships and is used;
+	// see facts.go.
+	facts map[int]PackageFacts
 	// pomsRequested counts the Maven parent and BOM coordinates sent to the
 	// POM source, so the scan can say what left the machine.
 	pomsRequested int
@@ -740,7 +743,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			sources = append(sources, pkgSource{lockfilePath: art.Path})
 			for _, p := range inside {
 				inventory.Add(p)
-				sources = append(sources, pkgSource{lockfilePath: art.Path, line: line, image: img.Name + "@" + img.Version, buildStage: stageAt(buildOnly, i)})
+				stage := stageAt(buildOnly, i)
+				sources = append(sources, pkgSource{lockfilePath: art.Path, line: line, image: img.Name + "@" + img.Version, buildStage: stage})
+				if stage != "" {
+					inventory.SetFacts(len(sources)-1, PackageFacts{BuildStage: stage})
+				}
 			}
 
 			// CONT-002: image uses "latest" tag (explicit or implicit).
@@ -1163,7 +1170,23 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 	}
 
+	recordImportedFacts(inventory, srcImports)
 	return inventory, fs, nil
+}
+
+// recordImportedFacts sets PackageFacts.Imported for every package, from the
+// project's non-test source.
+func recordImportedFacts(inv *PackageInventory, src *sourceImports) {
+	ix := src.prodIndex()
+	for i, p := range inv.Packages() {
+		imported := importedFact(ix, p)
+		if imported == "" {
+			continue
+		}
+		f := inv.Facts(i)
+		f.Imported = imported
+		inv.SetFacts(i, f)
+	}
 }
 
 // applicabilityFor climbs the applicability ladder as far as the evidence

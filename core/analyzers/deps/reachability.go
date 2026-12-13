@@ -325,6 +325,8 @@ type sourceImports struct {
 	// is what a finding may show: the absolute path is the machine's.
 	rel   map[string]string
 	index *depimports.Index
+	// prod is index without test code: what the application itself imports.
+	prod *depimports.Index
 }
 
 // add registers one source file by its absolute path and its path in the tree.
@@ -349,7 +351,21 @@ func (s *sourceImports) get() *depimports.Index {
 	if s.index != nil {
 		return s.index
 	}
-	ix := depimports.New()
+	s.build()
+	return s.index
+}
+
+// prodIndex is get() without test code.
+func (s *sourceImports) prodIndex() *depimports.Index {
+	if s.prod == nil {
+		s.build()
+	}
+	return s.prod
+}
+
+// build reads every source file once into both indexes.
+func (s *sourceImports) build() {
+	ix, prod := depimports.New(), depimports.New()
 	for _, p := range s.paths {
 		info, err := os.Stat(p)
 		if err != nil || info.Size() > maxImportScanBytes {
@@ -368,9 +384,11 @@ func (s *sourceImports) get() *depimports.Index {
 			name = s.rel[p]
 		}
 		ix.Add(name, content)
+		if rel := s.rel[p]; rel == "" || !isTestSource(rel) {
+			prod.Add(name, content)
+		}
 	}
-	s.index = ix
-	return ix
+	s.index, s.prod = ix, prod
 }
 
 // addImportedMetadata records whether this project's own non-test Go source

@@ -1257,6 +1257,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
 
+- `nox model` derived data stores from packages the program never uses, and
+  missed one it does (#1251). The CycloneDX SBOM now records, per component,
+  `scope: excluded` with `nox:dockerfile_stage` for a package only a build
+  stage holds, and `nox:imported` (true/false) where nox reads the project's
+  non-test imports for that ecosystem. The model derives no store or service
+  from a build-time or unimported package, names the unimported ones on the
+  dependencies element, and counts build-time packages apart. Pure-Go SQLite
+  drivers (modernc.org/sqlite, glebarez, zombiezen, ncruces) are stores.
+  rollops: MySQL and PostgreSQL (go.sum only) -> SQLite (modernc, imported);
+  kiln: no SQLite from the build image's sqlite3, 118 build-time packages
+  not counted.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls
