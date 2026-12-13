@@ -71,3 +71,18 @@ func TestPureGoSQLiteDriversAreStores(t *testing.T) {
 		}
 	}
 }
+
+// gorm's driver modules name the database they open (#1277 review): an
+// application that imports gorm.io/driver/postgres reaches PostgreSQL whether
+// or not the scan can see pgx linked.
+func TestGormDriversAreStores(t *testing.T) {
+	for name, id := range map[string]string{
+		"gorm.io/driver/postgres": "postgresql",
+		"gorm.io/driver/mysql":    "mysql",
+		"gorm.io/driver/sqlite":   "sqlite",
+	} {
+		if r, ok := matchDependency(name); !ok || r.id != id {
+			t.Errorf("%s: %+v %v, want the %s store", name, r, ok, id)
+		}
+	}
+}

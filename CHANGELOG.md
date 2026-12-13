@@ -1267,7 +1267,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drivers (modernc.org/sqlite, glebarez, zombiezen, ncruces) are stores.
   rollops: MySQL and PostgreSQL (go.sum only) -> SQLite (modernc, imported);
   kiln: no SQLite from the build image's sqlite3, 118 build-time packages
-  not counted.
+  not counted. "Not imported" is asserted only where it is evidence: a package
+  the project declares itself (a manifest, requirements.txt, a direct go.mod
+  requirement) that no imported library is known to load. A driver an ORM
+  opens by configuration (Django, SQLAlchemy, Sequelize, knex, TypeORM,
+  ActiveRecord; Rails requires every Gemfile gem), a package only a lockfile
+  lists, and a Go module go.mod requires as `// indirect` are unknown, and
+  their store stays; when the scan enumerated the Go link set, that decides.
+  gorm's driver modules are stores. A Dockerfile stage that can be the
+  `--target` ships, as for IAC-123 (core/dockerstage), so a `prod` stage
+  followed by a `test` stage is not marked build-only in the SBOM.
 
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);

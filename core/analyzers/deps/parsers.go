@@ -264,6 +264,25 @@ func goModDeclaredModules(content []byte) []string {
 	return out
 }
 
+// goModIndirect lists the modules go.mod requires with an "// indirect"
+// comment: the build needs them, but no package of the main module imports
+// them, so another module does.
+func goModIndirect(content []byte) []string {
+	var out []string
+	scanner := newLineScanner(bytes.NewReader(content))
+	for scanner.Scan() {
+		line, comment, found := strings.Cut(strings.TrimSpace(scanner.Text()), "//")
+		if !found || !strings.HasPrefix(strings.TrimSpace(comment), "indirect") {
+			continue
+		}
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		if len(f) >= 2 && strings.Contains(f[0], ".") {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
 // compareGoVersions orders two Go module versions, returning -1, 0 or 1.
 //
 // It implements the subset of semver ordering that module versions use: the

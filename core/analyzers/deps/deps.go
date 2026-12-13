@@ -542,6 +542,14 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// Module root of the Go module under scan, used to enumerate the packages
 	// the build actually links so advisories can be scoped by import path.
 	var goModDir string
+	// What decides whether an unimported package is still used (usedby.go),
+	// and the Go link set, enumerated only when advisories are looked up.
+	var (
+		use           useEvidence
+		goMods        int
+		linkedGoPkgs  map[string]struct{}
+		linkedGoKnown bool
+	)
 
 	// Source files whose imports can answer applicability for the ecosystems
 	// the toolchain cannot. Paths only: nothing is read unless a finding asks.
@@ -603,6 +611,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// missing or unreadable go.sum is fine — go.mod alone still resolves.
 			goSum, _ := os.ReadFile(filepath.Join(filepath.Dir(art.AbsPath), "go.sum"))
 			pkgs, err = resolveGoPackages(content, goSum)
+			goMods++
+			if use.goIndirect == nil {
+				use.goIndirect = map[string]bool{}
+			}
+			for _, m := range goModIndirect(content) {
+				use.goIndirect[m] = true
+			}
 		case "pom.xml":
 			var unresolved []unresolvedMaven
 			pkgs, unresolved, err = poms.packages(filepath.ToSlash(art.Path))
@@ -621,6 +636,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			}
 		default:
 			pkgs, err = a.ParseLockfile(art.AbsPath, content)
+			if filepath.Base(art.AbsPath) == "requirements.txt" {
+				// A requirements file is what the project asks for, not a
+				// resolved graph: its names are declared.
+				for _, p := range pkgs {
+					use.declare("pypi", p.Name)
+				}
+			}
 		}
 		if err != nil {
 			// Two different situations reach here, and conflating them is how
@@ -685,7 +707,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// A manifest declares dependencies even when no lockfile resolves them, which
 	// is the usual shape of a project an AI assistant just generated. Reading
 	// only lockfiles reported such a project as having none. See readManifests.
-	for _, m := range a.readManifests(artifacts, locks) {
+	for _, m := range a.readManifests(artifacts, locks, &use) {
 		for _, p := range m.Pkgs {
 			inventory.Add(p)
 			sources = append(sources, pkgSource{lockfilePath: m.Path})
@@ -911,10 +933,6 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// can be scoped to the import paths they actually affect. Best
 			// effort: when it cannot be determined, every finding is reported
 			// exactly as before.
-			var (
-				linkedGoPkgs  map[string]struct{}
-				linkedGoKnown bool
-			)
 			if goModDir != "" {
 				linkedGoPkgs, linkedGoKnown, inventory.goFetchedVia = goImportedPackages(ctx, goModDir)
 			}
@@ -1170,16 +1188,17 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 	}
 
-	recordImportedFacts(inventory, srcImports)
+	use.goLinked, use.goLinkedKnown = linkedGoPkgs, linkedGoKnown && goMods == 1
+	recordImportedFacts(inventory, srcImports, &use)
 	return inventory, fs, nil
 }
 
 // recordImportedFacts sets PackageFacts.Imported for every package, from the
 // project's non-test source.
-func recordImportedFacts(inv *PackageInventory, src *sourceImports) {
+func recordImportedFacts(inv *PackageInventory, src *sourceImports, ev *useEvidence) {
 	ix := src.prodIndex()
 	for i, p := range inv.Packages() {
-		imported := importedFact(ix, p)
+		imported := importedFact(ix, ev, p)
 		if imported == "" {
 			continue
 		}

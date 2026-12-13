@@ -47,10 +47,10 @@ func (pi *PackageInventory) Facts(pkgIdx int) PackageFacts {
 	return pi.facts[pkgIdx]
 }
 
-// importedFact answers whether non-test source imports p, from an index built
-// over non-test source only. A test-only import is not a dependency the
-// application uses.
-func importedFact(ix *depimports.Index, p Package) string {
+// importedFact answers whether the application uses p, from an index built
+// over non-test source only (a test-only import is not a use) and the evidence
+// in usedby.go. "" when that cannot be told.
+func importedFact(ix *depimports.Index, ev *useEvidence, p Package) string {
 	switch {
 	case p.Origin == OriginImage || p.Origin == OriginGoBinary:
 		// Software inside an image or a binary is not imported by this tree.
@@ -59,9 +59,30 @@ func importedFact(ix *depimports.Index, p Package) string {
 		if !ix.Known("go") || p.Name == "stdlib" {
 			return ""
 		}
-		return boolFact(ix.ImportsModule(p.Name))
+		switch {
+		case ix.ImportsModule(p.Name):
+			return ImportedYes
+		case ev.goLinkedKnown:
+			return boolFact(goModuleLinked(ev.goLinked, p.Name))
+		case ev.goIndirect[p.Name]:
+			// Required for another module, which may link it
+			// (gorm.io/driver/postgres imports pgx).
+			return ""
+		}
+		// A direct requirement only tests or tools import, or a module only
+		// go.sum names.
+		return ImportedNo
 	case depimports.Supported(p.Ecosystem) && ix.Known(p.Ecosystem):
-		return boolFact(ix.Imports(p.Ecosystem, p.Name))
+		switch {
+		case ix.Imports(p.Ecosystem, p.Name):
+			return ImportedYes
+		case loadedBy(ix, p.Ecosystem, p.Name):
+			return ""
+		case ev.isDeclared(p.Ecosystem, p.Name):
+			return ImportedNo
+		}
+		// Only a lockfile lists it: another dependency may import it.
+		return ""
 	}
 	return ""
 }

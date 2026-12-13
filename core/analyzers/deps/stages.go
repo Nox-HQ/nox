@@ -6,20 +6,22 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/nox-hq/nox/core/dockerstage"
 )
 
-// A multi-stage Dockerfile ships only its final stage. An image named by an
-// earlier FROM is a build environment: its packages are in the image that is
-// published only if the final stage is built on that stage, or copies the
-// stage's system files across. nox's own Dockerfile builds a static Go binary
+// A multi-stage Dockerfile ships the stage it is built for. An image named by
+// a stage that no possible target builds on is a build environment: its
+// packages are in the image that is published only if a target is built on
+// that stage, or copies the stage's system files across. nox's own Dockerfile builds a static Go binary
 // on golang:1.27-alpine and copies that one file onto distroless; a zlib
 // advisory in the Alpine builder was reported at the rating of a zlib in the
 // shipped image, which it never is.
 //
 // Docker builds the final stage unless told otherwise (`--target`). A target
-// is named outside the Dockerfile, so a stage the Dockerfile does not ship can
-// still be built and published on its own; the finding says which stage it
-// was, so a reader who builds with --target knows to read it as shipped.
+// is named outside the Dockerfile, so every stage nothing else builds FROM or
+// copies from counts as one (#1277 review, the rule #1274 gave IAC-123): a
+// `prod` stage followed by a `test` stage ships.
 
 // buildOnlyStages returns, index-aligned with ParseDockerfile's packages, the
 // name of the build stage each image belongs to when that stage does not reach
@@ -122,8 +124,21 @@ func buildOnlyStages(content []byte) []string {
 		return out
 	}
 
+	// Every stage that can be the --target ships, with what it builds on and
+	// the system files it copies in (core/dockerstage, shared with IAC-123).
+	uses := make([][]int, len(stages))
+	for i, s := range stages {
+		if s.base >= 0 {
+			uses[i] = append(uses[i], s.base)
+		}
+		for _, c := range s.copies {
+			if src, ok := byName[strings.ToLower(c.from)]; ok {
+				uses[i] = append(uses[i], src)
+			}
+		}
+	}
 	shipped := make([]bool, len(stages))
-	work := []int{len(stages) - 1}
+	work := dockerstage.Targets(uses)
 	for len(work) > 0 {
 		i := work[len(work)-1]
 		work = work[:len(work)-1]
