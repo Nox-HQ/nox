@@ -97,7 +97,9 @@ func TestPinnedImageIsInventoriedAndNotJudgedByTheTree(t *testing.T) {
 	}
 	var got *findings.Finding
 	for _, f := range fs.Findings() {
-		if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" {
+		// The tree's go.mod has a standard library of its own (go 1.21, #1270),
+		// which the tree may judge; the image's is told apart by its version.
+		if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" && f.Metadata["version"] == "1.26.0" {
 			got = &f
 		}
 	}

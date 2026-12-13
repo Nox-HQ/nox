@@ -3,6 +3,8 @@ package fix
 import (
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/core/findings"
 )
 
 func TestUpgradeCommand_ByEcosystem(t *testing.T) {
@@ -58,5 +60,26 @@ func TestShownCommandIsTheOneApplyRuns(t *testing.T) {
 		if shown := UpgradeCommand(tc.eco, pkg, "1.2.3"); shown != applied {
 			t.Errorf("%s: shown %q, apply runs %q", tc.eco, shown, applied)
 		}
+	}
+}
+
+// The standard library is not a module: its fix is the toolchain directive
+// (#1270). `go get stdlib@v1.26.12` is not a command that exists.
+func TestInvocationMovesTheToolchainForStdlib(t *testing.T) {
+	t.Parallel()
+	tool, args, ok := Invocation("go", "stdlib", "1.26.12")
+	if !ok || tool != "go" || strings.Join(args, " ") != "get toolchain@go1.26.12" {
+		t.Errorf("Invocation(go, stdlib) = %s %v %v", tool, args, ok)
+	}
+}
+
+// A stdlib advisory read from a compiled binary or a base image is marked
+// manual by the scan; the planner must not turn it into a go get.
+func TestPlanUpgradesSkipsManualRemediation(t *testing.T) {
+	t.Parallel()
+	f := goVuln("stdlib", "1.26.11", "1.26.12")
+	f.Metadata["remediation_action"] = "manual"
+	if p := PlanUpgrades([]findings.Finding{f}, Options{}); len(p.Actions) != 0 || p.Skipped != 1 {
+		t.Errorf("planned %+v from a manual finding", p.Actions)
 	}
 }

@@ -132,6 +132,10 @@ func Invocation(ecosystem, pkg, version string) (tool string, args []string, ok 
 	v := strings.TrimPrefix(version, "v")
 	switch ecosystem {
 	case "go":
+		if pkg == "stdlib" {
+			// The standard library moves with the toolchain directive (#1270).
+			return "go", []string{"get", "toolchain@go" + v}, true
+		}
 		return "go", []string{"get", pkg + "@v" + v}, true
 	case "cargo":
 		// Resolves and rewrites Cargo.lock; no crate is built, so no build.rs.
@@ -237,7 +241,9 @@ func PlanUpgradesContext(ctx context.Context, items []findings.Finding, opts Opt
 		eco := f.Metadata["ecosystem"]
 		pkg := f.Metadata["package"]
 		from := f.Metadata["version"]
-		if fixed == "" || pkg == "" {
+		// A fix the scan marked manual (a base image, a compiled binary's
+		// standard library) is one no package-manager command makes.
+		if fixed == "" || pkg == "" || f.Metadata["remediation_action"] == "manual" {
 			plan.Skipped++
 			plan.Unplanned = append(plan.Unplanned, i)
 			continue
