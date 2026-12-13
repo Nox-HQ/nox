@@ -1183,7 +1183,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 	}
 
-	return inventory, fs, nil
+	return inventory, collapseGoDirectiveStdlib(fs), nil
 }
 
 // applicabilityFor climbs the applicability ladder as far as the evidence

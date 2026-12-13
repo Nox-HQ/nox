@@ -222,3 +222,89 @@ func TestGoDirectiveStdlibRemediationIsManual(t *testing.T) {
 		t.Errorf("toolchain stdlib remediation: %+v", meta)
 	}
 }
+
+// A bare go line is a minimum, so its advisories are one info finding per
+// module listing them, not one alert each (#1273: ~100 Code Scanning alerts
+// on two example go.mod files). A toolchain line makes the release real, so
+// each advisory stays its own finding.
+func TestGoDirectiveStdlibCollapsesPerModule(t *testing.T) {
+	scan := func(t *testing.T, gomod string, recs ...vulnsource.Record) []findings.Finding {
+		t.Helper()
+		dir := t.TempDir()
+		mod := filepath.Join(dir, "go.mod")
+		src := filepath.Join(dir, "main.go")
+		if err := os.WriteFile(mod, []byte(gomod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(src, []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stub := &stubSource{name: "stub", records: map[string][]vulnsource.Record{"stdlib": recs}}
+		arts := []discovery.Artifact{
+			{Path: "go.mod", AbsPath: mod, Type: discovery.Lockfile},
+			{Path: "main.go", AbsPath: src, Type: discovery.Source},
+		}
+		_, fs, err := NewAnalyzer(WithSource(stub)).ScanArtifacts(context.Background(), arts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []findings.Finding
+		for _, f := range fs.Findings() {
+			if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	recs := []vulnsource.Record{
+		stdlibRecord("GO-2026-7049", "1.25.12", "net/http"),
+		stdlibRecord("GO-2025-4010", "1.25.2", "net/url"),
+		stdlibRecord("GO-2026-4337", "1.25.7", "crypto/tls"),
+	}
+	const bare = "module example.com/svc\n\ngo 1.25.0\n"
+
+	t.Run("a bare go line: one finding per module", func(t *testing.T) {
+		got := scan(t, bare, recs...)
+		if len(got) != 1 {
+			t.Fatalf("%d stdlib findings, want 1: %+v", len(got), got)
+		}
+		f := got[0]
+		if f.Severity != findings.SeverityInfo || f.Location.FilePath != "go.mod" || f.Location.StartLine != 3 {
+			t.Errorf("severity %s at %s:%d", f.Severity, f.Location.FilePath, f.Location.StartLine)
+		}
+		m := f.Metadata
+		if m["vuln_ids"] != "GO-2025-4010,GO-2026-4337,GO-2026-7049" || m["advisory_count"] != "3" {
+			t.Errorf("vuln_ids %q advisory_count %q", m["vuln_ids"], m["advisory_count"])
+		}
+		if m["vuln_id"] != "" {
+			t.Errorf("a collapsed finding names no single advisory, got vuln_id %q", m["vuln_id"])
+		}
+		if m["fixed_in"] != "1.25.12" || m["remediation_action"] != "manual" || m["stdlib_version_source"] != "go_directive" {
+			t.Errorf("fixed_in %q action %q source %q", m["fixed_in"], m["remediation_action"], m["stdlib_version_source"])
+		}
+		for _, id := range []string{"GO-2025-4010", "GO-2026-4337", "GO-2026-7049", "1.25.0", "minimum", "1.25.12"} {
+			if !strings.Contains(f.Message, id) {
+				t.Errorf("message lacks %q: %s", id, f.Message)
+			}
+		}
+	})
+
+	t.Run("the fingerprint does not move as advisories are published", func(t *testing.T) {
+		a, b := scan(t, bare, recs[:2]...), scan(t, bare, recs...)
+		if len(a) != 1 || len(b) != 1 || a[0].Fingerprint != b[0].Fingerprint {
+			t.Errorf("fingerprints differ: %v vs %v", a, b)
+		}
+	})
+
+	t.Run("a toolchain line: one finding per advisory", func(t *testing.T) {
+		got := scan(t, bare+"\ntoolchain go1.25.1\n", recs...)
+		if len(got) != 3 {
+			t.Fatalf("%d stdlib findings, want 3", len(got))
+		}
+		for _, f := range got {
+			if f.Metadata["vuln_id"] == "" || f.Metadata["vuln_ids"] != "" {
+				t.Errorf("toolchain finding collapsed: %+v", f.Metadata)
+			}
+		}
+	})
+}

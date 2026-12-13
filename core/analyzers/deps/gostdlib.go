@@ -6,9 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/findings"
 )
 
 // The Go standard library is a dependency like any other, and the Go
@@ -204,4 +207,116 @@ func goModDirs(artifacts []discovery.Artifact) map[string]bool {
 		}
 	}
 	return out
+}
+
+// shownDirectiveIDs is how many advisory IDs a collapsed finding's message
+// names; metadata vuln_ids lists them all.
+const shownDirectiveIDs = 8
+
+// collapseGoDirectiveStdlib folds the stdlib advisories read from a bare go
+// line into one info finding per go.mod. The line is a minimum no toolchain
+// line pins, so each advisory is not an alert of its own: two example
+// modules on `go 1.25` raised about a hundred (#1273). A toolchain line or a
+// binary names the release that builds the code, and those advisories stay
+// one finding each. The collapsed finding names no single vuln_id, so VEX,
+// advisory enrichment and change reports, which work per advisory, pass it
+// by; its fingerprint is the module's go line and release, not the advisory
+// list, so a newly published advisory does not open a new alert.
+func collapseGoDirectiveStdlib(fs *findings.FindingSet) *findings.FindingSet {
+	type group struct {
+		at   int
+		list []findings.Finding
+	}
+	groups := map[string]*group{}
+	all := fs.Findings()
+	for i, f := range all {
+		if f.RuleID != "VULN-001" || f.Metadata["package"] != "stdlib" || f.Metadata["stdlib_version_source"] != "go_directive" {
+			continue
+		}
+		key := f.Location.FilePath + "\x00" + f.Metadata["version"]
+		g := groups[key]
+		if g == nil {
+			g = &group{at: i}
+			groups[key] = g
+		}
+		g.list = append(g.list, f)
+	}
+	if len(groups) == 0 {
+		return fs
+	}
+	out := findings.NewFindingSet()
+	for i, f := range all {
+		if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" && f.Metadata["stdlib_version_source"] == "go_directive" {
+			key := f.Location.FilePath + "\x00" + f.Metadata["version"]
+			if g := groups[key]; g.at == i {
+				out.Add(collapsedDirectiveFinding(g.list))
+			}
+			continue
+		}
+		out.Add(f)
+	}
+	return out
+}
+
+func collapsedDirectiveFinding(list []findings.Finding) findings.Finding {
+	first := list[0]
+	version := first.Metadata["version"]
+	var ids, aliases []string
+	fixed := ""
+	for _, f := range list {
+		ids = append(ids, f.Metadata["vuln_id"])
+		for _, a := range strings.Split(f.Metadata["aliases"], ",") {
+			if a != "" {
+				aliases = append(aliases, a)
+			}
+		}
+		if v := f.Metadata["fixed_in"]; v != "" && (fixed == "" || compareGoVersions(v, fixed) > 0) {
+			fixed = v
+		}
+	}
+	ids, aliases = dedupStrings(ids), dedupStrings(aliases)
+	sort.Strings(ids)
+	sort.Strings(aliases)
+
+	meta := map[string]string{
+		"ecosystem":             "go",
+		"package":               "stdlib",
+		"version":               version,
+		"stdlib_version_source": "go_directive",
+		"vuln_ids":              strings.Join(ids, ","),
+		"advisory_count":        strconv.Itoa(len(ids)),
+		"collapsed":             "go_directive",
+	}
+	if len(aliases) > 0 {
+		meta["aliases"] = strings.Join(aliases, ",")
+	}
+	shown := ids
+	more := ""
+	if len(shown) > shownDirectiveIDs {
+		shown = shown[:shownDirectiveIDs]
+		more = fmt.Sprintf(" and %d more (metadata vuln_ids)", len(ids)-shownDirectiveIDs)
+	}
+	noun := "advisories"
+	if len(ids) == 1 {
+		noun = "advisory"
+	}
+	msg := fmt.Sprintf("Go standard library %s has %d known %s: %s%s"+
+		" [Go %s is go.mod's minimum release and no toolchain line pins one; a newer local toolchain may build it, so this is info]",
+		version, len(ids), noun, strings.Join(shown, ", "), more, version)
+	if fixed != "" {
+		meta["fixed_in"] = fixed
+		msg += " [all fixed in Go " + fixed + "]"
+		meta["remediation_action"] = "manual"
+		meta["remediation_note"] = fmt.Sprintf(
+			"the standard library is fixed in Go %s: build with Go %s or later; to require it, add a toolchain line (go get toolchain@go%s). nox fix does not add a toolchain line go.mod does not have", fixed, fixed, fixed)
+	}
+	return findings.Finding{
+		RuleID:      "VULN-001",
+		Severity:    findings.SeverityInfo,
+		Confidence:  findings.ConfidenceMedium,
+		Location:    first.Location,
+		Message:     msg,
+		Fingerprint: findings.ComputeFingerprint("VULN-001", first.Location, "Go standard library advisories at go.mod's minimum release stdlib@"+version),
+		Metadata:    meta,
+	}
 }
