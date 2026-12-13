@@ -51,7 +51,7 @@ func TestThreatModelNeedsAScanFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
-	if got := payload(t, res); !regexp.MustCompile(`no scan results`).MatchString(got) {
+	if got := payload(t, res); !regexp.MustCompile(`no MCP scan results`).MatchString(got) {
 		t.Errorf("expected a request to scan first, got %s", got)
 	}
 }

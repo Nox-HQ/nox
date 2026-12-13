@@ -2237,16 +2237,9 @@ func TestAnEmptyAllowlistIsUnrestrictedByDesign(t *testing.T) {
 	}
 }
 
-// Ten MCP tools accept a path. Seven check it against the allowlist; three —
-// attack_plan, dashboard, fix_plan — do not, and probing a released binary makes
-// them look like holes in the confinement.
-//
-// They are not. Their path is a cache key, not a filesystem argument: it selects
-// among results a previous scan already produced, and scan is checked. An
-// unscanned path is a cache miss, so the boundary holds one layer up. This test
-// exists so that stays true — if one of them ever grows a real read of its path,
-// it will need the allowlist check the other seven have, and this will start
-// returning data instead of a miss.
+// attack_plan checks the workspace allowlist before looking up a scan.
+// dashboard and fix_plan use the path as a cache key for previous scans,
+// which already enforce the allowlist. An unscanned path is a cache miss.
 func TestTheCacheKeyToolsCannotReachAnUnscannedPath(t *testing.T) {
 	workspace := t.TempDir()
 	s := New("0.1.0", []string{workspace})
@@ -2260,8 +2253,8 @@ func TestTheCacheKeyToolsCannotReachAnUnscannedPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attack_plan: %v", err)
 	}
-	if !strings.Contains(textOf(attack), "no scan results available") {
-		t.Fatalf("attack_plan returned data for an unscanned path: %s", textOf(attack))
+	if !attack.IsError || !strings.Contains(textOf(attack), "outside allowed workspaces") {
+		t.Fatalf("attack_plan did not refuse a path outside the allowed workspace: %s", textOf(attack))
 	}
 
 	dash, err := s.handleDashboard(context.Background(), dashboardInput{Path: outside})

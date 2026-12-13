@@ -921,9 +921,9 @@ nox serve --plugins                          # also let the agent call installed
 | `dashboard` | `path` | Render the last scan as a standalone HTML dashboard |
 | `agent_graph` | `format` (mermaid\|dot) | Render which tools each detected agent can call |
 | `data_sensitivity_report` | -- | Summarise the PII and sensitive-data findings |
-| `threat_model` | `previous` | Assemble a threat model from the last scan, with a STRIDE table and the evidence for each entry |
+| `threat_model` | `path`, `previous` | Assemble a threat model from a scan in the current MCP session, with a STRIDE table and the evidence for each entry |
 | `compliance_iso27001` | -- | Map the scan's evidence to ISO/IEC 27001:2022 Annex A controls, and say what it cannot show |
-| `attack_plan` | `path` | Build exploit hypotheses from the last scan. Offline: contacts no target, executes nothing |
+| `attack_plan` | `path` | Build exploit hypotheses from a scan in the current MCP session. Offline: contacts no target, executes nothing |
 | `plugin_install` | `name`, `confirmed` (both required), `version` | Install a plugin from a configured registry: fetch, verify the digest, register |
 | `version` | -- | Report the nox version, commit and build date |
 

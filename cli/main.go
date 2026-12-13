@@ -1117,7 +1117,7 @@ func runServe(args []string) int {
 		return 2
 	}
 
-	paths, err := serveAllowedPaths(allowedPaths)
+	paths, source, err := serveAllowedPaths(allowedPaths)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 2
@@ -1132,7 +1132,7 @@ func runServe(args []string) int {
 	for _, w := range warnings {
 		fmt.Fprintf(os.Stderr, "[plugin warn] %s\n", w)
 	}
-	var opts []server.Option
+	opts := []server.Option{server.WithAllowedPathsSource(source)}
 	if host != nil {
 		defer func() { _ = host.Close() }()
 		opts = append(opts, server.WithPluginHost(host))
@@ -1158,24 +1158,23 @@ func runServe(args []string) int {
 // wants scanned. Widening stays explicit and visible in the process table:
 // --allowed-paths takes the roots, and `--allowed-paths /` restores the old
 // unrestricted behaviour for anyone who actually wants it.
-func serveAllowedPaths(flagValue string) ([]string, error) {
-	var paths []string
+func serveAllowedPaths(flagValue string) (paths []string, source string, err error) {
 	for _, p := range strings.Split(flagValue, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			paths = append(paths, p)
 		}
 	}
 	if len(paths) > 0 {
-		return paths, nil
+		return paths, "the --allowed-paths flag", nil
 	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		// Failing open here would hand an agent the whole filesystem because
 		// of an unrelated error, so refuse and make the operator name a root.
-		return nil, fmt.Errorf("cannot determine the working directory to confine the MCP server to: %w (pass --allowed-paths)", err)
+		return nil, "", fmt.Errorf("cannot determine the working directory to confine the MCP server to: %w (pass --allowed-paths)", err)
 	}
-	return []string{cwd}, nil
+	return []string{cwd}, "the server working directory (default)", nil
 }
 
 // reportFormats are the formats `nox scan --format` writes, in the order "all"
