@@ -32,13 +32,25 @@
 //   - EJS `<%- body %>` (a layout inserting the page it wraps) and
 //     `<%- include(...) %>`, `partial`, `block`, `script`, `style`,
 //     `defineContent`;
+//
 //   - Django `form|safe`, `form.<field>|safe`, `field.help_text|safe` (help text
 //     the developer wrote), `csrf_token|safe`;
+//
 //   - a string literal marked safe, and output filtered through `escape`/`e`.
 //
-// KNOWN LIMITS: Thymeleaf `th:utext` and Vue `v-html` are not reported; most
-// of their uses print markup the application built, and on the dev split
-// fewer than one in ten was labelled. JSP EL (`${x}` in template text, also
+//   - Thymeleaf (.html, .htm, any directory): `th:utext="${expr}"`, which
+//     prints its value as markup. A message key (`#{...}`, `#messages`) prints
+//     text the developer wrote in a message bundle, and a string literal is
+//     the developer's own markup; both are left out.
+//
+//   - AngularJS (.html, .htm): `ng-bind-html="expr"` only where the project's
+//     scripts mark that value trusted (`x = $sce.trustAsHtml(...)`, matched by
+//     the bound name's last segment) or switch $sce off
+//     (`$sceProvider.enabled(false)`). Otherwise AngularJS sanitizes the value
+//     ($sanitize) or refuses to bind it.
+//
+// KNOWN LIMITS: Vue `v-html` is not reported; most of its uses print markup
+// the application built, and on the dev split none of 38 was labelled. JSP EL (`${x}` in template text, also
 // unescaped) and Twig's `|raw` are not read.
 package templates
 
@@ -80,7 +92,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Tags:       []string{"xss", "templates", "owasp-a03"},
 		Remediation: "This template prints the value without HTML escaping, so any markup in it runs in the reader's browser. " +
 			"If the value can contain anything a user wrote -- a form field, a stored comment, a profile name, a request parameter -- remove the marker " +
-			"(`| safe`, `{% autoescape false %}`, `<%-`, `escape=\"false\"`) and let the engine escape it. " +
+			"(`| safe`, `{% autoescape false %}`, `<%-`, `escape=\"false\"`, `th:utext`, `ng-bind-html`) and let the engine escape it (`th:text`, `ng-bind`). " +
 			"If the value must render as HTML, sanitize it with an allow-list HTML sanitizer (bleach, nh3, DOMPurify, OWASP Java HTML Sanitizer) " +
 			"where it is produced, and keep the raw output only for that sanitized field. " +
 			"If the value is HTML the application itself built from fixed markup, record that with a nox:ignore comment.",
@@ -116,6 +128,17 @@ var (
 	ejsNumber      = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
 	ejsCounterExpr = regexp.MustCompile(`^([A-Za-z_]\w*)(?:\s*[+-]\s*\d+)?$`)
 
+	// Thymeleaf and AngularJS attributes that print a value as markup. A
+	// Thymeleaf message key or lookup prints bundle text, not data.
+	thymeleafUtext   = regexp.MustCompile(`\b(?:th:|data-th-)utext\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	thymeleafMessage = regexp.MustCompile(`^\s*(?:#\{|\$\{\s*#messages\.)`)
+	thymeleafLiteral = regexp.MustCompile(`^\s*\$\{\s*'[^']*'\s*\}\s*$`)
+	ngBindHTML       = regexp.MustCompile(`\b(?:data-)?ng-bind-html\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	ngBoundName      = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*$`)
+	// In the project's scripts: a value marked trusted, and $sce switched off.
+	sceTrusted  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*=\s*\$sce\.trustAsHtml\s*\(`)
+	sceDisabled = regexp.MustCompile(`\$sceProvider\s*\.\s*enabled\s*\(\s*false\s*\)`)
+
 	// JSF, Facelets, Struts, JSP.
 	markupNoEscape = regexp.MustCompile(`\bescape(?:Html)?\s*=\s*["']false["']`)
 	jspRequestExpr = regexp.MustCompile(`<%=\s*request\s*\.\s*(?:getParameter|getHeader|getQueryString|getRequestURI)\b`)
@@ -127,6 +150,7 @@ var (
 // ScanArtifacts reports unescaped template output across discovered templates.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var bindings []ngBinding
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -143,8 +167,78 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		for _, f := range scanTemplate(kind, art.Path, content) {
 			fs.Add(f)
 		}
+		if kind == "html" {
+			bindings = append(bindings, ngBindings(art.Path, content)...)
+		}
+	}
+	if len(bindings) > 0 {
+		trusted, off := sceTrust(ctx, artifacts)
+		for _, b := range bindings {
+			if off || trusted[b.name] {
+				fs.Add(finding(b.path, b.line, "angularjs",
+					"AngularJS `ng-bind-html=\""+b.expr+"\"` renders a value the application marked trusted, so it is not sanitized"))
+			}
+		}
 	}
 	return fs, nil
+}
+
+// ngBinding is one `ng-bind-html` attribute: where it is, what it binds, and
+// the last segment of the bound name (`vm.user.lastName` -> `lastName`).
+type ngBinding struct {
+	path, expr, name string
+	line             int
+}
+
+// ngBindings lists a template's `ng-bind-html` attributes that bind a name.
+func ngBindings(path string, content []byte) []ngBinding {
+	var out []ngBinding
+	text := string(content)
+	for _, m := range ngBindHTML.FindAllStringSubmatchIndex(text, -1) {
+		expr := attrValue(text, m)
+		name := ngBoundName.FindStringSubmatch(expr)
+		if name == nil {
+			continue // a literal or a call: no value to trace
+		}
+		out = append(out, ngBinding{path: path, expr: firstLine(expr), name: name[1],
+			line: 1 + strings.Count(text[:m[0]], "\n")})
+	}
+	return out
+}
+
+// sceTrust reads the project's scripts for the names assigned from
+// $sce.trustAsHtml, and for $sce switched off.
+func sceTrust(ctx context.Context, artifacts []discovery.Artifact) (map[string]bool, bool) {
+	trusted := map[string]bool{}
+	for _, art := range artifacts {
+		if ctx.Err() != nil {
+			break
+		}
+		switch strings.ToLower(filepath.Ext(art.Path)) {
+		case ".js", ".ts":
+		default:
+			continue
+		}
+		content, err := os.ReadFile(art.AbsPath)
+		if err != nil || !strings.Contains(string(content), "$sce") {
+			continue
+		}
+		if sceDisabled.Match(content) {
+			return trusted, true
+		}
+		for _, m := range sceTrusted.FindAllSubmatch(content, -1) {
+			trusted[string(m[1])] = true
+		}
+	}
+	return trusted, false
+}
+
+// attrValue is the value of a double- or single-quoted attribute match.
+func attrValue(text string, m []int) string {
+	if m[2] >= 0 {
+		return text[m[2]:m[3]]
+	}
+	return text[m[4]:m[5]]
 }
 
 // templateKind names the engine a path's extension belongs to, or "".
@@ -166,12 +260,13 @@ func templateKind(path string) string {
 func scanTemplate(kind, path string, content []byte) []findings.Finding {
 	switch kind {
 	case "html":
+		out := scanMarkupAttributes(path, content)
 		// Read as Jinja/Django only where it is one: see the package comment.
 		slashed := "/" + filepath.ToSlash(path)
 		if !strings.Contains(slashed, "/templates/") && !strings.Contains(string(content), string(jinjaTag)) {
-			return nil
+			return out
 		}
-		return scanJinja(path, content)
+		return append(out, scanJinja(path, content)...)
 	case "jinja":
 		return scanJinja(path, content)
 	case "ejs":
@@ -180,6 +275,24 @@ func scanTemplate(kind, path string, content []byte) []findings.Finding {
 		return scanMarkup(path, content)
 	}
 	return nil
+}
+
+// scanMarkupAttributes reports Thymeleaf `th:utext` attributes: each prints its
+// value as markup. One finding per attribute, so a template written on one
+// line keeps every output apart. AngularJS `ng-bind-html` needs the project's
+// scripts and is read in ScanArtifacts.
+func scanMarkupAttributes(path string, content []byte) []findings.Finding {
+	var out []findings.Finding
+	text := string(content)
+	for _, m := range thymeleafUtext.FindAllStringSubmatchIndex(text, -1) {
+		expr := attrValue(text, m)
+		if strings.TrimSpace(expr) == "" || thymeleafMessage.MatchString(expr) || thymeleafLiteral.MatchString(expr) {
+			continue
+		}
+		out = append(out, finding(path, 1+strings.Count(text[:m[0]], "\n"), "thymeleaf",
+			"Thymeleaf `th:utext=\""+firstLine(expr)+"\"` prints the value without HTML escaping"))
+	}
+	return out
 }
 
 // scanJinja reports `| safe` outputs and outputs inside an autoescape-off
