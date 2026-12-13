@@ -3,6 +3,8 @@ package iac
 import (
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/core/findings"
 )
 
 // kiln's Dockerfile shape (#1259): a build stage on a full Debian Go image, and
@@ -150,5 +152,23 @@ func TestATargetableStageIsNotMarkedBuildOnly(t *testing.T) {
 	}
 	if !sawProd || !sawBuild {
 		t.Errorf("fixture checks nothing: prod finding %v, marked build finding %v", sawProd, sawBuild)
+	}
+}
+
+// The reason an IAC-123 is dropped names the users of the images that stage
+// can ship in, not of every possible target: a root debug image that does not
+// include the stage is not why its COPY is harmless.
+func TestIAC123DropReasonNamesOnlyTheStagesTargets(t *testing.T) {
+	const df = "FROM alpine:3.19 AS prod\nCOPY app /app\nUSER app\n\nFROM alpine:3.19 AS debug\nRUN apk add curl\n"
+	in := []findings.Finding{{RuleID: "IAC-123", Location: findings.Location{FilePath: "Dockerfile", StartLine: 2}}}
+	var reasons []string
+	out := refineDockerfileStages("Dockerfile", in, []byte(df), nil, func(_ findings.Finding, reason string) {
+		reasons = append(reasons, reason)
+	})
+	if len(out) != 0 || len(reasons) != 1 {
+		t.Fatalf("kept %d, dropped %d; want the COPY in prod dropped", len(out), len(reasons))
+	}
+	if !strings.Contains(reasons[0], "non-root user (app)") {
+		t.Errorf("reason %q should name only prod's user", reasons[0])
 	}
 }

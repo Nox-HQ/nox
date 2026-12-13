@@ -3,6 +3,7 @@ package iac
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -46,15 +47,18 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 	// rootIn: a stage some possible target that includes it runs as root (or
 	// as a user nox cannot read).
 	rootIn := map[int]bool{}
-	var runsAs []string
+	// usersIn: the users of the possible targets that include a stage.
+	usersIn := map[int][]string{}
 	for _, t := range targets {
 		user := dockerUser(stages[:t+1], stages[t])
 		root := user == "root" || user == "root (no USER)" || user == infra.Dynamic
 		for _, i := range baseChain(stages, t) {
 			ships[i] = true
 			rootIn[i] = rootIn[i] || root
+			if !slices.Contains(usersIn[i], user) {
+				usersIn[i] = append(usersIn[i], user)
+			}
 		}
-		runsAs = append(runsAs, user)
 	}
 
 	out := in[:0]
@@ -76,7 +80,7 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 			f.Metadata["dockerfile_stage"] = stageName(stages, idx)
 			f.Metadata["in_final_image"] = "false"
 		} else if f.RuleID == "IAC-123" && !rootIn[idx] {
-			drop(f, "every image this stage can ship in runs as a non-root user ("+strings.Join(runsAs, ", ")+
+			drop(f, "every image this stage can ship in runs as a non-root user ("+strings.Join(usersIn[idx], ", ")+
 				"), so files the COPY leaves owned by root are read-only to the process; --chown would make them writable by it")
 			continue
 		}
