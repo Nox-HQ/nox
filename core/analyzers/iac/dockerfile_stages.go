@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nox-hq/nox/core/dockerstage"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/infra"
 	"github.com/nox-hq/nox/core/rules"
@@ -89,26 +90,18 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 	return out
 }
 
-// targetStages returns the stages that can be the image a build produces:
-// every stage no other stage builds FROM or copies from. The last stage is
-// always one.
+// targetStages returns the stages that can be the image a build produces
+// (core/dockerstage, the rule the dependency analyzer uses too).
 func targetStages(stages []*dockerStage) []int {
-	used := map[int]bool{}
+	uses := make([][]int, len(stages))
 	for i, s := range stages {
-		refs := append([]string{s.base}, s.copyFrom...)
-		for _, ref := range refs {
+		for _, ref := range append([]string{s.base}, s.copyFrom...) {
 			if j := stageRef(stages[:i], ref); j >= 0 {
-				used[j] = true
+				uses[i] = append(uses[i], j)
 			}
 		}
 	}
-	var out []int
-	for i := range stages {
-		if !used[i] || i == len(stages)-1 {
-			out = append(out, i)
-		}
-	}
-	return out
+	return dockerstage.Targets(uses)
 }
 
 // baseChain is stage t and every stage it is built FROM.
