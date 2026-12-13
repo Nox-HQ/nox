@@ -39,8 +39,8 @@ import (
 
 // attackPlanInput selects the artifacts an attack plan is built from.
 type attackPlanInput struct {
-	// Path is the workspace root recorded on the plan. Defaults to the last
-	// scanned path.
+	// Path selects a workspace scanned in this MCP session. If omitted, use the
+	// most recent MCP scan.
 	Path string `json:"path,omitempty"`
 }
 
@@ -58,7 +58,7 @@ type attackPlanOutput struct {
 // registerAttackTools adds the offline attack tooling to the MCP server.
 func (s *Server) registerAttackTools(srv *mcp.Server) {
 	srv.Tool("attack_plan").
-		Description("Build exploit hypotheses from the last scan: which attacks are worth attempting against this codebase, why, and along what path. OFFLINE and read-only — it reasons over scan artifacts and never contacts a target, so nothing is executed and no traffic is sent. Every hypothesis is PLAUSIBLE, never CONFIRMED: confirming one requires actually exercising a running target, which operators do from the CLI via `nox attack run --authorize`. That command is intentionally not available over MCP, because firing attack payloads needs a human who has affirmed they own and isolated the target.").
+		Description(modelScanDescription + " Build exploit hypotheses from the scan: which attacks are worth attempting against this codebase, why, and along what path. OFFLINE and read-only — it reasons over scan artifacts and never contacts a target, so nothing is executed and no traffic is sent. Every hypothesis is PLAUSIBLE, never CONFIRMED: confirming one requires actually exercising a running target, which operators do from the CLI via `nox attack run --authorize`. That command is intentionally not available over MCP, because firing attack payloads needs a human who has affirmed they own and isolated the target.").
 		ReadOnly().
 		ClosedWorld().
 		OutputSchema(attackPlanOutput{}).
@@ -67,18 +67,13 @@ func (s *Server) registerAttackTools(srv *mcp.Server) {
 
 // handleAttackPlan builds an attack plan from the cached scan.
 func (s *Server) handleAttackPlan(_ context.Context, input attackPlanInput) (mcp.StructuredResult, error) {
-	pc := s.getCache(input.Path)
-	if pc == nil {
-		return toolError("no scan results available — run the scan tool first"), nil
-	}
-
-	root := input.Path
-	if root == "" {
-		root = pc.basePath
+	pc, err := s.modelScan(input.Path)
+	if err != nil {
+		return toolError(err.Error()), nil
 	}
 
 	plan, err := attack.BuildPlan(attack.PlanInput{
-		Root:      root,
+		Root:      pc.basePath,
 		Findings:  pc.result.Findings.ActiveFindings(),
 		Inventory: pc.result.AIInventory,
 		Leads:     pc.result.ReportLeads(),

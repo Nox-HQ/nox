@@ -198,7 +198,7 @@ type Server struct {
 	allowedPaths []string
 
 	mu       sync.RWMutex
-	projects map[string]*projectCache // key: absolute path
+	projects map[string]*projectCache // key: canonical workspace path
 	lastPath string                   // most recently scanned project
 
 	host    *plugin.Host      // optional plugin host
@@ -241,36 +241,45 @@ func New(version string, allowedPaths []string, opts ...Option) *Server {
 	return s
 }
 
+// cachePath identifies a workspace across relative paths and symlink aliases.
+func cachePath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
 // getCache returns the project cache for the given path.
 // If path is empty, returns the most recently scanned project's cache.
 func (s *Server) getCache(path string) *projectCache {
+	if path != "" {
+		path = cachePath(path)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if path == "" {
 		path = s.lastPath
 	}
-	if path == "" {
-		return nil
-	}
 	return s.projects[path]
 }
 
 // setCache stores a scan result under the given project path.
 func (s *Server) setCache(path string, result *nox.ScanResult) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
+	path = cachePath(path)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.projects[abs] = &projectCache{
+	s.projects[path] = &projectCache{
 		result:   result,
-		basePath: abs,
+		basePath: path,
 	}
-	s.lastPath = abs
+	s.lastPath = path
 }
 
 // Serve starts the MCP server on stdio and blocks until the client disconnects.
@@ -751,11 +760,7 @@ func (s *Server) previousState(input scanInput) (state change.State, havePrev bo
 		}
 		return st, true, nil
 	}
-	abs, aerr := filepath.Abs(input.Path)
-	if aerr != nil {
-		abs = input.Path
-	}
-	if pc := s.getCache(abs); pc != nil {
+	if pc := s.getCache(input.Path); pc != nil {
 		return change.FromScan(pc.result, "the previous scan in this session"), true, nil
 	}
 	return change.State{}, false, nil

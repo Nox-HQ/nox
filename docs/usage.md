@@ -2530,9 +2530,9 @@ nox serve --allowed-paths /path/to/project
 | `dashboard` | Render the last scan as a standalone HTML dashboard | `path` |
 | `agent_graph` | Render which tools each detected agent can call | `format` (`mermaid` or `dot`, default: `mermaid`) |
 | `data_sensitivity_report` | Summarise the PII and sensitive-data findings (`DATA-*` rules) of the last scan | (none) |
-| `threat_model` | Assemble a threat model from the last scan: elements, data flows, trust boundaries and a STRIDE table with the evidence for each entry | `previous` |
+| `threat_model` | Assemble a threat model from a scan in the current MCP session: elements, data flows, trust boundaries and a STRIDE table with the evidence for each entry | `path`, `previous` |
 | `compliance_iso27001` | Map the last scan's evidence to ISO/IEC 27001:2022 Annex A controls: what the scan shows, what it cannot show, and the organisational evidence still needed | (none) |
-| `attack_plan` | Build exploit hypotheses from the last scan. Offline: contacts no target and executes nothing | `path` |
+| `attack_plan` | Build exploit hypotheses from a scan in the current MCP session. Offline: contacts no target and executes nothing | `path` |
 | `plugin_install` | Install a plugin from a configured registry: fetches the binary, verifies its digest, registers it | `name`, `confirmed: true` (required); `version` |
 | `version` | Report the nox version, commit and build date | (none) |
 

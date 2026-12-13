@@ -17,7 +17,7 @@ func TestHandleAttackPlan_NoScan(t *testing.T) {
 	if !out.IsError {
 		t.Fatal("expected an isError result when no scan has run")
 	}
-	if !strings.Contains(textOf(out), "run the scan tool first") {
+	if !strings.Contains(textOf(out), "Run the scan tool first") {
 		t.Errorf("error text should point at the scan tool, got %q", textOf(out))
 	}
 }

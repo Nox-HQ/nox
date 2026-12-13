@@ -6,6 +6,12 @@ trust boundaries between them, a STRIDE table with the evidence for each element
 and category, the questions the gaps raise, and what nox cannot see. The same
 model is available to agents through the read-only MCP tool `threat_model`.
 
+Both MCP tools, `threat_model` and `attack_plan`, use results from the MCP
+`scan` tool in the current server session. Pass `path` to select an already
+scanned workspace. Relative paths, trailing slashes and symlink aliases resolve
+to the same workspace. Omit `path` to use the most recent MCP scan. CLI reports
+are available to `nox model` and `nox attack plan` on the command line.
+
 It is the second artifact built from scan evidence after
 [`nox compliance iso27001`](compliance-iso27001.md), and it follows the same
 rules.

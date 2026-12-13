@@ -59,7 +59,6 @@ func TestAdvisoriesToolServesTheSharedDecision(t *testing.T) {
 	s := New("0.1.0", nil)
 	res := advisoryScan()
 	s.setCache(dir, res)
-	s.lastPath = dir
 
 	// No previous run: nothing is new, nothing is acted on, and it says so.
 	resp, ok := callAdvisories(t, s, advisoriesInput{})
@@ -75,7 +74,6 @@ func TestAdvisoriesToolServesTheSharedDecision(t *testing.T) {
 	prev := writePrevious(t, dir)
 	s2 := New("0.1.0", []string{dir})
 	s2.setCache(dir, res)
-	s2.lastPath = dir
 	resp, ok = callAdvisories(t, s2, advisoriesInput{Previous: prev, Policy: "prepare"})
 	if !ok {
 		t.Fatal("advisories failed with a previous run")
@@ -104,7 +102,6 @@ func TestAdvisoriesToolIsNotCleanWhenTheScanWasIncomplete(t *testing.T) {
 	res := advisoryScan()
 	res.Degradations = []degrade.Degradation{{Kind: "osv", Detail: "lookup failed", Impact: "advisories may be missing"}}
 	s.setCache(dir, res)
-	s.lastPath = dir
 
 	resp, ok := callAdvisories(t, s, advisoriesInput{Previous: writePrevious(t, dir), Policy: "remediate"})
 	if !ok {
@@ -119,7 +116,6 @@ func TestAdvisoriesToolRefusesAPathOutsideTheWorkspace(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	s := New("0.1.0", []string{dir})
 	s.setCache(dir, depScanResult("golang.org/x/crypto", "0.51.0", "0.54.0"))
-	s.lastPath = dir
 	if _, ok := callAdvisories(t, s, advisoriesInput{Previous: writePrevious(t, other)}); ok {
 		t.Error("a previous run outside the allowed workspace must be refused")
 	}
