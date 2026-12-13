@@ -36,6 +36,7 @@ import (
 	"github.com/nox-hq/nox/core/vex"
 	"github.com/nox-hq/nox/plugin"
 	mcp "go.klarlabs.de/mcp"
+	"go.klarlabs.de/mcp/schema"
 )
 
 const (
@@ -193,11 +194,12 @@ type projectCache struct {
 
 // Server is the nox MCP server.
 type Server struct {
-	version      string
-	allowedPaths []string
+	version            string
+	allowedPaths       []string
+	allowedPathsSource string
 
 	mu       sync.RWMutex
-	projects map[string]*projectCache // key: absolute path
+	projects map[string]*projectCache // key: canonical workspace path
 	lastPath string                   // most recently scanned project
 
 	host    *plugin.Host      // optional plugin host
@@ -219,6 +221,11 @@ func WithAliases(aliases map[string]string) Option {
 	return func(s *Server) { s.aliases = aliases }
 }
 
+// WithAllowedPathsSource labels the workspace roots in path refusal messages.
+func WithAllowedPathsSource(source string) Option {
+	return func(s *Server) { s.allowedPathsSource = source }
+}
+
 // New creates a new MCP server. If allowedPaths is empty, any path is allowed.
 func New(version string, allowedPaths []string, opts ...Option) *Server {
 	// Resolve allowed paths to absolute for consistent comparison.
@@ -230,9 +237,10 @@ func New(version string, allowedPaths []string, opts ...Option) *Server {
 		}
 	}
 	s := &Server{
-		version:      version,
-		allowedPaths: resolved,
-		projects:     make(map[string]*projectCache),
+		version:            version,
+		allowedPaths:       resolved,
+		allowedPathsSource: "server configuration",
+		projects:           make(map[string]*projectCache),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -240,36 +248,45 @@ func New(version string, allowedPaths []string, opts ...Option) *Server {
 	return s
 }
 
+// cachePath identifies a workspace across relative paths and symlink aliases.
+func cachePath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
 // getCache returns the project cache for the given path.
 // If path is empty, returns the most recently scanned project's cache.
 func (s *Server) getCache(path string) *projectCache {
+	if path != "" {
+		path = cachePath(path)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if path == "" {
 		path = s.lastPath
 	}
-	if path == "" {
-		return nil
-	}
 	return s.projects[path]
 }
 
 // setCache stores a scan result under the given project path.
 func (s *Server) setCache(path string, result *nox.ScanResult) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
-	}
+	path = cachePath(path)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.projects[abs] = &projectCache{
+	s.projects[path] = &projectCache{
 		result:   result,
-		basePath: abs,
+		basePath: path,
 	}
-	s.lastPath = abs
+	s.lastPath = path
 }
 
 // Serve starts the MCP server on stdio and blocks until the client disconnects.
@@ -461,6 +478,14 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		ClosedWorld().
 		Handler(textTool(s.handleDashboard))
 
+	// These tools already expose flattened findings to clients.
+	if tool, ok := srv.GetTool("get_finding_detail"); ok {
+		flattenFindingSchema(tool.OutputSchema().(*schema.Schema))
+	}
+	if tool, ok := srv.GetTool("list_findings"); ok {
+		flattenFindingSchema(tool.OutputSchema().(*schema.Schema).Properties["findings"].Items)
+	}
+
 	s.registerPluginTools(srv)
 }
 
@@ -599,12 +624,15 @@ func (s *Server) isPathAllowed(path string) error {
 		}
 	}
 
+	roots := make([]string, 0, len(s.allowedPaths))
 	for _, allowed := range s.allowedPaths {
 		// Resolve symlinks in the allowed root as well.
 		allowedResolved := allowed
 		if resolved, err := filepath.EvalSymlinks(allowed); err == nil {
 			allowedResolved = resolved
 		}
+
+		roots = append(roots, allowedResolved)
 
 		// Use filepath.Rel to check containment properly.
 		rel, err := filepath.Rel(allowedResolved, abs)
@@ -617,7 +645,7 @@ func (s *Server) isPathAllowed(path string) error {
 		}
 	}
 
-	return fmt.Errorf("path %q is outside allowed workspaces", path)
+	return fmt.Errorf("path %q is outside allowed workspaces %q (from %s). Add the workspace to the comma-separated --allowed-paths list when starting nox serve", path, roots, s.allowedPathsSource)
 }
 
 // --- Tool handlers ---
@@ -742,11 +770,7 @@ func (s *Server) previousState(input scanInput) (state change.State, havePrev bo
 		}
 		return st, true, nil
 	}
-	abs, aerr := filepath.Abs(input.Path)
-	if aerr != nil {
-		abs = input.Path
-	}
-	if pc := s.getCache(abs); pc != nil {
+	if pc := s.getCache(input.Path); pc != nil {
 		return change.FromScan(pc.result, "the previous scan in this session"), true, nil
 	}
 	return change.State{}, false, nil
@@ -1218,6 +1242,9 @@ func (s *Server) handleDiff(_ context.Context, input diffInput) (mcp.StructuredR
 	})
 	if err != nil {
 		return toolError("diff failed: " + err.Error()), nil
+	}
+	if result.ChangedFiles == nil {
+		result.ChangedFiles = []string{}
 	}
 
 	return structured(result)

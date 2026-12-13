@@ -21,3 +21,17 @@ func TestRouteStatementNamesTheReaderThatFoundTheRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyFindingsModelEmitsNoNull(t *testing.T) {
+	rep, _, err := ParseFindings("findings.json", []byte(`{"meta":{"tool_name":"nox"},"findings":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Build(Input{Report: rep}).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), ": null") {
+		t.Errorf("empty model contains null: %s", data)
+	}
+}

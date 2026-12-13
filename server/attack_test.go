@@ -17,7 +17,7 @@ func TestHandleAttackPlan_NoScan(t *testing.T) {
 	if !out.IsError {
 		t.Fatal("expected an isError result when no scan has run")
 	}
-	if !strings.Contains(textOf(out), "run the scan tool first") {
+	if !strings.Contains(textOf(out), "Run the scan tool first") {
 		t.Errorf("error text should point at the scan tool, got %q", textOf(out))
 	}
 }
@@ -52,7 +52,7 @@ func TestHandleAttackPlan_NeverClaimsExecution(t *testing.T) {
 		t.Errorf("note must state that nothing was executed, got %q", resp.Note)
 	}
 	// Whatever the plan contains, no hypothesis may claim to be confirmed.
-	for _, h := range resp.Hypotheses {
+	for _, h := range resp.Plan.Hypotheses {
 		if h.Exploitability != "PLAUSIBLE" {
 			t.Errorf("hypothesis %s is %s; a plan executes nothing, so every hypothesis must be PLAUSIBLE",
 				h.ID, h.Exploitability)
@@ -150,7 +150,7 @@ func TestHandleAttackPlan_AuthzLeadBecomesBOLAHypothesis(t *testing.T) {
 	if err := json.Unmarshal([]byte(textOf(out)), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	for _, h := range resp.Hypotheses {
+	for _, h := range resp.Plan.Hypotheses {
 		if h.ScenarioID == "AUTHZ-BOLA" {
 			if h.TestProcedure == nil || h.TestProcedure.ObjectParameter != "id" || h.Exploitability != "PLAUSIBLE" {
 				t.Errorf("BOLA hypothesis incomplete: %+v", h)
@@ -158,5 +158,5 @@ func TestHandleAttackPlan_AuthzLeadBecomesBOLAHypothesis(t *testing.T) {
 			return
 		}
 	}
-	t.Errorf("no AUTHZ-BOLA hypothesis in %+v", resp.Hypotheses)
+	t.Errorf("no AUTHZ-BOLA hypothesis in %+v", resp.Plan.Hypotheses)
 }
