@@ -1241,9 +1241,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - IAC-123 (COPY without `--chown`) was an open Elevation-of-privilege cell on
   the final image for lines in a build stage, and for binaries copied into a
   non-root image, where `--chown` would make them writable by the process
-  (#1259). It is now reported only in a stage that ships (the final stage and
-  the stages it is built FROM) of an image that runs as root or as a user nox
-  cannot read; its remediation says to leave read-only files owned by root.
+  (#1259). It is now reported only in a stage that can ship, in an image that
+  runs as root or as a user nox cannot read; its remediation says to leave
+  read-only files owned by root. A stage can ship when it is a possible
+  `docker build --target` (any stage nothing else builds FROM or copies from,
+  not only the last) or a stage one of those is built FROM. Builder findings
+  stay in findings.json; leaving them off the image element is a modelling
+  choice, and a builder's base image still decides what is compiled.
   Any other finding in a stage that does not ship is marked
   `dockerfile_stage` and `in_final_image: false`, and `nox model` no longer
   attaches it to the image element. File-wide findings (no HEALTHCHECK, no

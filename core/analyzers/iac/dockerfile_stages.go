@@ -10,10 +10,13 @@ import (
 	"github.com/nox-hq/nox/core/rules"
 )
 
-// A multi-stage Dockerfile ships only its final stage, and the stages that
-// stage is built FROM. Everything else is a builder: its files reach the image
-// only through an explicit COPY --from, and its user, packages and ownership do
-// not (#1259).
+// A multi-stage Dockerfile ships the stage it is built for, and the stages that
+// stage is built FROM. Which stage that is depends on `docker build --target`,
+// which the file does not say, so every stage nothing else builds FROM or
+// copies from is a possible target, not only the last (#1274 review). A stage
+// that is only a COPY --from source or a base of builders is a builder: its
+// files reach the image only through an explicit COPY --from, and its user,
+// packages and ownership do not (#1259).
 //
 // refineDockerfileStages does two things with that:
 //
@@ -38,10 +41,21 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 	if len(stages) == 0 {
 		return in
 	}
-	final := stages[len(stages)-1]
-	ships := shippingStages(stages)
-	user := dockerUser(stages, final)
-	nonRoot := user != "root" && user != "root (no USER)" && user != infra.Dynamic
+	targets := targetStages(stages)
+	ships := map[int]bool{}
+	// rootIn: a stage some possible target that includes it runs as root (or
+	// as a user nox cannot read).
+	rootIn := map[int]bool{}
+	var runsAs []string
+	for _, t := range targets {
+		user := dockerUser(stages[:t+1], stages[t])
+		root := user == "root" || user == "root (no USER)" || user == infra.Dynamic
+		for _, i := range baseChain(stages, t) {
+			ships[i] = true
+			rootIn[i] = rootIn[i] || root
+		}
+		runsAs = append(runsAs, user)
+	}
 
 	out := in[:0]
 	for _, f := range in {
@@ -61,9 +75,9 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 			}
 			f.Metadata["dockerfile_stage"] = stageName(stages, idx)
 			f.Metadata["in_final_image"] = "false"
-		} else if f.RuleID == "IAC-123" && nonRoot {
-			drop(f, "the image runs as "+user+", so files the COPY leaves owned by root are read-only to the process; "+
-				"--chown would make them writable by it")
+		} else if f.RuleID == "IAC-123" && !rootIn[idx] {
+			drop(f, "every image this stage can ship in runs as a non-root user ("+strings.Join(runsAs, ", ")+
+				"), so files the COPY leaves owned by root are read-only to the process; --chown would make them writable by it")
 			continue
 		}
 		out = append(out, f)
@@ -71,21 +85,53 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 	return out
 }
 
-// shippingStages marks the final stage and every stage it is built FROM.
-func shippingStages(stages []*dockerStage) map[int]bool {
-	ships := map[int]bool{}
-	for i := len(stages) - 1; i >= 0; {
-		ships[i] = true
-		next := -1
-		for j := i - 1; j >= 0; j-- {
-			if stages[j].alias != "" && strings.EqualFold(stages[j].alias, stages[i].base) {
-				next = j
-				break
+// targetStages returns the stages that can be the image a build produces:
+// every stage no other stage builds FROM or copies from. The last stage is
+// always one.
+func targetStages(stages []*dockerStage) []int {
+	used := map[int]bool{}
+	for i, s := range stages {
+		refs := append([]string{s.base}, s.copyFrom...)
+		for _, ref := range refs {
+			if j := stageRef(stages[:i], ref); j >= 0 {
+				used[j] = true
 			}
 		}
-		i = next
 	}
-	return ships
+	var out []int
+	for i := range stages {
+		if !used[i] || i == len(stages)-1 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// baseChain is stage t and every stage it is built FROM.
+func baseChain(stages []*dockerStage, t int) []int {
+	out := []int{t}
+	for i := t; ; {
+		j := stageRef(stages[:i], stages[i].base)
+		if j < 0 {
+			return out
+		}
+		out = append(out, j)
+		i = j
+	}
+}
+
+// stageRef finds the earlier stage a FROM or --from names, by alias or index.
+func stageRef(earlier []*dockerStage, ref string) int {
+	for j := len(earlier) - 1; j >= 0; j-- {
+		if earlier[j].alias != "" && strings.EqualFold(earlier[j].alias, ref) {
+			return j
+		}
+	}
+	var n int
+	if _, err := fmt.Sscanf(ref, "%d", &n); err == nil && fmt.Sprint(n) == ref && n < len(earlier) {
+		return n
+	}
+	return -1
 }
 
 // stageAt returns the index of the stage holding line, or -1 above the first

@@ -53,6 +53,14 @@ func TestIAC123OnlyWhereOwnershipCanMatter(t *testing.T) {
 		{"a stage the final image is built FROM ships, and runs as root",
 			"FROM alpine:3.19 AS base\nCOPY lib /lib/app\n\nFROM base\nCOPY app /app\n", []int{2, 5}},
 		{"a USER that cannot be read is kept", "FROM alpine:3.19\nCOPY app /app\nUSER $APP_USER\n", []int{2}},
+		// docker build --target prod: prod is not the last stage, but nothing
+		// builds FROM or copies from it, so it can be the image that ships.
+		{"a stage before the last can be the build target",
+			"FROM golang:1.27 AS build\nCOPY . .\nRUN go build -o /app .\n\nFROM alpine:3.19 AS prod\nCOPY --from=build /app /app\nCOPY config.yaml /etc/app.yaml\n\nFROM golang:1.27 AS test\nCOPY . .\nRUN go test ./...\n",
+			[]int{6, 7, 10}},
+		{"a possible target that runs as root keeps a stage it is built FROM",
+			"FROM alpine:3.19 AS base\nCOPY app /app\n\nFROM base AS prod\nUSER app\n\nFROM base AS debug\nRUN apk add curl\n",
+			[]int{2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,4 +122,33 @@ func itoa(i int) string {
 		d = append([]byte{byte('0' + i%10)}, d...)
 	}
 	return string(d)
+}
+
+// With --target prod, prod's findings are the image's: a stage that can be a
+// target is never marked as not shipping.
+func TestATargetableStageIsNotMarkedBuildOnly(t *testing.T) {
+	df := "FROM golang:1.27 AS build\nRUN apt-get update && apt-get install -y curl\n\n" +
+		"FROM debian:12 AS prod\nRUN apt-get update && apt-get install -y curl\nCOPY --from=build /app /app\n\n" +
+		"FROM golang:1.27 AS test\nRUN go test ./...\n"
+	got, err := NewAnalyzer().ScanFile("Dockerfile", []byte(df))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawProd, sawBuild bool
+	for _, f := range got {
+		switch {
+		case f.Location.StartLine >= 4 && f.Location.StartLine <= 6:
+			sawProd = true
+			if f.Metadata["in_final_image"] != "" {
+				t.Errorf("%s at line %d in prod, a possible target, is marked %v", f.RuleID, f.Location.StartLine, f.Metadata)
+			}
+		case f.Location.StartLine == 2:
+			if f.Metadata["in_final_image"] == "false" {
+				sawBuild = true
+			}
+		}
+	}
+	if !sawProd || !sawBuild {
+		t.Errorf("fixture checks nothing: prod finding %v, marked build finding %v", sawProd, sawBuild)
+	}
 }

@@ -16,7 +16,9 @@ import (
 var (
 	dockerFromRe = regexp.MustCompile(`(?i)^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?`)
 	dockerUserRe = regexp.MustCompile(`(?i)^USER\s+(\S+)`)
-	dockerEnvRe  = regexp.MustCompile(`(?i)^ENV\s+(.*)$`)
+	// dockerCopyFromRe: COPY --from=<stage> (or ADD), the stage a file is taken from.
+	dockerCopyFromRe = regexp.MustCompile(`(?i)^(?:COPY|ADD)\s+(?:--\S+\s+)*?--from=(\S+)`)
+	dockerEnvRe      = regexp.MustCompile(`(?i)^ENV\s+(.*)$`)
 )
 
 type dockerStage struct {
@@ -26,6 +28,8 @@ type dockerStage struct {
 	line    int
 	env     map[string]string
 	hasFrom bool
+	// copyFrom names the stages this one copies files from.
+	copyFrom []string
 }
 
 // dockerfileResources describes the image a Dockerfile builds: the final stage,
@@ -69,6 +73,9 @@ func parseDockerStages(lines []logicalLine) []*dockerStage {
 		}
 		if m := dockerUserRe.FindStringSubmatch(text); m != nil {
 			cur.user = m[1]
+		}
+		if m := dockerCopyFromRe.FindStringSubmatch(text); m != nil {
+			cur.copyFrom = append(cur.copyFrom, m[1])
 		}
 		if m := dockerEnvRe.FindStringSubmatch(text); m != nil {
 			for k, v := range dockerEnvPairs(m[1]) {
