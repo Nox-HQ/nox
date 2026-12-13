@@ -3016,7 +3016,7 @@ IaC rules detect security misconfigurations in container definitions, cloud infr
 |------|----------|------------|-----|-------------|
 | IAC-011 | Critical | Medium | CWE-94 | Workflow uses pull_request_target trigger |
 | IAC-012 | Critical | High | CWE-77 | Workflow uses untrusted event data in expression (script injection) |
-| IAC-013 | High | Medium | CWE-829 | GitHub Action pinned to mutable tag instead of commit SHA |
+| IAC-013 | High | Medium | CWE-829 | GitHub Action or reusable workflow pinned to mutable tag instead of commit SHA |
 | IAC-014 | High | High | CWE-269 | GitHub Actions workflow has write-all permissions |
 | IAC-015 | High | High | CWE-532 | Secret value printed to GitHub Actions workflow logs |
 | IAC-016 | Medium | Medium | CWE-284 | GitHub Actions workflow uses self-hosted runner |

@@ -159,6 +159,9 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// pull_request_target is decided by the workflow's triggers, not by the
 	// word appearing. See pull_request_target.go.
 	out = decidePullRequestTarget(out, content, drop)
+	// secrets: inherit is a finding only toward a mutable remote call. See
+	// reusable_workflow.go.
+	out = decideSecretsInherit(out, content, drop)
 	out = dropMatchesInComments(path, out, content, drop)
 	out = dropKindReferences(path, out, content, drop)
 	// A seccomp profile on the pod is inherited by its containers. See
