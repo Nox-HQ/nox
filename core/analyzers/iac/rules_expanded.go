@@ -2706,6 +2706,23 @@ func builtinExpandedIaCRules() []rules.Rule {
 			remediation:  "Do not save a cache from a job that checked out or executed pull request code under pull_request_target or workflow_run: remove the cache, use actions/cache/restore only, or move the job to the pull_request trigger. Release workflows should not restore caches a pull request could have written.",
 			references:   []string{"https://adnanthekhan.com/2024/05/06/the-monsters-in-your-build-cache-github-actions-cache-poisoning/", "https://cwe.mitre.org/data/definitions/345.html"},
 		},
+		{
+			id: "IAC-508", severity: findings.SeverityHigh, confidence: findings.ConfidenceHigh,
+			// `secrets: inherit` passes every secret the caller can read to the
+			// called workflow. Named at a branch or tag, that workflow is
+			// whatever its repository's owner last pushed there. The pattern
+			// matches the secrets line; reusable_workflow.go keeps it only for
+			// a job whose uses: is a remote reusable workflow not pinned to a
+			// commit (#1257).
+			pattern:      `(?im)^[ \t]*secrets:[ \t]*inherit\b`,
+			description:  "Reusable workflow at a mutable ref inherits every repository secret",
+			cwe:          "CWE-829",
+			keywords:     []string{"inherit"},
+			filePatterns: []string{"*.yml", "*.yaml"},
+			tags:         []string{"iac", "github-actions", "ci-cd", "supply-chain", "secrets"},
+			remediation:  "Pin the reusable workflow to a full commit SHA, and pass only the secrets it needs by name (secrets: { token: ${{ secrets.TOKEN }} }) instead of secrets: inherit.",
+			references:   []string{"https://docs.github.com/en/actions/using-workflows/reusing-workflows#passing-inputs-and-secrets-to-a-reusable-workflow", "https://cwe.mitre.org/data/definitions/829.html"},
+		},
 	}
 
 	out := make([]rules.Rule, len(defs))

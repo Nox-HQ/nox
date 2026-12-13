@@ -1257,6 +1257,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
 
+- IAC-013 never matched a reusable workflow or an action in a subdirectory
+  (#1257): its pattern allowed only `owner/repo@ref`, so
+  `uses: org/shared/.github/workflows/x.yml@main` and
+  `uses: org/repo/path@v1` were invisible. Both now match; a commit SHA still
+  does not. `slsa-framework` joins the publisher allowlist, because its
+  generators must be called by tag (a SHA pin breaks the builder's own
+  identity check). New IAC-508 (high): `secrets: inherit` in a job that calls
+  a remote reusable workflow at a ref that is not a commit, which hands every
+  repository secret to whatever that ref points at. Local calls and SHA-pinned
+  calls are not reported. nox's own remediation workflow is now pinned to a
+  commit.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls
