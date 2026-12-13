@@ -170,20 +170,96 @@ func userURL(expr, window string, depth int) bool {
 var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\.env|properties|props|conf|options|cfg)\b|baseurl|base_url|api_?url|apiurl|^this\.|^self\.|^(?:http|conn|connection|urlConnection|con|response|resp)\.getURL\(\))|^[A-Z][A-Z0-9_]*$`)
 
 // destinationCheck is a validation of the destination before the request.
-var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|permitted)_?(?:[a-z0-9]+_?){0,4}?(?:list|hosts?|domains?|origins?)\b|whitelist|is_?private|isPrivate|isLoopback|` +
+//
+// "origins" is not in it: an allowed-origins list is CORS configuration, which
+// says who may call this server, not where it may call.
+var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|permitted)_?(?:[a-z0-9]+_?){0,4}?(?:list|hosts?|domains?)\b|whitelist|is_?private|isPrivate|isLoopback|` +
 	`isSiteLocal|isLinkLocal|isAnyLocal|is_global|ipaddress\.|validate_?(?:url|uri|webhook|callback|destination|target)|` +
 	`assert_?safe|safe_?url|isSafeUrl|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
 
-// checksDestination reports whether the window uses a destination check. An
-// allowlist only declared there (`const allowedHosts = new Set([...])`) checks
-// nothing until something consults it.
-func checksDestination(window string) bool {
+// checksDestination reports whether the window checks the destination of the
+// URL that is requested. An allowlist only declared there (`const allowedHosts
+// = new Set([...])`) checks nothing until something consults it, and one
+// consulted on a line that names nothing on the URL's data flow checks another
+// value (#1272 review): CORS configuration, a different field, another URL.
+func checksDestination(window, url string) bool {
+	names := flowNames(url, window)
 	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
-		if !declared.MatchString(window[m[1]:]) {
+		if declared.MatchString(window[m[1]:]) {
+			continue
+		}
+		if mentionsAny(lineAround(window, m[0]), names) {
 			return true
 		}
 	}
 	return false
+}
+
+// flowNames are the names on the requested URL's data flow in the window: the
+// identifiers of the URL expression, the locals it was assigned from, and the
+// locals derived from it (`host = new URL(url).hostname`, `ip = lookup(host)`).
+func flowNames(url, window string) map[string]bool {
+	names := map[string]bool{}
+	for _, t := range flowIdent.FindAllString(url, -1) {
+		if !flowStop[t] {
+			names[t] = true
+		}
+	}
+	assigns := flowAssign.FindAllStringSubmatch(window, -1)
+	for round := 0; round < 4; round++ {
+		grew := false
+		for _, a := range assigns {
+			lhs, rhs := a[1], a[2]
+			switch {
+			case names[lhs]:
+				for _, t := range flowIdent.FindAllString(rhs, -1) {
+					if !flowStop[t] && !names[t] {
+						names[t], grew = true, true
+					}
+				}
+			case mentionsAny(rhs, names):
+				names[lhs], grew = true, true
+			}
+		}
+		if !grew {
+			break
+		}
+	}
+	return names
+}
+
+var (
+	flowIdent  = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
+	flowAssign = regexp.MustCompile(`(?m)(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>\[\]]+\s*)?=\s*([^=;\n][^;\n]*)`)
+	// flowStop are identifiers that name no particular value: receivers of
+	// every request, keywords, and URL plumbing.
+	flowStop = map[string]bool{
+		"req": true, "request": true, "res": true, "response": true, "ctx": true, "context": true, "this": true, "self": true,
+		"body": true, "query": true, "params": true, "param": true, "args": true, "data": true, "form": true, "json": true,
+		"new": true, "await": true, "const": true, "let": true, "var": true, "final": true, "return": true, "String": true,
+		"URL": true, "URI": true, "create": true, "toString": true, "trim": true, "get": true, "getHost": true,
+		"null": true, "true": true, "false": true, "None": true,
+	}
+)
+
+// mentionsAny reports whether s names one of names as a whole word.
+func mentionsAny(s string, names map[string]bool) bool {
+	for _, t := range flowIdent.FindAllString(s, -1) {
+		if names[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// lineAround is the line of window holding offset i.
+func lineAround(window string, i int) string {
+	start := strings.LastIndexByte(window[:i], '\n') + 1
+	end := strings.IndexByte(window[i:], '\n')
+	if end < 0 {
+		return window[start:]
+	}
+	return window[start : i+end]
 }
 
 var declared = regexp.MustCompile(`^\w*\s*(?::[^=\n]*)?=[^=]`)
@@ -264,7 +340,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if !userURL(url, window, 0) {
 				continue
 			}
-			if checksDestination(window) {
+			if checksDestination(window, url) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])
