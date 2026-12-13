@@ -55,11 +55,7 @@ func provenance(in Input) Provenance {
 			Infrastructure: in.Report.Infrastructure != nil && !in.Report.Infrastructure.Empty(),
 		},
 	}
-	for _, d := range rep.Meta.Degradations {
-		if !d.Advisory {
-			p.Degradations++
-		}
-	}
+	p.Degradations = incompleteChecks(rep.Meta.Degradations)
 	if sc := rep.Meta.Scope; sc != nil {
 		p.ScopesScanned = append([]string{}, sc.Scanned...)
 		p.ScopesNotScanned = append([]string(nil), sc.NotScanned...)
