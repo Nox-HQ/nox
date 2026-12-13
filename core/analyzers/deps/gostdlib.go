@@ -101,16 +101,24 @@ func stdlibRelease(v string) string {
 func isStdlib(p Package) bool { return p.Ecosystem == "go" && p.Name == "stdlib" }
 
 // addStdlibRemediation replaces the module-upgrade advice a stdlib finding
-// would otherwise get. From go.mod the fix is the toolchain directive, which
-// `go get toolchain@goX` moves; from a binary it is a rebuild with that
+// would otherwise get. From go.mod's toolchain line the fix is moving it,
+// which `go get toolchain@goX` does. A bare go line is only a minimum: the
+// release that builds the module is whichever local toolchain meets it, so
+// the fix is building with a fixed release, and pinning one is the module
+// owner's choice, not nox fix's. From a binary it is a rebuild with that
 // release, which nox cannot do.
 func addStdlibRemediation(meta map[string]string, pkg Package, fixVer string) {
 	switch pkg.Origin {
-	case OriginGoToolchain, OriginGoDirective:
+	case OriginGoToolchain:
 		meta["remediation_action"] = "upgrade"
 		meta["remediation_command"] = "go get toolchain@go" + fixVer
 		meta["remediation_note"] = fmt.Sprintf(
 			"the standard library is fixed in Go %s: move go.mod's toolchain directive to go%s and build with that release", fixVer, fixVer)
+	case OriginGoDirective:
+		delete(meta, "remediation_command")
+		meta["remediation_action"] = "manual"
+		meta["remediation_note"] = fmt.Sprintf(
+			"the standard library is fixed in Go %s: build with Go %s or later; to require it, add a toolchain line (go get toolchain@go%s). nox fix does not add a toolchain line go.mod does not have", fixVer, fixVer, fixVer)
 	default:
 		delete(meta, "remediation_command")
 		meta["remediation_action"] = "manual"

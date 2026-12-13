@@ -203,3 +203,22 @@ func TestBinaryStdlibRemediationIsManual(t *testing.T) {
 		t.Errorf("binary stdlib remediation: %+v", meta)
 	}
 }
+
+// A bare go line is a minimum, not the release that builds the module: no
+// toolchain line pins one, so nox fix must not add one (#1273 review). The
+// dependency-CVE audit failed main on 119 such findings that the planner
+// turned into `go get toolchain@go…` for example modules.
+func TestGoDirectiveStdlibRemediationIsManual(t *testing.T) {
+	meta := map[string]string{"remediation_command": "go get stdlib@v1.26.12", "remediation_action": "upgrade"}
+	addStdlibRemediation(meta, Package{Name: "stdlib", Version: "1.25.0", Ecosystem: "go", Origin: OriginGoDirective}, "1.26.12")
+	if _, ok := meta["remediation_command"]; ok || meta["remediation_action"] != "manual" ||
+		!strings.Contains(meta["remediation_note"], "1.26.12") || !strings.Contains(meta["remediation_note"], "toolchain") {
+		t.Errorf("go directive stdlib remediation: %+v", meta)
+	}
+	// A toolchain line is the module's own pin: moving it stays automatic.
+	meta = map[string]string{}
+	addStdlibRemediation(meta, Package{Name: "stdlib", Version: "1.26.11", Ecosystem: "go", Origin: OriginGoToolchain}, "1.26.12")
+	if meta["remediation_action"] != "upgrade" || meta["remediation_command"] != "go get toolchain@go1.26.12" {
+		t.Errorf("toolchain stdlib remediation: %+v", meta)
+	}
+}

@@ -1257,8 +1257,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confidence and the message says so; it names the fixed Go release, and
   `nox fix` proposes `go get toolchain@goX`. A bare `go` line is read only for
   a module that builds a program (a `package main`) and only from Go 1.21, and
-  its findings are info: for a library the line does not decide the toolchain
-  consumers build with, and before 1.21 it is a language version. A binary's
+  its findings are info and manual: for a library the line does not decide the
+  toolchain consumers build with, before 1.21 it is a language version, and
+  `nox fix` does not add a toolchain line a module does not have (the weekly
+  dependency-CVE audit failed main on 119 such plans for example modules,
+  docs/research/concrete-witnesses and examples/multi-stack/api). A binary's
   standard library is now manual (rebuild), not `go get stdlib@v…`, and the fix
   planner skips every finding the scan marked manual.
 
