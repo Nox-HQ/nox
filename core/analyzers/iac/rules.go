@@ -515,8 +515,8 @@ func builtinBaseIaCRules() []rules.Rule {
 		},
 		{
 			id: "IAC-013", severity: findings.SeverityHigh, confidence: findings.ConfidenceMedium,
-			pattern:     `(?i)uses:\s*[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+@(v\d|main|master|latest|develop|HEAD)`,
-			description: "GitHub Action pinned to mutable tag instead of commit SHA",
+			pattern:     `(?i)uses:\s*["']?[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]+)?@(v\d|main|master|latest|develop|HEAD)`,
+			description: "GitHub Action or reusable workflow pinned to mutable tag instead of commit SHA",
 			cwe:         "CWE-829", keywords: []string{"uses:"},
 			filePatterns: []string{"*.yml", "*.yaml"},
 			tags:         []string{"iac", "github-actions", "supply-chain"},
@@ -526,7 +526,13 @@ func builtinBaseIaCRules() []rules.Rule {
 			// and are tracked by Dependabot. SHA-pinning would actively break
 			// automatic minor/patch updates without adding meaningful supply-
 			// chain protection. See issue #63. Override via .nox.yml later.
-			extraMetadata: map[string]string{"publisher_allowlist": "actions,github"},
+			//
+			// slsa-framework: its builders and generators MUST be called by
+			// tag; the builder verifies its own identity from the ref, so a
+			// SHA pin fails provenance generation (slsa-github-generator's
+			// README, slsa-framework/slsa-verifier#12). Reported before #1257
+			// only because a reusable workflow's path never matched.
+			extraMetadata: map[string]string{"publisher_allowlist": "actions,github,slsa-framework"},
 		},
 		{
 			id: "IAC-014", severity: findings.SeverityHigh, confidence: findings.ConfidenceHigh,

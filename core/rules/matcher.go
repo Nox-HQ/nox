@@ -277,7 +277,7 @@ func extractPublisher(text string) string {
 	if idx < 0 {
 		return ""
 	}
-	rest := strings.TrimSpace(text[idx+len("uses:"):])
+	rest := strings.Trim(strings.TrimSpace(text[idx+len("uses:"):]), `"'`)
 	slash := strings.Index(rest, "/")
 	if slash <= 0 {
 		return ""

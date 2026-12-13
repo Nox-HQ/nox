@@ -1256,6 +1256,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer open. nox's own build-stage IAC-123 waivers matched nothing and
   are removed.
 
+- Go standard-library advisories were not reported for source trees (#1270):
+  only a compiled binary named the standard library's version, so a module on
+  `toolchain go1.26.11` got no finding for GO-2026-7049 and bumping `x/net`
+  alone turned the scan green. go.mod's `toolchain` directive now inventories
+  `stdlib` at the higher of the `go` and `toolchain` releases, located at that
+  line and judged by `go list -deps` like any Go module. It is a minimum (a
+  newer local toolchain may build the module), so it is matched at medium
+  confidence and the message says so; it names the fixed Go release, and
+  `nox fix` proposes `go get toolchain@goX`. A bare `go` line is read only for
+  a module that builds a program (a `package main`) and only from Go 1.21, and
+  its findings are info: for a library the line does not decide the toolchain
+  consumers build with, and before 1.21 it is a language version. A binary's
+  standard library is now manual (rebuild), not `go get stdlib@v…`, and the fix
+  planner skips every finding the scan marked manual.
+
 - SSRF-001 only read a URL argument that was itself a record field or a
   user-named variable. It now follows a local to its assignment (up to three
   hops: `String target = hook.getUrl(); ... .uri(target)`), reports a
@@ -1274,6 +1289,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are now left out of that line and of `provenance.degradations`; a failed
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
+
+- IAC-013 never matched a reusable workflow or an action in a subdirectory
+  (#1257): its pattern allowed only `owner/repo@ref`, so
+  `uses: org/shared/.github/workflows/x.yml@main` and
+  `uses: org/repo/path@v1` were invisible. Both now match; a commit SHA still
+  does not. `slsa-framework` joins the publisher allowlist, because its
+  generators must be called by tag (a SHA pin breaks the builder's own
+  identity check). New IAC-508 (high): `secrets: inherit` in a job that calls
+  a remote reusable workflow at a ref that is not a commit, which hands every
+  repository secret to whatever that ref points at. Local calls and SHA-pinned
+  calls are not reported. nox's own remediation workflow is now pinned to a
+  commit.
 
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);

@@ -26,7 +26,10 @@ permissions:
 
 jobs:
   remediate:
-    uses: Nox-HQ/.github/.github/workflows/nox-remediate.yml@main
+    # Pinned to a commit, not @main: secrets: inherit hands this repository's
+    # secrets to whatever the called workflow is (IAC-013, IAC-508). Move the
+    # SHA deliberately when Nox-HQ/.github changes nox-remediate.yml.
+    uses: Nox-HQ/.github/.github/workflows/nox-remediate.yml@9390b992c89e882b4a8354be6668681d63dadaf8 # main 2026-12-13
     secrets: inherit
     with:
       include-major: ${{ inputs.include-major || false }}
