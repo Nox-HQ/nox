@@ -66,6 +66,19 @@ func TestRawTemplateOutput(t *testing.T) {
 		{"JSP request value after an import on the same line", "x.jsp",
 			"<c:import url=\"a.jsp\"/> <%= request.getParameter(\\\"q\\\") %>\n", []int{1}},
 		{"JSF escaped output", "web/messages.xhtml", "<h:outputText value=\"#{m.body}\"/>\n", nil},
+		// Thymeleaf, Angular: attributes that print without escaping
+		{"Thymeleaf th:utext of a model value", "src/main/resources/templates/p.html",
+			"<p th:utext=\"${product.description}\">Description</p>\n", []int{1}},
+		{"two th:utext on one line", "templates/t.html",
+			"<td th:utext=\"${a.body}\"></td><td th:utext=\"${b.body}\"></td>\n", []int{1, 1}},
+		{"th:utext of a message key", "templates/t.html",
+			"<span th:utext=\"#{header.logout}\"></span>\n<span th:utext=\"#{${field.friendlyName}}\"></span>\n", nil},
+		{"th:utext of a message lookup", "templates/t.html",
+			"<span th:utext=\"${#messages.msgOrNull(section.key)}\"></span>\n", nil},
+		{"th:text is escaped", "templates/t.html", "<p th:text=\"${product.description}\"></p>\n", nil},
+		{"Angular ng-bind-html", "src/client/app/xss/search.html",
+			"<pre ng-bind-html=\"vm.searchResults\">\n", []int{1}},
+		{"ng-bind is escaped", "src/client/app/x.html", "<pre ng-bind=\"vm.searchResults\"></pre>\n", nil},
 		// Not a template
 		{"a Python file", "app/views.py", "x = '{{ q|safe }}'\n", nil},
 	}

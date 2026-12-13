@@ -32,13 +32,19 @@
 //   - EJS `<%- body %>` (a layout inserting the page it wraps) and
 //     `<%- include(...) %>`, `partial`, `block`, `script`, `style`,
 //     `defineContent`;
+//
 //   - Django `form|safe`, `form.<field>|safe`, `field.help_text|safe` (help text
 //     the developer wrote), `csrf_token|safe`;
+//
 //   - a string literal marked safe, and output filtered through `escape`/`e`.
 //
-// KNOWN LIMITS: Thymeleaf `th:utext` and Vue `v-html` are not reported; most
-// of their uses print markup the application built, and on the dev split
-// fewer than one in ten was labelled. JSP EL (`${x}` in template text, also
+//   - Thymeleaf and AngularJS (.html, .htm, any directory): an attribute that
+//     prints its value as markup, `th:utext="${expr}"` and `ng-bind-html="expr"`.
+//     A `th:utext` of a message key (`#{...}`, `#messages`) prints text the
+//     developer wrote in a message bundle and is left out.
+//
+// KNOWN LIMITS: Vue `v-html` is not reported; most of its uses print markup
+// the application built, and on the dev split none of 38 was labelled. JSP EL (`${x}` in template text, also
 // unescaped) and Twig's `|raw` are not read.
 package templates
 
@@ -80,7 +86,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Tags:       []string{"xss", "templates", "owasp-a03"},
 		Remediation: "This template prints the value without HTML escaping, so any markup in it runs in the reader's browser. " +
 			"If the value can contain anything a user wrote -- a form field, a stored comment, a profile name, a request parameter -- remove the marker " +
-			"(`| safe`, `{% autoescape false %}`, `<%-`, `escape=\"false\"`) and let the engine escape it. " +
+			"(`| safe`, `{% autoescape false %}`, `<%-`, `escape=\"false\"`, `th:utext`, `ng-bind-html`) and let the engine escape it (`th:text`, `ng-bind`). " +
 			"If the value must render as HTML, sanitize it with an allow-list HTML sanitizer (bleach, nh3, DOMPurify, OWASP Java HTML Sanitizer) " +
 			"where it is produced, and keep the raw output only for that sanitized field. " +
 			"If the value is HTML the application itself built from fixed markup, record that with a nox:ignore comment.",
@@ -115,6 +121,12 @@ var (
 	// template declares that name as one.
 	ejsNumber      = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
 	ejsCounterExpr = regexp.MustCompile(`^([A-Za-z_]\w*)(?:\s*[+-]\s*\d+)?$`)
+
+	// Thymeleaf and AngularJS attributes that print a value as markup. A
+	// Thymeleaf message key or lookup prints bundle text, not data.
+	thymeleafUtext   = regexp.MustCompile(`\b(?:th:|data-th-)utext\s*=\s*"([^"]*)"`)
+	thymeleafMessage = regexp.MustCompile(`^\s*(?:#\{|\$\{\s*#messages\.)`)
+	ngBindHTML       = regexp.MustCompile(`\b(?:data-)?ng-bind-html\s*=\s*"([^"]*)"`)
 
 	// JSF, Facelets, Struts, JSP.
 	markupNoEscape = regexp.MustCompile(`\bescape(?:Html)?\s*=\s*["']false["']`)
@@ -166,12 +178,13 @@ func templateKind(path string) string {
 func scanTemplate(kind, path string, content []byte) []findings.Finding {
 	switch kind {
 	case "html":
+		out := scanMarkupAttributes(path, content)
 		// Read as Jinja/Django only where it is one: see the package comment.
 		slashed := "/" + filepath.ToSlash(path)
 		if !strings.Contains(slashed, "/templates/") && !strings.Contains(string(content), string(jinjaTag)) {
-			return nil
+			return out
 		}
-		return scanJinja(path, content)
+		return append(out, scanJinja(path, content)...)
 	case "jinja":
 		return scanJinja(path, content)
 	case "ejs":
@@ -180,6 +193,31 @@ func scanTemplate(kind, path string, content []byte) []findings.Finding {
 		return scanMarkup(path, content)
 	}
 	return nil
+}
+
+// scanMarkupAttributes reports Thymeleaf `th:utext` and AngularJS
+// `ng-bind-html` attributes: each prints its value as markup. One finding per
+// attribute, so a template written on one line keeps every output apart.
+func scanMarkupAttributes(path string, content []byte) []findings.Finding {
+	var out []findings.Finding
+	text := string(content)
+	for _, m := range thymeleafUtext.FindAllStringSubmatchIndex(text, -1) {
+		expr := text[m[2]:m[3]]
+		if strings.TrimSpace(expr) == "" || thymeleafMessage.MatchString(expr) {
+			continue
+		}
+		out = append(out, finding(path, 1+strings.Count(text[:m[0]], "\n"), "thymeleaf",
+			"Thymeleaf `th:utext=\""+firstLine(expr)+"\"` prints the value without HTML escaping"))
+	}
+	for _, m := range ngBindHTML.FindAllStringSubmatchIndex(text, -1) {
+		expr := text[m[2]:m[3]]
+		if strings.TrimSpace(expr) == "" {
+			continue
+		}
+		out = append(out, finding(path, 1+strings.Count(text[:m[0]], "\n"), "angularjs",
+			"AngularJS `ng-bind-html=\""+firstLine(expr)+"\"` renders the value as HTML"))
+	}
+	return out
 }
 
 // scanJinja reports `| safe` outputs and outputs inside an autoescape-off

@@ -1238,6 +1238,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XSS-001 (template output without HTML escaping) did not read Thymeleaf or
+  AngularJS. It now reports `th:utext="${...}"` and `ng-bind-html="..."`, one
+  finding per attribute, in any .html file; a `th:utext` of a message key
+  (`#{...}`, `#messages`) prints bundle text and is left out. RealVuln dev:
+  +10 TP / +23 FP, F3 41.2 -> 41.3 (Java 30.4 -> 30.7). Vue `v-html` stays out:
+  none of its 38 dev uses is labelled.
+
 - SSRF-001 only read a URL argument that was itself a record field or a
   user-named variable. It now follows a local to its assignment (up to three
   hops: `String target = hook.getUrl(); ... .uri(target)`), reports a
