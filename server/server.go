@@ -36,6 +36,7 @@ import (
 	"github.com/nox-hq/nox/core/vex"
 	"github.com/nox-hq/nox/plugin"
 	mcp "go.klarlabs.de/mcp"
+	"go.klarlabs.de/mcp/schema"
 )
 
 const (
@@ -460,6 +461,14 @@ func (s *Server) registerTools(srv *mcp.Server) {
 		ReadOnly().
 		ClosedWorld().
 		Handler(textTool(s.handleDashboard))
+
+	// These tools already expose flattened findings to clients.
+	if tool, ok := srv.GetTool("get_finding_detail"); ok {
+		flattenFindingSchema(tool.OutputSchema().(*schema.Schema))
+	}
+	if tool, ok := srv.GetTool("list_findings"); ok {
+		flattenFindingSchema(tool.OutputSchema().(*schema.Schema).Properties["findings"].Items)
+	}
 
 	s.registerPluginTools(srv)
 }

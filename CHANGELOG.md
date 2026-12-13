@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- MCP `attack_plan` returns the plan fields under `plan` so its structured
+  response matches the advertised output schema. Clients should read fields
+  such as `plan.root` and `plan.hypotheses` from that object.
+
 ### Added
 
 - CODEINJ-001 (CWE-94, high): code or an expression that is not a constant

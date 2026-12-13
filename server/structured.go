@@ -8,6 +8,7 @@ import (
 	"github.com/nox-hq/nox/core/catalog"
 	"github.com/nox-hq/nox/core/findings"
 	mcp "go.klarlabs.de/mcp"
+	"go.klarlabs.de/mcp/schema"
 )
 
 // structured renders a typed output value as an MCP StructuredResult: the same
@@ -83,6 +84,20 @@ type summaryOutput struct {
 type enrichedFinding struct {
 	findings.Finding
 	Rule *catalog.RuleMeta `json:"rule,omitempty"`
+}
+
+// flattenFindingSchema mirrors the JSON fields promoted from the embedded
+// findings.Finding. The MCP schema generator models it as a named property.
+func flattenFindingSchema(parent *schema.Schema) {
+	embedded := parent.Properties["Finding"]
+	if embedded == nil {
+		return // The generator already flattened it.
+	}
+	delete(parent.Properties, "Finding")
+	for name, field := range embedded.Properties {
+		parent.Properties[name] = field
+	}
+	parent.Required = append(parent.Required, embedded.Required...)
 }
 
 // listFindingsOutput is the paginated envelope returned by "list_findings": it

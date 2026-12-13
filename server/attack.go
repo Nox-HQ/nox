@@ -44,15 +44,11 @@ type attackPlanInput struct {
 	Path string `json:"path,omitempty"`
 }
 
-// attackPlanOutput is the response of the attack_plan tool. It embeds the shared
-// attack.PlanView so the MCP tool and the CLI project a plan through identical
-// logic — the hypotheses, their PLAUSIBLE status, the path rendering, and the
-// skip aggregation all come from the domain, not from a second copy here.
+// attackPlanOutput uses the same plan projection as the CLI.
 type attackPlanOutput struct {
 	// Note states plainly that nothing was executed.
-	Note string `json:"note"`
-	// PlanView is the shared, presentation-neutral projection of the plan.
-	attack.PlanView
+	Note string          `json:"note"`
+	Plan attack.PlanView `json:"plan"`
 	// HowToExecute is the CLI invocation an operator runs to actually attempt
 	// these hypotheses. It is guidance for a human, not something the agent can
 	// or should run on their behalf.
@@ -94,7 +90,7 @@ func (s *Server) handleAttackPlan(_ context.Context, input attackPlanInput) (mcp
 
 	out := attackPlanOutput{
 		Note:         attack.PlanOnlyNote,
-		PlanView:     attack.NewPlanView(plan),
+		Plan:         attack.NewPlanView(plan),
 		HowToExecute: attack.PlanExecuteHint,
 	}
 	return structured(out)
