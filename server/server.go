@@ -1228,6 +1228,9 @@ func (s *Server) handleDiff(_ context.Context, input diffInput) (mcp.StructuredR
 	if err != nil {
 		return toolError("diff failed: " + err.Error()), nil
 	}
+	if result.ChangedFiles == nil {
+		result.ChangedFiles = []string{}
+	}
 
 	return structured(result)
 }

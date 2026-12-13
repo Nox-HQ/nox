@@ -19,19 +19,27 @@ func Build(in Input) Model {
 		Notice:     Notice,
 		Provenance: provenance(in),
 		Elements:   b.elementList(),
-		Boundaries: b.boundaries(),
+		Boundaries: arrayOrEmpty(b.boundaries()),
 		Flows:      b.flowList(),
-		STRIDE:     rows,
-		Questions:  b.questions(),
+		STRIDE:     arrayOrEmpty(rows),
+		Questions:  arrayOrEmpty(b.questions()),
 		Limits:     b.limits(),
 	}
 	m.Summary = summarize(m, unattributed)
 	return m
 }
 
+// arrayOrEmpty keeps required JSON arrays present for empty evidence.
+func arrayOrEmpty[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}
+
 func provenance(in Input) Provenance {
 	rep := in.Report
-	arts := append([]Artifact(nil), in.Artifacts...)
+	arts := append([]Artifact{}, in.Artifacts...)
 	sortArtifacts(arts)
 	p := Provenance{
 		ScanToolVersion: rep.Meta.ToolVersion,
@@ -68,6 +76,7 @@ func (b *builder) elementList() []Element {
 	for _, id := range sortedIDs(b.elems) {
 		e := b.elems[id]
 		el := e.Element
+		el.Evidence = arrayOrEmpty(el.Evidence)
 		sortEvidenceByRef(el.Evidence)
 		if len(el.Attributes) == 0 {
 			el.Attributes = nil
@@ -95,6 +104,7 @@ func (b *builder) flowList() []Flow {
 	out := make([]Flow, 0, len(ids))
 	for _, id := range ids {
 		f := *b.flows[id]
+		f.Evidence = arrayOrEmpty(f.Evidence)
 		sortEvidenceByRef(f.Evidence)
 		out = append(out, f)
 	}

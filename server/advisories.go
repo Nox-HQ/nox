@@ -82,6 +82,9 @@ func (s *Server) handleAdvisories(_ context.Context, input advisoriesInput) (mcp
 	var warning string
 	in.Previous, in.HavePrevious, warning = report.LoadPreviousFindings(input.Previous)
 	res := advisory.Evaluate(in)
+	if res.Decisions == nil {
+		res.Decisions = []advisory.Decision{}
+	}
 
 	note := advisoriesNote
 	if warning != "" {
