@@ -32,7 +32,7 @@ type assign struct {
 var hints = map[lexctx.Lang]*regexp.Regexp{
 	lexctx.LangPython:     regexp.MustCompile(`request\.(?:files|FILES|body|data|get_data)|UploadFile`),
 	lexctx.LangJavaScript: regexp.MustCompile(`\b(?:req|request)\.(?:files?|body)\b|formData|[fF]orm\.get|UploadedFile|Multer\.File|\.formData\s*\(|\}\s*=\s*(?:req|request)\b`),
-	lexctx.LangJava:       regexp.MustCompile(`MultipartFile|getPart`),
+	lexctx.LangJava:       regexp.MustCompile(`MultipartFile|CompletedFileUpload|StreamingFileUpload|getPart`),
 }
 
 // langBases are the expressions that are an upload without being bound.

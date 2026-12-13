@@ -1232,6 +1232,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- UPLOAD-001 missed unchecked uploads in three ways. A MIME string used as a
+  fallback or declared type (`.orElse("application/octet-stream")`,
+  `requireNonNullElse(...)`, `getOrDefault`, `.get(k, ...)`, `||`, `??`, `or`,
+  `mimetype=`) counted as a type check and silenced the function. Only MIME
+  strings that something is compared against count now. Micronaut's
+  `CompletedFileUpload` and `StreamingFileUpload` are now upload sources. Java
+  methods with annotations on the same line as the signature are now
+  analysed. RealVuln dev: +8 TP / +5 FP (the 5 are unchecked uploads at
+  unlabelled lines), F3 40.4 -> 40.5.
+
 - CMDI-001 no longer reports a JavaScript file's own function that shares a
   child_process name (shelljs declares and calls its own `execSync` and
   `execAsync`: 4 findings on the rule-diff corpus, now 0), nor
