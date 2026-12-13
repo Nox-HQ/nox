@@ -1290,6 +1290,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
 
+- `nox model` derived data stores from packages the program never uses, and
+  missed one it does (#1251). The CycloneDX SBOM now records, per component,
+  `scope: excluded` with `nox:dockerfile_stage` for a package only a build
+  stage holds, and `nox:imported` (true/false) where nox reads the project's
+  non-test imports for that ecosystem. The model derives no store or service
+  from a build-time or unimported package, names the unimported ones on the
+  dependencies element, and counts build-time packages apart. Pure-Go SQLite
+  drivers (modernc.org/sqlite, glebarez, zombiezen, ncruces) are stores.
+  rollops: MySQL and PostgreSQL (go.sum only) -> SQLite (modernc, imported);
+  kiln: no SQLite from the build image's sqlite3, 118 build-time packages
+  not counted. "Not imported" is asserted only where it is evidence: a package
+  the project declares itself (a manifest, requirements.txt, a direct go.mod
+  requirement) that no imported library is known to load. A driver an ORM
+  opens by configuration (Django, SQLAlchemy, Sequelize, knex, TypeORM,
+  ActiveRecord; Rails requires every Gemfile gem), a package only a lockfile
+  lists, and a Go module go.mod requires as `// indirect` are unknown, and
+  their store stays; when the scan enumerated the Go link set, that decides.
+  gorm's driver modules are stores. A Dockerfile stage that can be the
+  `--target` ships, as for IAC-123 (core/dockerstage), so a `prod` stage
+  followed by a `test` stage is not marked build-only in the SBOM.
+
 - IAC-013 never matched a reusable workflow or an action in a subdirectory
   (#1257): its pattern allowed only `owner/repo@ref`, so
   `uses: org/shared/.github/workflows/x.yml@main` and
