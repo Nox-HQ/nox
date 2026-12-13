@@ -57,7 +57,11 @@ func TestPython(t *testing.T) {
 		{"filename only used for a name", "def up():\n    f = request.files['x']\n    ext = os.path.splitext(f.filename)[1]\n    f.save('/srv/' + uuid4().hex + ext)\n", []int{4}},
 		{"async method", "class V:\n    async def post(self, request):\n        f = request.FILES['a']\n        f.chunks()\n        storage.save('x', f)\n", []int{5}},
 
+		{"dict get MIME default is not a check", "def up():\n    f = request.files['file']\n    ct = request.headers.get('Content-Type', 'application/octet-stream')\n    f.save('/srv/a')\n    return ct\n", []int{4}},
+		{"MIME default is not a check", "def up():\n    f = request.files['file']\n    ct = f.content_type or 'application/octet-stream'\n    f.save('/srv/a')\n    return ct\n", []int{4}},
+		{"declared MIME is not a check", "def up():\n    f = request.files['file']\n    f.save('/srv/a')\n    return send_file('/srv/a', mimetype='image/png')\n", []int{3}},
 		// Not reported: the function checks the type.
+		{"MIME set compared", "def up():\n    f = request.files['file']\n    if f.mimetype not in {'image/png', 'image/jpeg'}:\n        abort(400)\n    f.save('/srv/a')\n", nil},
 		{"allowlist constant", "def up():\n    f = request.files['x']\n    if f.filename.rsplit('.', 1)[1].lower() not in ALLOWED_EXTENSIONS:\n        abort(400)\n    f.save('/srv/a')\n", nil},
 		{"allowed_ext name", "def up():\n    f = request.files['x']\n    if ext not in allowed_ext:\n        abort(400)\n    f.save('/srv/a')\n", nil},
 		{"endswith", "def up():\n    f = request.files['x']\n    if not f.filename.lower().endswith(('.png', '.jpg')):\n        abort(400)\n    f.save('/srv/a')\n", nil},
@@ -119,7 +123,10 @@ func TestJavaScript(t *testing.T) {
 		{"formData file used by name", "export async function POST(req) {\n  const form = await req.formData();\n  const f = form.get('f');\n  const b = await f.arrayBuffer();\n  fs.writeFileSync('/srv/a', new Uint8Array(b));\n}\n", []int{5}},
 		{"ts cast", "app.post('/up', (req: Request, res) => {\n  const f = req.file as Express.Multer.File;\n  fs.writeFileSync('/srv/a', f.buffer);\n});\n", []int{3}},
 
+		{"MIME default is not a check", "app.post('/up', (req, res) => {\n  const type = req.file.mimetype || 'application/octet-stream';\n  fs.writeFileSync('/srv/a', req.file.buffer);\n  res.json({ type });\n});\n", []int{3}},
+		{"MIME nullish default is not a check", "app.post('/up', (req, res) => {\n  fs.writeFileSync('/srv/a', req.file.buffer);\n  res.json({ contentType: req.file.mimetype ?? \"application/octet-stream\" });\n});\n", []int{2}},
 		// Not reported: the function checks the type.
+		{"MIME array includes", "app.post('/up', (req, res) => {\n  if (!['image/png', 'image/jpeg'].includes(t)) return res.sendStatus(400);\n  fs.writeFileSync('/srv/a', req.file.buffer);\n});\n", nil},
 		{"allowedTypes", "app.post('/up', (req, res) => {\n  const f = req.files.upload;\n  if (!allowedTypes.includes(f.mimetype)) return res.sendStatus(400);\n  f.mv('/srv/a');\n});\n", nil},
 		{"mime literals", "app.post('/up', (req, res) => {\n  const f = req.file;\n  if (f.mimetype !== 'image/png') return res.sendStatus(400);\n  fs.writeFileSync('/srv/a', f.buffer);\n});\n", nil},
 		{"mimetype startsWith", "app.post('/up', (req, res) => {\n  const f = req.file;\n  if (!f.mimetype.startsWith('image/')) return res.sendStatus(400);\n  fs.writeFileSync('/srv/a', f.buffer);\n});\n", nil},
@@ -191,7 +198,13 @@ func TestJava(t *testing.T) {
 		{"commons-io", "class C {\n  public void up(MultipartFile file) throws Exception {\n    FileUtils.copyInputStreamToFile(file.getInputStream(), dest);\n  }\n}\n", []int{3}},
 		{"FileCopyUtils", "class C {\n  public void up(MultipartFile file) throws Exception {\n    FileCopyUtils.copy(file.getBytes(), new File(dir, \"a\"));\n  }\n}\n", []int{3}},
 
+		{"MIME orElse default is not a check", "class C {\n  public String up(Path target, MultipartFile file) throws IOException {\n    try(InputStream in=file.getInputStream()){Files.copy(in,target,StandardCopyOption.REPLACE_EXISTING);}\n    return Optional.ofNullable(file.getContentType()).orElse(\"application/octet-stream\");\n  }\n}\n", []int{3}},
+		{"MIME getOrDefault is not a check", "class C {\n  public void up(MultipartFile file) throws IOException {\n    file.transferTo(dest);\n    meta.put(\"type\", headers.getOrDefault(\"ct\", \"application/pdf\"));\n  }\n}\n", []int{3}},
+		{"MIME requireNonNullElse default is not a check", "class C {\n  Map<String, Object> store(Actor a, MultipartFile file)\n      throws Exception {\n    file.transferTo(target.toFile());\n    return Map.of(\"contentType\",\n        Objects.requireNonNullElse(file.getContentType(), \"application/octet-stream\"));\n  }\n}\n", []int{4}},
+		{"Micronaut CompletedFileUpload", "class C {\n  @Post(\"/photo\") public HttpResponse<?> photo(Authentication a, @Part CompletedFileUpload photo) throws IOException {\n    Files.copy(photo.getInputStream(), dest, StandardCopyOption.REPLACE_EXISTING);\n    return HttpResponse.ok();\n  }\n}\n", []int{3}},
+		{"Micronaut StreamingFileUpload", "class C {\n  public Publisher<Boolean> up(StreamingFileUpload file) {\n    return file.transferTo(new File(dir, file.getFilename()));\n  }\n}\n", []int{3}},
 		// Not reported.
+		{"MIME set literal contains", "class C {\n  public void up(MultipartFile file) throws Exception {\n    String t = file.getContentType();\n    if (!Set.of(\"image/png\", \"image/jpeg\").contains(t)) throw new BadRequest();\n    file.transferTo(dest);\n  }\n}\n", nil},
 		{"endsWith", "class C {\n  public void up(MultipartFile file) throws Exception {\n    if (!file.getOriginalFilename().toLowerCase().endsWith(\".png\")) throw new BadRequest();\n    file.transferTo(new File(dir, \"a.png\"));\n  }\n}\n", nil},
 		{"content type compared", "class C {\n  public void up(MultipartFile file) throws Exception {\n    if (!\"image/png\".equals(file.getContentType())) throw new BadRequest();\n    file.transferTo(dest);\n  }\n}\n", nil},
 		{"content type in allowed list", "class C {\n  public void up(MultipartFile file) throws Exception {\n    String ct = file.getContentType();\n    if (!ALLOWED_TYPES.contains(ct)) throw new BadRequest();\n    file.transferTo(dest);\n  }\n}\n", nil},

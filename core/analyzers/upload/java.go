@@ -6,11 +6,11 @@ import (
 )
 
 var (
-	javaMethodRe = regexp.MustCompile(`(?m)^[ \t]*(?:(?:public|private|protected|static|final|synchronized|abstract|default)\s+)*(?:<[^>\n]*>\s*)?([\w][\w<>\[\],.? ]*?)\s+([A-Za-z_]\w*)\s*\(`)
+	javaMethodRe = regexp.MustCompile(`(?m)^[ \t]*(?:@[\w.]+(?:\([^()\n]*\))?[ \t]+)*(?:(?:public|private|protected|static|final|synchronized|abstract|default)\s+)*(?:<[^>\n]*>\s*)?([\w][\w<>\[\],.? ]*?)\s+([A-Za-z_]\w*)\s*\(`)
 	javaBodyRe   = regexp.MustCompile(`^\s*(?:throws\s+[\w.,\s]+?)?\s*\{`)
 	javaNotType  = map[string]bool{"return": true, "new": true, "else": true, "throw": true, "case": true, "if": true, "for": true, "while": true, "switch": true, "catch": true, "try": true}
 
-	javaMultipartRe = regexp.MustCompile(`\bMultipartFile\s*(?:>|\[\]|\.{3})?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
+	javaMultipartRe = regexp.MustCompile(`\b(?:MultipartFile|CompletedFileUpload|StreamingFileUpload)\s*(?:>|\[\]|\.{3})?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
 	javaPartRe      = regexp.MustCompile(`\bPart\s*(?:>|\[\]|\.{3})?\s*([A-Za-z_]\w*)\s*[,)=;:]`)
 	javaServletPart = regexp.MustCompile(`\bgetParts?\s*\(|servlet\.http\.Part\b`)
 	javaAssignRe    = regexp.MustCompile(`(?:^|[;{}(\s])([A-Za-z_]\w*)\s*=`)

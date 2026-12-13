@@ -70,15 +70,41 @@ var (
 	fileLevelCheck = regexp.MustCompile(`\bdef\s+clean_\w+|\bfileFilter\b|FileExtensionValidator|validate_image_file_extension|\bvalidators\s*=`)
 )
 
+// mimeAsValue is what precedes a MIME literal, on its line, when the literal
+// is a value and not something the upload is checked against: a fallback
+// (`.orElse(`, `requireNonNullElse(`, `getOrDefault(k, `, `.get(k, `, `||`,
+// `??`, `or`) or a declared type
+// (`mimetype=`, `contentType:`, `setContentType(`).
+var mimeAsValue = regexp.MustCompile(`(?i)(?:\b(?:orElse|orElseGet|getOrDefault|or_else|requireNonNullElse|defaultIfBlank|defaultIfEmpty|defaultString|firstNonNull|coalesce)\s*\(` + mimeArgs + `|\bget\s*\(` + mimeArgs + `,|\|\||\?\?|\bor\b|\b(?:content_?type|mime_?type|type)\s*[:=]|\bsetContentType\s*\()\s*$`)
+
+// mimeArgs is the arguments before the literal, one level of calls allowed:
+// requireNonNullElse(file.getContentType(), "application/octet-stream").
+const mimeArgs = `[^()\n]*(?:\([^()\n]*\)[^()\n]*)*`
+
+// mimeChecked reports whether a MIME literal appears anywhere but as a value:
+// in a set, a comparison, a startswith. A fallback content type is not a check.
+func mimeChecked(text string) bool {
+	for _, m := range mimeLiteralRe.FindAllStringIndex(text, -1) {
+		ls := strings.LastIndexByte(text[:m[0]], '\n') + 1
+		if !mimeAsValue.MatchString(text[ls:m[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
 const ctWords = `(?:content_?type|getContentType\s*\(\s*\)|mime_?type|\bmime\b`
 
 // hasCheck reports whether the function checks the type of what it writes.
 func (f *fn) hasCheck() bool {
 	t := f.text
-	for _, re := range []*regexp.Regexp{allowlistRe, mimeLiteralRe, endsWithRe, sniffRe, helperRe, extLiteralRe, extInlineRe} {
+	for _, re := range []*regexp.Regexp{allowlistRe, endsWithRe, sniffRe, helperRe, extLiteralRe, extInlineRe} {
 		if re.MatchString(t) {
 			return true
 		}
+	}
+	if mimeChecked(t) {
+		return true
 	}
 	for _, m := range extFromRe.FindAllStringSubmatch(t, -1) {
 		if extCompared(t, m[1]) {

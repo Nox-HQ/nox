@@ -23,8 +23,9 @@
 //	JS/TS:  req.file, req.files (direct, or bound), formData.get(...) used as
 //	        a File, a NestJS @UploadedFile() parameter, and a value of
 //	        req.body decoded from base64 into a Buffer.
-//	Java:   a MultipartFile (or array/list of it) parameter, a Part bound
-//	        from request.getPart(s).
+//	Java:   a MultipartFile (or array/list of it) parameter, Micronaut's
+//	        CompletedFileUpload and StreamingFileUpload, a Part bound from
+//	        request.getPart(s).
 //
 // Names derived from an upload are uploads too: `y = x.read()`,
 // `await x.arrayBuffer()`, `Buffer.from(await x.arrayBuffer())`,
@@ -45,8 +46,11 @@
 // compared, a content type or mimetype compared, magic-byte sniffing (imghdr,
 // magic, filetype, file-type), multer's fileFilter, Django's
 // FileExtensionValidator, a clean_<field> method, or a validate_file/isImage
-// helper. A write whose receiver or argument is not an upload (a model's
-// .save(), a repository's .save(entity), PIL's image.save(buffer)). Client
+// helper. A MIME string is a check only where something is compared against
+// it: a fallback content type (`.orElse("application/octet-stream")`, `or`,
+// `||`, `??`) or a declared one (`mimetype=`) checks nothing. A write whose
+// receiver or argument is not an upload (a model's .save(), a repository's
+// .save(entity), PIL's image.save(buffer)). Client
 // code (static/, public/, assets/, wwwroot/, vendored lib/ and vendor/,
 // *.min.js, React/Vue components outside api/server/routes/controllers), test
 // paths and generated files.
@@ -164,7 +168,7 @@ func clientSide(path string, lang lexctx.Lang) bool {
 }
 
 // mayUpload is a cheap prefilter: a file with no upload source cannot match.
-var mayUpload = regexp.MustCompile(`files|FILES|\.file\b|UploadFile|request\.(?:body|data|get_data)|MultipartFile|getPart|formData|[fF]orm\.get|UploadedFile|Multer|req\.body|\.formData\(|\}\s*=\s*(?:req|request)\b`)
+var mayUpload = regexp.MustCompile(`files|FILES|\.file\b|UploadFile|request\.(?:body|data|get_data)|MultipartFile|CompletedFileUpload|StreamingFileUpload|getPart|formData|[fF]orm\.get|UploadedFile|Multer|req\.body|\.formData\(|\}\s*=\s*(?:req|request)\b`)
 
 // ScanFile returns the findings in one source file.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
