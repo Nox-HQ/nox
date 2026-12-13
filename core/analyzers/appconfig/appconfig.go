@@ -63,6 +63,10 @@ type pattern struct {
 	// start further above its literal (`[^;]*?` across a builder chain)
 	// must be whole.
 	whole bool
+	// unless, when set, is what a file that does the safe thing somewhere
+	// contains: a nimbus SignedJWT.parse is unverified only in a file that
+	// never calls verify.
+	unless *regexp.Regexp
 }
 
 const nearWindow = 300
@@ -144,16 +148,25 @@ var builtin = []rule{
 	{
 		id: RuleJWTNoVerif, cwe: "CWE-347", severity: findings.SeverityHigh,
 		message:     "JSON Web Token is read without verifying its signature",
-		description: "JWT decoded without signature verification (jwt.decode with verification off, auth0 JWT.decode, jjwt parse(), jsonwebtoken decode(), golang-jwt ParseUnverified, the none algorithm)",
+		description: "JWT decoded without signature verification (jwt.decode with verification off, auth0 JWT.decode, jjwt parse() and its unsigned parsers parseClaimsJwt/parseUnsecuredClaims, nimbus SignedJWT/JWTParser.parse in a file that never verifies, jsonwebtoken decode(), jose decodeJwt, golang-jwt ParseUnverified, the none algorithm anywhere in the accepted list)",
 		remediation: "Verify the token before trusting any claim in it: PyJWT jwt.decode(token, key, algorithms=[\"RS256\"]); auth0 JWT.require(algorithm).build().verify(token); jjwt parseSignedClaims / parseClaimsJws; jsonwebtoken jwt.verify; golang-jwt jwt.Parse with a key function. Never accept the none algorithm.",
 		tags:        []string{"jwt", "authentication", "owasp-a02"},
 		patterns: []pattern{
 			{langs: py, need: "verify", re: regexp.MustCompile(`\bjwt\.decode\s*\([^)\n]*\bverify\s*=\s*False\b`)},
 			{langs: py, need: "verify_signature", re: regexp.MustCompile(`["']verify_signature["']\s*:\s*False\b`)},
-			{langs: append(append([]lexctx.Lang{}, py...), js...), need: "algorithms", re: regexp.MustCompile(`\balgorithms\s*[=:]\s*\[\s*["']none["']`)},
+			{langs: append(append([]lexctx.Lang{}, py...), js...), need: "algorithms", re: regexp.MustCompile(`\balgorithms\s*[=:]\s*\[[^\]]{0,200}?["']none["']`)},
 			{langs: java, need: "JWT", re: regexp.MustCompile(`\bJWT\s*\.\s*decode\s*\(`)},
 			{langs: java, need: "Jwts", whole: true, re: regexp.MustCompile(`\bJwts\s*\.\s*parser(?:Builder)?\s*\(\s*\)[^;]*?\.\s*parse\s*\(`)},
-			{langs: js, need: "decode", re: regexp.MustCompile(`\b(?:jwt|jsonwebtoken)\s*\.\s*decode\s*\(`)},
+			{langs: js, need: "decode", re: regexp.MustCompile(`\b(?:jwt|jsonwebtoken)\s*\.\s*decode\s*(?:<[^<>\n]*>)?\s*\(`)},
+			// jose's decodeJwt reads the claims without the key; jwtVerify is
+			// the checked read.
+			{langs: js, need: "decodeJwt", re: regexp.MustCompile(`\bdecodeJwt\s*(?:<[^<>\n]*>)?\s*\(`), unless: regexp.MustCompile(`\bjwtVerify\s*\(`)},
+			// jjwt's unsigned-token parsers: parseClaimsJwt accepts only a JWT
+			// with no signature, parseUnsecuredClaims is its 0.12 name.
+			{langs: java, need: "parseClaimsJwt|parseUnsecured|parsePlaintextJwt|parseContentJwt", re: regexp.MustCompile(`\.\s*(?:parseClaimsJwt|parseUnsecuredClaims|parseUnsecuredContent|parsePlaintextJwt|parseContentJwt)\s*\(`)},
+			// nimbus parses without verifying; the signature is checked only by
+			// verify(verifier) or a JWTProcessor.
+			{langs: java, need: "SignedJWT|JWTParser|PlainJWT", re: regexp.MustCompile(`\b(?:SignedJWT|JWTParser|PlainJWT)\s*\.\s*parse\s*\(`), unless: regexp.MustCompile(`\.\s*verify\s*\(|JWTProcessor\b|\.\s*process\s*\(`)},
 			{langs: goL, need: "ParseUnverified", re: regexp.MustCompile(`\.\s*ParseUnverified\s*\(`)},
 		},
 	},
@@ -303,7 +316,7 @@ func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.
 	seen := map[string]bool{}
 	for _, r := range allRules {
 		for _, p := range r.patterns {
-			if !slices.Contains(p.langs, lang) || (p.fileOK != nil && !p.fileOK(path)) || !containsAny(content, p.need) {
+			if !slices.Contains(p.langs, lang) || (p.fileOK != nil && !p.fileOK(path)) || !containsAny(content, p.need) || (p.unless != nil && p.unless.Match(content)) {
 				continue
 			}
 			for _, loc := range p.matches(content) {
