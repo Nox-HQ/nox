@@ -1238,6 +1238,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- APPCFG-003 (JWT read without verifying its signature) missed four forms:
+  jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
+  nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls
+  `verify` or a `JWTProcessor`; jose `decodeJwt` (unless the file calls
+  `jwtVerify`) and `app.jwt.decode<T>(`; and `none` anywhere in an accepted
+  algorithms list, not only first (`['HS256', 'none']`). RealVuln dev: +29 TP /
+  +9 FP (the unlabelled ones are server routes accepting `none`), F3
+  40.5 -> 41.0.
+
 - UPLOAD-001 missed unchecked uploads in three ways. A MIME string used as a
   fallback or declared type (`.orElse("application/octet-stream")`,
   `requireNonNullElse(...)`, `getOrDefault`, `.get(k, ...)`, `||`, `??`, `or`,
