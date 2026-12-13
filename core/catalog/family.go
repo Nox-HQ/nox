@@ -74,6 +74,7 @@ var familyRules = []familyRule{
 	{"XXE-", RuleFamily{"xml-external-entity", "XML External Entities"}},
 	{"SQLI-", RuleFamily{"sql-injection", "SQL Injection"}},
 	{"DESER-", RuleFamily{"unsafe-deserialization", "Unsafe Deserialization"}},
+	{"CODEINJ-", RuleFamily{"code-injection", "Code Injection"}},
 	{"AUTHZ-", RuleFamily{"authorization", "Authorization"}},
 	{"AUTHN-", RuleFamily{"authentication", "Authentication"}},
 	{"WEBHOOK-", RuleFamily{"webhook-verification", "Webhook Verification"}},

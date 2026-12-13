@@ -25,7 +25,7 @@ var divergenceBaseline = map[string]struct {
 	findings, over, under int
 }{
 	"precision-suite":  {53, 16, 1},
-	"precision-corpus": {5, 5, 0},
+	"precision-corpus": {6, 6, 0},
 	"refutation-suite": {37, 5, 14},
 }
 

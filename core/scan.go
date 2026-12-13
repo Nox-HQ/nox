@@ -27,6 +27,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/authz"
+	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
@@ -789,6 +790,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
 	sqltextAnalyzer := sqltext.NewAnalyzer()
 	deserialAnalyzer := deserial.NewAnalyzer()
+	codeevalAnalyzer := codeeval.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
@@ -1034,6 +1036,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"codeeval", func(c context.Context) error {
+			fs, err := codeevalAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"credstore", func(c context.Context) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1204,6 +1214,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"xmlentity", xmlentityAnalyzer.Rules()},
 		{"sqltext", sqltextAnalyzer.Rules()},
 		{"deserial", deserialAnalyzer.Rules()},
+		{"codeeval", codeevalAnalyzer.Rules()},
 		{"credstore", credstoreAnalyzer.Rules()},
 		{"upload", uploadAnalyzer.Rules()},
 		{"slop", slopAnalyzer.Rules()},
@@ -2004,6 +2015,15 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// firing on a render_template_string call that a variants CVE signature
 	// (VARIANT-005) already covers. Keeps the more specific signature; reports
 	// the vulnerability once instead of twice.
+	// CODEINJ-001 (text evaluated as code, CWE-94) yields where a taint flow
+	// already reports the line: TAINT-005 names eval CWE-95, a child of
+	// CWE-94, which the CWE-equality yields below would not match. Only
+	// taint (the same scan scope): yielding to AI-049 would make `--only code`
+	// report a finding the full scan withholds.
+	withheld("evaluated text already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWEs(codeeval.RuleID, "TAINT-", "CWE-94", "CWE-95")
+	})
+
 	allFindings.SuppressDuplicateVulnClass("TAINT-")
 
 	// APPCFG-011 (a default password) yields where another rule already reports

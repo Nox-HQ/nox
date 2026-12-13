@@ -666,6 +666,43 @@ func (fs *FindingSet) SuppressCoveredCWE(ruleID string) {
 	fs.items = kept
 }
 
+// SuppressCoveredCWEs drops a finding of ruleID when a finding of a rule
+// whose ID starts with coveredBy, at the same file and line, names any of
+// cwes. It is for a rule whose weakness another rule records under a
+// narrower CWE: CODEINJ-001 (CWE-94, code injection) on a line TAINT-005
+// already reports as CWE-95 (eval injection, a child of CWE-94). The other
+// finding stays. coveredBy keeps the yield inside one scan scope, so that
+// `--only code` reports what the full scan reports for that scope.
+func (fs *FindingSet) SuppressCoveredCWEs(ruleID, coveredBy string, cwes ...string) {
+	type locKey struct {
+		file string
+		line int
+	}
+	covered := make(map[locKey]bool)
+	for i := range fs.items {
+		f := &fs.items[i]
+		if f.RuleID == ruleID || !strings.HasPrefix(f.RuleID, coveredBy) {
+			continue
+		}
+		for _, c := range cweIDs(f.Metadata["cwe"]) {
+			for _, w := range cwes {
+				if c == w {
+					covered[locKey{f.Location.FilePath, f.Location.StartLine}] = true
+				}
+			}
+		}
+	}
+	kept := make([]Finding, 0, len(fs.items))
+	for i := range fs.items {
+		f := fs.items[i]
+		if f.RuleID == ruleID && covered[locKey{f.Location.FilePath, f.Location.StartLine}] {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	fs.items = kept
+}
+
 func coveredAt(classes map[string]struct{}, cwes []string) bool {
 	for _, c := range cwes {
 		if _, ok := classes[c]; ok {

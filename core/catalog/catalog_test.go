@@ -201,8 +201,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// and run as a query, CWE-89).
 	// 1550 -> 1551 adds DESER-001 (data handed to a deserializer that
 	// builds arbitrary objects, CWE-502).
-	if got := len(cat); got != 1551 {
-		t.Errorf("Catalog() returned %d rules, want 1551", got)
+	// 1551 -> 1552 adds CODEINJ-001 (text that is not a constant evaluated
+	// as code, CWE-94).
+	if got := len(cat); got != 1552 {
+		t.Errorf("Catalog() returned %d rules, want 1552", got)
 	}
 }
 

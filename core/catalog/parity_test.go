@@ -10,6 +10,7 @@ import (
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
+	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
 	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
@@ -98,6 +99,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"xmlentity":      xmlentity.NewAnalyzer().Rules(),
 		"sqltext":        sqltext.NewAnalyzer().Rules(),
 		"deserial":       deserial.NewAnalyzer().Rules(),
+		"codeeval":       codeeval.NewAnalyzer().Rules(),
 		"credstore":      credstore.NewAnalyzer().Rules(),
 		"upload":         upload.NewAnalyzer().Rules(),
 		"taintflow":      taintflow.NewAnalyzer().Rules(),

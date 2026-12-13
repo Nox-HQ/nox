@@ -64,7 +64,7 @@ rules most worth fixing surface at the top; an overall roll-up sums every rule.
 |---|---|---|
 | `hardcoded_secret.py` | true positive | SEC-001, SEC-508 (hardcoded AWS access key id) |
 | `prompt_concat.py` | true positive | AI-002 ×2 (user input concatenated into an LLM prompt) |
-| `code_injection.py` | true positive | AI-049 (untrusted input into `eval`) |
+| `code_injection.py` | true positive | AI-049 (untrusted input into `eval`), CODEINJ-001 (non-constant text evaluated as code) |
 | `clean_icon.py` | clean | none (base64 PNG that a naive entropy rule might over-flag) |
 | `clean_config.py` | clean | none (env-var secrets, structured prompt messages) |
 

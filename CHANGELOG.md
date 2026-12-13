@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CODEINJ-001 (CWE-94, high): code or an expression that is not a constant
+  handed to an evaluator -- `eval`, `new Function` with a built body,
+  `vm.run*`, Python `eval`/`exec`/`compile`, a JSR-223 `ScriptEngine`,
+  GroovyShell, SpEL `parseExpression`, OGNL, MVEL, `Velocity.evaluate`.
+  TAINT-005 reports only the evaluations it traces to a request; the dev
+  split's misses were stored formulas and rules. Literals, values checked
+  against a literal allowlist just above, `JSON.parse`/`ast.literal_eval`,
+  XPath `evaluate`, calls quoted in strings, browser bundles and build
+  configs are not reported. It yields to a TAINT-005 flow on the same line
+  (the taint engine names eval CWE-95, a child of CWE-94) through the new
+  `SuppressCoveredCWEs`, which yields only within one scan scope so that
+  `--only code` reports what the full scan does. Dev split: 12 labels matched,
+  29 unmatched (F3 40.2 -> 40.4; Java 28.8 -> 29.0, JS/TS 47.2 -> 47.5).
 - SQLI-001 (CWE-89, high): SQL text built from a value that is not a
   constant and run as a query -- concatenation, an f-string, %- or .format
   formatting, a template or Sprintf on a statement that calls

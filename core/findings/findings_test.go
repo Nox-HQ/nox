@@ -1505,3 +1505,26 @@ func TestFindingSet_SuppressCoveredCWE(t *testing.T) {
 		})
 	}
 }
+
+func TestSuppressCoveredCWEsMatchesAnyListedWeakness(t *testing.T) {
+	at := func(rule, cwe, file string, line int) Finding {
+		return Finding{RuleID: rule, Location: Location{FilePath: file, StartLine: line}, Metadata: map[string]string{"cwe": cwe}}
+	}
+	fs := NewFindingSet()
+	fs.Add(at("CODEINJ-001", "CWE-94", "a.py", 1))
+	fs.Add(at("TAINT-005", "CWE-95", "a.py", 1)) // narrower CWE, same line: covers
+	fs.Add(at("CODEINJ-001", "CWE-94", "a.py", 2))
+	fs.Add(at("TAINT-003", "CWE-79", "a.py", 2)) // unrelated weakness: does not cover
+	fs.Add(at("CODEINJ-001", "CWE-94", "a.py", 3))
+	fs.Add(at("AI-049", "CWE-95", "a.py", 3))      // outside coveredBy: does not cover
+	fs.Add(at("CODEINJ-001", "CWE-94", "b.py", 3)) // its own rule elsewhere never covers
+	fs.SuppressCoveredCWEs("CODEINJ-001", "TAINT-", "CWE-94", "CWE-95")
+	var got []string
+	for _, f := range fs.Findings() {
+		got = append(got, f.RuleID+"@"+f.Location.FilePath+":"+string(rune('0'+f.Location.StartLine)))
+	}
+	want := []string{"TAINT-005@a.py:1", "CODEINJ-001@a.py:2", "TAINT-003@a.py:2", "CODEINJ-001@a.py:3", "AI-049@a.py:3", "CODEINJ-001@b.py:3"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
