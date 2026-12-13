@@ -112,17 +112,81 @@ func operatorPath(path string) bool {
 // or a variable named for an address a user supplies.
 var urlField = regexp.MustCompile(`^(?:` +
 	`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.(?:get)?[A-Za-z]*(?:[Uu]rl|URL|[Uu]ri)(?:\(\))?` +
-	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook)` +
+	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
 	`(?:Url|URL|Uri|_url|_uri)` + `)$`)
 
+// wrapped is a URL expression wrapped in a conversion that does not change
+// where it points: URI.create(x), new URL(x), x.trim().
+var (
+	wrappedCall  = regexp.MustCompile(`^(?:(?:java\.net\.)?URI\.create|new\s+(?:java\.net\.)?(?:URL|URI))\s*\(([\s\S]*)\)$`)
+	wrappedTrail = regexp.MustCompile(`\.(?:trim|strip|toString)\(\)$`)
+	identRe      = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+)
+
+func unwrap(e string) string {
+	for {
+		e = strings.TrimSpace(e)
+		if m := wrappedCall.FindStringSubmatch(e); m != nil {
+			e = m[1]
+			continue
+		}
+		if loc := wrappedTrail.FindStringIndex(e); loc != nil {
+			e = e[:loc[0]]
+			continue
+		}
+		return e
+	}
+}
+
+// userURL reports whether the URL expression is one a user supplies: a
+// record's or body's URL field, a variable named for one, a request-bound
+// parameter (@RequestParam, @PathVariable, @QueryParam ...), or a local
+// assigned from one of these in the window above (up to three hops).
+func userURL(expr, window string, depth int) bool {
+	e := unwrap(expr)
+	if configured.MatchString(e) {
+		return false
+	}
+	if urlField.MatchString(e) {
+		return true
+	}
+	if depth >= 3 || !identRe.MatchString(e) {
+		return false
+	}
+	q := regexp.QuoteMeta(e)
+	if regexp.MustCompile(`@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
+		return true
+	}
+	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatch(window, -1)
+	if len(as) == 0 {
+		return false
+	}
+	return userURL(as[len(as)-1][1], window, depth+1)
+}
+
 // configured is a URL the operator sets, not a user: configuration, the
-// environment, a base URL, a constant-style name.
-var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\.env|properties|props|conf|options|cfg)\b|baseurl|base_url|api_?url|apiurl|^this\.|^self\.)|^[A-Z][A-Z0-9_]*$`)
+// environment, a base URL, a constant-style name, or the URL a connection
+// already opened (http.getURL(), the base of a redirect).
+var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\.env|properties|props|conf|options|cfg)\b|baseurl|base_url|api_?url|apiurl|^this\.|^self\.|^(?:http|conn|connection|urlConnection|con|response|resp)\.getURL\(\))|^[A-Z][A-Z0-9_]*$`)
 
 // destinationCheck is a validation of the destination before the request.
-var destinationCheck = regexp.MustCompile(`(?i)allow(?:ed)?_?(?:list|hosts?|domains?)|whitelist|is_?private|isPrivate|isLoopback|` +
+var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|permitted)_?(?:[a-z0-9]+_?){0,4}?(?:list|hosts?|domains?|origins?)\b|whitelist|is_?private|isPrivate|isLoopback|` +
 	`isSiteLocal|isLinkLocal|isAnyLocal|is_global|ipaddress\.|validate_?(?:url|uri|webhook|callback|destination|target)|` +
 	`assert_?safe|safe_?url|isSafeUrl|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
+
+// checksDestination reports whether the window uses a destination check. An
+// allowlist only declared there (`const allowedHosts = new Set([...])`) checks
+// nothing until something consults it.
+func checksDestination(window string) bool {
+	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
+		if !declared.MatchString(window[m[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+var declared = regexp.MustCompile(`^\w*\s*(?::[^=\n]*)?=[^=]`)
 
 type callSpec struct {
 	re *regexp.Regexp // matched on the masked code; ends at the opening parenthesis
@@ -196,10 +260,11 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
-			if !urlField.MatchString(url) || configured.MatchString(url) {
+			window := windowAbove(text, m[0], 40)
+			if !userURL(url, window, 0) {
 				continue
 			}
-			if destinationCheck.MatchString(windowAbove(text, m[0], 40)) {
+			if checksDestination(window) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])
