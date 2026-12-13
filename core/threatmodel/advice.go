@@ -40,13 +40,7 @@ func (b *builder) limits() []string {
 	if rep.Meta.Offline {
 		out = append(out, "The scan ran offline, so known-vulnerability data was not looked up and dependency findings may be missing.")
 	}
-	n := 0
-	for _, d := range rep.Meta.Degradations {
-		if !d.Advisory {
-			n++
-		}
-	}
-	if n > 0 {
+	if n := incompleteChecks(rep.Meta.Degradations); n > 0 {
 		out = append(out, strconv.Itoa(n)+" check(s) in the scan did not complete (see degradations in findings.json), so evidence from them is missing.")
 	}
 	if b.in.Inventory == nil {
