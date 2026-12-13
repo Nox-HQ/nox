@@ -23,7 +23,9 @@ func TestGoModStdlib(t *testing.T) {
 		line          int
 		ok            bool
 	}{
-		{"toolchain wins", "module m\n\ngo 1.26.3\n\ntoolchain go1.26.11\n", "1.26.11", OriginGoToolchain, 5, true},
+		{"toolchain above go", "module m\n\ngo 1.26.3\n\ntoolchain go1.26.11\n", "1.26.11", OriginGoToolchain, 5, true},
+		// The go command never builds below the go line, whatever toolchain says.
+		{"toolchain below go: the go line wins", "module m\n\ngo 1.26.11\n\ntoolchain go1.26.3\n", "1.26.11", OriginGoToolchain, 3, true},
 		{"go directive alone", "module m\n\ngo 1.26.3\n", "1.26.3", OriginGoDirective, 3, true},
 		{"a language version names the .0 release", "module m\n\ngo 1.22\n", "1.22.0", OriginGoDirective, 3, true},
 		{"a comment is not part of the version", "module m\ngo 1.24.1 // pinned\n", "1.24.1", OriginGoDirective, 2, true},
@@ -119,45 +121,75 @@ func TestToolchainStdlibAdvisoriesAreReported(t *testing.T) {
 		if f.Metadata["stdlib_version_source"] != "toolchain" {
 			t.Errorf("%s stdlib_version_source %q", id, f.Metadata["stdlib_version_source"])
 		}
-		if !strings.Contains(f.Message, "Go 1.26.12") {
+		if f.Confidence != findings.ConfidenceMedium || f.Severity == findings.SeverityInfo {
+			t.Errorf("%s confidence %s severity %s: a toolchain line is a minimum, matched at medium, severity kept", id, f.Confidence, f.Severity)
+		}
+		if !strings.Contains(f.Message, "Go 1.26.12") || !strings.Contains(f.Message, "minimum") {
 			t.Errorf("%s message does not name the fixed Go release: %q", id, f.Message)
 		}
 	}
 }
 
-// Without a toolchain line the go directive is a minimum, not the release the
-// build uses: the finding says so, so a reader does not take it for a pin.
-func TestGoDirectiveStdlibSaysItIsAMinimum(t *testing.T) {
-	dir := t.TempDir()
-	mod := filepath.Join(dir, "go.mod")
-	if err := os.WriteFile(mod, []byte("module example.com/svc\n\ngo 1.26.3\n"), 0o644); err != nil {
-		t.Fatal(err)
+// Without a toolchain line, the go directive is only a minimum, and for a
+// library it says nothing about the toolchain its consumers build with. Before
+// Go 1.21 it is a language version and constrains no toolchain at all. So a
+// bare go line is read only for a module that builds a program (a package
+// main), and its findings are info: visible, never gating (#1273 review).
+func TestGoDirectiveStdlib(t *testing.T) {
+	tests := []struct {
+		name, gomod string
+		main        bool
+		want        bool
+	}{
+		{"main module", "module example.com/svc\n\ngo 1.26.3\n", true, true},
+		{"library", "module example.com/lib\n\ngo 1.26.3\n", false, false},
+		{"pre-1.21 main module", "module example.com/old\n\ngo 1.20\n", true, false},
 	}
-	src := &stubSource{name: "stub", records: map[string][]vulnsource.Record{"stdlib": {
-		stdlibRecord("GO-2026-7049", "1.26.12", "net/http"),
-	}}}
-	arts := []discovery.Artifact{{Path: "go.mod", AbsPath: mod, Type: discovery.Lockfile}}
-	_, fs, err := NewAnalyzer(WithSource(src)).ScanArtifacts(context.Background(), arts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var f *findings.Finding
-	for _, x := range fs.Findings() {
-		if x.Metadata["package"] == "stdlib" {
-			f = &x
-		}
-	}
-	if f == nil {
-		t.Fatal("no stdlib finding from the go directive")
-	}
-	if f.Location.StartLine != 3 || f.Metadata["stdlib_version_source"] != "go_directive" {
-		t.Errorf("line %d source %q", f.Location.StartLine, f.Metadata["stdlib_version_source"])
-	}
-	if f.Confidence != findings.ConfidenceMedium {
-		t.Errorf("confidence %s: a minimum is matched like a range's lower bound, at medium", f.Confidence)
-	}
-	if !strings.Contains(f.Message, "minimum") {
-		t.Errorf("message does not say the go directive is a minimum: %q", f.Message)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mod := filepath.Join(dir, "go.mod")
+			if err := os.WriteFile(mod, []byte(tt.gomod), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pkg := "package lib\n\nfunc F() {}\n"
+			if tt.main {
+				pkg = "package main\n\nfunc main() {}\n"
+			}
+			src := filepath.Join(dir, "main.go")
+			if err := os.WriteFile(src, []byte(pkg), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stub := &stubSource{name: "stub", records: map[string][]vulnsource.Record{"stdlib": {
+				stdlibRecord("GO-2026-7049", "1.26.12", "net/http"),
+			}}}
+			arts := []discovery.Artifact{
+				{Path: "go.mod", AbsPath: mod, Type: discovery.Lockfile},
+				{Path: "main.go", AbsPath: src, Type: discovery.Source},
+			}
+			_, fs, err := NewAnalyzer(WithSource(stub)).ScanArtifacts(context.Background(), arts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var f *findings.Finding
+			for _, x := range fs.Findings() {
+				if x.Metadata["package"] == "stdlib" {
+					f = &x
+				}
+			}
+			if (f != nil) != tt.want {
+				t.Fatalf("stdlib finding = %v, want %v", f != nil, tt.want)
+			}
+			if f == nil {
+				return
+			}
+			if f.Severity != findings.SeverityInfo || f.Metadata["stdlib_version_source"] != "go_directive" {
+				t.Errorf("severity %s source %q: a bare go line is info", f.Severity, f.Metadata["stdlib_version_source"])
+			}
+			if !strings.Contains(f.Message, "minimum") {
+				t.Errorf("message does not say the go directive is a minimum: %q", f.Message)
+			}
+		})
 	}
 }
 

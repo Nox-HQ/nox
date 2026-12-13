@@ -3,7 +3,12 @@ package deps
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/nox-hq/nox/core/discovery"
 )
 
 // The Go standard library is a dependency like any other, and the Go
@@ -11,11 +16,15 @@ import (
 // "stdlib" (#1270). A compiled binary records the release it was linked with
 // (gobinary.go); a source tree states it in go.mod:
 //
-//   - `toolchain go1.26.11` names the release the go command builds with (it
-//     switches to at least that toolchain), so it is read as the version.
-//   - Without one, `go 1.26.3` is the minimum release the module accepts. A
-//     newer local toolchain may build it instead, so a finding read from it
-//     says the version is a minimum.
+//   - `toolchain go1.26.11` makes the go command build with at least that
+//     release, and never below the go line, so the version read is the higher
+//     of the two. It is a minimum (a newer local toolchain wins under
+//     GOTOOLCHAIN=auto): matched at medium confidence, and the finding says so.
+//   - Without one, `go 1.26.3` is only the minimum the module accepts, and for
+//     a library it says nothing about the toolchain its consumers build with.
+//     Before Go 1.21 it is a language version and constrains no toolchain. So
+//     a bare go line is read only for a module that builds a program (a
+//     package main) and only from 1.21 on, and its findings are info.
 //
 // Reachability needs nothing new: `go list -deps` lists standard-library
 // packages alongside module ones, so an advisory scoped to net/http is judged
@@ -58,9 +67,12 @@ func goModStdlib(content []byte) (pkg Package, line int, ok bool) {
 		}
 	}
 	switch {
+	case toolVer != "" && goVer != "" && compareGoVersions(goVer, toolVer) > 0:
+		// The go command never builds below the go line.
+		return Package{Name: "stdlib", Version: goVer, Ecosystem: "go", Origin: OriginGoToolchain}, goLine, true
 	case toolVer != "":
 		return Package{Name: "stdlib", Version: toolVer, Ecosystem: "go", Origin: OriginGoToolchain}, toolLine, true
-	case goVer != "":
+	case goVer != "" && compareGoVersions(goVer, "1.21.0") >= 0:
 		return Package{Name: "stdlib", Version: goVer, Ecosystem: "go", Origin: OriginGoDirective}, goLine, true
 	}
 	return Package{}, 0, false
@@ -115,9 +127,10 @@ func stdlibNote(meta map[string]string, pkg Package) string {
 	switch pkg.Origin {
 	case OriginGoToolchain:
 		meta["stdlib_version_source"] = "toolchain"
+		note = " [Go " + pkg.Version + " is the minimum release go.mod's go and toolchain lines allow; a newer local toolchain may build it]"
 	case OriginGoDirective:
 		meta["stdlib_version_source"] = "go_directive"
-		note = " [Go " + pkg.Version + " is go.mod's minimum release; a newer local toolchain may build it]"
+		note = " [Go " + pkg.Version + " is go.mod's minimum release and no toolchain line pins one; a newer local toolchain may build it, so this is info]"
 	default:
 		return ""
 	}
@@ -125,4 +138,62 @@ func stdlibNote(meta map[string]string, pkg Package) string {
 		note += " [fixed in Go " + fixed + "]"
 	}
 	return note
+}
+
+// buildsProgram reports whether the module rooted at modDir has a package
+// main of its own (not in a nested module, not test code): a bare go line
+// is read only for such a module. Only the first lines of each file are read.
+func buildsProgram(modDir string, artifacts []discovery.Artifact, nested map[string]bool) bool {
+	for _, art := range artifacts {
+		if art.Type != discovery.Source || !strings.HasSuffix(art.AbsPath, ".go") || strings.HasSuffix(art.AbsPath, "_test.go") {
+			continue
+		}
+		if moduleDirOf(filepath.Dir(art.AbsPath), modDir, nested) != modDir {
+			continue
+		}
+		if declaresPackageMain(art.AbsPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleDirOf is the nearest module root at or above dir, stopping at modDir.
+func moduleDirOf(dir, modDir string, nested map[string]bool) string {
+	for d := dir; ; d = filepath.Dir(d) {
+		if d == modDir || nested[d] {
+			return d
+		}
+		if !strings.HasPrefix(d, modDir+string(filepath.Separator)) {
+			return ""
+		}
+	}
+}
+
+// declaresPackageMain reads the package clause from the head of a Go file.
+func declaresPackageMain(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	sc := newLineScanner(io.LimitReader(f, 16<<10))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "package ") {
+			return strings.Fields(line)[1] == "main"
+		}
+	}
+	return false
+}
+
+// goModDirs is the directory of every go.mod among the artifacts.
+func goModDirs(artifacts []discovery.Artifact) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range artifacts {
+		if filepath.Base(a.AbsPath) == "go.mod" {
+			out[filepath.Dir(a.AbsPath)] = true
+		}
+	}
+	return out
 }

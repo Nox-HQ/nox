@@ -603,7 +603,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// The standard library at the release go.mod builds with (#1270).
 			// Added here, located at its directive, rather than by
 			// resolveGoPackages, whose result is the module graph.
-			if std, line, ok := goModStdlib(content); ok && err == nil {
+			if std, line, ok := goModStdlib(content); ok && err == nil &&
+				(std.Origin != OriginGoDirective || buildsProgram(filepath.Dir(art.AbsPath), artifacts, goModDirs(artifacts))) {
 				inventory.Add(std)
 				sources = append(sources, pkgSource{lockfilePath: art.Path, absDir: filepath.Dir(art.AbsPath), line: line})
 			}
@@ -1058,6 +1059,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text.add(note)
 					sev, note = demoteBuildStageOnly(meta, buildStage, sev)
 					text.add(note)
+					if pkg.Origin == OriginGoDirective {
+						// A bare go line is a minimum no toolchain pins: shown, not gating.
+						sev = findings.SeverityInfo
+					}
 					// Applicability: how far the argument from "this advisory
 					// exists" to "an attacker can use it here" actually got, and
 					// why it stopped. Recorded on every dependency finding,
@@ -1146,7 +1151,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					// A range's lower bound is what the manifest permits, not
 					// what was installed, so the match is weaker than a lock entry.
 					confidence := findings.ConfidenceHigh
-					if pkg.Spec != "" || pkg.Origin == OriginGoDirective {
+					if pkg.Spec != "" || pkg.Origin == OriginGoDirective || pkg.Origin == OriginGoToolchain {
 						confidence = findings.ConfidenceMedium
 					}
 					loc := findings.Location{FilePath: lockfilePath, StartLine: startLine}

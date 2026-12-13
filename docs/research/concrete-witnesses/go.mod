@@ -5,4 +5,4 @@
 // (see replay/), the same way a user reaches it.
 module github.com/nox-hq/nox/docs/research/concrete-witnesses
 
-go 1.27.5
+go 1.26
