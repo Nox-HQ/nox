@@ -166,6 +166,10 @@ func TestAngularBindHTMLFilterAndScripts(t *testing.T) {
 			"app.filter('unsafe', function($sce) { return function(v) { return $sce.trustAsHtml(v); }; });\n", []int{1}},
 		{"filter that returns no trusted value", "<p ng-bind-html=\"post.body | linky\"></p>\n", "app/filters.js",
 			"app.filter('linky', function($sce) { return function(v) { return $sce.getTrustedHtml(v); }; });\n", nil},
+		{"two filters in one file, only the other returns trusted", "<p ng-bind-html=\"post.body | linky\"></p>\n", "app/filters.js",
+			"app.filter('unsafe', function($sce) { return function(v) { return $sce.trustAsHtml(v); }; });\napp.filter('linky', function() { return function(v) { return v; }; });\n", nil},
+		{"filter returning a trusted URL, not HTML", "<p ng-bind-html=\"post.body | src\"></p>\n", "app/filters.js",
+			"app.filter('src', function($sce) { return function(v) { return $sce.trustAs($sce.URL, v); }; });\n", nil},
 		{"an ES module script", "<p ng-bind-html=\"vm.html\"></p>\n", "app/ctrl.mjs", "vm.html = $sce.trustAsHtml(x);\n", []int{1}},
 		{"a TSX script", "<p ng-bind-html=\"vm.html\"></p>\n", "app/ctrl.tsx", "vm.html = $sce.trustAsHtml(x);\n", []int{1}},
 	}

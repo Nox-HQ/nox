@@ -145,7 +145,7 @@ var (
 	// A filter whose function returns a trusted value: the binding names the
 	// filter (`post.body | unsafe`), so the filter's name counts as trusted.
 	sceFilter        = regexp.MustCompile(`\.filter\s*\(\s*["']([A-Za-z_$][\w$]*)["']`)
-	sceReturnTrusted = regexp.MustCompile(`return\s+\$sce\s*\.\s*trustAs(?:Html)?\s*\(`)
+	sceReturnTrusted = regexp.MustCompile(`return\s+\$sce\s*\.\s*(?:trustAsHtml\s*\(|trustAs\s*\(\s*(?:\$sce\s*\.\s*HTML|["']html["'])\s*,)`)
 	sceDisabled      = regexp.MustCompile(`\$sceProvider\s*\.\s*enabled\s*\(\s*false\s*\)`)
 
 	// JSF, Facelets, Struts, JSP.
@@ -238,13 +238,34 @@ func sceTrust(ctx context.Context, artifacts []discovery.Artifact) (map[string]b
 		for _, m := range sceTrusted.FindAllSubmatch(content, -1) {
 			trusted[string(m[1])] = true
 		}
-		if sceReturnTrusted.Match(content) {
-			for _, m := range sceFilter.FindAllSubmatch(content, -1) {
-				trusted[string(m[1])] = true
+		for _, m := range sceFilter.FindAllSubmatchIndex(content, -1) {
+			// Only the function this .filter(...) call registers: from the
+			// call's opening parenthesis to the one that closes it.
+			if sceReturnTrusted.Match(callBody(content, strings.LastIndexByte(string(content[:m[2]]), '('))) {
+				trusted[string(content[m[2]:m[3]])] = true
 			}
 		}
 	}
 	return trusted, false
+}
+
+// callBody returns content from the parenthesis at open to the one that
+// closes it, or to the end when it is never closed. Parentheses inside string
+// literals and comments are counted too: a heuristic bound, not a parser.
+func callBody(content []byte, open int) []byte {
+	depth := 0
+	for i := open; i < len(content); i++ {
+		switch content[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return content[open : i+1]
+			}
+		}
+	}
+	return content[open:]
 }
 
 // attrValue is the value of a double- or single-quoted attribute match.
