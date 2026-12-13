@@ -44,10 +44,13 @@
 //     the developer's own markup; both are left out.
 //
 //   - AngularJS (.html, .htm): `ng-bind-html="expr"` only where the project's
-//     scripts mark that value trusted (`x = $sce.trustAsHtml(...)`, matched by
-//     the bound name's last segment) or switch $sce off
-//     (`$sceProvider.enabled(false)`). Otherwise AngularJS sanitizes the value
-//     ($sanitize) or refuses to bind it.
+//     scripts (.js, .mjs, .cjs, .jsx, .ts, .tsx) mark that value trusted --
+//     `x = $sce.trustAsHtml(...)`, `x: $sce.trustAs($sce.HTML, ...)`, or a
+//     filter that returns a trusted value and that the binding names -- or
+//     switch $sce off (`$sceProvider.enabled(false)`). Otherwise AngularJS
+//     sanitizes the value ($sanitize) or refuses to bind it. The value is
+//     matched by the bound name's last segment across the project's scripts, a
+//     heuristic: an unrelated binding of the same name is linked too.
 //
 // KNOWN LIMITS: Vue `v-html` is not reported; most of its uses print markup
 // the application built, and on the dev split none of 38 was labelled. JSP EL (`${x}` in template text, also
@@ -136,8 +139,14 @@ var (
 	ngBindHTML       = regexp.MustCompile(`\b(?:data-)?ng-bind-html\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 	ngBoundName      = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*$`)
 	// In the project's scripts: a value marked trusted, and $sce switched off.
-	sceTrusted  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*=\s*\$sce\.trustAsHtml\s*\(`)
-	sceDisabled = regexp.MustCompile(`\$sceProvider\s*\.\s*enabled\s*\(\s*false\s*\)`)
+	// A value marked trusted as HTML: `x = ...` or an object key `x: ...`, from
+	// trustAsHtml or trustAs with the HTML context.
+	sceTrusted = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?:=|:)\s*\$sce\s*\.\s*(?:trustAsHtml\s*\(|trustAs\s*\(\s*(?:\$sce\s*\.\s*HTML|["']html["'])\s*,)`)
+	// A filter whose function returns a trusted value: the binding names the
+	// filter (`post.body | unsafe`), so the filter's name counts as trusted.
+	sceFilter        = regexp.MustCompile(`\.filter\s*\(\s*["']([A-Za-z_$][\w$]*)["']`)
+	sceReturnTrusted = regexp.MustCompile(`return\s+\$sce\s*\.\s*trustAs(?:Html)?\s*\(`)
+	sceDisabled      = regexp.MustCompile(`\$sceProvider\s*\.\s*enabled\s*\(\s*false\s*\)`)
 
 	// JSF, Facelets, Struts, JSP.
 	markupNoEscape = regexp.MustCompile(`\bescape(?:Html)?\s*=\s*["']false["']`)
@@ -215,7 +224,7 @@ func sceTrust(ctx context.Context, artifacts []discovery.Artifact) (map[string]b
 			break
 		}
 		switch strings.ToLower(filepath.Ext(art.Path)) {
-		case ".js", ".ts":
+		case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx":
 		default:
 			continue
 		}
@@ -228,6 +237,11 @@ func sceTrust(ctx context.Context, artifacts []discovery.Artifact) (map[string]b
 		}
 		for _, m := range sceTrusted.FindAllSubmatch(content, -1) {
 			trusted[string(m[1])] = true
+		}
+		if sceReturnTrusted.Match(content) {
+			for _, m := range sceFilter.FindAllSubmatch(content, -1) {
+				trusted[string(m[1])] = true
+			}
 		}
 	}
 	return trusted, false

@@ -1238,6 +1238,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XSS-001 read an AngularJS value as trusted only from `x =
+  $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads
+  `$sce.trustAs($sce.HTML, ...)` / `trustAs('html', ...)`, a trusted value set
+  as an object key (`{ body: $sce.trustAsHtml(...) }`), a filter that returns a
+  trusted value when the binding names it (`post.body | unsafe`), and .mjs,
+  .cjs, .jsx and .tsx scripts. Other `$sce` contexts (URL, JS) do not count.
+  No change on the RealVuln dev split.
+
 - XSS-001 (template output without HTML escaping) did not read Thymeleaf or
   AngularJS. It now reports Thymeleaf `th:utext="${...}"` (single or double
   quoted), one finding per attribute, in any .html file; a message key
