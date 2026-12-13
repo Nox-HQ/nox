@@ -1,6 +1,6 @@
 module example.com/nox-demo/multi-stack/api
 
-go 1.25
+go 1.27.5
 
 // This is a demo module intentionally NOT wired up to a working
 // build. It exists so nox can read it as a Go file with imports

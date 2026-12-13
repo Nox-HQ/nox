@@ -483,10 +483,11 @@ func TestScanArtifacts(t *testing.T) {
 		t.Fatalf("ScanArtifacts returned error: %v", err)
 	}
 
-	// Should have 3 packages: 1 from go.mod + 2 from requirements.txt.
+	// Should have 4 packages: 1 module and the standard library from go.mod,
+	// 2 from requirements.txt.
 	pkgs := inventory.Packages()
-	if len(pkgs) != 3 {
-		t.Fatalf("expected 3 packages, got %d: %+v", len(pkgs), pkgs)
+	if len(pkgs) != 4 {
+		t.Fatalf("expected 4 packages, got %d: %+v", len(pkgs), pkgs)
 	}
 
 	// FindingSet should be empty (no OSV lookups yet).
@@ -496,8 +497,8 @@ func TestScanArtifacts(t *testing.T) {
 
 	// Check ecosystem filtering.
 	goPkgs := inventory.ByEcosystem("go")
-	if len(goPkgs) != 1 {
-		t.Fatalf("expected 1 go package, got %d", len(goPkgs))
+	if len(goPkgs) != 2 {
+		t.Fatalf("expected 2 go packages, got %d", len(goPkgs))
 	}
 
 	pypiPkgs := inventory.ByEcosystem("pypi")

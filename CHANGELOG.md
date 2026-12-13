@@ -1238,6 +1238,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Go standard-library advisories were not reported for source trees (#1270):
+  only a compiled binary named the standard library's version, so a module on
+  `toolchain go1.26.11` got no finding for GO-2026-7049 and bumping `x/net`
+  alone turned the scan green. go.mod's `toolchain` directive (else its `go`
+  directive) now inventories `stdlib` at that release, located at the
+  directive, judged by `go list -deps` like any Go module. The message names
+  the fixed Go release and `nox fix` proposes `go get toolchain@goX`. Read from
+  the `go` directive alone, the version is a minimum: the finding says so and
+  is medium confidence. A binary's standard library is now manual (rebuild),
+  not `go get stdlib@v…`, and the fix planner skips every finding the scan
+  marked manual.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls

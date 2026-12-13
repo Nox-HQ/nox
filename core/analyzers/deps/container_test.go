@@ -720,13 +720,14 @@ RUN go build -o app
 	}
 
 	allPkgs := inventory.Packages()
-	if len(allPkgs) != 2 {
-		t.Fatalf("expected 2 packages (1 go + 1 docker), got %d: %+v", len(allPkgs), allPkgs)
+	// The go module, its standard library (the go directive), and the image.
+	if len(allPkgs) != 3 {
+		t.Fatalf("expected 3 packages (2 go + 1 docker), got %d: %+v", len(allPkgs), allPkgs)
 	}
 
 	goPkgs := inventory.ByEcosystem("go")
-	if len(goPkgs) != 1 {
-		t.Errorf("expected 1 go package, got %d", len(goPkgs))
+	if len(goPkgs) != 2 {
+		t.Errorf("expected 2 go packages, got %d", len(goPkgs))
 	}
 
 	dockerPkgs := inventory.ByEcosystem("docker")
