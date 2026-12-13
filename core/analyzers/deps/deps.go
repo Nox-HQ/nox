@@ -618,6 +618,14 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			for _, m := range goModIndirect(content) {
 				use.goIndirect[m] = true
 			}
+			// The standard library at the release go.mod builds with (#1270).
+			// Added here, located at its directive, rather than by
+			// resolveGoPackages, whose result is the module graph.
+			if std, line, ok := goModStdlib(content); ok && err == nil &&
+				(std.Origin != OriginGoDirective || buildsProgram(filepath.Dir(art.AbsPath), artifacts, goModDirs(artifacts))) {
+				inventory.Add(std)
+				sources = append(sources, pkgSource{lockfilePath: art.Path, absDir: filepath.Dir(art.AbsPath), line: line})
+			}
 		case "pom.xml":
 			var unresolved []unresolvedMaven
 			pkgs, unresolved, err = poms.packages(filepath.ToSlash(art.Path))
@@ -1020,6 +1028,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 						}
 						if pkg.Origin == OriginImage {
 							addImageRemediation(meta, imageRef, pkg.Name, fixVer)
+						} else if isStdlib(pkg) {
+							addStdlibRemediation(meta, pkg, fixVer)
 						}
 					}
 					if pkg.Origin == OriginImage {
@@ -1033,6 +1043,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text := vulnText{
 						shown:    headline("Known vulnerability "+ov.ID, pkg.Name, pkg.Version, ov.Summary),
 						identity: fmt.Sprintf("Known vulnerability %s in %s@%s: %s", ov.ID, pkg.Name, pkg.Version, ov.Summary),
+					}
+					if isStdlib(pkg) {
+						text.add(stdlibNote(meta, pkg))
 					}
 					if pkg.Spec != "" {
 						// The version is a range's lower bound, not an install.
@@ -1071,6 +1084,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text.add(note)
 					sev, note = demoteBuildStageOnly(meta, buildStage, sev)
 					text.add(note)
+					if pkg.Origin == OriginGoDirective {
+						// A bare go line is a minimum no toolchain pins: shown, not gating.
+						sev = findings.SeverityInfo
+					}
 					// Applicability: how far the argument from "this advisory
 					// exists" to "an attacker can use it here" actually got, and
 					// why it stopped. Recorded on every dependency finding,
@@ -1087,7 +1104,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					switch {
 					case goFromSource:
 						verdict = raiseOnListedSymbol(verdict, meta, goGraph, &ov, pkg.Name)
-						addImportedMetadata(meta, srcImports, pkg.Name)
+						if !isStdlib(pkg) {
+							// The standard library is not a module an import names.
+							addImportedMetadata(meta, srcImports, pkg.Name)
+						}
 					case pkg.Ecosystem == "go":
 						meta["package_origin"] = pkg.Origin
 					case pkg.Origin == OriginImage:
@@ -1156,7 +1176,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					// A range's lower bound is what the manifest permits, not
 					// what was installed, so the match is weaker than a lock entry.
 					confidence := findings.ConfidenceHigh
-					if pkg.Spec != "" {
+					if pkg.Spec != "" || pkg.Origin == OriginGoDirective || pkg.Origin == OriginGoToolchain {
 						confidence = findings.ConfidenceMedium
 					}
 					loc := findings.Location{FilePath: lockfilePath, StartLine: startLine}
