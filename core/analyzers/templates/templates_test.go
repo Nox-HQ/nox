@@ -66,6 +66,18 @@ func TestRawTemplateOutput(t *testing.T) {
 		{"JSP request value after an import on the same line", "x.jsp",
 			"<c:import url=\"a.jsp\"/> <%= request.getParameter(\\\"q\\\") %>\n", []int{1}},
 		{"JSF escaped output", "web/messages.xhtml", "<h:outputText value=\"#{m.body}\"/>\n", nil},
+		// Thymeleaf, Angular: attributes that print without escaping
+		{"Thymeleaf th:utext of a model value", "src/main/resources/templates/p.html",
+			"<p th:utext=\"${product.description}\">Description</p>\n", []int{1}},
+		{"two th:utext on one line", "templates/t.html",
+			"<td th:utext=\"${a.body}\"></td><td th:utext=\"${b.body}\"></td>\n", []int{1, 1}},
+		{"th:utext of a message key", "templates/t.html",
+			"<span th:utext=\"#{header.logout}\"></span>\n<span th:utext=\"#{${field.friendlyName}}\"></span>\n", nil},
+		{"th:utext of a message lookup", "templates/t.html",
+			"<span th:utext=\"${#messages.msgOrNull(section.key)}\"></span>\n", nil},
+		{"th:text is escaped", "templates/t.html", "<p th:text=\"${product.description}\"></p>\n", nil},
+		{"single-quoted th:utext", "templates/t.html", "<p th:utext='${product.description}'></p>\n", []int{1}},
+		{"th:utext of a string literal", "templates/t.html", "<p th:utext=\"${'<br/>'}\"></p>\n", nil},
 		// Not a template
 		{"a Python file", "app/views.py", "x = '{{ q|safe }}'\n", nil},
 	}
@@ -95,5 +107,95 @@ func TestScanArtifacts(t *testing.T) {
 	got := fs.Findings()
 	if len(got) != 1 || got[0].RuleID != "XSS-001" || got[0].Metadata["cwe"] != "CWE-79" {
 		t.Fatalf("findings = %+v, want one XSS-001 CWE-79", got)
+	}
+}
+
+// TestAngularBindHTML reads ng-bind-html with the project's scripts: AngularJS
+// sanitizes a bound value unless it was marked trusted with $sce.trustAsHtml or
+// $sce is switched off.
+func TestAngularBindHTML(t *testing.T) {
+	const view = "<pre ng-bind-html=\"vm.searchResults\"></pre>\n<span ng-bind-html='vm.user.firstName'></span>\n<b ng-bind-html=\"'<i>x</i>'\"></b>\n"
+	cases := []struct {
+		name, script string
+		want         []int
+	}{
+		{"value marked trusted", "vm.searchResults = $sce.trustAsHtml(response);\n", []int{1}},
+		{"no value marked trusted: sanitized", "vm.searchResults = response;\n", nil},
+		{"$sce switched off", "$sceProvider.enabled(false);\n", []int{1, 2}},
+		{"trustAs with the HTML context", "vm.searchResults = $sce.trustAs($sce.HTML, response);\n", []int{1}},
+		{"trustAs with the 'html' string", "vm.searchResults = $sce.trustAs('html', response);\n", []int{1}},
+		{"trusted value as an object key", "vm.user = { firstName: $sce.trustAsHtml(r.first) };\n", []int{2}},
+		{"trustAs of another context", "vm.searchResults = $sce.trustAs($sce.URL, response);\n", nil},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		write := func(rel, body string) discovery.Artifact {
+			abs := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(abs, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return discovery.Artifact{Path: rel, AbsPath: abs}
+		}
+		arts := []discovery.Artifact{write("app/search.html", view), write("app/search.controller.js", c.script)}
+		fs, err := NewAnalyzer().ScanArtifacts(context.Background(), arts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, f := range fs.Findings() {
+			got = append(got, f.Location.StartLine)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: reported lines %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAngularBindHTMLFilterAndScripts covers a filter that returns a trusted
+// value (the binding names the filter) and the script extensions read.
+func TestAngularBindHTMLFilterAndScripts(t *testing.T) {
+	cases := []struct {
+		name, view, scriptPath, script string
+		want                           []int
+	}{
+		{"filter returning a trusted value", "<p ng-bind-html=\"post.body | unsafe\"></p>\n", "app/filters.js",
+			"app.filter('unsafe', function($sce) { return function(v) { return $sce.trustAsHtml(v); }; });\n", []int{1}},
+		{"filter that returns no trusted value", "<p ng-bind-html=\"post.body | linky\"></p>\n", "app/filters.js",
+			"app.filter('linky', function($sce) { return function(v) { return $sce.getTrustedHtml(v); }; });\n", nil},
+		{"two filters in one file, only the other returns trusted", "<p ng-bind-html=\"post.body | linky\"></p>\n", "app/filters.js",
+			"app.filter('unsafe', function($sce) { return function(v) { return $sce.trustAsHtml(v); }; });\napp.filter('linky', function() { return function(v) { return v; }; });\n", nil},
+		{"filter returning a trusted URL, not HTML", "<p ng-bind-html=\"post.body | src\"></p>\n", "app/filters.js",
+			"app.filter('src', function($sce) { return function(v) { return $sce.trustAs($sce.URL, v); }; });\n", nil},
+		{"an ES module script", "<p ng-bind-html=\"vm.html\"></p>\n", "app/ctrl.mjs", "vm.html = $sce.trustAsHtml(x);\n", []int{1}},
+		{"a TSX script", "<p ng-bind-html=\"vm.html\"></p>\n", "app/ctrl.tsx", "vm.html = $sce.trustAsHtml(x);\n", []int{1}},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		var arts []discovery.Artifact
+		for rel, body := range map[string]string{"app/v.html": c.view, c.scriptPath: c.script} {
+			abs := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(abs, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			arts = append(arts, discovery.Artifact{Path: rel, AbsPath: abs})
+		}
+		fs, err := NewAnalyzer().ScanArtifacts(context.Background(), arts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, f := range fs.Findings() {
+			got = append(got, f.Location.StartLine)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: reported lines %v, want %v", c.name, got, c.want)
+		}
 	}
 }

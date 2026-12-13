@@ -1256,6 +1256,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer open. nox's own build-stage IAC-123 waivers matched nothing and
   are removed.
 
+- XSS-001 read an AngularJS value as trusted only from `x =
+  $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads
+  `$sce.trustAs($sce.HTML, ...)` / `trustAs('html', ...)`, a trusted value set
+  as an object key (`{ body: $sce.trustAsHtml(...) }`), a filter whose own
+  function returns a value trusted as HTML when the binding names it
+  (`post.body | unsafe`; other filters in the same file do not count), and .mjs,
+  .cjs, .jsx and .tsx scripts. Other `$sce` contexts (URL, JS) do not count.
+  No change on the RealVuln dev split.
+
+- XSS-001 (template output without HTML escaping) did not read Thymeleaf or
+  AngularJS. It now reports Thymeleaf `th:utext="${...}"` (single or double
+  quoted), one finding per attribute, in any .html file; a message key
+  (`#{...}`, `#messages`) or a string literal is left out. AngularJS
+  `ng-bind-html` is reported only where the project's scripts assign the bound
+  name from `$sce.trustAsHtml(...)` or switch `$sce` off; otherwise AngularJS
+  sanitizes the value. RealVuln dev: +10 TP / +20 FP, F3 41.2 -> 41.3 (Java
+  30.4 -> 30.7). Vue `v-html` stays out: none of its 38 dev uses is labelled.
+
 - Go standard-library advisories were not reported for source trees (#1270):
   only a compiled binary named the standard library's version, so a module on
   `toolchain go1.26.11` got no finding for GO-2026-7049 and bumping `x/net`
@@ -1289,6 +1307,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are now left out of that line and of `provenance.degradations`; a failed
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
+
+- `nox model` derived data stores from packages the program never uses, and
+  missed one it does (#1251). The CycloneDX SBOM now records, per component,
+  `scope: excluded` with `nox:dockerfile_stage` for a package only a build
+  stage holds, and `nox:imported` (true/false) where nox reads the project's
+  non-test imports for that ecosystem. The model derives no store or service
+  from a build-time or unimported package, names the unimported ones on the
+  dependencies element, and counts build-time packages apart. Pure-Go SQLite
+  drivers (modernc.org/sqlite, glebarez, zombiezen, ncruces) are stores.
+  rollops: MySQL and PostgreSQL (go.sum only) -> SQLite (modernc, imported);
+  kiln: no SQLite from the build image's sqlite3, 118 build-time packages
+  not counted. "Not imported" is asserted only where it is evidence: a package
+  the project declares itself (a manifest, requirements.txt, a direct go.mod
+  requirement) that no imported library is known to load. A driver an ORM
+  opens by configuration (Django, SQLAlchemy, Sequelize, knex, TypeORM,
+  ActiveRecord; Rails requires every Gemfile gem), a package only a lockfile
+  lists, and a Go module go.mod requires as `// indirect` are unknown, and
+  their store stays; when the scan enumerated the Go link set, that decides.
+  gorm's driver modules are stores. A Dockerfile stage that can be the
+  `--target` ships, as for IAC-123 (core/dockerstage), so a `prod` stage
+  followed by a `test` stage is not marked build-only in the SBOM.
 
 - IAC-013 never matched a reusable workflow or an action in a subdirectory
   (#1257): its pattern allowed only `owner/repo@ref`, so

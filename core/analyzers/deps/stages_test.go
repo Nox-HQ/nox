@@ -23,6 +23,16 @@ func TestBuildOnlyStages(t *testing.T) {
 		want       []string // index-aligned with ParseDockerfile's images
 	}{
 		{
+			// docker build --target prod (#1277 review): prod is not the last
+			// stage, but nothing builds on it or copies from it, so it can be
+			// the image that ships. Its packages are not build-only.
+			name: "a stage before the last can be the build target",
+			dockerfile: "FROM " + a + " AS build\nRUN go build -o /app\n" +
+				"FROM " + b + " AS prod\nCOPY --from=build /app /app\n" +
+				"FROM " + a + " AS test\nRUN go test ./...\n",
+			want: []string{"build", "", ""},
+		},
+		{
 			name:       "single stage ships",
 			dockerfile: "FROM " + a + "\nRUN go build\n",
 			want:       []string{""},
