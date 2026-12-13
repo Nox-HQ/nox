@@ -1,0 +1,188 @@
+package authz
+
+import (
+	"strings"
+	"testing"
+)
+
+// #1250: rollops builds its console's routes on a fresh ServeMux inside
+// (*Server).Handler(), and main wraps that handler in uiAuth before mounting
+// it. The webhook constructor verifies GitHub's HMAC before it runs anything.
+// Only the routes that are public on purpose may be leads.
+func rollopsShape(mountUI string) map[string]string {
+	return map[string]string{
+		"go.mod": "module example.com/rollops\n\ngo 1.27.5\n",
+		"internal/ui/ui.go": `package ui
+
+import "net/http"
+
+type Server struct{}
+
+func New() *Server { return &Server{} }
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /ui/api/promote", s.apiPromote)
+	mux.HandleFunc("POST /ui/api/pause", s.apiPause)
+	mux.HandleFunc("GET /ui/", s.index)
+	return mux
+}
+
+func (s *Server) apiPromote(w http.ResponseWriter, r *http.Request) { s.act(w, r) }
+func (s *Server) apiPause(w http.ResponseWriter, r *http.Request)   { s.act(w, r) }
+func (s *Server) index(w http.ResponseWriter, r *http.Request)      {}
+func (s *Server) act(w http.ResponseWriter, r *http.Request)        {}
+`,
+		"internal/git/webhook.go": `package git
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+)
+
+func WebhookHandler(secret []byte, tick func()) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(secret) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		mac := hmac.New(sha256.New, secret)
+		want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+		if !hmac.Equal([]byte(want), []byte(r.Header.Get("X-Hub-Signature-256"))) {
+			http.NotFound(w, r)
+			return
+		}
+		tick()
+	})
+}
+`,
+		"cmd/rollopsd/main.go": `package main
+
+import (
+	"net/http"
+
+	"example.com/rollops/internal/git"
+	"example.com/rollops/internal/ui"
+)
+
+func main() {
+	top := http.NewServeMux()
+` + mountUI + `
+	top.Handle("/v1/hooks/github", git.WebhookHandler(secret, tick))
+	top.HandleFunc("/healthz", health)
+	http.ListenAndServe(":8080", top)
+}
+
+func uiAuth(next http.Handler, o *OIDC) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !o.ok(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func health(w http.ResponseWriter, r *http.Request) {}
+`,
+	}
+}
+
+// routeAuth is each route's visible authentication: its Authn, "unseen" when
+// the reader cannot see it either way, or "" for none visible.
+func routeAuth(a *Analyzer) map[string]string {
+	out := map[string]string{}
+	for _, r := range a.Routes() {
+		v := r.Authn
+		if r.AuthnUnseen {
+			v = "unseen"
+		}
+		out[r.Method+" "+r.Path] = v
+	}
+	return out
+}
+
+func TestGoRouterMountedThroughAWrapper(t *testing.T) {
+	ui := []string{"GET /ui/", "POST /ui/api/pause", "POST /ui/api/promote"}
+	cases := []struct {
+		name, mount string
+		uiAuth      string // "credited", "", "unseen"
+	}{
+		{"wrapped, held in a variable, mounted twice (rollops)",
+			"\tuiHandler := uiAuth(ui.New().Handler(), oidc)\n\ttop.Handle(\"/ui\", uiHandler)\n\ttop.Handle(\"/ui/\", uiHandler)", "credited"},
+		{"wrapped inline", "\ttop.Handle(\"/ui/\", uiAuth(ui.New().Handler(), oidc))", "credited"},
+		{"wrapped, then the prefix stripped", "\ttop.Handle(\"/ui/\", http.StripPrefix(\"/ui\", uiAuth(ui.New().Handler(), oidc)))", "credited"},
+		{"mounted without a wrapper: none visible, no regression", "\ttop.Handle(\"/ui/\", ui.New().Handler())", ""},
+		{"never mounted where the reader can see: opaque, not unauthenticated", "\tserveUI(top)", "unseen"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := scanFiles(t, rollopsShape(c.mount))
+			got := routeAuth(a)
+			for _, k := range ui {
+				v, ok := got[k]
+				switch {
+				case !ok:
+					t.Errorf("%s not read; routes %v", k, routeKeys(a))
+				case c.uiAuth == "credited" && (v == "" || v == "unseen"):
+					t.Errorf("%s authn %q, want the wrapper credited", k, v)
+				case c.uiAuth != "credited" && v != c.uiAuth:
+					t.Errorf("%s authn %q, want %q", k, v, c.uiAuth)
+				}
+			}
+			if v := got["ALL /v1/hooks/github"]; v != inlineAuthLabel {
+				t.Errorf("webhook constructor that verifies the HMAC: authn %q, want %q", v, inlineAuthLabel)
+			}
+			if v := got["ALL /healthz"]; v != "" {
+				t.Errorf("/healthz authn %q, want none visible", v)
+			}
+		})
+	}
+}
+
+// A handler wrapped in a call and held in a local variable is read like the
+// call written inline.
+func TestGoWrappedHandlerHeldInAVariable(t *testing.T) {
+	inline := goMain(httpHead, "mux := http.NewServeMux()\n\tmux.Handle(\"DELETE /users/{id}\", requireAuth(h))\n\thttp.ListenAndServe(\":80\", mux)")
+	viaVar := goMain(httpHead, "mux := http.NewServeMux()\n\tdel := requireAuth(h)\n\tmux.Handle(\"DELETE /users/{id}\", del)\n\thttp.ListenAndServe(\":80\", mux)")
+	for name, files := range map[string]map[string]string{"inline": inline, "variable": viaVar} {
+		a, _ := scanFiles(t, files)
+		if got := authnLeads(a); len(got) != 0 {
+			t.Errorf("%s: leads = %v, want none", name, got)
+		}
+	}
+}
+
+// rollops returns its console mux behind a header-setting wrapper; kiln serves
+// a router another package returns through an http.Server literal. Both are
+// the router the function built, and both are linked (#1250).
+func TestGoReturnedRouterShapes(t *testing.T) {
+	t.Run("returned behind a non-auth wrapper, mounted behind auth", func(t *testing.T) {
+		files := rollopsShape("\tuiHandler := uiAuth(ui.New().Handler(), oidc)\n\ttop.Handle(\"/ui/\", uiHandler)")
+		files["internal/ui/ui.go"] = strings.Replace(files["internal/ui/ui.go"], "\treturn mux\n}",
+			"\treturn securityHeaders(mux)\n}\n\nfunc securityHeaders(next http.Handler) http.Handler { return next }", 1)
+		a, _ := scanFiles(t, files)
+		if v := routeAuth(a)["POST /ui/api/promote"]; v == "" || v == "unseen" {
+			t.Errorf("authn %q, want uiAuth credited through securityHeaders(mux)", v)
+		}
+	})
+	t.Run("served raw from another package through http.Server: none visible, not unseen", func(t *testing.T) {
+		a, _ := scanFiles(t, map[string]string{
+			"go.mod": "module example.com/kiln\n\ngo 1.27.5\n",
+			"internal/daemon/daemon.go": "package daemon\n\nimport \"net/http\"\n\ntype Server struct{}\n\n" +
+				"func New() *Server { return &Server{} }\n\n" +
+				"func (s *Server) Handler() http.Handler {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"DELETE /builds/{id}\", s.del)\n\treturn mux\n}\n\n" +
+				"func (s *Server) del(w http.ResponseWriter, r *http.Request) {}\n",
+			"cmd/kilnd/main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/kiln/internal/daemon\"\n)\n\n" +
+				"func main() {\n\tsrv := daemon.New()\n\ths := &http.Server{\n\t\tAddr:    \":8080\",\n\t\tHandler: srv.Handler(),\n\t}\n\t_ = hs.ListenAndServe()\n}\n",
+		})
+		if v, ok := routeAuth(a)["DELETE /builds/{id}"]; !ok || v != "" {
+			t.Errorf("authn %q (read %v), want none visible: the router is served raw", v, ok)
+		}
+		if got := authnLeads(a); len(got) != 1 {
+			t.Errorf("leads %v, want the DELETE route", got)
+		}
+	})
+}

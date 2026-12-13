@@ -235,13 +235,23 @@ func (b *builder) collectRoutes() {
 			}},
 		}, r.FilePath)
 		e.spans = append(e.spans, span{r.FilePath, r.Line})
-		if r.Authn != "" {
+		switch {
+		case r.Authn != "":
 			e.Attributes["authentication_middleware"] = r.Authn
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authentication middleware `" + r.Authn + "` is on the route's chain; nox reads middleware by name and does not evaluate that it works",
 			}})
-		} else {
+		case r.AuthnUnseen:
+			// The reader could not trace the router to where it is served
+			// (#1250): nothing is visible either way, so this is a limit of
+			// what nox read, not a lead.
+			e.Attributes["authentication_middleware"] = "not visible to nox"
+			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
+				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
+				Statement: "the route's router is built in one place and served in another that nox did not trace, so whether authentication is in front of it is not visible either way",
+			}})
+		default:
 			e.Attributes["authentication_middleware"] = "none visible"
 			e.obs = append(e.obs, obs{Spoofing, LeadsToVerify, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),

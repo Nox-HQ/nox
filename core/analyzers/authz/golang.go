@@ -35,6 +35,15 @@ import (
 //     time, so there it covers every route.
 //   - a router whose handler the program wraps (http.ListenAndServe(addr,
 //     auth(mux)), Handler: auth(mux)) is authenticated as a whole;
+//   - a router a function builds and returns (`return mux`, or behind a
+//     wrapper such as `return securityHeaders(mux)`) is linked where a caller
+//     serves it or mounts it with net/http Handle, through locals and wrapper
+//     calls (`h := auth(srv.Handler()); top.Handle("/ui/", h)`); the
+//     authentication-named wrapper on the way covers it. One no caller is seen
+//     to serve or mount is opaque (Route.AuthnUnseen);
+//   - a handler built by a constructor of the scanned tree
+//     (`top.Handle(p, git.WebhookHandler(secret))`) is judged by the
+//     constructor's body, which is where a signature check sits;
 //   - a router the reader could not trace to its construction (a parameter
 //     never bound, a struct field whose middleware is added in another
 //     function) is opaque: its routes are listed, never claimed to be
@@ -90,6 +99,10 @@ type goRoot struct {
 	// loopback / exposed: where the program serves this router. Loopback-only
 	// means every serve the reader saw names a loopback host; see listener.go.
 	loopback, exposed bool
+	// escaped: the function that built this router returned it, so where it
+	// is served, and behind what, is decided by a caller. linked: a caller
+	// was found. An escaped router that no caller links is opaque (#1250).
+	escaped, linked bool
 }
 
 // goRouter is one router, group or sub-router.
@@ -127,6 +140,18 @@ func (r *goRouter) fullPrefix() string {
 		parts = append([]string{c.prefix}, parts...)
 	}
 	return goJoin(parts...)
+}
+
+// unlinked reports whether r belongs to a router a function returned that no
+// caller was found to serve or mount: where it is served, and behind what, is
+// out of sight, so its routes are opaque rather than unauthenticated.
+func (r *goRouter) unlinked() bool {
+	top := r
+	for top.parent != nil {
+		top = top.parent
+	}
+	root := top.root
+	return root.escaped && !root.linked && root.wrap == "" && !root.exposed && !root.loopback
 }
 
 func (r *goRouter) covered() (authn string, opaque bool) {
@@ -419,9 +444,14 @@ type goExec struct {
 	file     *goFile
 	vars     map[string]*goRouter
 	wrapVars map[string]goWrap
-	ret      *goRouter
-	opaque   bool
-	depth    int
+	// handlerVars: a local holding a call that yields a handler, such as
+	// h := requireAuth(x), read where the variable is registered (#1250).
+	handlerVars map[string]span
+	// created: the routers this function constructed.
+	created map[*goRouter]bool
+	ret     *goRouter
+	opaque  bool
+	depth   int
 }
 
 func (ix *goIndex) run() {
@@ -494,9 +524,21 @@ func (e *goExec) statement(s span) {
 		return
 	}
 	if rest, ok := strings.CutPrefix(code[s.start:s.end], "return"); ok && (rest == "" || !isIdentByte(rest[0])) {
-		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 {
-			if r := e.eval(args[0]); r != nil && e.ret == nil {
+		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 && e.ret == nil {
+			r := e.eval(args[0])
+			if r == nil {
+				// return securityHeaders(mux): the router this function
+				// built, behind whatever wraps it (#1250).
+				var label string
+				if r, label = e.builtUnder(args[0]); r != nil && label != "" {
+					e.serve(r, label)
+				}
+			}
+			if r != nil {
 				e.ret = r
+				if e.created[r] {
+					r.root.escaped = true
+				}
 			}
 		}
 		return
@@ -523,6 +565,13 @@ func (e *goExec) assign(name string, rhs span) {
 	}
 	delete(e.vars, name)
 	delete(e.wrapVars, name)
+	delete(e.handlerVars, name)
+	if segs, ok := parseChain(e.file.code, rhs); ok && segs[len(segs)-1].call {
+		if e.handlerVars == nil {
+			e.handlerVars = map[string]span{}
+		}
+		e.handlerVars[name] = rhs
+	}
 	_, label, r := e.wrapOf(rhs)
 	switch {
 	case r == nil:
@@ -637,7 +686,12 @@ func (e *goExec) defaultMux() *goRouter {
 }
 
 func (e *goExec) newRoot(k goKind) *goRouter {
-	return &goRouter{kind: k, root: &goRoot{}, engine: true, opaque: e.opaque}
+	r := &goRouter{kind: k, root: &goRoot{}, engine: true, opaque: e.opaque}
+	if e.created == nil {
+		e.created = map[*goRouter]bool{}
+	}
+	e.created[r] = true
+	return r
 }
 
 // qualified evaluates pkg.Func(...): a router constructor, or a function of a scanned package.
@@ -657,7 +711,12 @@ func (e *goExec) callFunc(callee string, sg seg) *goRouter {
 	if fn == nil || !fn.builder || e.depth >= 8 {
 		return nil
 	}
-	return e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1)
+	r := e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1)
+	if r != nil {
+		// The caller holds the router now: what it does with it is read there.
+		r.root.linked = true
+	}
+	return r
 }
 
 func (e *goExec) argRouters(fn *goFunc, args span) []*goRouter {
@@ -851,6 +910,10 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyR
 		}
 		callee := strings.Join(names, ".")
 		if !last.call {
+			if v, ok := e.handlerVars[callee]; ok && len(segs) == 1 {
+				a = v
+				continue
+			}
 			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil {
 				body = fn.file.sans[fn.body.start:fn.body.end]
 				ref = goBodyRef{fn.file, fn.body.start, fn.body.end}
@@ -863,6 +926,18 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyR
 		n, z := goMiddlewareClass(callee)
 		if n {
 			authn = firstNonEmpty(authn, compact(e.file.sans[a.start:a.end]))
+		}
+		if !n && !z {
+			// A constructor of the scanned tree that returns the handler, such
+			// as git.WebhookHandler(secret, tick): its body is the handler's,
+			// and a check it makes is the route's (#1250).
+			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil && !fn.builder {
+				cbody := fn.file.sans[fn.body.start:fn.body.end]
+				if goInlineAuthRe.MatchString(cbody) || genericVerifyRe.MatchString(cbody) {
+					authn = firstNonEmpty(authn, inlineAuthLabel)
+				}
+				return authn, authz, cbody, goBodyRef{fn.file, fn.body.start, fn.body.end}
+			}
 		}
 		if z {
 			authz = firstNonEmpty(authz, compact(e.file.sans[a.start:a.end]))
@@ -913,6 +988,9 @@ func (e *goExec) action(rt *goRouter, sg seg) {
 		e.closure(rt, args[1], &args[0])
 	case name == "Mount" && rt.kind == goChi && len(args) == 2:
 		e.mount(rt, args)
+	case name == "Handle" && rt.kind == goStd && len(args) == 2:
+		e.linkMount(rt, args[1])
+		e.register(rt, sg, args)
 	default:
 		e.register(rt, sg, args)
 	}
@@ -1104,6 +1182,13 @@ func (e *goExec) scanCalls(s span, served bool) {
 		if served {
 			if _, label, r := e.wrapOf(span{c.start, c.args.end + 1}); r != nil {
 				e.serve(r, label)
+			} else if r, label := e.followHandler(span{c.start, c.args.end + 1}); r != nil && !r.root.linked {
+				// Handler: srv.Handler(), or auth(srv.Handler()): a router a
+				// function returned, served here (#1250).
+				r.root.linked = true
+				if label != "" {
+					e.serve(r, label)
+				}
 			}
 		}
 	}
@@ -1130,6 +1215,7 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 	seen := map[string]bool{}
 	for _, rec := range ix.recs {
 		cov, opaque := rec.rt.covered()
+		opaque = opaque || rec.rt.unlinked()
 		authn := firstNonEmpty(firstNonEmpty(rec.authn, rec.snapAuthn), cov)
 		authz := firstNonEmpty(rec.authz, rec.snapAuthz)
 		p := goJoin(rec.rt.fullPrefix(), rec.rel)
@@ -1145,7 +1231,8 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		if rec.rt.kind == goMux {
 			reader = ReaderGorillaMux
 		}
-		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader}
+		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader,
+			AuthnUnseen: opaque && authn == ""}
 		routes = append(routes, rt)
 		root := rec.rt.root
 		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go",
@@ -1214,4 +1301,155 @@ func bodyStart(code string, paramsEnd int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// linkMount follows the handler a net/http Handle mounts back to a router a
+// function of the scanned tree built and returned (#1250):
+//
+//	uiHandler := uiAuth(ui.New().Handler(), oidc)
+//	top.Handle("/ui/", uiHandler)
+//
+// Authentication-named calls on the way are the router's wrapper, as if it
+// were served behind them; the router then hangs under rt, so whatever covers
+// rt covers it too. Patterns of a net/http mux are full paths, so no prefix
+// is added. A handler that leads to no such router changes nothing.
+func (e *goExec) linkMount(rt *goRouter, h span) {
+	r, label := e.followHandler(h)
+	if r == nil || r == rt || r.parent != nil {
+		return
+	}
+	r.root.linked = true
+	if label != "" {
+		e.serve(r, label)
+	}
+	r.parent = rt
+}
+
+// followHandler resolves a handler expression to the router it serves:
+// through locals that hold a call, wrapper calls (the first authentication-
+// named one is returned as label), http.StripPrefix, and a call of a function
+// of the scanned tree that returns a router it built.
+func (e *goExec) followHandler(h span) (r *goRouter, label string) {
+	a := h
+	for depth := 0; depth < 6; depth++ {
+		a = trimSpan(e.file.code, a)
+		segs, ok := parseChain(e.file.code, a)
+		if !ok {
+			return nil, ""
+		}
+		if r := e.eval(a); r != nil {
+			return r, label
+		}
+		last := segs[len(segs)-1]
+		if !last.call {
+			v, held := e.handlerVars[segs[0].name]
+			if !held || len(segs) != 1 {
+				return nil, ""
+			}
+			a = v
+			continue
+		}
+		if r := e.returnedRouter(segs); r != nil {
+			return r, label
+		}
+		inner := splitArgs(e.file.code, last.args.start, last.args.end)
+		if len(inner) == 0 {
+			return nil, ""
+		}
+		var names []string
+		for _, sg := range segs {
+			names = append(names, sg.name)
+		}
+		if n, _ := goMiddlewareClass(strings.Join(names, ".")); n {
+			label = firstNonEmpty(label, compact(e.file.sans[a.start:a.end]))
+		}
+		a = inner[0]
+		if last.name == "StripPrefix" && len(inner) == 2 {
+			a = inner[1]
+		}
+	}
+	return nil, ""
+}
+
+// builtUnder finds a router this function built inside a returned wrapper
+// call, such as securityHeaders(mux), with the first authentication-named
+// wrapper on the way.
+func (e *goExec) builtUnder(s span) (r *goRouter, label string) {
+	for depth := 0; depth < 4; depth++ {
+		s = trimSpan(e.file.code, s)
+		segs, ok := parseChain(e.file.code, s)
+		if !ok || !segs[len(segs)-1].call {
+			return nil, ""
+		}
+		last := segs[len(segs)-1]
+		var names []string
+		for _, sg := range segs {
+			names = append(names, sg.name)
+		}
+		if n, _ := goMiddlewareClass(strings.Join(names, ".")); n {
+			label = firstNonEmpty(label, compact(e.file.sans[s.start:s.end]))
+		}
+		for _, arg := range splitArgs(e.file.code, last.args.start, last.args.end) {
+			if r := e.eval(arg); r != nil && e.created[r] {
+				return r, label
+			}
+		}
+		inner := splitArgs(e.file.code, last.args.start, last.args.end)
+		if len(inner) == 0 {
+			return nil, ""
+		}
+		s = inner[0]
+	}
+	return nil, ""
+}
+
+// returnedRouter runs the function a call chain ends in, `pkg.New().Handler()`
+// or `srv.Handler()`, when it is a function of the scanned tree that returns a
+// router it built, and returns that router. The function is looked up in the
+// package an import alias names, else in this package, else across the
+// scanned tree, where the name must belong to exactly one such function: the
+// receiver's type is not read.
+func (e *goExec) returnedRouter(segs []seg) *goRouter {
+	if e.depth >= 8 {
+		return nil
+	}
+	name := segs[len(segs)-1].name
+	if imp, ok := e.file.imports[segs[0].name]; ok && len(segs) > 1 {
+		if p := e.ix.pkgForImport(imp); p != nil {
+			return e.runReturning(p, p.funcs[name])
+		}
+		return nil
+	}
+	if r := e.runReturning(e.pkg, e.pkg.funcs[name]); r != nil {
+		return r
+	}
+	if len(segs) < 2 {
+		return nil
+	}
+	var found *goRouter
+	for _, d := range e.ix.dirs {
+		p := e.ix.pkgs[d]
+		if p == e.pkg {
+			continue
+		}
+		if r := e.runReturning(p, p.funcs[name]); r != nil {
+			if found != nil && found != r {
+				return nil
+			}
+			found = r
+		}
+	}
+	return found
+}
+
+// runReturning runs fn and returns the router it returns when fn built it.
+func (e *goExec) runReturning(p *goPkg, fn *goFunc) *goRouter {
+	if fn == nil || fn.ambiguous {
+		return nil
+	}
+	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1)
+	if r == nil || !r.root.escaped {
+		return nil
+	}
+	return r
 }

@@ -1257,6 +1257,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
 
+- The Go route reader did not see authentication applied where a router is
+  mounted (#1250). A router a function builds and returns (`return mux`, or
+  `return securityHeaders(mux)`) is now linked where a caller mounts it with
+  net/http `Handle` or serves it (`Handler: srv.Handler()`), through locals
+  and wrapper calls, and an authentication-named wrapper on the way covers
+  every route on it. One that no caller is seen to serve or mount is opaque:
+  the route carries `authn_unseen` in findings.json, and `nox model` lists it
+  as a limit, not a Spoofing lead. A wrapped handler held in a local
+  (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
+  constructor's body (a webhook that verifies its HMAC) counts as the route's
+  inline check. rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`,
+  `/healthz`, `/metrics`, public on purpose); kiln unchanged.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls
