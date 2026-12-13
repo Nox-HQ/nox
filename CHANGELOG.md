@@ -1238,6 +1238,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSRF-001 only read a URL argument that was itself a record field or a
+  user-named variable. It now follows a local to its assignment (up to three
+  hops: `String target = hook.getUrl(); ... .uri(target)`), reports a
+  request-bound parameter (`@RequestParam`, `@PathVariable`, `@QueryParam`,
+  `@QueryValue`) passed to a client, and looks through `URI.create(...)`,
+  `new URL(...)` and `.trim()`. The destination check now recognises qualified
+  allowlists (`APPROVED_REFERENCE_HOSTS`, `ALLOWED_ARCHIVE_SOURCE_HOSTS`), and
+  counts one only where it is consulted, not where it is declared. A
+  connection's own `getURL()` is not a user URL. RealVuln dev: +5 TP / +1 FP,
+  F3 41.0 -> 41.1.
+
 - `nox model` counted a stale waiver as a check that did not complete (#1260):
   a `nox:ignore` that matched no finding is a `suppression` degradation, and
   the model's limits said "N check(s) in the scan did not complete, so evidence
