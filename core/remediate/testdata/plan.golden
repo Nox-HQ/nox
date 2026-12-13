@@ -6,7 +6,7 @@ Nox Fix Plan
 Safe to apply (3). Nothing here needs a decision from you.
   1. Upgrade axios 1.7.4 -> 1.20.0: fixes 2 known vulnerabilities (highest severity: high).
      Why: The fix is published and stays on the same major version (1.7.4 -> 1.20.0), so it should not change how your code uses the package.
-  8. GitHub Action pinned to mutable tag instead of commit SHA [IAC-013] at .github/workflows/ci.yml:6 (medium severity, medium confidence).
+  8. GitHub Action or reusable workflow pinned to mutable tag instead of commit SHA [IAC-013] at .github/workflows/ci.yml:6 (medium severity, medium confidence).
      Why: Pins each GitHub Action to the commit its tag points at, on the same major version, so the workflow runs the same code but a moved tag can no longer change it. Looking the commits up reaches GitHub; a GITHUB_TOKEN avoids its anonymous rate limit.
   9. Workflow step suppresses failures with continue-on-error [IAC-018] at .github/workflows/ci.yml:5 (medium severity, medium confidence).
      Why: A one-line change to a single setting, with one correct value. It changes what the pipeline reports, not what is deployed.

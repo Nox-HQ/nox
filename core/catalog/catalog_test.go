@@ -203,8 +203,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// builds arbitrary objects, CWE-502).
 	// 1551 -> 1552 adds CODEINJ-001 (text that is not a constant evaluated
 	// as code, CWE-94).
-	if got := len(cat); got != 1552 {
-		t.Errorf("Catalog() returned %d rules, want 1552", got)
+	// 1552 -> 1553 adds IAC-508 (a reusable workflow at a mutable ref
+	// inherits every secret, #1257).
+	if got := len(cat); got != 1553 {
+		t.Errorf("Catalog() returned %d rules, want 1553", got)
 	}
 }
 

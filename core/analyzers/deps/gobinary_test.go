@@ -105,9 +105,12 @@ func TestGoBinaryFindingIsNotRefutedByTheSourceTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// go.mod's go directive is a standard library too (#1270), at 1.21.0,
+	// and the tree that does not link net/http refutes that one. The binary's
+	// is told apart by its version, never by the order findings come in.
 	var got *findings.Finding
 	for _, f := range fs.Findings() {
-		if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" {
+		if f.RuleID == "VULN-001" && f.Metadata["package"] == "stdlib" && f.Metadata["version"] == std {
 			got = &f
 		}
 	}

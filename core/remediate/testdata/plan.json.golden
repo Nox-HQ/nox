@@ -155,7 +155,7 @@
       "n": 8,
       "class": "safe_to_apply",
       "kind": "actions_pin",
-      "title": "GitHub Action pinned to mutable tag instead of commit SHA [IAC-013] at .github/workflows/ci.yml:6 (medium severity, medium confidence).",
+      "title": "GitHub Action or reusable workflow pinned to mutable tag instead of commit SHA [IAC-013] at .github/workflows/ci.yml:6 (medium severity, medium confidence).",
       "why": "Pins each GitHub Action to the commit its tag points at, on the same major version, so the workflow runs the same code but a moved tag can no longer change it. Looking the commits up reaches GitHub; a GITHUB_TOKEN avoids its anonymous rate limit.",
       "command": "nox fix apply",
       "severity": "medium",
