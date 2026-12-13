@@ -1249,6 +1249,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection's own `getURL()` is not a user URL. RealVuln dev: +5 TP / +1 FP,
   F3 41.0 -> 41.1.
 
+- `nox model` counted a stale waiver as a check that did not complete (#1260):
+  a `nox:ignore` that matched no finding is a `suppression` degradation, and
+  the model's limits said "N check(s) in the scan did not complete, so evidence
+  from them is missing" although every check ran. `suppression` degradations
+  are now left out of that line and of `provenance.degradations`; a failed
+  check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
+  stays in findings.json.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls
