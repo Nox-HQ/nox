@@ -1238,6 +1238,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- IAC-123 (COPY without `--chown`) was an open Elevation-of-privilege cell on
+  the final image for lines in a build stage, and for binaries copied into a
+  non-root image, where `--chown` would make them writable by the process
+  (#1259). It is now reported only in a stage that ships (the final stage and
+  the stages it is built FROM) of an image that runs as root or as a user nox
+  cannot read; its remediation says to leave read-only files owned by root.
+  Any other finding in a stage that does not ship is marked
+  `dockerfile_stage` and `in_final_image: false`, and `nox model` no longer
+  attaches it to the image element. File-wide findings (no HEALTHCHECK, no
+  LABEL) are not marked. STRIDE evidence carries the findings' confidence and
+  says "(low confidence)" when it is. kiln: IAC-123 4 -> 0, its image's E cell
+  no longer open. nox's own build-stage IAC-123 waivers matched nothing and
+  are removed.
+
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);
   nimbus `SignedJWT.parse` / `JWTParser.parse` in a file that never calls

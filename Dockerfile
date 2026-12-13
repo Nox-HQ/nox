@@ -9,11 +9,9 @@ ARG DATE=unknown
 
 WORKDIR /build
 
-# nox:ignore IAC-123 -- builder stage, layer is discarded
 COPY go.mod go.sum ./
 RUN go mod download
 
-# nox:ignore IAC-123 -- builder stage, layer is discarded
 COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build \

@@ -1,0 +1,117 @@
+package iac
+
+import (
+	"strings"
+	"testing"
+)
+
+// kiln's Dockerfile shape (#1259): a build stage on a full Debian Go image, and
+// a final distroless stage that copies the binaries in and runs as nonroot.
+const kilnShape = `# syntax=docker/dockerfile:1
+FROM golang:1.27-bookworm AS build
+RUN apt-get update && apt-get install -y sqlite3
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/kiln ./cmd/kiln
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=build /out/kiln /usr/local/bin/kiln
+COPY config/defaults.yaml /etc/kiln/defaults.yaml
+USER nonroot
+ENTRYPOINT ["/usr/local/bin/kiln"]
+`
+
+func scanDockerfile(t *testing.T, content string) map[string][]int {
+	t.Helper()
+	got, err := NewAnalyzer().ScanFile("Dockerfile", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]int{}
+	for _, f := range got {
+		out[f.RuleID] = append(out[f.RuleID], f.Location.StartLine)
+	}
+	return out
+}
+
+// IAC-123's claim is that a COPY without --chown leaves files owned by the
+// wrong user. In a stage that does not ship there is no runtime user, and in
+// an image that runs as a non-root USER, root-owned copies are read-only to
+// the process: the hardened state, which --chown would undo.
+func TestIAC123OnlyWhereOwnershipCanMatter(t *testing.T) {
+	tests := []struct {
+		name, dockerfile string
+		want             []int
+	}{
+		{"kiln: build stage and non-root final", kilnShape, nil},
+		{"final stage runs as root", "FROM alpine:3.19\nCOPY app /app\nENTRYPOINT [\"/app\"]\n", []int{2}},
+		{"USER root explicitly", "FROM alpine:3.19\nCOPY app /app\nUSER root\n", []int{2}},
+		{"final stage inherits a non-root USER from the stage it is built on",
+			"FROM alpine:3.19 AS base\nRUN adduser -D app\nUSER app\n\nFROM base AS final\nCOPY app /app\n", nil},
+		{"a stage the final image is built FROM ships, and runs as root",
+			"FROM alpine:3.19 AS base\nCOPY lib /lib/app\n\nFROM base\nCOPY app /app\n", []int{2, 5}},
+		{"a USER that cannot be read is kept", "FROM alpine:3.19\nCOPY app /app\nUSER $APP_USER\n", []int{2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scanDockerfile(t, tt.dockerfile)["IAC-123"]
+			if strings.Trim(strings.Join(strings.Fields(fmtInts(got)), ","), "[]") != strings.Trim(strings.Join(strings.Fields(fmtInts(tt.want)), ","), "[]") {
+				t.Errorf("IAC-123 at %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A finding in a stage that does not reach the final image says so, so the
+// threat model does not attach it to the image that ships.
+func TestBuildStageFindingsAreMarked(t *testing.T) {
+	got, err := NewAnalyzer().ScanFile("Dockerfile", []byte(kilnShape))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marked, unmarked int
+	for _, f := range got {
+		inBuild := f.Location.StartLine >= 2 && f.Location.StartLine <= 8
+		// No HEALTHCHECK, no LABEL: about the whole image, anchored at the
+		// first FROM only because a finding needs a line.
+		fileScoped := f.RuleID == "IAC-121" || f.RuleID == "IAC-124"
+		switch {
+		case fileScoped && f.Metadata["in_final_image"] != "":
+			t.Errorf("%s is about the whole image but was marked %v", f.RuleID, f.Metadata)
+		case fileScoped:
+		case inBuild && f.Metadata["in_final_image"] == "false" && f.Metadata["dockerfile_stage"] == "build":
+			marked++
+		case inBuild:
+			t.Errorf("%s at line %d in the build stage is not marked: %v", f.RuleID, f.Location.StartLine, f.Metadata)
+		case f.Metadata["in_final_image"] != "":
+			t.Errorf("%s at line %d in the final stage is marked %q", f.RuleID, f.Location.StartLine, f.Metadata["in_final_image"])
+		default:
+			unmarked++
+		}
+	}
+	if marked == 0 {
+		t.Error("no build-stage finding to check the marking on; the fixture needs one")
+	}
+}
+
+func fmtInts(xs []int) string {
+	var b strings.Builder
+	for _, x := range xs {
+		b.WriteString(" ")
+		b.WriteString(itoa(x))
+	}
+	return b.String()
+}
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var d []byte
+	for ; i > 0; i /= 10 {
+		d = append([]byte{byte('0' + i%10)}, d...)
+	}
+	return string(d)
+}

@@ -32,6 +32,29 @@ type dockerStage struct {
 // which is what ships. An earlier stage's USER or base does not reach it.
 func dockerfileResources(path string, content []byte) []infra.Resource {
 	lines := logicalLines(string(content))
+	stages := parseDockerStages(lines)
+	if len(stages) == 0 {
+		return nil
+	}
+	final := stages[len(stages)-1]
+	r := infra.Resource{
+		Kind: "Dockerfile", Name: filepath.Base(path), File: path, Class: infra.ClassImage,
+		Line: final.line, EndLine: lines[len(lines)-1].line, Properties: map[string]string{},
+	}
+	r.Properties["image_pin"] = pinOf(resolveStageBase(stages, final))
+	r.Properties["user"] = dockerUser(stages, final)
+	for name, v := range final.env {
+		if isCredentialName(name) {
+			setEnv(&r, name, literalSource(v))
+		}
+	}
+	return []infra.Resource{r}
+}
+
+// parseDockerStages reads the stages of a Dockerfile, each with the line of its
+// FROM and the USER and ENV it sets. One reader for every caller: the image
+// inventory and the per-stage refinement of findings (dockerfile_stages.go).
+func parseDockerStages(lines []logicalLine) []*dockerStage {
 	var stages []*dockerStage
 	var cur *dockerStage
 	for _, l := range lines {
@@ -53,22 +76,7 @@ func dockerfileResources(path string, content []byte) []infra.Resource {
 			}
 		}
 	}
-	if len(stages) == 0 {
-		return nil
-	}
-	final := stages[len(stages)-1]
-	r := infra.Resource{
-		Kind: "Dockerfile", Name: filepath.Base(path), File: path, Class: infra.ClassImage,
-		Line: final.line, EndLine: lines[len(lines)-1].line, Properties: map[string]string{},
-	}
-	r.Properties["image_pin"] = pinOf(resolveStageBase(stages, final))
-	r.Properties["user"] = dockerUser(stages, final)
-	for name, v := range final.env {
-		if isCredentialName(name) {
-			setEnv(&r, name, literalSource(v))
-		}
-	}
-	return []infra.Resource{r}
+	return stages
 }
 
 // resolveStageBase follows `FROM build AS final` back to the image it names.

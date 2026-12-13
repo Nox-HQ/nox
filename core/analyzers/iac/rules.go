@@ -1549,8 +1549,12 @@ func builtinBaseIaCRules() []rules.Rule {
 			cwe:             "CWE-732", keywords: []string{"COPY"},
 			filePatterns: []string{"Dockerfile", "Dockerfile.*", "*.dockerfile"},
 			tags:         []string{"iac", "docker", "permissions"},
-			remediation:  "Use COPY --chown=user:group to set proper file ownership during copy. Without --chown, copied files are owned by root regardless of the USER instruction.",
-			references:   []string{"https://cwe.mitre.org/data/definitions/732.html"},
+			// Reported only in a stage that ships, of an image that runs as root
+			// (or as a user nox cannot read): under a non-root USER, root-owned
+			// copies are read-only to the process, which is the hardened state
+			// (#1259, dockerfile_stages.go).
+			remediation: "Run the image as a non-root USER (IAC-122). Leave files the process must not modify, such as binaries and configuration, owned by root: they are then read-only to it. Use COPY --chown=user:group only for paths the process must write.",
+			references:  []string{"https://cwe.mitre.org/data/definitions/732.html"},
 		},
 		{
 			id: "IAC-124", severity: findings.SeverityLow, confidence: findings.ConfidenceLow,
