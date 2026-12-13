@@ -103,6 +103,14 @@ type goRoot struct {
 	// is served, and behind what, is decided by a caller. linked: a caller
 	// was found. An escaped router that no caller links is opaque (#1250).
 	escaped, linked bool
+	// inner: the authentication-named wrapper the building function returned
+	// the router behind; it covers every caller. bare: some caller serves or
+	// mounts the router with no such wrapper, so a wrapper on another mount
+	// does not cover it. multiParent: callers reach it from more than one
+	// place, so what covers the router it hangs under does not cover it all
+	// (#1278 review).
+	inner                           string
+	bare, multiParent, servedDirect bool
 }
 
 // goRouter is one router, group or sub-router.
@@ -157,10 +165,17 @@ func (r *goRouter) unlinked() bool {
 func (r *goRouter) covered() (authn string, opaque bool) {
 	for c := r; c != nil; c = c.parent {
 		opaque = opaque || c.opaque
-		for _, s := range []string{c.root.wrap, c.root.late, c.inherited, c.late} {
+		wrap := c.root.wrap
+		if c.root.bare {
+			wrap = c.root.inner
+		}
+		for _, s := range []string{wrap, c.root.late, c.inherited, c.late} {
 			if authn == "" {
 				authn = s
 			}
+		}
+		if c.parent != nil && c.parent.root != c.root && c.root.multiParent {
+			break
 		}
 	}
 	return authn, opaque
@@ -183,6 +198,9 @@ type goFunc struct {
 	builder    bool // has a router parameter or returns a router
 	ambiguous  bool
 	paramKinds []goKind
+	// recv is a method's receiver type name; results is the text of the
+	// result list.
+	recv, results string
 }
 
 type goPkg struct {
@@ -368,7 +386,10 @@ func (p *goPkg) readFunc(f *goFile, loc []int) *goFunc {
 	if bodyEnd < 0 {
 		return nil
 	}
-	fn := &goFunc{file: f, name: f.code[loc[4]:loc[5]], body: span{i + 1, bodyEnd}}
+	fn := &goFunc{file: f, name: f.code[loc[4]:loc[5]], body: span{i + 1, bodyEnd}, results: strings.TrimSpace(f.code[end+1 : i])}
+	if loc[2] >= 0 {
+		fn.recv = typeName(f.code[loc[2]:loc[3]])
+	}
 	fn.params, fn.types = splitParams(f.code, span{open + 1, end}, false)
 	for _, t := range fn.types {
 		k := f.typeKind(t)
@@ -532,6 +553,7 @@ func (e *goExec) statement(s span) {
 				var label string
 				if r, label = e.builtUnder(args[0]); r != nil && label != "" {
 					e.serve(r, label)
+					r.root.inner = firstNonEmpty(r.root.inner, label)
 				}
 			}
 			if r != nil {
@@ -1182,13 +1204,10 @@ func (e *goExec) scanCalls(s span, served bool) {
 		if served {
 			if _, label, r := e.wrapOf(span{c.start, c.args.end + 1}); r != nil {
 				e.serve(r, label)
-			} else if r, label := e.followHandler(span{c.start, c.args.end + 1}); r != nil && !r.root.linked {
+			} else if r, label := e.followHandler(span{c.start, c.args.end + 1}); r != nil {
 				// Handler: srv.Handler(), or auth(srv.Handler()): a router a
 				// function returned, served here (#1250).
-				r.root.linked = true
-				if label != "" {
-					e.serve(r, label)
-				}
+				e.reach(r, label, nil)
 			}
 		}
 	}
@@ -1314,15 +1333,36 @@ func bodyStart(code string, paramsEnd int) (int, bool) {
 // rt covers it too. Patterns of a net/http mux are full paths, so no prefix
 // is added. A handler that leads to no such router changes nothing.
 func (e *goExec) linkMount(rt *goRouter, h span) {
-	r, label := e.followHandler(h)
-	if r == nil || r == rt || r.parent != nil {
-		return
+	if r, label := e.followHandler(h); r != nil && r != rt {
+		e.reach(r, label, rt)
 	}
-	r.root.linked = true
-	if label != "" {
+}
+
+// reach records that a caller serves (parent nil) or mounts under parent a
+// router a function returned, behind label when an authentication-named
+// wrapper is on the way. A router reached more than once is covered only by
+// what covers every path to it (#1278 review): one bare mount voids the
+// wrappers of the others, and a second place it hangs from voids what the
+// first parent contributes.
+func (e *goExec) reach(r *goRouter, label string, parent *goRouter) {
+	root := r.root
+	root.linked = true
+	if label == "" {
+		root.bare = true
+	} else {
 		e.serve(r, label)
 	}
-	r.parent = rt
+	switch {
+	case parent == nil:
+		if r.parent != nil {
+			root.multiParent = true
+		}
+		root.servedDirect = true
+	case r.parent == nil && !root.servedDirect:
+		r.parent = parent
+	case r.parent != parent:
+		root.multiParent = true
+	}
 }
 
 // followHandler resolves a handler expression to the router it serves:
@@ -1405,22 +1445,41 @@ func (e *goExec) builtUnder(s span) (r *goRouter, label string) {
 
 // returnedRouter runs the function a call chain ends in, `pkg.New().Handler()`
 // or `srv.Handler()`, when it is a function of the scanned tree that returns a
-// router it built, and returns that router. The function is looked up in the
-// package an import alias names, else in this package, else across the
-// scanned tree, where the name must belong to exactly one such function: the
-// receiver's type is not read.
+// router it built, and returns that router.
+//
+// A method is found through its receiver (#1278 review): `pkg.New().Handler()`
+// and `srv := pkg.New(); srv.Handler()` look up Handler on the type pkg.New
+// returns, in pkg. A receiver that comes from a package outside the scanned
+// tree links nothing: a library's Handler is not the application's. Only a
+// receiver nox cannot trace (a field, a parameter) falls back to a function of
+// that name that is unique in this package, else across the scanned tree.
 func (e *goExec) returnedRouter(segs []seg) *goRouter {
 	if e.depth >= 8 {
 		return nil
 	}
 	name := segs[len(segs)-1].name
 	if imp, ok := e.file.imports[segs[0].name]; ok && len(segs) > 1 {
-		if p := e.ix.pkgForImport(imp); p != nil {
-			return e.runReturning(p, p.funcs[name])
+		p := e.ix.pkgForImport(imp)
+		if p == nil {
+			return nil
 		}
-		return nil
+		if len(segs) == 3 && segs[1].call {
+			return e.runReturning(p, p.method(resultType(p.funcs[segs[1].name]), name), true)
+		}
+		return e.runReturning(p, p.funcs[name], false)
 	}
-	if r := e.runReturning(e.pkg, e.pkg.funcs[name]); r != nil {
+	if len(segs) == 2 {
+		if rhs, held := e.handlerVars[segs[0].name]; held {
+			p, typ, traced := e.receiverType(rhs)
+			if traced {
+				if p == nil {
+					return nil
+				}
+				return e.runReturning(p, p.method(typ, name), true)
+			}
+		}
+	}
+	if r := e.runReturning(e.pkg, e.pkg.funcs[name], false); r != nil {
 		return r
 	}
 	if len(segs) < 2 {
@@ -1432,7 +1491,7 @@ func (e *goExec) returnedRouter(segs []seg) *goRouter {
 		if p == e.pkg {
 			continue
 		}
-		if r := e.runReturning(p, p.funcs[name]); r != nil {
+		if r := e.runReturning(p, p.funcs[name], false); r != nil {
 			if found != nil && found != r {
 				return nil
 			}
@@ -1442,9 +1501,93 @@ func (e *goExec) returnedRouter(segs []seg) *goRouter {
 	return found
 }
 
+// receiverType traces a local that holds a constructor call, `pkg.New(...)`
+// or `New(...)`, to the package and the type name the constructor returns.
+// traced is false when the value is not such a call; p is nil when the
+// constructor is in a package nox did not scan.
+func (e *goExec) receiverType(rhs span) (p *goPkg, typ string, traced bool) {
+	segs, ok := parseChain(e.file.code, trimSpan(e.file.code, rhs))
+	if !ok || !segs[len(segs)-1].call {
+		return nil, "", false
+	}
+	switch {
+	case len(segs) == 2:
+		imp, isImport := e.file.imports[segs[0].name]
+		if !isImport {
+			return nil, "", false
+		}
+		p = e.ix.pkgForImport(imp)
+		if p == nil {
+			return nil, "", true
+		}
+	case len(segs) == 1:
+		p = e.pkg
+	default:
+		return nil, "", false
+	}
+	ctor := p.funcs[segs[len(segs)-1].name]
+	if ctor == nil {
+		return nil, "", false
+	}
+	return p, resultType(ctor), true
+}
+
+// method finds the method name of type typ in p; any type when typ is "", if
+// only one has it.
+func (p *goPkg) method(typ, name string) *goFunc {
+	var found *goFunc
+	for _, fn := range p.all {
+		if fn.name != name || fn.recv == "" || (typ != "" && fn.recv != typ) {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = fn
+	}
+	return found
+}
+
+// resultType is the name of the type a function returns first, when it is a
+// type of its own package: "*Server" and "(*Server, error)" give "Server".
+func resultType(fn *goFunc) string {
+	if fn == nil {
+		return ""
+	}
+	r := strings.TrimPrefix(fn.results, "(")
+	if i := strings.IndexAny(r, ",)"); i >= 0 {
+		r = r[:i]
+	}
+	f := strings.Fields(r)
+	if len(f) == 0 {
+		return ""
+	}
+	t := typeName(f[len(f)-1])
+	if strings.Contains(t, ".") {
+		return ""
+	}
+	return t
+}
+
+// typeName strips a receiver or result down to its type name: "s *Server",
+// "*Server[T]" and "Server" give "Server".
+func typeName(s string) string {
+	f := strings.Fields(s)
+	if len(f) == 0 {
+		return ""
+	}
+	t := strings.TrimLeft(f[len(f)-1], "*")
+	if i := strings.IndexByte(t, '['); i >= 0 {
+		t = t[:i]
+	}
+	return t
+}
+
 // runReturning runs fn and returns the router it returns when fn built it.
-func (e *goExec) runReturning(p *goPkg, fn *goFunc) *goRouter {
-	if fn == nil || fn.ambiguous {
+// exact: fn was found by its receiver's type, so another function of the
+// same name does not make it ambiguous.
+func (e *goExec) runReturning(p *goPkg, fn *goFunc, exact bool) *goRouter {
+	if fn == nil || (fn.ambiguous && !exact) {
 		return nil
 	}
 	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1)

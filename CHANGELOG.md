@@ -1267,8 +1267,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a limit, not a Spoofing lead. A wrapped handler held in a local
   (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
   constructor's body (a webhook that verifies its HMAC) counts as the route's
-  inline check. rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`,
-  `/healthz`, `/metrics`, public on purpose); kiln unchanged.
+  inline check. A router reached more than once is covered only by what
+  covers every path to it: mounted behind auth and again bare, or under two
+  muxes, it is not credited. A method call links through its receiver:
+  `srv := pkg.New(); srv.Handler()` finds Handler on the type pkg.New returns,
+  and a value from a package outside the scanned tree links nothing.
+  rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
+  `/metrics`, public on purpose); kiln unchanged.
 
 - APPCFG-003 (JWT read without verifying its signature) missed four forms:
   jjwt's unsigned-token parsers (`parseClaimsJwt`, `parseUnsecuredClaims`);

@@ -116,6 +116,16 @@ func TestGoRouterMountedThroughAWrapper(t *testing.T) {
 		{"wrapped, then the prefix stripped", "\ttop.Handle(\"/ui/\", http.StripPrefix(\"/ui\", uiAuth(ui.New().Handler(), oidc)))", "credited"},
 		{"mounted without a wrapper: none visible, no regression", "\ttop.Handle(\"/ui/\", ui.New().Handler())", ""},
 		{"never mounted where the reader can see: opaque, not unauthenticated", "\tserveUI(top)", "unseen"},
+		// #1278 review: one router reached twice, once behind auth and once
+		// bare. The bare path serves every route without authentication.
+		{"mounted behind auth and again bare", "\th := ui.New().Handler()\n\ttop.Handle(\"/ui/\", uiAuth(h, oidc))\n\ttop.Handle(\"/debug/\", h)", ""},
+		{"mounted bare and again behind auth", "\th := ui.New().Handler()\n\ttop.Handle(\"/debug/\", h)\n\ttop.Handle(\"/ui/\", uiAuth(h, oidc))", ""},
+		{"behind auth on one mux, bare on another",
+			"\th := ui.New().Handler()\n\ttop.Handle(\"/ui/\", uiAuth(h, oidc))\n\tpublic := http.NewServeMux()\n\tpublic.Handle(\"/debug/\", h)\n\tgo http.ListenAndServe(\":9090\", public)", ""},
+		{"bare under a mux served behind auth, and bare under a public one",
+			"\th := ui.New().Handler()\n\tauthed := http.NewServeMux()\n\tauthed.Handle(\"/ui/\", h)\n\tgo http.ListenAndServe(\":8443\", uiAuth(authed, oidc))\n\tpublic := http.NewServeMux()\n\tpublic.Handle(\"/debug/\", h)\n\tgo http.ListenAndServe(\":9090\", public)", ""},
+		{"bare under a mux served behind auth only", "\th := ui.New().Handler()\n\tauthed := http.NewServeMux()\n\tauthed.Handle(\"/ui/\", h)\n\tgo http.ListenAndServe(\":8443\", uiAuth(authed, oidc))", "credited"},
+		{"behind auth on both mounts", "\th := ui.New().Handler()\n\ttop.Handle(\"/ui/\", uiAuth(h, oidc))\n\ttop.Handle(\"/console/\", uiAuth(h, oidc))", "credited"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -183,6 +193,45 @@ func TestGoReturnedRouterShapes(t *testing.T) {
 		}
 		if got := authnLeads(a); len(got) != 1 {
 			t.Errorf("leads %v, want the DELETE route", got)
+		}
+	})
+}
+
+// #1278 review: a method call links the router of the method its receiver's
+// type has, not any function of that name in the tree.
+func TestGoReturnedRouterFollowsTheReceiver(t *testing.T) {
+	uiPkg := func(pkg, route string) string {
+		return "package " + pkg + "\n\nimport \"net/http\"\n\ntype Server struct{}\n\n" +
+			"func New() *Server { return &Server{} }\n\n" +
+			"func (s *Server) Handler() http.Handler {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"" + route + "\", s.h)\n\treturn mux\n}\n\n" +
+			"func (s *Server) h(w http.ResponseWriter, r *http.Request) {}\n"
+	}
+	const auth = "\nfunc requireAuth(next http.Handler) http.Handler { return next }\n"
+	t.Run("a library value's Handler is not the app's", func(t *testing.T) {
+		a, _ := scanFiles(t, map[string]string{
+			"go.mod":            "module example.com/app\n\ngo 1.27.5\n",
+			"internal/ui/ui.go": uiPkg("ui", "POST /ui/api/delete"),
+			"cmd/app/main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/acme/metrics\"\n)\n\n" +
+				"func main() {\n\ttop := http.NewServeMux()\n\tm := metrics.New()\n\ttop.Handle(\"/metrics\", requireAuth(m.Handler()))\n\thttp.ListenAndServe(\":8080\", top)\n}\n" + auth,
+		})
+		if v := routeAuth(a)["POST /ui/api/delete"]; v != "unseen" {
+			t.Errorf("ui route authn %q, want unseen: no caller serves the ui router", v)
+		}
+	})
+	t.Run("two packages with a Handler: the receiver's constructor decides", func(t *testing.T) {
+		a, _ := scanFiles(t, map[string]string{
+			"go.mod":                  "module example.com/app\n\ngo 1.27.5\n",
+			"internal/admin/admin.go": uiPkg("admin", "POST /admin/users"),
+			"internal/shop/shop.go":   uiPkg("shop", "GET /shop/items"),
+			"cmd/app/main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/app/internal/admin\"\n)\n\n" +
+				"func main() {\n\ttop := http.NewServeMux()\n\tadm := admin.New()\n\ttop.Handle(\"/admin/\", requireAuth(adm.Handler()))\n\thttp.ListenAndServe(\":8080\", top)\n}\n" + auth,
+		})
+		got := routeAuth(a)
+		if v := got["POST /admin/users"]; v == "" || v == "unseen" {
+			t.Errorf("admin route authn %q, want requireAuth credited", v)
+		}
+		if v := got["GET /shop/items"]; v != "unseen" {
+			t.Errorf("shop route authn %q, want unseen: nothing serves it", v)
 		}
 	})
 }
