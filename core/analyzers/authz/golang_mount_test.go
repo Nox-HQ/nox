@@ -234,4 +234,66 @@ func TestGoReturnedRouterFollowsTheReceiver(t *testing.T) {
 			t.Errorf("shop route authn %q, want unseen: nothing serves it", v)
 		}
 	})
+	t.Run("a constructor that also returns an error", func(t *testing.T) {
+		a, _ := scanFiles(t, map[string]string{
+			"go.mod":                  "module example.com/app\n\ngo 1.27.5\n",
+			"internal/admin/admin.go": uiPkg("admin", "POST /admin/users"),
+			"internal/shop/shop.go":   uiPkg("shop", "GET /shop/items"),
+			"cmd/app/main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/app/internal/admin\"\n)\n\n" +
+				"func main() {\n\ttop := http.NewServeMux()\n\tadm, err := admin.New()\n\tif err != nil {\n\t\treturn\n\t}\n\ttop.Handle(\"/admin/\", requireAuth(adm.Handler()))\n\thttp.ListenAndServe(\":8080\", top)\n}\n" + auth,
+		})
+		got := routeAuth(a)
+		if v := got["POST /admin/users"]; v == "" || v == "unseen" {
+			t.Errorf("admin route authn %q, want requireAuth credited", v)
+		}
+		if v := got["GET /shop/items"]; v != "unseen" {
+			t.Errorf("shop route authn %q, want unseen", v)
+		}
+	})
+	// A receiver that is not a constructor call has a declared type: a
+	// parameter, a struct field or a composite literal. One from a package
+	// outside the scanned tree links nothing, and the app's only Handler is
+	// not a stand-in for it (#1278 re-review); one from a scanned package
+	// links that type's method.
+	mainWith := func(imp, body, extra string) string {
+		return "package main\n\nimport (\n\t\"net/http\"\n\n\t\"" + imp + "\"\n)\n\n" +
+			"func main() {\n\ttop := http.NewServeMux()\n" + body + "\thttp.ListenAndServe(\":8080\", top)\n}\n" + extra + auth
+	}
+	for _, tc := range []struct {
+		name, imp, body, extra string
+	}{
+		{"parameter", "%s", "\tmount(top, nil)\n",
+			"\nfunc mount(top *http.ServeMux, m *%s.Server) {\n\ttop.Handle(\"/x/\", requireAuth(m.Handler()))\n}\n"},
+		{"struct field", "%s", "\ta := &app{}\n\ta.mount(top)\n",
+			"\ntype app struct {\n\tname string\n\tm    *%s.Server\n}\n\nfunc (a *app) mount(top *http.ServeMux) {\n\ttop.Handle(\"/x/\", requireAuth(a.m.Handler()))\n}\n"},
+		{"composite literal", "%s", "\tm := &%s.Server{}\n\ttop.Handle(\"/x/\", requireAuth(m.Handler()))\n", ""},
+	} {
+		t.Run(tc.name+" of a library type", func(t *testing.T) {
+			a, _ := scanFiles(t, map[string]string{
+				"go.mod":            "module example.com/app\n\ngo 1.27.5\n",
+				"internal/ui/ui.go": uiPkg("ui", "POST /ui/api/delete"),
+				"cmd/app/main.go": mainWith("github.com/acme/metrics",
+					strings.ReplaceAll(tc.body, "%s", "metrics"), strings.ReplaceAll(tc.extra, "%s", "metrics")),
+			})
+			if v := routeAuth(a)["POST /ui/api/delete"]; v != "unseen" {
+				t.Errorf("ui route authn %q, want unseen: the receiver is a metrics.Server", v)
+			}
+		})
+		t.Run(tc.name+" of a scanned type", func(t *testing.T) {
+			a, _ := scanFiles(t, map[string]string{
+				"go.mod":                  "module example.com/app\n\ngo 1.27.5\n",
+				"internal/admin/admin.go": uiPkg("admin", "POST /admin/users"),
+				"internal/shop/shop.go":   uiPkg("shop", "GET /shop/items"),
+				"cmd/app/main.go": mainWith("example.com/app/internal/admin",
+					strings.ReplaceAll(tc.body, "%s", "admin"), strings.ReplaceAll(tc.extra, "%s", "admin")),
+			})
+			got := routeAuth(a)
+			if v := got["POST /admin/users"]; v == "" || v == "unseen" {
+				t.Errorf("admin route authn %q, want requireAuth credited", v)
+			}
+			if v := got["GET /shop/items"]; v != "unseen" {
+				t.Errorf("shop route authn %q, want unseen", v)
+			}
+		})
+	}
 }

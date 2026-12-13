@@ -1285,8 +1285,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inline check. A router reached more than once is covered only by what
   covers every path to it: mounted behind auth and again bare, or under two
   muxes, it is not credited. A method call links through its receiver:
-  `srv := pkg.New(); srv.Handler()` finds Handler on the type pkg.New returns,
-  and a value from a package outside the scanned tree links nothing.
+  `srv := pkg.New(); srv.Handler()` (or `srv, err := pkg.New()`) finds
+  Handler on the type pkg.New returns, as does a parameter, the method's
+  receiver, a composite literal (`&pkg.Server{}`) or a struct field
+  (`a.m.Handler()`) by its declared type. A value of a type from a package
+  outside the scanned tree, or one whose type is not read, links nothing:
+  the tree's only Handler is no longer a stand-in for it.
   rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
   `/metrics`, public on purpose); kiln unchanged.
 

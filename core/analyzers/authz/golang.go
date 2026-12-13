@@ -56,13 +56,14 @@ import (
 // and the handler's own text.
 
 var (
-	goFuncRe     = regexp.MustCompile(`(?m)^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
-	goVersionRe  = regexp.MustCompile(`^v\d+$`)
-	goAssignRe   = regexp.MustCompile(`^(?:var\s+)?([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(:=|=)([^=]|$)`)
-	goStructRe   = regexp.MustCompile(`(?m)^type\s+\w+\s+struct\s*\{`)
-	goFieldRe    = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s+\*?([A-Za-z_]\w*\.[A-Za-z_]\w*)\s*(?://.*)?$`)
-	goNotCallRe  = regexp.MustCompile(`^(?:if|else|for|switch|select|defer|go|return|case)\b\s*`)
-	goHandlerCtx = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\b`)
+	goFuncRe        = regexp.MustCompile(`(?m)^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
+	goVersionRe     = regexp.MustCompile(`^v\d+$`)
+	goMultiAssignRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*,\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*:?=`)
+	goAssignRe      = regexp.MustCompile(`^(?:var\s+)?([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(:=|=)([^=]|$)`)
+	goStructRe      = regexp.MustCompile(`(?m)^type\s+\w+\s+struct\s*\{`)
+	goFieldRe       = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s+\*?([A-Za-z_]\w*\.[A-Za-z_]\w*)\s*(?://.*)?$`)
+	goNotCallRe     = regexp.MustCompile(`^(?:if|else|for|switch|select|defer|go|return|case)\b\s*`)
+	goHandlerCtx    = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\b`)
 
 	// goInlineAuthRe: the handler or middleware itself checks the caller.
 	goInlineAuthRe = regexp.MustCompile(`(?i)\bStatusUnauthorized\b|\bStatusForbidden\b|\bUnauthorized\s*\(|\bForbidden\s*\(` +
@@ -198,9 +199,9 @@ type goFunc struct {
 	builder    bool // has a router parameter or returns a router
 	ambiguous  bool
 	paramKinds []goKind
-	// recv is a method's receiver type name; results is the text of the
-	// result list.
-	recv, results string
+	// recv is a method's receiver type name and recvName the name it is
+	// bound to; results is the text of the result list.
+	recv, recvName, results string
 }
 
 type goPkg struct {
@@ -389,6 +390,9 @@ func (p *goPkg) readFunc(f *goFile, loc []int) *goFunc {
 	fn := &goFunc{file: f, name: f.code[loc[4]:loc[5]], body: span{i + 1, bodyEnd}, results: strings.TrimSpace(f.code[end+1 : i])}
 	if loc[2] >= 0 {
 		fn.recv = typeName(f.code[loc[2]:loc[3]])
+		if r := strings.Fields(f.code[loc[2]:loc[3]]); len(r) == 2 {
+			fn.recvName = r[0]
+		}
 	}
 	fn.params, fn.types = splitParams(f.code, span{open + 1, end}, false)
 	for _, t := range fn.types {
@@ -468,6 +472,11 @@ type goExec struct {
 	// handlerVars: a local holding a call that yields a handler, such as
 	// h := requireAuth(x), read where the variable is registered (#1250).
 	handlerVars map[string]span
+	// litVars: a local holding a composite literal or new(T), by the
+	// literal's type text, so a method called on it has a receiver type.
+	litVars map[string]string
+	// fn: the function being run, whose parameters and receiver have types.
+	fn *goFunc
 	// created: the routers this function constructed.
 	created map[*goRouter]bool
 	ret     *goRouter
@@ -507,7 +516,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	if depth > 8 {
 		return nil
 	}
-	e := &goExec{ix: ix, pkg: p, file: fn.file, vars: map[string]*goRouter{}, wrapVars: map[string]goWrap{}, opaque: opaque, depth: depth}
+	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapVars: map[string]goWrap{}, opaque: opaque, depth: depth}
 	for i, name := range fn.params {
 		k := fn.paramKinds[i]
 		if k == 0 || name == "" {
@@ -572,6 +581,11 @@ func (e *goExec) statement(s span) {
 		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}))
 		return
 	}
+	if m := goMultiAssignRe.FindStringSubmatchIndex(text); m != nil {
+		// srv, err := daemon.New(...): the first result is the value a
+		// later srv.Handler() is called on (#1278).
+		e.holdFirstResult(text[m[2]:m[3]], trimSpan(code, span{s.start + m[1], s.end}))
+	}
 	if segs, ok := parseChain(code, s); ok && segs[len(segs)-1].call {
 		if e.chainStatement(segs, s) {
 			return
@@ -588,6 +602,13 @@ func (e *goExec) assign(name string, rhs span) {
 	delete(e.vars, name)
 	delete(e.wrapVars, name)
 	delete(e.handlerVars, name)
+	delete(e.litVars, name)
+	if t, ok := literalType(e.file.code, rhs); ok {
+		if e.litVars == nil {
+			e.litVars = map[string]string{}
+		}
+		e.litVars[name] = t
+	}
 	if segs, ok := parseChain(e.file.code, rhs); ok && segs[len(segs)-1].call {
 		if e.handlerVars == nil {
 			e.handlerVars = map[string]span{}
@@ -1468,37 +1489,179 @@ func (e *goExec) returnedRouter(segs []seg) *goRouter {
 		}
 		return e.runReturning(p, p.funcs[name], false)
 	}
-	if len(segs) == 2 {
-		if rhs, held := e.handlerVars[segs[0].name]; held {
-			p, typ, traced := e.receiverType(rhs)
-			if traced {
-				if p == nil {
-					return nil
-				}
-				return e.runReturning(p, p.method(typ, name), true)
-			}
-		}
+	if len(segs) == 1 {
+		return e.runReturning(e.pkg, e.pkg.funcs[name], false)
 	}
-	if r := e.runReturning(e.pkg, e.pkg.funcs[name], false); r != nil {
-		return r
-	}
-	if len(segs) < 2 {
+	// A method on a value: only the receiver's type names the method. A
+	// receiver whose type is not known links nothing; the tree's only
+	// function of that name is not a stand-in for it, since a library
+	// value's Handler would credit the app's own router (#1278).
+	p, typ, known := e.chainType(segs[:len(segs)-1])
+	if !known || p == nil {
 		return nil
 	}
-	var found *goRouter
-	for _, d := range e.ix.dirs {
-		p := e.ix.pkgs[d]
-		if p == e.pkg {
-			continue
+	return e.runReturning(p, p.method(typ, name), true)
+}
+
+// holdFirstResult records that name holds the first result of rhs when rhs
+// is a call, for typing a method later called on it.
+func (e *goExec) holdFirstResult(name string, rhs span) {
+	delete(e.handlerVars, name)
+	delete(e.litVars, name)
+	if _, isRouter := e.vars[name]; isRouter {
+		return
+	}
+	if segs, ok := parseChain(e.file.code, rhs); ok && segs[len(segs)-1].call {
+		if e.handlerVars == nil {
+			e.handlerVars = map[string]span{}
 		}
-		if r := e.runReturning(p, p.funcs[name], false); r != nil {
-			if found != nil && found != r {
-				return nil
-			}
-			found = r
+		e.handlerVars[name] = rhs
+	}
+}
+
+// chainType is the package and type name of the value segs denote: a local
+// holding a constructor call or a composite literal, a parameter, the
+// receiver, a call to a function of this package, then any struct fields
+// selected from it. known is false when a step cannot be typed; p is nil
+// when the type is in a package nox did not scan.
+func (e *goExec) chainType(segs []seg) (p *goPkg, typ string, known bool) {
+	head := segs[0]
+	switch {
+	case head.call:
+		fn := e.pkg.funcs[head.name]
+		if fn == nil {
+			return nil, "", false
+		}
+		p, typ, known = e.ix.resolveType(fn.file, e.pkg, firstResult(fn.results))
+	default:
+		p, typ, known = e.localType(head.name)
+	}
+	for _, sg := range segs[1:] {
+		if !known || p == nil {
+			return p, typ, known
+		}
+		if sg.call {
+			return nil, "", false
+		}
+		f, text := p.fieldType(typ, sg.name)
+		if f == nil {
+			return nil, "", false
+		}
+		p, typ, known = e.ix.resolveType(f, p, text)
+	}
+	return p, typ, known
+}
+
+// localType types a name in the running function: a local from a
+// constructor call or a composite literal, a parameter, or the receiver.
+func (e *goExec) localType(name string) (p *goPkg, typ string, known bool) {
+	if rhs, held := e.handlerVars[name]; held {
+		return e.receiverType(rhs)
+	}
+	if t, held := e.litVars[name]; held {
+		return e.ix.resolveType(e.file, e.pkg, t)
+	}
+	if _, isVar := e.vars[name]; isVar || e.fn == nil {
+		return nil, "", false
+	}
+	if name == e.fn.recvName && e.fn.recv != "" {
+		return e.pkg, e.fn.recv, true
+	}
+	for i, n := range e.fn.params {
+		if n == name {
+			return e.ix.resolveType(e.fn.file, e.pkg, e.fn.types[i])
 		}
 	}
-	return found
+	return nil, "", false
+}
+
+// resolveType reads a type as written in file f of package p: "*pkg.T"
+// names an import, "T" a type of p. A builtin, func, map, slice or
+// interface type is not known.
+func (ix *goIndex) resolveType(f *goFile, p *goPkg, text string) (*goPkg, string, bool) {
+	t := strings.TrimLeft(strings.TrimSpace(text), "*")
+	if i := strings.IndexByte(t, '['); i > 0 {
+		t = t[:i]
+	}
+	if t == "" || strings.ContainsAny(t, " ()[]{}") {
+		return nil, "", false
+	}
+	if q, name, ok := strings.Cut(t, "."); ok {
+		imp, isImport := f.imports[q]
+		if !isImport || !isPlainIdent(name) {
+			return nil, "", false
+		}
+		return ix.pkgForImport(imp), name, true
+	}
+	if !isPlainIdent(t) {
+		return nil, "", false
+	}
+	return p, t, true
+}
+
+// fieldType finds field name of struct type typ in p, and the file that
+// declares it; nil when p declares no such struct field.
+func (p *goPkg) fieldType(typ, name string) (f *goFile, text string) {
+	re := regexp.MustCompile(`(?m)^type\s+` + regexp.QuoteMeta(typ) + `\s*(?:\[[^\]]*\])?\s*struct\s*\{`)
+	for _, file := range p.files {
+		loc := re.FindStringIndex(file.code)
+		if loc == nil {
+			continue
+		}
+		end := matchClose(file.code, loc[1]-1)
+		if end < 0 {
+			return nil, ""
+		}
+		for _, line := range strings.Split(file.code[loc[1]:end], "\n") {
+			fs := strings.Fields(line)
+			if len(fs) < 2 {
+				continue
+			}
+			for _, n := range strings.Split(strings.Join(fs[:len(fs)-1], ""), ",") {
+				if n == name {
+					return file, fs[len(fs)-1]
+				}
+			}
+		}
+		return nil, ""
+	}
+	return nil, ""
+}
+
+// literalType is the type of a composite literal or new(T) assigned from
+// rhs: "&pkg.T{...}", "T{...}" and "new(pkg.T)" give "pkg.T" and "T". The
+// statement splitter ends rhs before the literal's braces, so they are
+// looked for in the code after it.
+func literalType(code string, rhs span) (string, bool) {
+	text := strings.TrimSpace(code[rhs.start:rhs.end])
+	if strings.HasPrefix(text, "new(") && strings.HasSuffix(text, ")") {
+		return strings.TrimSpace(text[4 : len(text)-1]), true
+	}
+	t := strings.TrimPrefix(text, "&")
+	if i := strings.IndexByte(t, '{'); i > 0 {
+		t = strings.TrimSpace(t[:i])
+	} else if rest := strings.TrimLeft(code[rhs.end:], " \t"); !strings.HasPrefix(rest, "{") {
+		return "", false
+	}
+	for _, part := range strings.Split(t, ".") {
+		if !isPlainIdent(part) {
+			return "", false
+		}
+	}
+	return t, strings.Count(t, ".") <= 1
+}
+
+// firstResult is the type text of a result list's first result.
+func firstResult(results string) string {
+	r := strings.TrimPrefix(strings.TrimSpace(results), "(")
+	if i := strings.IndexAny(r, ",)"); i >= 0 {
+		r = r[:i]
+	}
+	f := strings.Fields(r)
+	if len(f) == 0 {
+		return ""
+	}
+	return f[len(f)-1]
 }
 
 // receiverType traces a local that holds a constructor call, `pkg.New(...)`
