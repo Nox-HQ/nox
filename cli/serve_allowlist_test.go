@@ -18,9 +18,12 @@ func TestServeConfinesItselfWhenNoPathsAreGiven(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	paths, err := serveAllowedPaths("")
+	paths, source, err := serveAllowedPaths("")
 	if err != nil {
 		t.Fatalf("serveAllowedPaths: %v", err)
+	}
+	if source != "the server working directory (default)" {
+		t.Fatalf("unexpected workspace source %q", source)
 	}
 	if len(paths) != 1 {
 		t.Fatalf("expected exactly one root, got %v", paths)
@@ -44,9 +47,12 @@ func TestServeConfinesItselfWhenNoPathsAreGiven(t *testing.T) {
 // Widening stays possible, because a client that legitimately serves several
 // checkouts must not have to run several servers.
 func TestExplicitPathsAreStillHonoured(t *testing.T) {
-	paths, err := serveAllowedPaths(" /one , ,/two ")
+	paths, source, err := serveAllowedPaths(" /one , ,/two ")
 	if err != nil {
 		t.Fatalf("serveAllowedPaths: %v", err)
+	}
+	if source != "the --allowed-paths flag" {
+		t.Fatalf("unexpected workspace source %q", source)
 	}
 	if len(paths) != 2 || paths[0] != "/one" || paths[1] != "/two" {
 		t.Fatalf("expected [/one /two], got %v", paths)
@@ -56,7 +62,7 @@ func TestExplicitPathsAreStillHonoured(t *testing.T) {
 // The old unrestricted behaviour is reachable, but only by naming it. The
 // difference from before is that it now appears in the process table.
 func TestRootIsHowYouAskForEverything(t *testing.T) {
-	paths, err := serveAllowedPaths("/")
+	paths, _, err := serveAllowedPaths("/")
 	if err != nil {
 		t.Fatalf("serveAllowedPaths: %v", err)
 	}
@@ -78,7 +84,7 @@ func TestAnUnresolvableWorkingDirectoryRefusesRatherThanFailsOpen(t *testing.T) 
 		t.Skipf("cannot remove the working directory on this platform: %v", err)
 	}
 
-	paths, err := serveAllowedPaths("")
+	paths, _, err := serveAllowedPaths("")
 	if err == nil {
 		// Some platforms still resolve a deleted working directory. The
 		// invariant that has to hold either way is that we never return an

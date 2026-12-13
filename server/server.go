@@ -194,8 +194,9 @@ type projectCache struct {
 
 // Server is the nox MCP server.
 type Server struct {
-	version      string
-	allowedPaths []string
+	version            string
+	allowedPaths       []string
+	allowedPathsSource string
 
 	mu       sync.RWMutex
 	projects map[string]*projectCache // key: canonical workspace path
@@ -220,6 +221,11 @@ func WithAliases(aliases map[string]string) Option {
 	return func(s *Server) { s.aliases = aliases }
 }
 
+// WithAllowedPathsSource labels the workspace roots in path refusal messages.
+func WithAllowedPathsSource(source string) Option {
+	return func(s *Server) { s.allowedPathsSource = source }
+}
+
 // New creates a new MCP server. If allowedPaths is empty, any path is allowed.
 func New(version string, allowedPaths []string, opts ...Option) *Server {
 	// Resolve allowed paths to absolute for consistent comparison.
@@ -231,9 +237,10 @@ func New(version string, allowedPaths []string, opts ...Option) *Server {
 		}
 	}
 	s := &Server{
-		version:      version,
-		allowedPaths: resolved,
-		projects:     make(map[string]*projectCache),
+		version:            version,
+		allowedPaths:       resolved,
+		allowedPathsSource: "server configuration",
+		projects:           make(map[string]*projectCache),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -617,12 +624,15 @@ func (s *Server) isPathAllowed(path string) error {
 		}
 	}
 
+	roots := make([]string, 0, len(s.allowedPaths))
 	for _, allowed := range s.allowedPaths {
 		// Resolve symlinks in the allowed root as well.
 		allowedResolved := allowed
 		if resolved, err := filepath.EvalSymlinks(allowed); err == nil {
 			allowedResolved = resolved
 		}
+
+		roots = append(roots, allowedResolved)
 
 		// Use filepath.Rel to check containment properly.
 		rel, err := filepath.Rel(allowedResolved, abs)
@@ -635,7 +645,7 @@ func (s *Server) isPathAllowed(path string) error {
 		}
 	}
 
-	return fmt.Errorf("path %q is outside allowed workspaces", path)
+	return fmt.Errorf("path %q is outside allowed workspaces %q (from %s). Add the workspace to the comma-separated --allowed-paths list when starting nox serve", path, roots, s.allowedPathsSource)
 }
 
 // --- Tool handlers ---
