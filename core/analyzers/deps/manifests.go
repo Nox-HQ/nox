@@ -181,7 +181,7 @@ type manifestPackages struct {
 //
 // A lockfile stays authoritative: a manifest contributes only the names its
 // lockfile does not resolve, and everything when there is no lockfile at all.
-func (a *Analyzer) readManifests(artifacts []discovery.Artifact, locks *manifestDedupe) []manifestPackages {
+func (a *Analyzer) readManifests(artifacts []discovery.Artifact, locks *manifestDedupe, use *useEvidence) []manifestPackages {
 	var out []manifestPackages
 	for _, art := range artifacts {
 		spec, ok := lookupManifest(filepath.Base(art.Path))
@@ -212,6 +212,12 @@ func (a *Analyzer) readManifests(artifacts []discovery.Artifact, locks *manifest
 				fmt.Sprintf("%s was not parsed: %v", art.Path, err),
 				"dependencies declared in this file were NOT scanned for vulnerabilities")
 			continue
+		}
+		for _, p := range mpkgs {
+			use.declare(spec.Ecosystem, p.Name)
+		}
+		for _, u := range unresolved {
+			use.declare(spec.Ecosystem, u.Name)
 		}
 		locked, governed := locks.governing(spec.Ecosystem, pathDir(art.Path))
 		var fresh []Package
