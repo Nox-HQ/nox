@@ -37,10 +37,13 @@ package templates
 // generated/, jquery.*, bundles, hashed build chunks, any file with a line
 // over 1000 characters).
 //
+// A value assigned from an escaping call in the 25 lines before counts as
+// escaped. render_template_string is left to the template-injection rules:
+// the value is spliced into template source, not into the page.
+//
 // KNOWN LIMITS. jQuery `.html(x)` is not read: on the dev split none of its
 // uses was labelled, and most built markup from the page's own data. PHP
-// `echo` is not read. A value escaped on an earlier line is not seen as
-// escaped.
+// `echo` is not read.
 
 import (
 	"path/filepath"
@@ -161,7 +164,7 @@ var (
 		codeJS: regexp.MustCompile(`\b(?:res|response|reply|ctx|c)\s*\.\s*(?:type\([^)]*\)\s*\.\s*)?(?:status\([^)]*\)\s*\.\s*)?` +
 			`(?:send|write|end)\s*\(|new\s+(?:Next)?Response\s*\(|ctx\.body\s*=`),
 		codePython: regexp.MustCompile(`\b(?:wfile\.write|self\.write|self\.finish|HttpResponse|HTMLResponse|make_response|Response|` +
-			`render_template_string|Markup|mark_safe)\s*\(`),
+			`Markup|mark_safe)\s*\(`),
 		codeJava: regexp.MustCompile(`\.body\s*\(|ResponseEntity\s*\.\s*ok\s*\(|getWriter\s*\(\s*\)\s*\.\s*(?:print|println|write|append)\s*\(|` +
 			`\bnew\s+Html\s*\(|HttpResponse\s*\.\s*ok\s*\(`),
 		codeGo: regexp.MustCompile(`fmt\.Fprint(?:f|ln)?\s*\(\s*(?:w|rw|resp|writer|res)\b|io\.WriteString\s*\(\s*(?:w|rw|resp|writer|res)\b|` +
@@ -238,7 +241,7 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 			continue
 		}
 		if m := domSink.FindStringSubmatchIndex(l); m != nil && (lang == codeJS || lang == codeDOM || lang == codeJava) {
-			if vals, ok := domValue(l, l[m[2]:m[3]]); ok {
+			if vals, ok := domValue(l, l[m[2]:m[3]]); ok && len(notEscapedBefore(lines, i, vals)) > 0 {
 				report(i+1, vals, "written into the page as HTML")
 			}
 			continue
@@ -248,7 +251,7 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 		}
 		stmt := codeStatement(lines, i, lang)
 		if lang == codePython && wfileWrite.MatchString(l) {
-			if vals := splicedValues(l); len(vals) > 0 && !escaped.MatchString(l) {
+			if vals := notEscapedBefore(lines, i, splicedValues(l)); len(vals) > 0 && !escaped.MatchString(l) {
 				report(i+1, vals, "sent as the response")
 			}
 			continue
@@ -256,7 +259,7 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 		if !markup.MatchString(stmt) {
 			continue
 		}
-		vals := splicedValues(stmt)
+		vals := notEscapedBefore(lines, i, splicedValues(stmt))
 		if len(vals) == 0 || escaped.MatchString(stmt) {
 			continue
 		}
@@ -269,6 +272,36 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 		}
 	}
 	return out
+}
+
+// notEscapedBefore drops the values named for being clean, and those whose
+// name was assigned from an escaping or sanitizing call in the 25 lines
+// before line i (`safe = html.escape(name)`, `msg = escapeHtml4(raw)`).
+func notEscapedBefore(lines []string, i int, vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		root := v
+		if k := strings.IndexAny(v, ".["); k >= 0 {
+			root = v[:k]
+		}
+		if sanitizedName.MatchString(root) || escapedEarlier(lines, i, root) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// escapedEarlier reports whether name was assigned from an escaping call in
+// the 25 lines before line i.
+func escapedEarlier(lines []string, i int, name string) bool {
+	assigned := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*(?::[^=]*)?=[^=]`)
+	for j := i - 1; j >= max(0, i-25); j-- {
+		if loc := assigned.FindStringIndex(lines[j]); loc != nil {
+			return escaped.MatchString(lines[j][loc[1]:])
+		}
+	}
+	return false
 }
 
 // codeStatement is line i, joined with up to three following lines when it

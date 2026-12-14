@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   literal given to innerHTML/outerHTML, dangerouslySetInnerHTML,
   insertAdjacentHTML, document.write or Vaadin setProperty("innerHTML").
   Escaped or sanitized values, ids/counts/statuses/prices/URLs, literals,
-  markup never sent, test code and vendored or minified scripts are left out;
-  it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +59
+  markup never sent, test code and vendored or minified scripts are left out,
+  and so is a value assigned from an escaping call in the 25 lines before;
+  it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +58
   unlabelled (F3 41.6 -> 42.0; Java 30.8 -> 31.1, Python 52.2 -> 52.6).
 
 ## [1.71.0] - 2026-12-14
