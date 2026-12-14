@@ -16,7 +16,9 @@ import (
 var (
 	dockerFromRe = regexp.MustCompile(`(?i)^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?`)
 	dockerUserRe = regexp.MustCompile(`(?i)^USER\s+(\S+)`)
-	dockerEnvRe  = regexp.MustCompile(`(?i)^ENV\s+(.*)$`)
+	// dockerCopyFromRe: COPY --from=<stage> (or ADD), the stage a file is taken from.
+	dockerCopyFromRe = regexp.MustCompile(`(?i)^(?:COPY|ADD)\s+(?:--\S+\s+)*?--from=(\S+)`)
+	dockerEnvRe      = regexp.MustCompile(`(?i)^ENV\s+(.*)$`)
 )
 
 type dockerStage struct {
@@ -26,33 +28,15 @@ type dockerStage struct {
 	line    int
 	env     map[string]string
 	hasFrom bool
+	// copyFrom names the stages this one copies files from.
+	copyFrom []string
 }
 
 // dockerfileResources describes the image a Dockerfile builds: the final stage,
 // which is what ships. An earlier stage's USER or base does not reach it.
 func dockerfileResources(path string, content []byte) []infra.Resource {
 	lines := logicalLines(string(content))
-	var stages []*dockerStage
-	var cur *dockerStage
-	for _, l := range lines {
-		text := strings.TrimSpace(l.text)
-		if m := dockerFromRe.FindStringSubmatch(text); m != nil {
-			cur = &dockerStage{base: m[1], alias: m[2], line: l.line, env: map[string]string{}, hasFrom: true}
-			stages = append(stages, cur)
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		if m := dockerUserRe.FindStringSubmatch(text); m != nil {
-			cur.user = m[1]
-		}
-		if m := dockerEnvRe.FindStringSubmatch(text); m != nil {
-			for k, v := range dockerEnvPairs(m[1]) {
-				cur.env[k] = v
-			}
-		}
-	}
+	stages := parseDockerStages(lines)
 	if len(stages) == 0 {
 		return nil
 	}
@@ -69,6 +53,37 @@ func dockerfileResources(path string, content []byte) []infra.Resource {
 		}
 	}
 	return []infra.Resource{r}
+}
+
+// parseDockerStages reads the stages of a Dockerfile, each with the line of its
+// FROM and the USER and ENV it sets. One reader for every caller: the image
+// inventory and the per-stage refinement of findings (dockerfile_stages.go).
+func parseDockerStages(lines []logicalLine) []*dockerStage {
+	var stages []*dockerStage
+	var cur *dockerStage
+	for _, l := range lines {
+		text := strings.TrimSpace(l.text)
+		if m := dockerFromRe.FindStringSubmatch(text); m != nil {
+			cur = &dockerStage{base: m[1], alias: m[2], line: l.line, env: map[string]string{}, hasFrom: true}
+			stages = append(stages, cur)
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if m := dockerUserRe.FindStringSubmatch(text); m != nil {
+			cur.user = m[1]
+		}
+		if m := dockerCopyFromRe.FindStringSubmatch(text); m != nil {
+			cur.copyFrom = append(cur.copyFrom, m[1])
+		}
+		if m := dockerEnvRe.FindStringSubmatch(text); m != nil {
+			for k, v := range dockerEnvPairs(m[1]) {
+				cur.env[k] = v
+			}
+		}
+	}
+	return stages
 }
 
 // resolveStageBase follows `FROM build AS final` back to the image it names.

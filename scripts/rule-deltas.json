@@ -43,6 +43,12 @@
       "classification": "location-merged",
       "reason": "ADR 0007: an interprocedural taint flow is reported at the sink inside the helper, not at each call site. vercel-ai-codemod 4 -> 3 is scripts/scaffold-codemod.ts: four calls to writeFileCreatingDirectory (lines 77, 78, 79, 83) passing argv-derived paths were findings at the call sites; they are now one finding at fs.writeFileSync on line 33 whose flow_paths lists all four calls (flow_path_count 4). Lines 79 and 83 still report path.join directly. Checked on the built binary at the pinned commit.",
       "pr": 1154
+    },
+    {
+      "rule": "IAC-123",
+      "classification": "refined-away",
+      "reason": "#1259: a COPY without --chown is reported only where ownership can matter, in a stage that can ship in an image that runs as root (or as a USER nox cannot read). podinfo 4 -> 0: Dockerfile line 9 is in the builder stage, which no build target includes (only COPY --from takes files from it); lines 36-38 are in the final stage, which runs as USER app (line 41), so root-owned copies are read-only to the process, and line 39 chowns them to app anyway. anthropic-sdk-python 1 -> 0: .devcontainer/Dockerfile line 6 copies uv into /bin in an image that runs as USER vscode. Checked on the built binary at the pinned commits.",
+      "pr": 1274
     }
   ]
 }
