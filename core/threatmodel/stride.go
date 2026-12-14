@@ -71,6 +71,9 @@ func (b *builder) attach(f findings.Finding) []*elem {
 		if e.Kind == KindRoute || !e.files[file] || !aboutKind(f.RuleID, e.Kind) {
 			continue
 		}
+		if e.resource != nil && isImage(e.resource) && notInFinalImage(f) {
+			continue
+		}
 		// A file that holds several infrastructure resources (one Terraform
 		// file with a bucket, a database and a security group) cannot say
 		// which of them a finding is about. A finding is attached to such an

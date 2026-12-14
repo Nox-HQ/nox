@@ -181,6 +181,9 @@ func (b *builder) resourceFor(f findings.Finding) *elem {
 	}
 	list := b.resources[f.Location.FilePath]
 	for _, class := range row.classCandidates() {
+		if class == infra.ClassImage && notInFinalImage(f) {
+			continue
+		}
 		var pick *elem
 		for _, e := range list {
 			if e.resource.Class != class {
