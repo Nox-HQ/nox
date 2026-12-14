@@ -660,9 +660,9 @@ type sopsFormat struct {
 var sopsFormats = []sopsFormat{
 	{ // YAML: a top-level sops mapping, its fields indented beneath it.
 		block:        yamlSOPSBlock,
-		mac:          regexp.MustCompile(`(?m)^[ \t]+mac:[ \t]*([^\r\n]*)$`),
-		lastModified: regexp.MustCompile(`(?m)^[ \t]+lastmodified:[ \t]*([^\r\n]*)$`),
-		enc:          regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?enc:[ \t]*(?P<v>[^\r\n]*)$`),
+		mac:          regexp.MustCompile(`(?m)^[ \t]+mac:[ \t]*([^\r\n]*)\r?$`),
+		lastModified: regexp.MustCompile(`(?m)^[ \t]+lastmodified:[ \t]*([^\r\n]*)\r?$`),
+		enc:          regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?enc:[ \t]*(?P<v>[^\r\n]*)\r?$`),
 		groupHead:    regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?` + sopsKeyGroup + `:[ \t]*\r?$`),
 	},
 	{ // JSON: a top-level "sops" object.
@@ -674,15 +674,15 @@ var sopsFormats = []sopsFormat{
 	},
 	{ // dotenv: the metadata flattened into sops_-prefixed keys.
 		block:        func(c []byte) (int, int, bool) { return 0, len(c), true },
-		mac:          regexp.MustCompile(`(?m)^sops_mac=([^\r\n]*)$`),
-		lastModified: regexp.MustCompile(`(?m)^sops_lastmodified=([^\r\n]*)$`),
-		enc:          regexp.MustCompile(`(?m)^sops_(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc=(?P<v>[^\r\n]*)$`),
+		mac:          regexp.MustCompile(`(?m)^sops_mac=([^\r\n]*)\r?$`),
+		lastModified: regexp.MustCompile(`(?m)^sops_lastmodified=([^\r\n]*)\r?$`),
+		enc:          regexp.MustCompile(`(?m)^sops_(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc=(?P<v>[^\r\n]*)\r?$`),
 	},
 	{ // INI: a [sops] section with the same flattened keys.
 		block:        iniSOPSBlock,
-		mac:          regexp.MustCompile(`(?m)^mac[ \t]*=[ \t]*([^\r\n]*)$`),
-		lastModified: regexp.MustCompile(`(?m)^lastmodified[ \t]*=[ \t]*([^\r\n]*)$`),
-		enc:          regexp.MustCompile(`(?m)^(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc[ \t]*=[ \t]*(?P<v>[^\r\n]*)$`),
+		mac:          regexp.MustCompile(`(?m)^mac[ \t]*=[ \t]*([^\r\n]*)\r?$`),
+		lastModified: regexp.MustCompile(`(?m)^lastmodified[ \t]*=[ \t]*([^\r\n]*)\r?$`),
+		enc:          regexp.MustCompile(`(?m)^(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc[ \t]*=[ \t]*(?P<v>[^\r\n]*)\r?$`),
 	},
 }
 

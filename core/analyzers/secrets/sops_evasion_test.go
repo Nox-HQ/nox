@@ -204,6 +204,11 @@ func TestFakeSOPSBlockDoesNotMakeADocument(t *testing.T) {
 				t.Fatal("not recognised as a SOPS document")
 			}
 		})
+		t.Run("genuine "+name+", CRLF", func(t *testing.T) {
+			if _, ok := parseSOPSDocument([]byte(toCRLF(readFixture(t, name)))); !ok {
+				t.Fatal("not recognised as a SOPS document with CRLF line endings")
+			}
+		})
 	}
 	t.Run("genuine kms", func(t *testing.T) {
 		if _, ok := parseSOPSDocument([]byte(kmsDocument(t))); !ok {
@@ -231,6 +236,9 @@ func TestSOPSMetadataIsBounded(t *testing.T) {
 		{"yaml", "deploy/kms.enc.yaml", yamlDoc},
 		{"json", "deploy/secrets.enc.json", jsonDoc},
 		{"ini", "deploy/secrets.enc.ini", iniDoc},
+		{"yaml, CRLF", "deploy/kms.enc.yaml", toCRLF(yamlDoc)},
+		{"json, CRLF", "deploy/secrets.enc.json", toCRLF(jsonDoc)},
+		{"ini, CRLF", "deploy/secrets.enc.ini", toCRLF(iniDoc)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, ok := parseSOPSDocument([]byte(tc.body)); !ok {
@@ -617,6 +625,51 @@ func TestAgeArmorDecoderInput(t *testing.T) {
 		genuine := readFixture(t, name)
 		if segs := newCiphertextIndex([]byte(genuine)).agePayloadSegments([]byte(genuine)); len(segs) != 0 {
 			t.Errorf("%s: an encrypted payload was scanned as text", name)
+		}
+	}
+}
+
+// toCRLF gives body Windows line endings, whatever it was checked out with.
+func toCRLF(body string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// TestKMSOnlyDotenvAndINIAreDocuments: a dotenv or INI document whose only
+// key group is AWS KMS is recognised by its data key alone, with LF and with
+// CRLF line endings; there is no age armor to recognise it by instead.
+func TestKMSOnlyDotenvAndINIAreDocuments(t *testing.T) {
+	enc := regexp.MustCompile(`(?m)^ +enc: (\S+)$`).FindStringSubmatch(kmsDocument(t))
+	if enc == nil {
+		t.Fatal("no KMS data key in kmsDocument")
+	}
+	const arn = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	kmsOnly := func(name, prefix, sep string) string {
+		var b strings.Builder
+		for _, l := range strings.SplitAfter(readFixture(t, name), "\n") {
+			if strings.HasPrefix(l, prefix+"age__list_") {
+				continue
+			}
+			if strings.HasPrefix(l, prefix+"lastmodified") {
+				b.WriteString(prefix + "kms__list_0__map_arn" + sep + arn + "\n")
+				b.WriteString(prefix + "kms__list_0__map_enc" + sep + enc[1] + "\n")
+			}
+			b.WriteString(l)
+		}
+		return b.String()
+	}
+	for name, doc := range map[string]string{
+		"dotenv": kmsOnly("secrets.enc.env", "sops_", "="),
+		"ini":    kmsOnly("secrets.enc.ini", "", " = "),
+	} {
+		if strings.Contains(doc, "AGE ENCRYPTED") {
+			t.Fatalf("%s: an age armor is left, which would recognise the document by itself", name)
+		}
+		for eol, body := range map[string]string{"LF": doc, "CRLF": toCRLF(doc)} {
+			t.Run(name+", "+eol, func(t *testing.T) {
+				if _, ok := parseSOPSDocument([]byte(body)); !ok {
+					t.Fatal("not recognised as a SOPS document")
+				}
+			})
 		}
 	}
 }

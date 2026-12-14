@@ -187,6 +187,23 @@ func TestSOPSAndAgeCiphertext(t *testing.T) {
 		},
 	}
 
+	// Every case again with CRLF line endings: a repository edited on
+	// Windows has them, and git checks dotenv and INI files out that way
+	// there.
+	crlf := make([]struct {
+		name      string
+		path      string
+		body      string
+		wantLines []int
+		wantRule  string
+	}, 0, len(cases))
+	for _, tc := range cases {
+		tc.name += ", CRLF"
+		tc.body = toCRLF(tc.body)
+		crlf = append(crlf, tc)
+	}
+	cases = append(cases, crlf...)
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := scanAt(t, tc.path, tc.body)

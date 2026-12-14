@@ -1259,7 +1259,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payload byte; a payload that decodes to text, which an age payload never
   does, is also scanned whole. A value sops left in clear (`unencrypted_suffix`, keys
   `encrypted_regex` does not name, hand edits) and an age identity are still
-  reported. On getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
+  reported. SOPS documents are read with LF or CRLF line endings. On
+  getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
   an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:
   1,352 -> 0. `nox scan --history` runs no refiner and is unchanged.
 
