@@ -23,7 +23,8 @@ package templates
 // given a value that is not a literal: innerHTML/outerHTML, React
 // dangerouslySetInnerHTML, insertAdjacentHTML, document.write, Vaadin
 // setProperty("innerHTML", ...). Python's http.server wfile.write is a
-// response body, so a formatted value written there is reported with no tag.
+// response body, so a formatted value written there is reported with no tag
+// when the file declares text/html.
 //
 // WHAT IT LEAVES OUT. Escaped or sanitized values (escape, encode, sanitize,
 // DOMPurify, bleach, HtmlUtils, Encode.forHtml, textContent); values that cannot
@@ -117,7 +118,7 @@ func codeSkipped(path string) bool {
 		return true
 	}
 	for _, s := range segs[:len(segs)-1] {
-		if codeSkipDirs[s] || strings.HasPrefix(s, ".") {
+		if codeSkipDirs[s] || strings.HasPrefix(s, ".") || strings.HasSuffix(s, "_tests") || strings.HasSuffix(s, "_test") {
 			return true
 		}
 	}
@@ -132,17 +133,28 @@ var (
 	// markup is an HTML element: a tag, or an opening tag with an attribute.
 	markup = regexp.MustCompile(`(?i)</?` + htmlElement + `(?:\s[^<>]*)?/?>|<` + htmlElement + `\s+[\w-]+=`)
 
-	// spliceExprs find a value spliced into a string: the first group is it.
-	spliceExprs = []*regexp.Regexp{
-		regexp.MustCompile(`\bf(?:'''|"""|"|')[^\n]*?\{\s*([A-Za-z_][\w.\[\]'"]*)[^}]*\}`),                            // Python f-string
-		regexp.MustCompile(`["']\s*%\s*\(?\s*([A-Za-z_][\w.\[\]'"]*)`),                                                // "..." % x
-		regexp.MustCompile(`["']\s*\.format\s*\(\s*([A-Za-z_][\w.]*)`),                                                // "...".format(x)
-		regexp.MustCompile(`\$\{\s*([A-Za-z_][\w.\[\]'"?]*)[^}]*\}`),                                                  // ${x}
-		regexp.MustCompile("[\"'`]\\s*\\+\\s*\\(?\\s*([A-Za-z_][\\w.\\[\\]]*)"),                                       // "..." + x
-		regexp.MustCompile("([A-Za-z_][\\w.\\[\\]]*\\)?)\\s*\\+\\s*[\"'`]"),                                           // x + "..."
-		regexp.MustCompile(`#\{\s*([A-Za-z_][\w.]*)[^}]*\}`),                                                          // Ruby #{x}
-		regexp.MustCompile("Fprintf\\s*\\(\\s*\\w+\\s*,\\s*[\"`][^\"`]*%[sv][^\"`]*[\"`]\\s*,\\s*([A-Za-z_][\\w.]*)"), // Go
-		regexp.MustCompile(`String\.format\s*\(\s*"[^"]*%s[^"]*"\s*,\s*([A-Za-z_][\w.]*)`),                            // Java
+	// Splices: a value spliced into a string; the first group is the value.
+	fString     = regexp.MustCompile(`\bf(?:'''|"""|"|')[^\n]*?\{\s*([A-Za-z_][\w.\[\]'"]*)[^}]*\}`)
+	percentFmt  = regexp.MustCompile(`["']\s*%\s*\(?\s*([A-Za-z_][\w.\[\]'"]*)`) // "..." % x
+	dotFormat   = regexp.MustCompile(`["']\s*\.format\s*\(\s*([A-Za-z_][\w.]*)`)
+	dollarBrace = regexp.MustCompile(`\$\{\s*([A-Za-z_][\w.\[\]'"?]*)[^}]*\}`) // JS, Kotlin
+	concatAfter = regexp.MustCompile("[\"'`]\\s*\\+\\s*\\(?\\s*([A-Za-z_][\\w.\\[\\]]*)")
+	concatBefor = regexp.MustCompile("([A-Za-z_][\\w.\\[\\]]*\\)?)\\s*\\+\\s*[\"'`]")
+	hashBrace   = regexp.MustCompile(`#\{\s*([A-Za-z_][\w.]*)[^}]*\}`) // Ruby
+	goFprintf   = regexp.MustCompile("Fprintf\\s*\\(\\s*\\w+\\s*,\\s*[\"`][^\"`]*%[sv][^\"`]*[\"`]\\s*,\\s*([A-Za-z_][\\w.]*)")
+	javaFormat  = regexp.MustCompile(`String\.format\s*\(\s*"[^"]*%s[^"]*"\s*,\s*([A-Za-z_][\w.]*)`)
+	csInterp    = regexp.MustCompile(`\$@?"[^"]*\{\s*([A-Za-z_][\w.]*)[^}]*\}`) // C# $"...{x}"
+
+	// splices are the splice forms each language has: a Go format string's
+	// "%v" is not Python's % operator.
+	splices = map[codeLang][]*regexp.Regexp{
+		codePython: {fString, percentFmt, dotFormat, concatAfter, concatBefor},
+		codeJS:     {dollarBrace, concatAfter, concatBefor},
+		codeDOM:    {dollarBrace, concatAfter, concatBefor},
+		codeJava:   {javaFormat, dollarBrace, concatAfter, concatBefor},
+		codeGo:     {goFprintf, concatAfter, concatBefor},
+		codeCSharp: {csInterp, concatAfter, concatBefor},
+		codeRuby:   {hashBrace, concatAfter, concatBefor},
 	}
 
 	// noMarkup is a value that cannot carry markup by its name.
@@ -196,9 +208,9 @@ var codeSkipRoots = map[string]bool{
 }
 
 // splicedValues returns the values spliced into s that can carry markup.
-func splicedValues(s string) []string {
+func splicedValues(s string, lang codeLang) []string {
 	var out []string
-	for _, rx := range spliceExprs {
+	for _, rx := range splices[lang] {
 		for _, m := range rx.FindAllStringSubmatch(s, -1) {
 			v := strings.TrimRight(m[1], ")")
 			root := v
@@ -226,6 +238,8 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 		return nil
 	}
 	handlers := htmlHandlers[lang] != nil && htmlHandlers[lang].MatchString(text)
+	// A raw http.server handler sends HTML only where it says so.
+	servesHTML := strings.Contains(text, "text/html")
 	seen := map[int]bool{}
 	var out []findings.Finding
 	report := func(line int, vals []string, what string) {
@@ -241,7 +255,7 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 			continue
 		}
 		if m := domSink.FindStringSubmatchIndex(l); m != nil && (lang == codeJS || lang == codeDOM || lang == codeJava) {
-			if vals, ok := domValue(l, l[m[2]:m[3]]); ok && len(notEscapedBefore(lines, i, vals)) > 0 {
+			if vals, ok := domValue(l, l[m[2]:m[3]], lang); ok && len(notEscapedBefore(lines, i, vals)) > 0 {
 				report(i+1, vals, "written into the page as HTML")
 			}
 			continue
@@ -250,8 +264,8 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 			continue
 		}
 		stmt := codeStatement(lines, i, lang)
-		if lang == codePython && wfileWrite.MatchString(l) {
-			if vals := notEscapedBefore(lines, i, splicedValues(l)); len(vals) > 0 && !escaped.MatchString(l) {
+		if lang == codePython && wfileWrite.MatchString(l) && servesHTML {
+			if vals := notEscapedBefore(lines, i, splicedValues(l, lang)); len(vals) > 0 && !escaped.MatchString(l) {
 				report(i+1, vals, "sent as the response")
 			}
 			continue
@@ -259,7 +273,7 @@ func scanCodeHTML(path string, content []byte) []findings.Finding {
 		if !markup.MatchString(stmt) {
 			continue
 		}
-		vals := notEscapedBefore(lines, i, splicedValues(stmt))
+		vals := notEscapedBefore(lines, i, splicedValues(stmt, lang))
 		if len(vals) == 0 || escaped.MatchString(stmt) {
 			continue
 		}
@@ -347,7 +361,7 @@ func sentLater(lines []string, i int, lang codeLang, handlers bool) int {
 
 // domValue reports whether the value given to a DOM sink can carry markup,
 // and the values it holds.
-func domValue(line, rhs string) ([]string, bool) {
+func domValue(line, rhs string, lang codeLang) ([]string, bool) {
 	r := strings.TrimSpace(rhs)
 	if r == "" || escaped.MatchString(rhs) || function.MatchString(rhs) || literalTernary.MatchString(rhs) ||
 		numberLiteral.MatchString(rhs) || pageHTML.MatchString(rhs) {
@@ -356,7 +370,7 @@ func domValue(line, rhs string) ([]string, bool) {
 	if t := domTarget.FindStringSubmatch(line); len(t) > 1 && strings.HasPrefix(r, t[1]) {
 		return nil, false
 	}
-	if vals := splicedValues(rhs); len(vals) > 0 {
+	if vals := splicedValues(rhs, lang); len(vals) > 0 {
 		return vals, true
 	}
 	// A quoted value with nothing spliced in is a literal (or empty).
