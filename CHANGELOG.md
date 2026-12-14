@@ -1252,9 +1252,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Azure Key Vault or Vault data key in that service's charset, inside the sops
   metadata); an envelope needs sops's 32-byte iv, 16-byte tag and a known
   type. A vendor-format rule (`ghp_`, `AKIA`, `sk_live_`, `AGE-SECRET-KEY-1`,
-  ...) is never withheld, nor is a finding on decoded text; a verified age
-  armor is not handed to the generic base64 decoder, which read it one line at
-  a time. A value sops left in clear (`unencrypted_suffix`, keys
+  ...) is never withheld, nor is a finding on decoded text. An age header
+  vouches only for itself (its MAC needs the file key): the generic base64
+  decoder, which reads an armor one line at a time, is not given the lines
+  that decode wholly to header bytes, and is given every line holding a
+  payload byte; a payload that decodes to text, which an age payload never
+  does, is also scanned whole. A value sops left in clear (`unencrypted_suffix`, keys
   `encrypted_regex` does not name, hand edits) and an age identity are still
   reported. On getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
   an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:

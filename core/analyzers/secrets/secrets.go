@@ -476,7 +476,9 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 	// It found 107 findings the gate had otherwise missed on crewAI — base64
 	// OpenTelemetry payloads in cassette request bodies, decoded, scanned,
 	// and relocated back onto the body they came from.
-	decodedResults := DecodeAndScan(ciphertext.withoutAgeFiles(content), artifact.Path, a.engine)
+	decodedResults := DecodeAndScan(ciphertext.withoutAgeHeaders(content), artifact.Path, a.engine)
+	decodedResults = appendNewRuleLines(decodedResults,
+		scanDecodedSegments(ciphertext.agePayloadSegments(content), content, artifact.Path, a.engine))
 	for i := range decodedResults {
 		if isRecording && entropyOnlyRules[decodedResults[i].RuleID] &&
 			!inSpan(credentialSpans, lexctx.LineColToOffset(content,
@@ -489,8 +491,8 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 		}
 		// Ciphertext is deliberately NOT a reason to drop a decoded finding
 		// (see sops.go): a rule that matched decoded text found plaintext.
-		// A verified age armor, whose decoding is an age header and an
-		// encrypted payload, is kept from the decoder instead (above).
+		// Only the header lines of a verified age armor are kept from the
+		// decoder (above); its payload is decoded like any other base64.
 		out = append(out, decodedResults[i])
 	}
 	return out, nil

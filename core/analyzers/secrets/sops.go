@@ -47,6 +47,12 @@ import (
 // either: a rule that matches what a base64 run decodes to has found
 // plaintext, which ciphertext never decodes to.
 //
+// An age header vouches only for itself. Its MAC cannot be checked without
+// the file key, so a header that parses may sit ahead of a payload in clear:
+// only the armor lines that decode wholly to header bytes are kept from the
+// base64 decoder, and a payload that decodes to text is scanned whole (see
+// withoutAgeHeaders and agePayloadSegments).
+//
 // A match is ciphertext only when it lies wholly inside one of those spans. A
 // value sops left in clear -- an unencrypted_suffix key, a key encrypted_regex
 // does not name, or one edited in by hand after encryption -- is outside every
@@ -98,10 +104,21 @@ func (a *Analyzer) refutableAsCiphertext(ruleID string) bool {
 // construction. Built once per file; the zero value holds none.
 type ciphertextIndex struct {
 	spans []byteSpan
-	// ageFiles are the spans of spans that are age armors, decoded and
-	// parsed here; see withoutAgeFiles.
-	ageFiles []byteSpan
+	// ageFiles are the age armors among spans, decoded and parsed here;
+	// see withoutAgeHeaders and agePayloadSegments.
+	ageFiles []ageArmor
 }
+
+// ageArmor is one verified age armor: its non-empty base64 lines, where they
+// lie in the file, and the decoded file split at the end of its header.
+type ageArmor struct {
+	lines     []byteSpan
+	headerLen int
+	payload   []byte
+}
+
+// ageWindow is the number of decoded bytes one full armor line holds.
+const ageWindow = ageColumns / 4 * 3
 
 // sopsMarker is a cheap prefilter: every SOPS serialisation names its
 // metadata "sops".
@@ -112,8 +129,12 @@ var sopsMarker = []byte("sops")
 func newCiphertextIndex(content []byte) ciphertextIndex {
 	var idx ciphertextIndex
 	if bytes.Contains(content, ageArmorBegin) {
-		idx.ageFiles = ageArmorSpans(content)
-		idx.spans = append(idx.spans, idx.ageFiles...)
+		for _, s := range ageArmorSpans(content) {
+			idx.spans = append(idx.spans, s)
+			if f, ok := parseAgeArmor(content, s); ok {
+				idx.ageFiles = append(idx.ageFiles, f)
+			}
+		}
 	}
 	if bytes.Contains(content, sopsMarker) {
 		if doc, ok := parseSOPSDocument(content); ok {
@@ -142,33 +163,60 @@ func (c ciphertextIndex) contains(content []byte, f *findings.Finding) bool {
 	return false
 }
 
-// withoutAgeFiles returns content with every verified age armor blanked,
-// newlines kept so that every offset and line is where it was, for the
-// generic base64 decoder (DecodeAndScan).
+// withoutAgeHeaders returns content with the header lines of every verified
+// age armor blanked, newlines kept so that every offset and line is where it
+// was, for the generic base64 decoder (DecodeAndScan).
 //
 // That decoder reads an armor one 64-column line at a time, and a line of an
 // age header decodes to a slice of the header -- for the post-quantum stanza,
 // a run of base64 an entropy rule can fire on (2 of 150 fresh encryptions).
 // Its findings are never refuted for lying inside ciphertext, because a rule
-// that matches decoded text has found plaintext. So the armor is not handed
-// to it at all: this file has already decoded the whole armor and parsed it
-// as an age file, and an age file holds no plaintext -- its header is the
-// version line, recipient stanzas and a MAC, and its payload is encrypted.
-// An ENC[...] envelope, a KMS data key and an armor that did not parse are
-// still decoded.
-func (c ciphertextIndex) withoutAgeFiles(content []byte) []byte {
+// that matches decoded text has found plaintext. So the lines that decode
+// wholly to header bytes -- the version line, recipient stanzas and MAC this
+// file has parsed -- are not handed to it. Every line holding a payload byte
+// is: the header is no evidence that the payload is encrypted.
+func (c ciphertextIndex) withoutAgeHeaders(content []byte) []byte {
 	if len(c.ageFiles) == 0 {
 		return content
 	}
 	out := bytes.Clone(content)
-	for _, s := range c.ageFiles {
-		for i := s.start; i < s.end; i++ {
-			if out[i] != '\n' {
-				out[i] = ' '
+	for _, f := range c.ageFiles {
+		for k, l := range f.lines {
+			if (k+1)*ageWindow > f.headerLen {
+				break
+			}
+			for i := l.start; i < l.end; i++ {
+				if out[i] != '\n' {
+					out[i] = ' '
+				}
 			}
 		}
 	}
 	return out
+}
+
+// agePayloadSegments returns, as decoded segments, the payload of every
+// verified age armor that decodes to text. An age payload is a nonce and
+// ChaCha20-Poly1305 output, never text; one that is was written by hand, and
+// the decoder, which sees at most one armor line (48 bytes) at a time, would
+// miss any secret longer than that or split across two lines. The segment
+// covers the armor lines from the first one holding a payload byte.
+func (c ciphertextIndex) agePayloadSegments(content []byte) []DecodedSegment {
+	var segs []DecodedSegment
+	for _, f := range c.ageFiles {
+		if !isPrintable(f.payload) {
+			continue
+		}
+		first := f.lines[f.headerLen/ageWindow].start
+		last := f.lines[len(f.lines)-1].end
+		segs = append(segs, DecodedSegment{
+			Original:    string(content[first:last]),
+			Decoded:     string(f.payload),
+			Encoding:    "base64",
+			StartOffset: first,
+		})
+	}
+	return segs
 }
 
 // --- armors ------------------------------------------------------------
@@ -202,11 +250,29 @@ func armorSpans(content, begin, end []byte, verify func(body []byte) bool) []byt
 // ends at a real newline, with any YAML indentation trimmed, or at the
 // two-character \n escape of a JSON, dotenv or INI string.
 func armorLines(body []byte) [][]byte {
-	var lines [][]byte
+	spans := armorLineSpans(body)
+	lines := make([][]byte, len(spans))
+	for i, l := range spans {
+		lines[i] = body[l.start:l.end]
+	}
+	return lines
+}
+
+// armorLineSpans is armorLines as spans of body.
+func armorLineSpans(body []byte) []byteSpan {
+	var lines []byteSpan
 	start := 0
 	flush := func(end int) {
-		l := bytes.Trim(body[start:end], " \t\r")
-		lines = append(lines, bytes.TrimSuffix(l, []byte(`\r`)))
+		for start < end && (body[start] == ' ' || body[start] == '\t' || body[start] == '\r') {
+			start++
+		}
+		for end > start && (body[end-1] == ' ' || body[end-1] == '\t' || body[end-1] == '\r') {
+			end--
+		}
+		if bytes.HasSuffix(body[start:end], []byte(`\r`)) {
+			end -= 2
+		}
+		lines = append(lines, byteSpan{start: start, end: end})
 	}
 	for i := 0; i < len(body); i++ {
 		switch {
@@ -250,6 +316,28 @@ func ageArmorSpans(content []byte) []byteSpan {
 }
 
 // decodeAgeArmorBody decodes an armor body: padded base64 wrapped at 64
+// parseAgeArmor decodes the age armor at span s of content, which
+// ageArmorSpans has verified, into an ageArmor.
+func parseAgeArmor(content []byte, s byteSpan) (ageArmor, bool) {
+	bodyStart := s.start + len(ageArmorBegin)
+	body := content[bodyStart : s.end-len(ageArmorEnd)]
+	var f ageArmor
+	for _, l := range armorLineSpans(body) {
+		if l.end > l.start {
+			f.lines = append(f.lines, byteSpan{start: bodyStart + l.start, end: bodyStart + l.end})
+		}
+	}
+	raw, ok := decodeAgeArmorBody(body)
+	if !ok {
+		return ageArmor{}, false
+	}
+	if f.headerLen, ok = ageHeaderLen(raw); !ok {
+		return ageArmor{}, false
+	}
+	f.payload = raw[f.headerLen:]
+	return f, true
+}
+
 // columns, the last line no longer, and nothing else.
 func decodeAgeArmorBody(body []byte) ([]byte, bool) {
 	var lines [][]byte
@@ -278,31 +366,39 @@ func decodeAgeArmorBody(body []byte) ([]byte, bool) {
 // more recipient stanzas ("-> type args" and a body wrapped at 64 columns
 // whose last line is shorter), the header MAC line, and a payload.
 func isAgeFile(raw []byte) bool {
+	_, ok := ageHeaderLen(raw)
+	return ok
+}
+
+// ageHeaderLen returns the length of raw's age header, through the MAC
+// line's newline, and whether raw is an age file (see isAgeFile).
+func ageHeaderLen(raw []byte) (int, bool) {
 	rest, ok := bytes.CutPrefix(raw, []byte(ageVersionLine))
 	if !ok {
-		return false
+		return 0, false
 	}
 	stanzas := 0
 	for {
 		var line []byte
 		if line, rest, ok = bytes.Cut(rest, []byte{'\n'}); !ok {
-			return false
+			return 0, false
 		}
 		if mac, isMAC := bytes.CutPrefix(line, []byte("--- ")); isMAC {
-			return stanzas > 0 && len(mac) == ageMACLen && isRawBase64(mac) &&
+			ok := stanzas > 0 && len(mac) == ageMACLen && isRawBase64(mac) &&
 				len(rest) >= ageMinPayload
+			return len(raw) - len(rest), ok
 		}
 		args, isStanza := bytes.CutPrefix(line, []byte("-> "))
 		if !isStanza || !validStanzaArgs(args) {
-			return false
+			return 0, false
 		}
 		for {
 			var bodyLine []byte
 			if bodyLine, rest, ok = bytes.Cut(rest, []byte{'\n'}); !ok {
-				return false
+				return 0, false
 			}
 			if len(bodyLine) > ageColumns || !isRawBase64(bodyLine) {
-				return false
+				return 0, false
 			}
 			if len(bodyLine) < ageColumns {
 				break
@@ -785,4 +881,26 @@ func verifyDataKey(group string, v []byte) bool {
 		}
 	}
 	return false
+}
+
+// appendNewRuleLines appends to have each finding of more whose rule have
+// does not already report on a line the finding spans: an age payload scanned
+// whole is placed on all of its armor lines, and finds again what the decoder
+// found on one of them.
+func appendNewRuleLines(have, more []findings.Finding) []findings.Finding {
+	n := len(have)
+	for _, m := range more {
+		dup := false
+		for _, h := range have[:n] {
+			if h.RuleID == m.RuleID && h.Location.StartLine >= m.Location.StartLine &&
+				h.Location.StartLine <= m.Location.EndLine {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			have = append(have, m)
+		}
+	}
+	return have
 }

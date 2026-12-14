@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"bytes"
 	"encoding/base64"
 	"hash/crc32"
 	"regexp"
@@ -479,4 +480,143 @@ func TestDecodedFindingBelowAnAgeArmorKeepsItsLine(t *testing.T) {
 		}
 	}
 	t.Fatal("nothing decoded out of the appended line")
+}
+
+// forgedAgeArmor wraps payload in an armor whose age header is the
+// key-x25519.age fixture's own: a header that parses, ahead of a payload that
+// is not ciphertext. age's MAC cannot be checked without the file key, so the
+// header alone proves nothing about what follows it.
+func forgedAgeArmor(t *testing.T, payload []byte) (armor string, headerLen int) {
+	t.Helper()
+	fixture := readFixture(t, "key-x25519.age")
+	body := fixture[len(ageArmorBegin):strings.Index(fixture, string(ageArmorEnd))]
+	raw, ok := decodeAgeArmorBody([]byte(body))
+	if !ok {
+		t.Fatal("the fixture armor does not decode")
+	}
+	headerLen, ok = ageHeaderLen(raw)
+	if !ok {
+		t.Fatal("the fixture is not an age file")
+	}
+	enc := base64.StdEncoding.EncodeToString(append(raw[:headerLen:headerLen], payload...))
+	var b strings.Builder
+	b.WriteString(string(ageArmorBegin) + "\n")
+	for i := 0; i < len(enc); i += ageColumns {
+		b.WriteString(enc[i:min(i+ageColumns, len(enc))] + "\n")
+	}
+	b.WriteString(string(ageArmorEnd) + "\n")
+	armor = b.String()
+	if len(ageArmorSpans([]byte(armor))) != 1 {
+		t.Fatal("the forged armor is not taken for an age file: the test would pass vacuously")
+	}
+	return armor, headerLen
+}
+
+// inYAML puts an armor in a YAML block scalar, as sops writes one: a file
+// the entropy rules read, which a .age or .txt file is not.
+func inYAML(armor string) string {
+	return "key: |\n  " + strings.ReplaceAll(strings.TrimSuffix(armor, "\n"), "\n", "\n  ") + "\n"
+}
+
+// TestAgeHeaderVouchesOnlyForItself is the counterexample of the #1285
+// re-review: an armor with a well-formed age header and a payload in clear.
+// The secrets in the payload must be reported, vendor format and entropy
+// alike, whether the payload is all text or text between binary bytes.
+func TestAgeHeaderVouchesOnlyForItself(t *testing.T) {
+	akia := awsAccessKeyID()
+	key := signingKeyShaped()
+
+	t.Run("plaintext payload", func(t *testing.T) {
+		armor, _ := forgedAgeArmor(t, []byte("id = "+akia+"\nsigning_key = "+key+"\n"))
+		got := map[string]bool{}
+		for _, f := range scanAt(t, "deploy/secret.yaml", inYAML(armor)) {
+			got[f.RuleID] = true
+		}
+		if !got["SEC-001"] {
+			t.Errorf("the AKIA id in the payload is not reported; got %v", got)
+		}
+		entropy := false
+		for id := range got {
+			entropy = entropy || entropyOnlyRules[id]
+		}
+		if !entropy {
+			t.Errorf("the 64-character key in the payload is not reported; got %v", got)
+		}
+	})
+
+	// The payload is mostly binary, as a ciphertext is, so it is not text
+	// as a whole; one armor line of it decodes to the AKIA id alone, and
+	// the decoder must still be given that line.
+	t.Run("one line of text between binary bytes", func(t *testing.T) {
+		_, headerLen := forgedAgeArmor(t, make([]byte, ageMinPayload))
+		const window = ageColumns / 4 * 3 // decoded bytes per armor line
+		binary := func(n int) []byte {
+			b := make([]byte, n)
+			for i := range b {
+				b[i] = byte(0x80 + i%0x7f)
+			}
+			return b
+		}
+		line := []byte("id = " + akia + "\n")
+		line = append(line, bytes.Repeat([]byte{' '}, window-len(line))...)
+		payload := append(binary((window-headerLen%window)%window), line...)
+		payload = append(payload, binary(4*window)...)
+		armor, _ := forgedAgeArmor(t, payload)
+		got := map[string]bool{}
+		for _, f := range scanAt(t, "deploy/secret.yaml", inYAML(armor)) {
+			got[f.RuleID] = true
+		}
+		if !got["SEC-001"] {
+			t.Errorf("the AKIA id on a payload line is not reported; got %v", got)
+		}
+	})
+}
+
+// TestAgeArmorDecoderInput: the decoder is given every armor line that holds
+// a payload byte and none that holds header bytes alone; a payload is scanned
+// whole only when it is text, and what it finds again is reported once.
+func TestAgeArmorDecoderInput(t *testing.T) {
+	// Text up to the next armor line, so that the AKIA id sits in one line,
+	// where the decoder finds it, as well as in the payload scanned whole.
+	_, headerLen := forgedAgeArmor(t, make([]byte, ageMinPayload))
+	pad := strings.Repeat(" ", (ageWindow-headerLen%ageWindow)%ageWindow)
+	armor, _ := forgedAgeArmor(t, []byte(pad+"id = "+awsAccessKeyID()+"\n"+strings.Repeat("filler text\n", 8)))
+	idx := newCiphertextIndex([]byte(armor))
+	if len(idx.ageFiles) != 1 {
+		t.Fatalf("got %d age files, want 1", len(idx.ageFiles))
+	}
+	blanked := idx.withoutAgeHeaders([]byte(armor))
+	for k, l := range idx.ageFiles[0].lines {
+		wantBlank := (k+1)*ageWindow <= headerLen
+		isBlank := strings.TrimSpace(string(blanked[l.start:l.end])) == ""
+		if isBlank != wantBlank {
+			t.Errorf("armor line %d (decoded bytes %d-%d, header %d): blanked %v, want %v",
+				k, k*ageWindow, (k+1)*ageWindow, headerLen, isBlank, wantBlank)
+		}
+	}
+	segs := idx.agePayloadSegments([]byte(armor))
+	if len(segs) != 1 {
+		t.Fatalf("a text payload gave %d segments, want 1", len(segs))
+	}
+	if want := idx.ageFiles[0].lines[headerLen/ageWindow].start; segs[0].StartOffset != want {
+		t.Errorf("the payload segment starts at offset %d, want %d: the first armor line holding a payload byte",
+			segs[0].StartOffset, want)
+	}
+
+	n := 0
+	for _, f := range scanAt(t, "deploy/secret.yaml", inYAML(armor)) {
+		if f.RuleID == "SEC-001" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("SEC-001 reported %d times, want once", n)
+	}
+
+	for _, name := range []string{"key.age", "key-x25519.age"} {
+		genuine := readFixture(t, name)
+		if segs := newCiphertextIndex([]byte(genuine)).agePayloadSegments([]byte(genuine)); len(segs) != 0 {
+			t.Errorf("%s: an encrypted payload was scanned as text", name)
+		}
+	}
 }
