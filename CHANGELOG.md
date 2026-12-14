@@ -1238,6 +1238,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Secret rules reported SOPS and age ciphertext as leaked secrets (#1284).
+  SEC-161 and SEC-162 fired on every `ENC[AES256_GCM,...]` value and on
+  `sops.mac`, and a vendor rule (SEC-629) inside an age stanza; 1.63.0, 1.70.0
+  and main all did. A finding of a rule whose claim is shape (the entropy
+  rules, keyword-bound vendor rules such as SEC-629, the generic fallback)
+  whose match lies wholly inside verified ciphertext is now withheld, with its
+  reason recorded. Verified means structure, not shape: an age armor must
+  decode at 64 columns to an age file (version line, recipient stanzas, header
+  MAC, payload); a SOPS document needs a mac that is a valid envelope, an
+  RFC 3339 `lastmodified`, and a key-group data key that verifies (an age
+  file, an encrypted OpenPGP message with a matching CRC-24, or a KMS, GCP KMS,
+  Azure Key Vault or Vault data key in that service's charset, inside the sops
+  metadata); an envelope needs sops's 32-byte iv, 16-byte tag and a known
+  type. A vendor-format rule (`ghp_`, `AKIA`, `sk_live_`, `AGE-SECRET-KEY-1`,
+  ...) is never withheld. An age header counts only when every recipient
+  stanza has a shape age writes (X25519, mlkem768x25519, scrypt,
+  ssh-ed25519, ssh-rsa, with their argument and body lengths); stanza
+  arguments are text in clear, so any other header is read as plain text.
+  A finding on decoded text is withheld only for a shape rule on the armor
+  lines that decode to such a header alone, and the header vouches for
+  nothing after it (its MAC needs the file key): a payload that decodes to
+  text, which an age payload never does, is also scanned whole. A value
+  sops left in clear (`unencrypted_suffix`, keys `encrypted_regex` does
+  not name, hand edits) and an age identity are still
+  reported. SOPS documents are read with LF or CRLF line endings. On
+  getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
+  an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:
+  1,352 -> 0. `nox scan --history` runs no refiner and is unchanged.
+
 - XSS-001 did not see an application that switches template escaping off
   for every template: Jinja `Environment(autoescape=False)`,
   `aiohttp_jinja2.setup(..., autoescape=False)`, Flask
