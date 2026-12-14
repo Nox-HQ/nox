@@ -2,7 +2,10 @@ package secrets
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"regexp"
+	"time"
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -16,120 +19,105 @@ import (
 // plaintext value left in the same file, which is the one finding such a file
 // can carry.
 //
-// So the refiner is positional and narrow. It trusts two shapes, and only
-// where the document establishes them:
+// So the refiner is positional, narrow, and checks structure rather than
+// shape -- a shape is something anyone can type around a secret:
 //
-//   - An age armor whose body is an age payload. The armor markers alone are
-//     not enough -- anyone can type them -- so the body must open with the
-//     age header ("age-encryption.org/v1", base64 YWdlLWVuY3J5cHRpb24ub3JnL3Yx)
-//     and hold nothing but base64 up to the END marker. That holds in any
-//     file: a standalone .age, sops.age[].enc in YAML (a block scalar), and
-//     the same stanza in JSON, dotenv or INI (one line with \n escapes). Both
-//     the X25519 and the post-quantum ML-KEM-768 hybrid stanzas sit inside
-//     such a payload.
+//   - An age armor counts only when its body decodes, at age's 64-column
+//     wrapping, to an age file: the version line, at least one recipient
+//     stanza, the header MAC line, and a payload no shorter than a nonce and
+//     one tag. That holds in any file: a standalone .age, sops.age[].enc in
+//     YAML (a block scalar), and the same stanza in JSON, dotenv or INI (one
+//     line with \n escapes). Both the X25519 and the post-quantum ML-KEM-768
+//     hybrid stanzas sit inside such a payload.
 //
-//   - Inside a SOPS document only: an ENC[AES256_GCM,...] envelope, and the
-//     single-line encrypted data key under an enc field of the sops metadata
-//     (KMS, GCP KMS, Azure Key Vault, Vault transit). A document is a
-//     SOPS document when its sops metadata names mac, lastmodified and at
-//     least one key group. An envelope copied out of one is just a string.
+//   - Inside a SOPS document only: an ENC[AES256_GCM,...] envelope with
+//     sops's own 32-byte iv, 16-byte tag and one of its value types, and the
+//     encrypted data key of a KMS, GCP KMS, Azure Key Vault or Vault transit
+//     key-group entry inside the sops metadata, in that service's charset. A
+//     document is a SOPS document when its sops metadata block holds a mac
+//     that is a valid envelope, a lastmodified that is an RFC 3339 time, and
+//     at least one key-group entry whose data key verifies as above. An
+//     envelope copied out of one is just a string.
+//
+// Even then only the rules whose claim is shape -- the entropy rules, the
+// keyword-bound vendor rules, the generic fallback -- are refuted (see
+// refutableAsCiphertext). A rule that anchors a vendor's format (ghp_, AKIA,
+// sk_live_, AGE-SECRET-KEY-1, ...) has established a credential, and no
+// wrapper around it changes that. Findings on DECODED text are never refuted
+// either: a rule that matches what a base64 run decodes to has found
+// plaintext, which ciphertext never decodes to.
 //
 // A match is ciphertext only when it lies wholly inside one of those spans. A
 // value sops left in clear -- an unencrypted_suffix key, a key encrypted_regex
 // does not name, or one edited in by hand after encryption -- is outside every
 // span and is reported as before. So is an age identity (AGE-SECRET-KEY-1...),
 // which is never inside an age payload.
-
-// ageArmorBegin and ageArmorEnd are age's ASCII armor markers.
+//
+// The limit: someone who writes a structurally valid envelope or age file by
+// hand around a secret, on purpose, gets an entropy finding refuted. That is
+// forging ciphertext, not leaking a secret by mistake, and a vendor-format
+// secret inside it is still reported.
 //
 // A PGP key group's armored data key is not handled: measured with nox 1.70.0
-// on a sops document carrying a gpg-written stanza, no rule fires inside it.
+// on a sops document carrying a gpg-written stanza, no rule fires inside it,
+// and a document whose only key group is PGP is not recognised, as before.
+
+// ageArmorBegin and ageArmorEnd are age's ASCII armor markers.
 var (
 	ageArmorBegin = []byte("-----BEGIN AGE ENCRYPTED FILE-----")
 	ageArmorEnd   = []byte("-----END AGE ENCRYPTED FILE-----")
 )
 
-// ageHeaderBase64 is how every age payload's first line,
-// "age-encryption.org/v1\n", begins once base64-encoded.
-var ageHeaderBase64 = []byte("YWdlLWVuY3J5cHRpb24ub3JnL3Yx")
+const (
+	// ageVersionLine opens every age file.
+	ageVersionLine = "age-encryption.org/v1\n"
+	// ageColumns is the width age wraps both its armor and its stanza bodies at.
+	ageColumns = 64
+	// ageMACLen is the header MAC, 32 bytes in unpadded base64.
+	ageMACLen = 43
+	// ageMinPayload is a 16-byte nonce and one 16-byte STREAM tag.
+	ageMinPayload = 32
+)
 
-// sopsEnvelope is the value format sops writes for every encrypted leaf and
-// for sops.mac. data is empty for an empty string.
-var sopsEnvelope = regexp.MustCompile(
-	`ENC\[AES256_GCM,data:[A-Za-z0-9+/=]*,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:[a-z]+\]`)
-
-// sopsKeyGroups are the key groups sops records a data key under.
-const sopsKeyGroups = `(?:age|pgp|kms|gcp_kms|azure_kv|hc_vault|key_groups)`
-
-// sopsFormat recognises one serialisation of the sops metadata. block finds
-// where the metadata begins; the three field patterns must each match at or
-// after that point for the document to be a SOPS document.
-type sopsFormat struct {
-	block, mac, lastModified, keyGroup *regexp.Regexp
-	// encValue captures (group 1) the encrypted data key of a single-line
-	// enc field, in the format's own syntax.
-	encValue *regexp.Regexp
+// refutableAsCiphertext reports whether a rule's finding may be refuted for
+// lying inside ciphertext: only a rule whose claim is shape -- entropy, a
+// vendor pattern bound to its keyword because the vendor publishes no format
+// (the specificity tiers below an anchored provider, and the binding rules,
+// SEC-629 among them, which were written bound and so carry no tier of their
+// own), the generic fallback. A rule the analyzer does not know is not
+// refutable.
+func (a *Analyzer) refutableAsCiphertext(ruleID string) bool {
+	if bindingRuleIDs[ruleID] {
+		return true
+	}
+	tier, ok := a.spec[ruleID]
+	return ok && tier < specProviderDefault
 }
 
-var sopsFormats = []sopsFormat{
-	{ // YAML: a top-level sops mapping, written last.
-		block:        regexp.MustCompile(`(?m)^sops:[ \t]*$`),
-		mac:          regexp.MustCompile(`(?m)^[ \t]+mac:[ \t]`),
-		lastModified: regexp.MustCompile(`(?m)^[ \t]+lastmodified:[ \t]`),
-		keyGroup:     regexp.MustCompile(`(?m)^[ \t]+` + sopsKeyGroups + `:`),
-		encValue:     regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?enc:[ \t]+["']?([^\s"'|>][^\s"']*)`),
-	},
-	{ // JSON: a top-level "sops" object, written last.
-		block:        regexp.MustCompile(`"sops"[ \t]*:[ \t]*\{`),
-		mac:          regexp.MustCompile(`"mac"[ \t]*:[ \t]*"`),
-		lastModified: regexp.MustCompile(`"lastmodified"[ \t]*:[ \t]*"`),
-		keyGroup:     regexp.MustCompile(`"` + sopsKeyGroups + `"[ \t]*:`),
-		encValue:     regexp.MustCompile(`"enc"[ \t]*:[ \t]*"([^"]+)"`),
-	},
-	{ // dotenv: the metadata flattened into sops_-prefixed keys.
-		block:        regexp.MustCompile(`(?m)^sops_`),
-		mac:          regexp.MustCompile(`(?m)^sops_mac=`),
-		lastModified: regexp.MustCompile(`(?m)^sops_lastmodified=`),
-		keyGroup:     regexp.MustCompile(`(?m)^sops_` + sopsKeyGroups + `__`),
-		encValue:     regexp.MustCompile(`(?m)^sops_\w+__map_enc=(.+)$`),
-	},
-	{ // INI: a [sops] section with the same flattened keys.
-		block:        regexp.MustCompile(`(?m)^\[sops\][ \t]*$`),
-		mac:          regexp.MustCompile(`(?m)^mac[ \t]*=`),
-		lastModified: regexp.MustCompile(`(?m)^lastmodified[ \t]*=`),
-		keyGroup:     regexp.MustCompile(`(?m)^` + sopsKeyGroups + `__`),
-		encValue:     regexp.MustCompile(`(?m)^\w+__map_enc[ \t]*=[ \t]*(.+)$`),
-	},
+// ciphertextIndex holds the spans of one file that are ciphertext by
+// construction. Built once per file; the zero value holds none.
+type ciphertextIndex struct {
+	spans []byteSpan
+	// ageFiles are the spans of spans that are age armors, decoded and
+	// parsed here; see withoutAgeFiles.
+	ageFiles []byteSpan
 }
 
 // sopsMarker is a cheap prefilter: every SOPS serialisation names its
 // metadata "sops".
 var sopsMarker = []byte("sops")
 
-// ciphertextIndex holds the spans of one file that are ciphertext by
-// construction. Built once per file; the zero value holds none.
-type ciphertextIndex struct{ spans []byteSpan }
-
-// newCiphertextIndex finds the age payloads anywhere in content and, when the
+// newCiphertextIndex finds the age files anywhere in content and, when the
 // content is a SOPS document, its encrypted values and data keys.
-func newCiphertextIndex(_ string, content []byte) ciphertextIndex {
-	hasAge := bytes.Contains(content, ageArmorBegin)
-	hasSOPS := bytes.Contains(content, sopsMarker)
-	if !hasAge && !hasSOPS {
-		return ciphertextIndex{}
-	}
+func newCiphertextIndex(content []byte) ciphertextIndex {
 	var idx ciphertextIndex
-	if hasAge {
-		idx.spans = append(idx.spans, ageArmorSpans(content)...)
+	if bytes.Contains(content, ageArmorBegin) {
+		idx.ageFiles = ageArmorSpans(content)
+		idx.spans = append(idx.spans, idx.ageFiles...)
 	}
-	if hasSOPS {
-		if format, blockStart, ok := sopsMetadataStart(content); ok {
-			for _, m := range sopsEnvelope.FindAllIndex(content, -1) {
-				idx.spans = append(idx.spans, byteSpan{start: m[0], end: m[1]})
-			}
-			for _, s := range encValueSpans(format, content[blockStart:]) {
-				idx.spans = append(idx.spans, byteSpan{start: s.start + blockStart, end: s.end + blockStart})
-			}
+	if bytes.Contains(content, sopsMarker) {
+		if doc, ok := parseSOPSDocument(content); ok {
+			idx.spans = append(idx.spans, doc.spans...)
 		}
 	}
 	return idx
@@ -154,31 +142,40 @@ func (c ciphertextIndex) contains(content []byte, f *findings.Finding) bool {
 	return false
 }
 
-// sopsMetadataStart returns where the sops metadata begins, if content holds
-// metadata naming mac, lastmodified and a key group in one of sops's formats,
-// and which format it is written in.
-func sopsMetadataStart(content []byte) (*sopsFormat, int, bool) {
-	for i := range sopsFormats {
-		f := &sopsFormats[i]
-		loc := f.block.FindIndex(content)
-		if loc == nil {
-			continue
-		}
-		meta := content[loc[0]:]
-		if f.mac.Match(meta) && f.lastModified.Match(meta) && f.keyGroup.Match(meta) {
-			return f, loc[0], true
+// withoutAgeFiles returns content with every verified age armor blanked,
+// newlines kept so that every offset and line is where it was, for the
+// generic base64 decoder (DecodeAndScan).
+//
+// That decoder reads an armor one 64-column line at a time, and a line of an
+// age header decodes to a slice of the header -- for the post-quantum stanza,
+// a run of base64 an entropy rule can fire on (2 of 150 fresh encryptions).
+// Its findings are never refuted for lying inside ciphertext, because a rule
+// that matches decoded text has found plaintext. So the armor is not handed
+// to it at all: this file has already decoded the whole armor and parsed it
+// as an age file, and an age file holds no plaintext -- its header is the
+// version line, recipient stanzas and a MAC, and its payload is encrypted.
+// An ENC[...] envelope, a KMS data key and an armor that did not parse are
+// still decoded.
+func (c ciphertextIndex) withoutAgeFiles(content []byte) []byte {
+	if len(c.ageFiles) == 0 {
+		return content
+	}
+	out := bytes.Clone(content)
+	for _, s := range c.ageFiles {
+		for i := s.start; i < s.end; i++ {
+			if out[i] != '\n' {
+				out[i] = ' '
+			}
 		}
 	}
-	return nil, 0, false
+	return out
 }
 
-// ageArmorSpans returns the span of every age armor in content, from its
-// BEGIN marker through its END marker, whose body is an age payload: base64
-// only, opening with the age header. The body may be wrapped by real newlines
-// with YAML indentation, or by the two-character \n escape of a JSON, dotenv
-// or INI string.
-func ageArmorSpans(content []byte) []byteSpan {
-	begin, end := ageArmorBegin, ageArmorEnd
+// --- armors ------------------------------------------------------------
+
+// armorSpans returns the span of every armor in content, from its begin
+// marker through its end marker, whose body verify accepts.
+func armorSpans(content, begin, end []byte, verify func(body []byte) bool) []byteSpan {
 	var spans []byteSpan
 	for off := 0; ; {
 		rel := bytes.Index(content[off:], begin)
@@ -193,7 +190,7 @@ func ageArmorSpans(content []byte) []byteSpan {
 			return spans
 		}
 		bodyEnd := bodyStart + closeRel
-		if !isAgeArmorBody(content[bodyStart:bodyEnd]) {
+		if !verify(content[bodyStart:bodyEnd]) {
 			continue
 		}
 		spans = append(spans, byteSpan{start: at, end: bodyEnd + len(end)})
@@ -201,46 +198,591 @@ func ageArmorSpans(content []byte) []byteSpan {
 	}
 }
 
-// isAgeArmorBody reports whether body is base64 lines and nothing else, the
-// first of them opening with the age header.
-func isAgeArmorBody(body []byte) bool {
-	sawData := false
-	for i := 0; i < len(body); {
+// armorLines splits an armor body into lines, empty ones included. A line
+// ends at a real newline, with any YAML indentation trimmed, or at the
+// two-character \n escape of a JSON, dotenv or INI string.
+func armorLines(body []byte) [][]byte {
+	var lines [][]byte
+	start := 0
+	flush := func(end int) {
+		l := bytes.Trim(body[start:end], " \t\r")
+		lines = append(lines, bytes.TrimSuffix(l, []byte(`\r`)))
+	}
+	for i := 0; i < len(body); i++ {
 		switch {
-		case body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n':
+		case body[i] == '\n':
+			flush(i)
+			start = i + 1
+		case body[i] == '\\' && i+1 < len(body) && body[i+1] == 'n':
+			flush(i)
 			i++
-		case body[i] == '\\' && i+1 < len(body) && (body[i+1] == 'n' || body[i+1] == 'r'):
-			i += 2
-		default:
-			j := i
-			for j < len(body) && isBase64Byte(body[j]) {
-				j++
-			}
-			if j == i {
-				return false
-			}
-			if !sawData && !bytes.HasPrefix(body[i:j], ageHeaderBase64) {
-				return false
-			}
-			sawData = true
-			i = j
+			start = i + 1
 		}
 	}
-	return sawData
+	flush(len(body))
+	return lines
 }
 
-// encValueSpans returns the span of each single-line enc value in the sops
-// metadata: the data key as KMS, GCP KMS, Azure Key Vault or Vault transit
-// returned it. An armored enc (a block scalar in YAML, one escaped line
-// elsewhere) is left to ageArmorSpans, which checks its body: being written
-// under enc does not make a value ciphertext.
-func encValueSpans(f *sopsFormat, meta []byte) []byteSpan {
-	var spans []byteSpan
-	for _, m := range f.encValue.FindAllSubmatchIndex(meta, -1) {
-		if m[2] < 0 || bytes.HasPrefix(meta[m[2]:m[3]], []byte("-----BEGIN")) {
+// isBase64Line reports whether l is a non-empty run of padded base64.
+func isBase64Line(l []byte) bool {
+	for _, c := range l {
+		if !isBase64Byte(c) && c != '=' {
+			return false
+		}
+	}
+	return len(l) > 0
+}
+
+func isRawBase64(b []byte) bool {
+	_, err := base64.RawStdEncoding.Strict().DecodeString(string(b))
+	return err == nil
+}
+
+// --- age ---------------------------------------------------------------
+
+// ageArmorSpans returns the span of every age armor in content whose body
+// decodes to an age file.
+func ageArmorSpans(content []byte) []byteSpan {
+	return armorSpans(content, ageArmorBegin, ageArmorEnd, func(body []byte) bool {
+		raw, ok := decodeAgeArmorBody(body)
+		return ok && isAgeFile(raw)
+	})
+}
+
+// decodeAgeArmorBody decodes an armor body: padded base64 wrapped at 64
+// columns, the last line no longer, and nothing else.
+func decodeAgeArmorBody(body []byte) ([]byte, bool) {
+	var lines [][]byte
+	for _, l := range armorLines(body) {
+		if len(l) == 0 {
 			continue
 		}
-		spans = append(spans, byteSpan{start: m[2], end: m[3]})
+		if !isBase64Line(l) {
+			return nil, false
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) == 0 {
+		return nil, false
+	}
+	for k, l := range lines {
+		if len(l) > ageColumns || (k < len(lines)-1 && len(l) != ageColumns) {
+			return nil, false
+		}
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(string(bytes.Join(lines, nil)))
+	return raw, err == nil
+}
+
+// isAgeFile reports whether raw is an age file: the version line, one or
+// more recipient stanzas ("-> type args" and a body wrapped at 64 columns
+// whose last line is shorter), the header MAC line, and a payload.
+func isAgeFile(raw []byte) bool {
+	rest, ok := bytes.CutPrefix(raw, []byte(ageVersionLine))
+	if !ok {
+		return false
+	}
+	stanzas := 0
+	for {
+		var line []byte
+		if line, rest, ok = bytes.Cut(rest, []byte{'\n'}); !ok {
+			return false
+		}
+		if mac, isMAC := bytes.CutPrefix(line, []byte("--- ")); isMAC {
+			return stanzas > 0 && len(mac) == ageMACLen && isRawBase64(mac) &&
+				len(rest) >= ageMinPayload
+		}
+		args, isStanza := bytes.CutPrefix(line, []byte("-> "))
+		if !isStanza || !validStanzaArgs(args) {
+			return false
+		}
+		for {
+			var bodyLine []byte
+			if bodyLine, rest, ok = bytes.Cut(rest, []byte{'\n'}); !ok {
+				return false
+			}
+			if len(bodyLine) > ageColumns || !isRawBase64(bodyLine) {
+				return false
+			}
+			if len(bodyLine) < ageColumns {
+				break
+			}
+		}
+		stanzas++
+	}
+}
+
+// validStanzaArgs: a stanza type and its arguments, each one or more visible
+// ASCII characters, separated by single spaces.
+func validStanzaArgs(args []byte) bool {
+	for _, a := range bytes.Split(args, []byte{' '}) {
+		if len(a) == 0 {
+			return false
+		}
+		for _, c := range a {
+			if c < 0x21 || c > 0x7e {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// --- OpenPGP -----------------------------------------------------------
+
+// pgpArmorBegin and pgpArmorEnd are OpenPGP's markers for an encrypted
+// message, the form sops writes a PGP key group's data key in.
+var (
+	pgpArmorBegin = []byte("-----BEGIN PGP MESSAGE-----")
+	pgpArmorEnd   = []byte("-----END PGP MESSAGE-----")
+)
+
+// pgpArmorSpans returns the span of every PGP message armor in content whose
+// body decodes to an encrypted OpenPGP message.
+func pgpArmorSpans(content []byte) []byteSpan {
+	return armorSpans(content, pgpArmorBegin, pgpArmorEnd, isPGPMessageArmorBody)
+}
+
+// isPGPMessageArmorBody reports whether body is an OpenPGP armor (RFC 9580
+// §6.2): optional "Key: value" headers, a blank line, base64 data, an
+// optional =CRC24 line, and nothing more -- whose data is an encrypted
+// message.
+func isPGPMessageArmorBody(body []byte) bool {
+	lines := armorLines(body)
+	// lines[0] is what follows the BEGIN marker on its own line.
+	if len(lines) < 2 || len(lines[0]) != 0 {
+		return false
+	}
+	i := 1
+	for i < len(lines) && bytes.Contains(lines[i], []byte(": ")) {
+		i++
+	}
+	if i >= len(lines) || len(lines[i]) != 0 {
+		return false
+	}
+	var data [][]byte
+	var checksum []byte
+	for i++; i < len(lines) && len(lines[i]) != 0; i++ {
+		if l := lines[i]; l[0] == '=' {
+			checksum = l[1:]
+			i++
+			break
+		}
+		data = append(data, lines[i])
+	}
+	for ; i < len(lines); i++ {
+		if len(lines[i]) != 0 {
+			return false
+		}
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(string(bytes.Join(data, nil)))
+	if err != nil {
+		return false
+	}
+	if checksum != nil {
+		sum, err := base64.StdEncoding.Strict().DecodeString(string(checksum))
+		if err != nil || len(sum) != 3 ||
+			uint32(sum[0])<<16|uint32(sum[1])<<8|uint32(sum[2]) != crc24(raw) {
+			return false
+		}
+	}
+	return isEncryptedPGPMessage(raw)
+}
+
+// crc24 is the armor checksum of RFC 9580 §6.1.1.
+func crc24(b []byte) uint32 {
+	crc := uint32(0xB704CE)
+	for _, c := range b {
+		crc ^= uint32(c) << 16
+		for range 8 {
+			crc <<= 1
+			if crc&0x1000000 != 0 {
+				crc ^= 0x1864CFB
+			}
+		}
+	}
+	return crc & 0xFFFFFF
+}
+
+// OpenPGP packet tags of an encrypted message (RFC 9580 §5).
+const (
+	pgpTagPKESK = 1  // public-key encrypted session key
+	pgpTagSKESK = 3  // symmetric-key encrypted session key
+	pgpTagSED   = 9  // symmetrically encrypted data
+	pgpTagSEIPD = 18 // symmetrically encrypted and integrity protected data
+	pgpTagAEAD  = 20 // AEAD encrypted data
+)
+
+// isEncryptedPGPMessage reports whether raw is an encrypted OpenPGP message
+// (RFC 9580 §10.3.1): one or more session-key packets, then one encrypted
+// data packet that ends the message.
+func isEncryptedPGPMessage(raw []byte) bool {
+	sessionKeys := 0
+	for len(raw) > 0 {
+		tag, n, rest, ok := nextPGPPacket(raw)
+		if !ok {
+			return false
+		}
+		switch tag {
+		case pgpTagPKESK, pgpTagSKESK:
+			sessionKeys++
+		case pgpTagSED, pgpTagSEIPD, pgpTagAEAD:
+			return sessionKeys > 0 && n > 0 && len(rest) == 0
+		default:
+			return false
+		}
+		raw = rest
+	}
+	return false
+}
+
+// nextPGPPacket reads one packet header (RFC 9580 §4.2, both the legacy and
+// the current format, partial body lengths included) and returns the
+// packet's tag, its body length, and what follows it.
+func nextPGPPacket(b []byte) (tag byte, n int, rest []byte, ok bool) {
+	h := b[0]
+	if h&0x80 == 0 {
+		return 0, 0, nil, false
+	}
+	if h&0x40 == 0 { // legacy format
+		tag = (h >> 2) & 0x0f
+		switch h & 3 {
+		case 0:
+			if len(b) < 2 {
+				return 0, 0, nil, false
+			}
+			n, b = int(b[1]), b[2:]
+		case 1:
+			if len(b) < 3 {
+				return 0, 0, nil, false
+			}
+			n, b = int(b[1])<<8|int(b[2]), b[3:]
+		case 2:
+			if len(b) < 5 {
+				return 0, 0, nil, false
+			}
+			n, b = int(binary.BigEndian.Uint32(b[1:5])), b[5:]
+		default: // indeterminate: the packet runs to the end
+			return tag, len(b) - 1, nil, true
+		}
+		if n < 0 || n > len(b) {
+			return 0, 0, nil, false
+		}
+		return tag, n, b[n:], true
+	}
+	tag, b = h&0x3f, b[1:]
+	for total := 0; ; {
+		if len(b) == 0 {
+			return 0, 0, nil, false
+		}
+		var chunk int
+		partial := false
+		switch o := int(b[0]); {
+		case o < 192:
+			chunk, b = o, b[1:]
+		case o < 224:
+			if len(b) < 2 {
+				return 0, 0, nil, false
+			}
+			chunk, b = (o-192)<<8+int(b[1])+192, b[2:]
+		case o == 255:
+			if len(b) < 5 {
+				return 0, 0, nil, false
+			}
+			chunk, b = int(binary.BigEndian.Uint32(b[1:5])), b[5:]
+		default:
+			chunk, b, partial = 1<<(o&0x1f), b[1:], true
+		}
+		if chunk < 0 || chunk > len(b) {
+			return 0, 0, nil, false
+		}
+		total += chunk
+		b = b[chunk:]
+		if !partial {
+			return tag, total, b, true
+		}
+	}
+}
+
+// --- SOPS --------------------------------------------------------------
+
+// sopsEnvelope is the value format sops writes for every encrypted leaf and
+// for sops.mac.
+var sopsEnvelope = regexp.MustCompile(
+	`ENC\[AES256_GCM,data:([A-Za-z0-9+/=]*),iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),type:([a-z]+)\]`)
+
+// sopsValueTypes are the types sops records in an envelope.
+var sopsValueTypes = map[string]bool{
+	"str": true, "int": true, "float": true, "bool": true, "bytes": true, "comment": true,
+}
+
+const (
+	sopsIVLen  = 32
+	sopsTagLen = 16
+)
+
+// validEnvelope reports whether an envelope submatch (as sopsEnvelope
+// returns it) is one sops could have written: base64 data, a 32-byte iv, a
+// 16-byte tag and a known type.
+func validEnvelope(m [][]byte) bool {
+	strict := base64.StdEncoding.Strict()
+	if _, err := strict.DecodeString(string(m[1])); err != nil {
+		return false
+	}
+	iv, err := strict.DecodeString(string(m[2]))
+	if err != nil || len(iv) != sopsIVLen {
+		return false
+	}
+	tag, err := strict.DecodeString(string(m[3]))
+	if err != nil || len(tag) != sopsTagLen {
+		return false
+	}
+	return sopsValueTypes[string(m[4])]
+}
+
+// isEnvelope reports whether v is exactly one valid envelope.
+func isEnvelope(v []byte) bool {
+	m := sopsEnvelope.FindSubmatch(v)
+	return len(m) == 5 && len(m[0]) == len(v) && validEnvelope(m)
+}
+
+// sopsKeyGroup names the key groups sops records a data key under.
+const sopsKeyGroup = `(?P<g>age|pgp|kms|gcp_kms|azure_kv|hc_vault)`
+
+// sopsFormat recognises one serialisation of the sops metadata.
+type sopsFormat struct {
+	// block returns the bounds of the sops metadata in content.
+	block func(content []byte) (start, end int, ok bool)
+	// mac and lastModified capture (group 1) the field's value.
+	mac, lastModified *regexp.Regexp
+	// enc captures an entry's data key as group v and, where the format
+	// writes it on the same line, its key group as g. Otherwise the key
+	// group is the nearest groupHead before it.
+	enc, groupHead *regexp.Regexp
+}
+
+var sopsFormats = []sopsFormat{
+	{ // YAML: a top-level sops mapping, its fields indented beneath it.
+		block:        yamlSOPSBlock,
+		mac:          regexp.MustCompile(`(?m)^[ \t]+mac:[ \t]*([^\r\n]*)$`),
+		lastModified: regexp.MustCompile(`(?m)^[ \t]+lastmodified:[ \t]*([^\r\n]*)$`),
+		enc:          regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?enc:[ \t]*(?P<v>[^\r\n]*)$`),
+		groupHead:    regexp.MustCompile(`(?m)^[ \t]+(?:-[ \t]+)?` + sopsKeyGroup + `:[ \t]*\r?$`),
+	},
+	{ // JSON: a top-level "sops" object.
+		block:        jsonSOPSBlock,
+		mac:          regexp.MustCompile(`"mac"[ \t]*:[ \t]*("[^"]*")`),
+		lastModified: regexp.MustCompile(`"lastmodified"[ \t]*:[ \t]*("[^"]*")`),
+		enc:          regexp.MustCompile(`"enc"[ \t]*:[ \t]*"(?P<v>[^"]*)"`),
+		groupHead:    regexp.MustCompile(`"` + sopsKeyGroup + `"[ \t]*:[ \t]*\[`),
+	},
+	{ // dotenv: the metadata flattened into sops_-prefixed keys.
+		block:        func(c []byte) (int, int, bool) { return 0, len(c), true },
+		mac:          regexp.MustCompile(`(?m)^sops_mac=([^\r\n]*)$`),
+		lastModified: regexp.MustCompile(`(?m)^sops_lastmodified=([^\r\n]*)$`),
+		enc:          regexp.MustCompile(`(?m)^sops_(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc=(?P<v>[^\r\n]*)$`),
+	},
+	{ // INI: a [sops] section with the same flattened keys.
+		block:        iniSOPSBlock,
+		mac:          regexp.MustCompile(`(?m)^mac[ \t]*=[ \t]*([^\r\n]*)$`),
+		lastModified: regexp.MustCompile(`(?m)^lastmodified[ \t]*=[ \t]*([^\r\n]*)$`),
+		enc:          regexp.MustCompile(`(?m)^(?:key_groups__list_\d+__map_)?` + sopsKeyGroup + `__list_\d+__map_enc[ \t]*=[ \t]*(?P<v>[^\r\n]*)$`),
+	},
+}
+
+var (
+	yamlSOPSHead = regexp.MustCompile(`(?m)^sops:[ \t]*\r?$`)
+	jsonSOPSHead = regexp.MustCompile(`"sops"[ \t]*:[ \t]*\{`)
+	iniSOPSHead  = regexp.MustCompile(`(?m)^\[sops\][ \t]*\r?$`)
+	iniSection   = regexp.MustCompile(`(?m)^\[`)
+)
+
+// yamlSOPSBlock: from the sops: line to the next line that is not indented.
+func yamlSOPSBlock(c []byte) (start, end int, ok bool) {
+	loc := yamlSOPSHead.FindIndex(c)
+	if loc == nil {
+		return 0, 0, false
+	}
+	for i := loc[1]; i < len(c); i++ {
+		if c[i-1] == '\n' && c[i] != ' ' && c[i] != '\t' && c[i] != '\n' && c[i] != '\r' {
+			return loc[0], i, true
+		}
+	}
+	return loc[0], len(c), true
+}
+
+// jsonSOPSBlock: the "sops" object, to its closing brace.
+func jsonSOPSBlock(c []byte) (start, end int, ok bool) {
+	loc := jsonSOPSHead.FindIndex(c)
+	if loc == nil {
+		return 0, 0, false
+	}
+	depth, inString := 0, false
+	for i := loc[1] - 1; i < len(c); i++ {
+		switch b := c[i]; {
+		case inString && b == '\\':
+			i++
+		case b == '"':
+			inString = !inString
+		case inString:
+		case b == '{':
+			depth++
+		case b == '}':
+			depth--
+			if depth == 0 {
+				return loc[0], i + 1, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// iniSOPSBlock: the [sops] section, to the next section header.
+func iniSOPSBlock(c []byte) (start, end int, ok bool) {
+	loc := iniSOPSHead.FindIndex(c)
+	if loc == nil {
+		return 0, 0, false
+	}
+	if next := iniSection.FindIndex(c[loc[1]:]); next != nil {
+		return loc[0], loc[1] + next[0], true
+	}
+	return loc[0], len(c), true
+}
+
+// sopsDocument is what parseSOPSDocument establishes: the spans of the
+// document's valid envelopes and verified data keys.
+type sopsDocument struct{ spans []byteSpan }
+
+// parseSOPSDocument recognises a SOPS document by its metadata: a mac that
+// is a valid envelope, an RFC 3339 lastmodified, and at least one key-group
+// entry whose data key verifies -- an age armor inside the block that
+// decodes to an age file, or a cloud KMS data key in that service's charset.
+func parseSOPSDocument(content []byte) (sopsDocument, bool) {
+	for i := range sopsFormats {
+		f := &sopsFormats[i]
+		start, end, ok := f.block(content)
+		if !ok {
+			continue
+		}
+		meta := content[start:end]
+		if !f.validMAC(meta) || !f.validLastModified(meta) {
+			continue
+		}
+		keys := f.dataKeySpans(meta)
+		if len(keys) == 0 && len(ageArmorSpans(meta)) == 0 && len(pgpArmorSpans(meta)) == 0 {
+			continue
+		}
+		doc := sopsDocument{spans: make([]byteSpan, 0, len(keys))}
+		for _, k := range keys {
+			doc.spans = append(doc.spans, byteSpan{start: k.start + start, end: k.end + start})
+		}
+		for _, m := range sopsEnvelope.FindAllSubmatchIndex(content, -1) {
+			sub := make([][]byte, 5)
+			for g := range sub {
+				sub[g] = content[m[2*g]:m[2*g+1]]
+			}
+			if validEnvelope(sub) {
+				doc.spans = append(doc.spans, byteSpan{start: m[0], end: m[1]})
+			}
+		}
+		return doc, true
+	}
+	return sopsDocument{}, false
+}
+
+// unquote strips surrounding blanks and one pair of matching quotes.
+func unquote(v []byte) []byte {
+	v = bytes.TrimSpace(v)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		v = v[1 : len(v)-1]
+	}
+	return v
+}
+
+func (f *sopsFormat) validMAC(meta []byte) bool {
+	m := f.mac.FindSubmatch(meta)
+	return len(m) == 2 && isEnvelope(unquote(m[1]))
+}
+
+func (f *sopsFormat) validLastModified(meta []byte) bool {
+	m := f.lastModified.FindSubmatch(meta)
+	if m == nil {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, string(unquote(m[1])))
+	return err == nil
+}
+
+// dataKeySpans returns, relative to meta, the span of each cloud KMS data
+// key in a key-group entry that verifies in its service's charset.
+func (f *sopsFormat) dataKeySpans(meta []byte) []byteSpan {
+	gi, vi := f.enc.SubexpIndex("g"), f.enc.SubexpIndex("v")
+	var heads [][]int
+	if f.groupHead != nil {
+		heads = f.groupHead.FindAllSubmatchIndex(meta, -1)
+	}
+	var spans []byteSpan
+	for _, m := range f.enc.FindAllSubmatchIndex(meta, -1) {
+		var group []byte
+		if gi > 0 && m[2*gi] >= 0 {
+			group = meta[m[2*gi]:m[2*gi+1]]
+		} else {
+			group = nearestGroup(meta, heads, m[0])
+		}
+		vs, ve := m[2*vi], m[2*vi+1]
+		v := unquote(meta[vs:ve])
+		if !verifyDataKey(string(group), v) {
+			continue
+		}
+		vs += bytes.Index(meta[vs:ve], v)
+		spans = append(spans, byteSpan{start: vs, end: vs + len(v)})
 	}
 	return spans
+}
+
+// nearestGroup is the key group of the last head before at.
+func nearestGroup(meta []byte, heads [][]int, at int) []byte {
+	var group []byte
+	for _, h := range heads {
+		if h[0] >= at {
+			break
+		}
+		group = meta[h[2]:h[3]]
+	}
+	return group
+}
+
+var vaultTransitPrefix = regexp.MustCompile(`^vault:v\d+:`)
+
+// minDataKeyLen: every service's ciphertext carries at least a 32-byte data
+// key plus its own framing, so anything shorter is not one.
+const minDataKeyLen = 32
+
+// verifyDataKey reports whether v is a data key as the key group's service
+// returns it: standard base64 for AWS and GCP KMS, URL-safe base64 for Azure
+// Key Vault, and vault:vN: plus standard base64 for Vault transit. An age or
+// PGP entry is an armor and is never verified here.
+func verifyDataKey(group string, v []byte) bool {
+	var encs []*base64.Encoding
+	switch group {
+	case "kms", "gcp_kms":
+		encs = []*base64.Encoding{base64.StdEncoding}
+	case "azure_kv":
+		encs = []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding}
+	case "hc_vault":
+		loc := vaultTransitPrefix.FindIndex(v)
+		if loc == nil {
+			return false
+		}
+		v = v[loc[1]:]
+		encs = []*base64.Encoding{base64.StdEncoding}
+	default:
+		return false
+	}
+	for _, e := range encs {
+		if raw, err := e.Strict().DecodeString(string(v)); err == nil && len(raw) >= minDataKeyLen {
+			return true
+		}
+	}
+	return false
 }

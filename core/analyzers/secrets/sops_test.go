@@ -18,7 +18,9 @@ import (
 // post-quantum ML-KEM-768 + X25519 hybrid, whose stanza is the long one the
 // issue (#1284) reports SEC-629 inside. Nothing in them decrypts without the
 // identities, which were discarded; the plaintext they wrap is a made-up
-// base64 run and a made-up password.
+// base64 run and a made-up password. pgp.enc.yaml and pgp.enc.json have one
+// PGP recipient (gpg 2.5.24, a throwaway RSA key, also discarded), and
+// pq-stanza.enc.yaml is one of 150 fresh encryptions of a made-up cosign key.
 //
 // nox 1.63.0 (the fleet pin until 2026-12-08), 1.70.0 (the pin since) and main
 // all reported SEC-161 and SEC-162 on every ENC[...] value in these files,
@@ -81,6 +83,14 @@ func lineNumberOf(t *testing.T, body, substr string) int {
 // from a seeded generator, as a KMS ciphertext blob is uniformly random.
 func kmsDocument(t *testing.T) string {
 	t.Helper()
+	blob := make([]byte, 184)
+	_, _ = rand.NewChaCha8([32]byte{12, 84}).Read(blob)
+	return kmsDocumentWithEnc(t, base64.StdEncoding.EncodeToString(blob))
+}
+
+// kmsDocumentWithEnc is kmsDocument with enc as the KMS data key.
+func kmsDocumentWithEnc(t *testing.T, enc string) string {
+	t.Helper()
 	body := readFixture(t, "secrets.enc.yaml")
 	values, _, ok := strings.Cut(body, "sops:\n")
 	if !ok {
@@ -90,13 +100,11 @@ func kmsDocument(t *testing.T) string {
 	if mac == "" {
 		t.Fatal("fixture has no sops.mac")
 	}
-	blob := make([]byte, 184)
-	_, _ = rand.NewChaCha8([32]byte{12, 84}).Read(blob)
 	return values + "sops:\n" +
 		"    kms:\n" +
 		"        - arn: arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\n" +
 		"          created_at: \"2026-12-14T00:12:52Z\"\n" +
-		"          enc: " + base64.StdEncoding.EncodeToString(blob) + "\n" +
+		"          enc: " + enc + "\n" +
 		"          aws_profile: \"\"\n" +
 		"    lastmodified: \"2026-12-14T00:12:52Z\"\n" +
 		mac + "\n" +
@@ -136,6 +144,11 @@ func TestSOPSAndAgeCiphertext(t *testing.T) {
 		{name: "sops dotenv, X25519 and post-quantum recipients", path: "deploy/secrets.enc.env", body: readFixture(t, "secrets.enc.env")},
 		{name: "sops ini, X25519 and post-quantum recipients", path: "deploy/secrets.enc.ini", body: readFixture(t, "secrets.enc.ini")},
 		{name: "sops yaml, AWS KMS key group", path: "deploy/kms.enc.yaml", body: kmsYAML},
+		{name: "sops yaml, PGP key group", path: "deploy/pgp.enc.yaml", body: readFixture(t, "pgp.enc.yaml")},
+		// One of 150 fresh encryptions whose post-quantum stanza has an armor
+		// line that decodes, on its own, to a run of base64 SEC-162 fires on.
+		{name: "sops yaml, post-quantum stanza with a decodable armor line", path: "deploy/cosign.enc.yaml", body: readFixture(t, "pq-stanza.enc.yaml")},
+		{name: "sops json, PGP key group", path: "deploy/pgp.enc.json", body: readFixture(t, "pgp.enc.json")},
 		{name: "sops unencrypted_suffix leaves a non-secret label", path: "deploy/suffix.enc.yaml", body: readFixture(t, "suffix.enc.yaml")},
 		{
 			name: "sops encrypted_regex leaves signing_key in clear, still reported",
@@ -260,14 +273,16 @@ func TestCiphertextShapesOutsideTheirFormatAreStillReported(t *testing.T) {
 	}
 }
 
-// TestAnyRuleInsideAgeArmorIsCiphertext covers SEC-629, which #1284 reports
+// TestAMatchInsideAgeArmorIsCiphertext covers SEC-629, which #1284 reports
 // inside the post-quantum stanza of sops.age[].enc. It did not reproduce on 150
 // fresh encryptions, so this asserts the property that covers it whatever the
-// bytes: a finding of ANY rule whose match lies inside a verified age armor is
-// ciphertext, and one outside it is not.
-func TestAnyRuleInsideAgeArmorIsCiphertext(t *testing.T) {
+// bytes: a match that lies inside a verified age armor is inside ciphertext,
+// and one outside it is not. Whether the finding is then refuted depends on
+// its rule: SEC-629 is a keyword-bound rule and may be (see
+// TestOnlyShapeRulesAreRefutableAsCiphertext); a vendor-format rule never is.
+func TestAMatchInsideAgeArmorIsCiphertext(t *testing.T) {
 	body := readFixture(t, "secrets.enc.yaml")
-	doc := newCiphertextIndex("deploy/secrets.enc.yaml", []byte(body))
+	doc := newCiphertextIndex([]byte(body))
 	defer lexctx.Pin([]byte(body))()
 
 	armorLine := lineNumberOf(t, body, "-----BEGIN AGE ENCRYPTED FILE-----") + 3

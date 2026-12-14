@@ -1241,18 +1241,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Secret rules reported SOPS and age ciphertext as leaked secrets (#1284).
   SEC-161 and SEC-162 fired on every `ENC[AES256_GCM,...]` value and on
   `sops.mac`, and a vendor rule (SEC-629) inside an age stanza; 1.63.0, 1.70.0
-  and main all did. A match lying wholly inside encrypted content is now
-  withheld with its reason recorded: an age armor whose body is an age payload
-  (base64 only, opening with the age header; any file, including standalone
-  `.age` files and both X25519 and post-quantum stanzas), and, in a SOPS
-  document only (JSON, YAML, dotenv or INI metadata naming `mac`,
-  `lastmodified` and a key group), `ENC[...]` envelopes and single-line KMS,
-  GCP KMS, Azure Key Vault or Vault data keys. A value sops left in clear
-  (`unencrypted_suffix`, keys `encrypted_regex` does not name, hand edits) and
-  an age identity (`AGE-SECRET-KEY-1...`) are still reported. On
-  getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside an envelope
-  or a KMS data key, none added. `nox scan --history` runs no refiner and is
-  unchanged.
+  and main all did. A finding of a rule whose claim is shape (the entropy
+  rules, keyword-bound vendor rules such as SEC-629, the generic fallback)
+  whose match lies wholly inside verified ciphertext is now withheld, with its
+  reason recorded. Verified means structure, not shape: an age armor must
+  decode at 64 columns to an age file (version line, recipient stanzas, header
+  MAC, payload); a SOPS document needs a mac that is a valid envelope, an
+  RFC 3339 `lastmodified`, and a key-group data key that verifies (an age
+  file, an encrypted OpenPGP message with a matching CRC-24, or a KMS, GCP KMS,
+  Azure Key Vault or Vault data key in that service's charset, inside the sops
+  metadata); an envelope needs sops's 32-byte iv, 16-byte tag and a known
+  type. A vendor-format rule (`ghp_`, `AKIA`, `sk_live_`, `AGE-SECRET-KEY-1`,
+  ...) is never withheld, nor is a finding on decoded text; a verified age
+  armor is not handed to the generic base64 decoder, which read it one line at
+  a time. A value sops left in clear (`unencrypted_suffix`, keys
+  `encrypted_regex` does not name, hand edits) and an age identity are still
+  reported. On getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
+  an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:
+  1,352 -> 0. `nox scan --history` runs no refiner and is unchanged.
 
 - XSS-001 read an AngularJS value as trusted only from `x =
   $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads
