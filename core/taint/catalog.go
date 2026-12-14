@@ -64,6 +64,9 @@ const (
 	// VulnMassAssignment is the whole request object written onto a stored
 	// record, so the client sets fields the application never offered.
 	VulnMassAssignment VulnClass = "mass_assignment" // CWE-915
+	// VulnNoSQLInjection is a client-built object reaching a document
+	// database's query filter, where its keys are read as query operators.
+	VulnNoSQLInjection VulnClass = "nosql_injection" // CWE-943
 )
 
 // vulnClasses is every class above, in a fixed order. It is the one list: a
@@ -77,6 +80,7 @@ var vulnClasses = []VulnClass{
 	VulnPromptInjection, VulnOpenRedirect, VulnXPathInjection, VulnLDAPInjection,
 	VulnXXE,
 	VulnTrustBoundary, VulnArgumentInjection, VulnLogInjection, VulnMassAssignment,
+	VulnNoSQLInjection,
 }
 
 // AllVulnClasses returns every vulnerability class, in a fixed order.

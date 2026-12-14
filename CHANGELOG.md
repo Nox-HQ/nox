@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- TAINT-015 (CWE-943): NoSQL injection, a request value reaching a MongoDB
+  filter where its keys are read as query operators (`{"$ne": null}`). The
+  receiver must be shown to be Mongo by the file: a pymongo, Motor, montydb or
+  Flask-PyMongo client, or a database or collection drawn from one, or an inline
+  `MongoClient(...)` chain; a Mongoose model made with `mongoose.model`, typed
+  `Model<T>`, or loaded from a models module in a file that imports mongoose
+  or mongodb; a driver collection. In Python only a JSON-body value passed as
+  the whole filter counts, because a str filter is read as an `_id`. In
+  JavaScript a body or query value anywhere in the filter counts, because
+  both parsers build nested objects. Route parameters, headers, cookies and
+  values coerced with String/Number/parseInt/parseFloat or a string method
+  (toLowerCase, trim, ...; str/int/float in Python) are not reported. Dev RealVuln:
+  +27 TP, +1 FP (F3 42.0 -> 42.4; Python 52.6 -> 54.1, TS/JS 48.8 -> 49.1).
 - XSS-002 (CWE-79, medium, low confidence): HTML built in code from a value
   and sent as a response or written into the page -- a template literal,
   f-string, %/.format or concatenation holding an HTML element, sent with

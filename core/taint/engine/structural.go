@@ -57,6 +57,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		// Reflected XSS through a route's return: see xss_python.go.
 		applyFlaskReturns(drafts, content)
 	}
+	// NoSQL injection: calls on a Mongo handle. See nosql.go.
+	applyMongoCollections(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	for i := range drafts {
 		d := drafts[i]
@@ -504,6 +506,9 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if sink.VulnClass == taint.VulnMassAssignment && !massAssignmentReaches(lang, &sink, rawCall, info, v, ti) {
 					continue // a field of the request, or the record written to
+				}
+				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, info, v, ti) {
+					continue // a string, or a slot other than the filter
 				}
 				if inlineCleared[v][sink.VulnClass] {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
