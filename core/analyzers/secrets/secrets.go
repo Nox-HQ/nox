@@ -476,7 +476,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 	// It found 107 findings the gate had otherwise missed on crewAI — base64
 	// OpenTelemetry payloads in cassette request bodies, decoded, scanned,
 	// and relocated back onto the body they came from.
-	decodedResults := DecodeAndScan(ciphertext.withoutAgeHeaders(content), artifact.Path, a.engine)
+	decodedResults := DecodeAndScan(content, artifact.Path, a.engine)
 	decodedResults = appendNewRuleLines(decodedResults,
 		scanDecodedSegments(ciphertext.agePayloadSegments(content), content, artifact.Path, a.engine))
 	for i := range decodedResults {
@@ -489,10 +489,18 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				"the match is high-entropy bytes decoded out of a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear")
 			continue
 		}
-		// Ciphertext is deliberately NOT a reason to drop a decoded finding
+		// Ciphertext is otherwise NOT a reason to drop a decoded finding
 		// (see sops.go): a rule that matched decoded text found plaintext.
-		// Only the header lines of a verified age armor are kept from the
-		// decoder (above); its payload is decoded like any other base64.
+		// The one exception is a shape rule on the decoded header of a
+		// verified age file, whose stanzas are key material in fixed shapes.
+		if a.refutableAsCiphertext(decodedResults[i].RuleID) &&
+			ciphertext.inAgeHeader(content, &decodedResults[i]) {
+			a.refute(reasoning.Candidate(decodedResults[i].RuleID, artifact.Path,
+				decodedResults[i].Location.StartLine, decodedResults[i].Location.StartColumn),
+				evidence.KindStatic,
+				"the match is high-entropy or loosely shaped text decoded out of the header of a verified age file: its recipient stanzas, which hold key material in the fixed shapes age writes")
+			continue
+		}
 		out = append(out, decodedResults[i])
 	}
 	return out, nil

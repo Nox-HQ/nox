@@ -580,8 +580,8 @@ func TestAgeHeaderVouchesOnlyForItself(t *testing.T) {
 	})
 }
 
-// TestAgeArmorDecoderInput: the decoder is given every armor line that holds
-// a payload byte and none that holds header bytes alone; a payload is scanned
+// TestAgeArmorDecoderInput: the header span covers the armor lines that hold
+// header bytes alone and no line holding a payload byte; a payload is scanned
 // whole only when it is text, and what it finds again is reported once.
 func TestAgeArmorDecoderInput(t *testing.T) {
 	// Text up to the next armor line, so that the AKIA id sits in one line,
@@ -593,13 +593,16 @@ func TestAgeArmorDecoderInput(t *testing.T) {
 	if len(idx.ageFiles) != 1 {
 		t.Fatalf("got %d age files, want 1", len(idx.ageFiles))
 	}
-	blanked := idx.withoutAgeHeaders([]byte(armor))
+	headers := idx.ageHeaders()
+	if len(headers) != 1 {
+		t.Fatalf("got %d header spans, want 1", len(headers))
+	}
 	for k, l := range idx.ageFiles[0].lines {
-		wantBlank := (k+1)*ageWindow <= headerLen
-		isBlank := strings.TrimSpace(string(blanked[l.start:l.end])) == ""
-		if isBlank != wantBlank {
-			t.Errorf("armor line %d (decoded bytes %d-%d, header %d): blanked %v, want %v",
-				k, k*ageWindow, (k+1)*ageWindow, headerLen, isBlank, wantBlank)
+		wantIn := (k+1)*ageWindow <= headerLen
+		isIn := l.start >= headers[0].start && l.end <= headers[0].end
+		if isIn != wantIn {
+			t.Errorf("armor line %d (decoded bytes %d-%d, header %d): in the header span %v, want %v",
+				k, k*ageWindow, (k+1)*ageWindow, headerLen, isIn, wantIn)
 		}
 	}
 	segs := idx.agePayloadSegments([]byte(armor))
@@ -671,5 +674,133 @@ func TestKMSOnlyDotenvAndINIAreDocuments(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ageFileWithHeader armors an age file with the given header lines (the
+// version line is added) ahead of a MAC line and a random payload.
+func ageFileWithHeader(header ...string) string {
+	raw := ageVersionLine + strings.Join(header, "\n") + "\n--- " +
+		rawB64(1291, ageMACBytes) + "\n" + seededBody(1292, "\x80\x91\xa2\xb3\xc4\xd5\xe6\xf7", 96)
+	enc := base64.StdEncoding.EncodeToString([]byte(raw))
+	var b strings.Builder
+	b.WriteString(string(ageArmorBegin) + "\n")
+	for i := 0; i < len(enc); i += ageColumns {
+		b.WriteString(enc[i:min(i+ageColumns, len(enc))] + "\n")
+	}
+	b.WriteString(string(ageArmorEnd) + "\n")
+	return b.String()
+}
+
+// rawB64 is bytesLen seeded bytes in unpadded, canonical base64.
+func rawB64(seed int64, bytesLen int) string {
+	return base64.RawStdEncoding.EncodeToString([]byte(seededBody(seed, b64StdAlphabet, bytesLen)))
+}
+
+// TestAgeStanzaIsNotFreeText is the counterexample of the second #1285
+// re-review: stanza arguments are text the header carries in clear, and a
+// header that does not follow a known stanza grammar is no age file. Each
+// secret written into one must be reported, as on main.
+func TestAgeStanzaIsNotFreeText(t *testing.T) {
+	akia, ghp, key := awsAccessKeyID(), githubToken(), signingKeyShaped()
+	body43 := rawB64(1293, 32)
+	freeArgs := "-> X25519 " + strings.Repeat("a", 30) + " " + akia + " " + ghp + " aws_secret_access_key=" + key + "\n" + body43
+	secondStanza := "-> X25519 " + rawB64(1294, 32) + "\n" + body43 + "\n-> password=" + key + " " + akia + "\n" + body43
+	// A share of the right length with an AKIA id in it: the grammar holds,
+	// and a vendor format is still never withheld. SEC-001 wants a word
+	// boundary, which no run of base64 gives it; SEC-508 (AKIA[0-9A-Z]{16},
+	// keyword aws) does not. "aws" starts at decoded byte 48 (22 version, 10
+	// "-> X25519 ", 16 share), the start of the second armor line, so the
+	// per-line decoder sees keyword and id together.
+	share := rawB64(1295, ageX25519Share)
+	shareWithID := "-> X25519 " + share[:16] + "aws" + akia + share[19+len(akia):] + "\n" + body43
+
+	for _, tc := range []struct{ name, path, body string }{
+		{"free stanza arguments, standalone", "keys/stanza.age", ageFileWithHeader(freeArgs)},
+		{"free stanza arguments, yaml block scalar", "deploy/stanza.yaml", inYAML(ageFileWithHeader(freeArgs))},
+		{"second stanza typed password=", "deploy/stanza2.yaml", inYAML(ageFileWithHeader(secondStanza))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(ageArmorSpans([]byte(tc.body))) != 0 {
+				t.Error("a header with a stanza age does not write is taken for an age file")
+			}
+			got := map[string]bool{}
+			for _, f := range scanAt(t, tc.path, tc.body) {
+				got[f.RuleID] = true
+			}
+			if !got["SEC-001"] {
+				t.Errorf("the AKIA id in the age header is not reported; got %v", got)
+			}
+		})
+	}
+	t.Run("AKIA id inside a well-formed X25519 share", func(t *testing.T) {
+		body := inYAML(ageFileWithHeader(shareWithID))
+		if len(ageArmorSpans([]byte(body))) != 1 {
+			t.Fatal("the armor is not taken for an age file: the case would pass vacuously")
+		}
+		got := map[string]bool{}
+		for _, f := range scanAt(t, "deploy/share.yaml", body) {
+			got[f.RuleID] = true
+		}
+		if !got["SEC-508"] {
+			t.Errorf("the AKIA id in the X25519 share is not reported; got %v", got)
+		}
+	})
+}
+
+// TestAgeStanzaGrammar: the stanza types age and its ssh recipients write,
+// in their fixed shapes, and nothing else.
+func TestAgeStanzaGrammar(t *testing.T) {
+	share, tag, salt := rawB64(1, 32), rawB64(2, 4), rawB64(3, 16)
+	body32 := rawB64(4, 32)
+	rsaBody := rawB64(5, 256)
+	wrap := func(b string) string {
+		var lines []string
+		for len(b) >= ageColumns {
+			lines = append(lines, b[:ageColumns])
+			b = b[ageColumns:]
+		}
+		return strings.Join(append(lines, b), "\n")
+	}
+	good := map[string]string{
+		"X25519":         "-> X25519 " + share + "\n" + body32,
+		"mlkem768x25519": "-> mlkem768x25519 " + rawB64(6, 1120) + "\n" + body32,
+		"scrypt":         "-> scrypt " + salt + " 18\n" + body32,
+		"ssh-ed25519":    "-> ssh-ed25519 " + tag + " " + share + "\n" + body32,
+		"ssh-rsa":        "-> ssh-rsa " + tag + "\n" + wrap(rsaBody),
+	}
+	bad := map[string]string{
+		"unknown type":               "-> piv-p256 " + tag + " " + share + "\n" + body32,
+		"X25519 with a second arg":   "-> X25519 " + share + " " + share + "\n" + body32,
+		"X25519 share too short":     "-> X25519 " + share[:42] + "\n" + body32,
+		"X25519 share not canonical": "-> X25519 " + share[:42] + "B\n" + body32,
+		"X25519 body too long":       "-> X25519 " + share + "\n" + rawB64(7, 33),
+		"scrypt work factor 0-led":   "-> scrypt " + salt + " 018\n" + body32,
+		"scrypt work factor text":    "-> scrypt " + salt + " x\n" + body32,
+		"scrypt salt too short":      "-> scrypt " + salt[:21] + " 18\n" + body32,
+		"ssh-ed25519 without tag":    "-> ssh-ed25519 " + share + "\n" + body32,
+		"ssh-ed25519 tag too long":   "-> ssh-ed25519 " + share + " " + share + "\n" + body32,
+		"ssh-rsa body too short":     "-> ssh-rsa " + tag + "\n" + wrap(rawB64(8, 128)),
+		"ssh-rsa body too long":      "-> ssh-rsa " + tag + "\n" + wrap(rawB64(11, 2304)),
+		"mlkem share too short":      "-> mlkem768x25519 " + rawB64(9, 1088) + "\n" + body32,
+	}
+	parse := func(stanza string) bool {
+		raw := ageVersionLine + stanza + "\n--- " + rawB64(10, 32) + "\n" + strings.Repeat("\x80", ageMinPayload)
+		return isAgeFile([]byte(raw))
+	}
+	for name, s := range good {
+		if !parse(s) {
+			t.Errorf("%s: a stanza of the shape age writes is rejected", name)
+		}
+	}
+	for name, s := range bad {
+		if parse(s) {
+			t.Errorf("%s: accepted as an age stanza", name)
+		}
+	}
+	mac := rawB64(10, ageMACBytes)
+	nonCanonicalMAC := ageVersionLine + good["X25519"] + "\n--- " + mac[:ageMACLen-1] + "B\n" + strings.Repeat("\x80", ageMinPayload)
+	if isAgeFile([]byte(nonCanonicalMAC)) {
+		t.Error("a MAC that is not canonical base64 accepted")
 	}
 }

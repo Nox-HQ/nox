@@ -23,9 +23,11 @@ import (
 // shape -- a shape is something anyone can type around a secret:
 //
 //   - An age armor counts only when its body decodes, at age's 64-column
-//     wrapping, to an age file: the version line, at least one recipient
-//     stanza, the header MAC line, and a payload no shorter than a nonce and
-//     one tag. That holds in any file: a standalone .age, sops.age[].enc in
+//     wrapping, to an age file: the version line, one or more recipient
+//     stanzas each of a fixed shape age writes (X25519, mlkem768x25519,
+//     scrypt, ssh-ed25519, ssh-rsa; see validStanza), the header MAC line,
+//     and a payload no shorter than a nonce and one tag. Any other header is
+//     plain text. That holds in any file: a standalone .age, sops.age[].enc in
 //     YAML (a block scalar), and the same stanza in JSON, dotenv or INI (one
 //     line with \n escapes). Both the X25519 and the post-quantum ML-KEM-768
 //     hybrid stanzas sit inside such a payload.
@@ -49,9 +51,10 @@ import (
 //
 // An age header vouches only for itself. Its MAC cannot be checked without
 // the file key, so a header that parses may sit ahead of a payload in clear:
-// only the armor lines that decode wholly to header bytes are kept from the
-// base64 decoder, and a payload that decodes to text is scanned whole (see
-// withoutAgeHeaders and agePayloadSegments).
+// only a shape-rule finding decoded from the armor lines that hold header
+// bytes alone is refuted, and only when every stanza has one of age's fixed
+// shapes; a payload that decodes to text is scanned whole (see inAgeHeader
+// and agePayloadSegments).
 //
 // A match is ciphertext only when it lies wholly inside one of those spans. A
 // value sops left in clear -- an unencrypted_suffix key, a key encrypted_regex
@@ -79,8 +82,9 @@ const (
 	ageVersionLine = "age-encryption.org/v1\n"
 	// ageColumns is the width age wraps both its armor and its stanza bodies at.
 	ageColumns = 64
-	// ageMACLen is the header MAC, 32 bytes in unpadded base64.
-	ageMACLen = 43
+	// ageMACLen is the header MAC, ageMACBytes in unpadded base64.
+	ageMACLen   = 43
+	ageMACBytes = 32
 	// ageMinPayload is a 16-byte nonce and one 16-byte STREAM tag.
 	ageMinPayload = 32
 )
@@ -105,7 +109,7 @@ func (a *Analyzer) refutableAsCiphertext(ruleID string) bool {
 type ciphertextIndex struct {
 	spans []byteSpan
 	// ageFiles are the age armors among spans, decoded and parsed here;
-	// see withoutAgeHeaders and agePayloadSegments.
+	// see inAgeHeader and agePayloadSegments.
 	ageFiles []ageArmor
 }
 
@@ -163,36 +167,41 @@ func (c ciphertextIndex) contains(content []byte, f *findings.Finding) bool {
 	return false
 }
 
-// withoutAgeHeaders returns content with the header lines of every verified
-// age armor blanked, newlines kept so that every offset and line is where it
-// was, for the generic base64 decoder (DecodeAndScan).
+// inAgeHeader reports whether a decoded finding lies wholly inside the
+// armor lines of a verified age file that decode to header bytes alone.
 //
-// That decoder reads an armor one 64-column line at a time, and a line of an
-// age header decodes to a slice of the header -- for the post-quantum stanza,
-// a run of base64 an entropy rule can fire on (2 of 150 fresh encryptions).
-// Its findings are never refuted for lying inside ciphertext, because a rule
-// that matches decoded text has found plaintext. So the lines that decode
-// wholly to header bytes -- the version line, recipient stanzas and MAC this
-// file has parsed -- are not handed to it. Every line holding a payload byte
-// is: the header is no evidence that the payload is encrypted.
-func (c ciphertextIndex) withoutAgeHeaders(content []byte) []byte {
-	if len(c.ageFiles) == 0 {
-		return content
-	}
-	out := bytes.Clone(content)
-	for _, f := range c.ageFiles {
-		for k, l := range f.lines {
-			if (k+1)*ageWindow > f.headerLen {
-				break
-			}
-			for i := l.start; i < l.end; i++ {
-				if out[i] != '\n' {
-					out[i] = ' '
-				}
-			}
+// The generic base64 decoder reads an armor one 64-column line at a time,
+// and a line of an age header decodes to a slice of the header: the version
+// line, recipient stanzas and MAC. In the post-quantum stanza that slice is
+// a long run of base64, which an entropy rule fires on (2 of 150 fresh
+// encryptions). Since a verified header holds only stanzas of age's fixed
+// shapes (see validStanza), such a run is key material, and a shape-rule
+// finding on it may be refuted. A rule anchoring a vendor's format is never
+// refuted: a 43-character share has room for an AKIA id. Lines holding a
+// payload byte are outside, as the header is no evidence about the payload.
+func (c ciphertextIndex) inAgeHeader(content []byte, f *findings.Finding) bool {
+	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
+	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
+	for _, h := range c.ageHeaders() {
+		if start >= h.start && end <= h.end && end > start {
+			return true
 		}
 	}
-	return out
+	return false
+}
+
+// ageHeaders returns, for each verified age armor, the span from its first
+// line through its last line that decodes wholly to header bytes; none for
+// an armor whose first line already holds a payload byte.
+func (c ciphertextIndex) ageHeaders() []byteSpan {
+	var spans []byteSpan
+	for _, f := range c.ageFiles {
+		n := f.headerLen / ageWindow
+		if n > 0 {
+			spans = append(spans, byteSpan{start: f.lines[0].start, end: f.lines[n-1].end})
+		}
+	}
+	return spans
 }
 
 // agePayloadSegments returns, as decoded segments, the payload of every
@@ -299,11 +308,6 @@ func isBase64Line(l []byte) bool {
 	return len(l) > 0
 }
 
-func isRawBase64(b []byte) bool {
-	_, err := base64.RawStdEncoding.Strict().DecodeString(string(b))
-	return err == nil
-}
-
 // --- age ---------------------------------------------------------------
 
 // ageArmorSpans returns the span of every age armor in content whose body
@@ -315,7 +319,6 @@ func ageArmorSpans(content []byte) []byteSpan {
 	})
 }
 
-// decodeAgeArmorBody decodes an armor body: padded base64 wrapped at 64
 // parseAgeArmor decodes the age armor at span s of content, which
 // ageArmorSpans has verified, into an ageArmor.
 func parseAgeArmor(content []byte, s byteSpan) (ageArmor, bool) {
@@ -338,6 +341,7 @@ func parseAgeArmor(content []byte, s byteSpan) (ageArmor, bool) {
 	return f, true
 }
 
+// decodeAgeArmorBody decodes an armor body: padded base64 wrapped at 64
 // columns, the last line no longer, and nothing else.
 func decodeAgeArmorBody(body []byte) ([]byte, bool) {
 	var lines [][]byte
@@ -384,44 +388,88 @@ func ageHeaderLen(raw []byte) (int, bool) {
 			return 0, false
 		}
 		if mac, isMAC := bytes.CutPrefix(line, []byte("--- ")); isMAC {
-			ok := stanzas > 0 && len(mac) == ageMACLen && isRawBase64(mac) &&
+			ok := stanzas > 0 && len(mac) == ageMACLen && rawBase64Len(mac) == ageMACBytes &&
 				len(rest) >= ageMinPayload
 			return len(raw) - len(rest), ok
 		}
 		args, isStanza := bytes.CutPrefix(line, []byte("-> "))
-		if !isStanza || !validStanzaArgs(args) {
+		if !isStanza {
 			return 0, false
 		}
+		var body []byte
 		for {
 			var bodyLine []byte
 			if bodyLine, rest, ok = bytes.Cut(rest, []byte{'\n'}); !ok {
 				return 0, false
 			}
-			if len(bodyLine) > ageColumns || !isRawBase64(bodyLine) {
+			if len(bodyLine) > ageColumns {
 				return 0, false
 			}
+			body = append(body, bodyLine...)
 			if len(bodyLine) < ageColumns {
 				break
 			}
+		}
+		if !validStanza(bytes.Split(args, []byte{' '}), rawBase64Len(body)) {
+			return 0, false
 		}
 		stanzas++
 	}
 }
 
-// validStanzaArgs: a stanza type and its arguments, each one or more visible
-// ASCII characters, separated by single spaces.
-func validStanzaArgs(args []byte) bool {
-	for _, a := range bytes.Split(args, []byte{' '}) {
-		if len(a) == 0 {
-			return false
-		}
-		for _, c := range a {
-			if c < 0x21 || c > 0x7e {
-				return false
-			}
-		}
+// Stanza sizes, in decoded bytes, of the recipient types age and its ssh
+// recipients write (age-encryption.org/v1 and the age README).
+const (
+	ageFileKeyWrap   = 32   // every body but ssh-rsa's: a wrapped 16-byte file key and its tag
+	ageX25519Share   = 32   // an ephemeral X25519 public key
+	ageMLKEMShare    = 1120 // an ML-KEM-768 ciphertext and an X25519 share
+	ageScryptSalt    = 16
+	ageSSHTag        = 4    // the first bytes of the recipient key's hash
+	ageSSHRSAMinBody = 256  // RSA-OAEP under a key of 2048 bits or more
+	ageSSHRSAMaxBody = 2048 // 16384 bits
+)
+
+// ageScryptWorkFactor is scrypt's log2(N): a decimal without leading zeros.
+var ageScryptWorkFactor = regexp.MustCompile(`^[1-9]\d?$`)
+
+// validStanza reports whether a recipient stanza -- its type and arguments,
+// and the decoded length of its body (-1 when the body is not canonical raw
+// base64) -- has one of the fixed shapes age writes. A stanza's arguments are
+// text the header carries in clear, so a header with any other stanza is not
+// taken for an age file, and nothing in it is treated as ciphertext. Plugin
+// stanzas and rage's grease stanzas are not recognised: an armor holding one
+// is read as plain text, as before #1284.
+func validStanza(args [][]byte, bodyLen int) bool {
+	if len(args) == 0 {
+		return false
 	}
-	return true
+	argLen := func(i, want int) bool { return rawBase64Len(args[i]) == want }
+	switch string(args[0]) {
+	case "X25519":
+		return len(args) == 2 && argLen(1, ageX25519Share) && bodyLen == ageFileKeyWrap
+	case "mlkem768x25519":
+		return len(args) == 2 && argLen(1, ageMLKEMShare) && bodyLen == ageFileKeyWrap
+	case "scrypt":
+		return len(args) == 3 && argLen(1, ageScryptSalt) &&
+			ageScryptWorkFactor.Match(args[2]) && bodyLen == ageFileKeyWrap
+	case "ssh-ed25519":
+		return len(args) == 3 && argLen(1, ageSSHTag) && argLen(2, ageX25519Share) &&
+			bodyLen == ageFileKeyWrap
+	case "ssh-rsa":
+		return len(args) == 2 && argLen(1, ageSSHTag) &&
+			bodyLen >= ageSSHRSAMinBody && bodyLen <= ageSSHRSAMaxBody
+	}
+	return false
+}
+
+// rawBase64Len returns the length b decodes to as canonical unpadded
+// base64, or -1 when it is not.
+func rawBase64Len(b []byte) int {
+	out, err := base64.RawStdEncoding.Strict().DecodeString(string(b))
+	if err != nil {
+		return -1
+	}
+	return len(out)
 }
 
 // --- OpenPGP -----------------------------------------------------------
