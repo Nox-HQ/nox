@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.71.0] - 2026-12-14
-
 ### Added
 
 - XSS-002 (CWE-79, medium, low confidence): HTML built in code from a value
@@ -24,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   markup never sent, test code and vendored or minified scripts are left out;
   it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +59
   unlabelled (F3 41.6 -> 42.0; Java 30.8 -> 31.1, Python 52.2 -> 52.6).
+
+## [1.71.0] - 2026-12-14
+
+### Added
+
 - CODEINJ-001 (CWE-94, high): code or an expression that is not a constant
   handed to an evaluator -- `eval`, `new Function` with a built body,
   `vm.run*`, Python `eval`/`exec`/`compile`, a JSR-223 `ScriptEngine`,
