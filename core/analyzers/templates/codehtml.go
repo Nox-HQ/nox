@@ -353,7 +353,7 @@ func domValue(line, rhs string) ([]string, bool) {
 		numberLiteral.MatchString(rhs) || pageHTML.MatchString(rhs) {
 		return nil, false
 	}
-	if t := domTarget.FindStringSubmatch(line); t != nil && strings.HasPrefix(r, t[1]) {
+	if t := domTarget.FindStringSubmatch(line); len(t) > 1 && strings.HasPrefix(r, t[1]) {
 		return nil, false
 	}
 	if vals := splicedValues(rhs); len(vals) > 0 {
