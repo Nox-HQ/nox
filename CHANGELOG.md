@@ -1238,6 +1238,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Secret rules reported SOPS and age ciphertext as leaked secrets (#1284).
+  SEC-161 and SEC-162 fired on every `ENC[AES256_GCM,...]` value and on
+  `sops.mac`, and a vendor rule (SEC-629) inside an age stanza; 1.63.0, 1.70.0
+  and main all did. A match lying wholly inside encrypted content is now
+  withheld with its reason recorded: an age armor whose body is an age payload
+  (base64 only, opening with the age header; any file, including standalone
+  `.age` files and both X25519 and post-quantum stanzas), and, in a SOPS
+  document only (JSON, YAML, dotenv or INI metadata naming `mac`,
+  `lastmodified` and a key group), `ENC[...]` envelopes and single-line KMS,
+  GCP KMS, Azure Key Vault or Vault data keys. A value sops left in clear
+  (`unencrypted_suffix`, keys `encrypted_regex` does not name, hand edits) and
+  an age identity (`AGE-SECRET-KEY-1...`) are still reported. On
+  getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside an envelope
+  or a KMS data key, none added. `nox scan --history` runs no refiner and is
+  unchanged.
+
 - XSS-001 read an AngularJS value as trusted only from `x =
   $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads
   `$sce.trustAs($sce.HTML, ...)` / `trustAs('html', ...)`, a trusted value set

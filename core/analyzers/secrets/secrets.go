@@ -253,6 +253,8 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 	if isRecording {
 		credentialSpans = credentialBearingSpans(content)
 	}
+	// Ciphertext a SOPS document or an age file holds by design; see sops.go.
+	ciphertext := newCiphertextIndex(artifact.Path, content)
 	for i := range results {
 		// Every drop below records WHY before it drops. The reason is known
 		// only here, and a refiner that discards it produces a result
@@ -277,6 +279,15 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				results[i].Location.StartLine, results[i].Location.StartColumn)) {
 			a.refute(candidate, evidence.KindStatic,
 				"the match is high-entropy bytes in a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear — recorded traffic is full of random bytes that are not credentials")
+			continue
+		}
+
+		// SOPS and age ciphertext is uniformly random by construction and is
+		// what a repository commits INSTEAD of the secret (#1284). The match
+		// must lie wholly inside it; a value left in clear does not.
+		if ciphertext.contains(content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the match lies wholly inside encrypted content: an ENC[...] value or encrypted data key of a SOPS document, or an age-encrypted payload, which is what a repository commits instead of the secret")
 			continue
 		}
 
@@ -472,6 +483,16 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				decodedResults[i].Location.StartLine, decodedResults[i].Location.StartColumn),
 				evidence.KindStatic,
 				"the match is high-entropy bytes decoded out of a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear")
+			continue
+		}
+		// Decoding the base64 of an age armor yields its header and binary
+		// payload; whatever a rule finds there was relocated onto the armor,
+		// and the armor's position is what decides it, as for the gate above.
+		if ciphertext.contains(content, &decodedResults[i]) {
+			a.refute(reasoning.Candidate(decodedResults[i].RuleID, artifact.Path,
+				decodedResults[i].Location.StartLine, decodedResults[i].Location.StartColumn),
+				evidence.KindStatic,
+				"the match was decoded out of encrypted content: a SOPS ENC[...] value or data key, or an age-encrypted payload")
 			continue
 		}
 		out = append(out, decodedResults[i])
