@@ -88,6 +88,39 @@ type CDXComponent struct {
 	PURL     string              `json:"purl,omitempty"`
 	Hashes   []CDXHash           `json:"hashes,omitempty"`
 	Licenses []CDXLicenseWrapper `json:"licenses,omitempty"`
+	// Scope is "excluded" for a package that only a Dockerfile build stage
+	// holds: it is used to build the image and does not ship in it (#1251).
+	Scope string `json:"scope,omitempty"`
+	// Properties carry what nox knows about the component that CycloneDX has
+	// no field for, under the nox: namespace.
+	Properties []CDXProperty `json:"properties,omitempty"`
+}
+
+// CDXProperty is a CycloneDX name/value property.
+type CDXProperty struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Component properties nox writes.
+const (
+	// PropDockerfileStage names the build stage a package was read from.
+	PropDockerfileStage = "nox:dockerfile_stage"
+	// PropImported is "true" or "false": whether the project's non-test
+	// source imports the package. Absent when nox cannot tell.
+	PropImported = "nox:imported"
+)
+
+// applyFacts writes what the scan knows about whether a package ships and is
+// used into its component.
+func applyFacts(c *CDXComponent, f deps.PackageFacts) {
+	if f.BuildStage != "" {
+		c.Scope = "excluded"
+		c.Properties = append(c.Properties, CDXProperty{Name: PropDockerfileStage, Value: f.BuildStage})
+	}
+	if f.Imported != "" {
+		c.Properties = append(c.Properties, CDXProperty{Name: PropImported, Value: f.Imported})
+	}
 }
 
 // CDXVulnerability represents a known vulnerability in the CycloneDX format.
@@ -234,6 +267,7 @@ func (r *CycloneDXReporter) Generate(inventory *deps.PackageInventory) ([]byte, 
 		if ip.pkg.License != "" {
 			comp.Licenses = []CDXLicenseWrapper{{License: cdxLicenseFor(ip.pkg.License)}}
 		}
+		applyFacts(&comp, inventory.Facts(ip.origIdx))
 		components = append(components, comp)
 	}
 	components = append(components, r.modelComponents()...)

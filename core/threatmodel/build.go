@@ -505,9 +505,22 @@ func (b *builder) collectDependencies() {
 	}
 	if sb != nil {
 		seen := map[string]bool{}
+		var buildTime int
+		var unused []string
 		for _, c := range sb.Components {
+			if c.BuildTime {
+				// Builds the image, does not ship in it (#1251).
+				buildTime++
+				continue
+			}
 			row, ok := matchDependency(c.Name)
 			if !ok {
+				continue
+			}
+			if c.Imported == "false" {
+				// In the dependency set, but no non-test source imports it:
+				// not evidence the application reaches the store or service.
+				unused = append(unused, c.Name+"@"+c.Version)
 				continue
 			}
 			ev := Evidence{
@@ -530,11 +543,23 @@ func (b *builder) collectDependencies() {
 			}
 			seen[c.Name] = true
 		}
+		shipped := len(sb.Components) - buildTime
+		attrs := map[string]string{"packages": strconv.Itoa(shipped), "sbom": sb.Format}
+		evs := []Evidence{{Artifact: sb.Name, Statement: strconv.Itoa(shipped) + " packages in " + sb.Format}}
+		if buildTime > 0 {
+			attrs["build_time_packages"] = strconv.Itoa(buildTime)
+			evs = append(evs, Evidence{Artifact: sb.Name, Statement: strconv.Itoa(buildTime) +
+				" more are held only by a Dockerfile build stage, which does not ship; they are not counted"})
+		}
+		if len(unused) > 0 {
+			evs = append(evs, Evidence{Artifact: sb.Name, Statement: "packages for a data store or service that are in the " +
+				"dependency set but not imported by non-test source, so no element is derived from them: " + strings.Join(unused, ", ")})
+		}
 		b.add(Element{
 			ID: "dependencies", Kind: KindDependencies, Zone: ZoneApplication,
-			Name:       "Third-party dependencies (" + strconv.Itoa(len(sb.Components)) + " packages)",
-			Attributes: map[string]string{"packages": strconv.Itoa(len(sb.Components)), "sbom": sb.Format},
-			Evidence:   []Evidence{{Artifact: sb.Name, Statement: strconv.Itoa(len(sb.Components)) + " packages in " + sb.Format}},
+			Name:       "Third-party dependencies (" + strconv.Itoa(shipped) + " packages)",
+			Attributes: attrs,
+			Evidence:   evs,
 		})
 		return
 	}
