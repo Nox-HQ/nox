@@ -43,6 +43,7 @@ func TestNoSQLInjectionPython(t *testing.T) {
 		// The update document, not the filter.
 		"update document only": "    client.shop.users.update_one({'_id': oid}, {'$set': body})\n",
 		"constant filter":      "    client.shop.users.find_one({'active': True})\n",
+		"JSON from a file":     "    import json\n    cfg = json.load(open('seed.json'))\n    client.shop.users.find_one(cfg)\n",
 	} {
 		if got := analyzeRuleIDs(t, "t.py", lexctx.LangPython, pyJSONHead+body); slices.Contains(got, "TAINT-015") {
 			t.Errorf("%s: safe query reported (got %v)", name, got)
@@ -87,6 +88,9 @@ func TestNoSQLInjectionJavaScript(t *testing.T) {
 		// A string method's result is a string (an object would throw).
 		"lower-cased value": "router.post('/f', (req, res) => {\n  const e = req.body.email;\n" +
 			"  const email = e.toLowerCase();\n  User.findOne({ email });\n});\n",
+		// A file's contents are not something the client sent.
+		"file read": "router.post('/ingest', async (req, res) => {\n  const buf = fs.readFileSync(p);\n" +
+			"  await db.collection('chunks').countDocuments({ fileHash: buf });\n});\n",
 		// Array.prototype.find takes a callback.
 		"array find": "router.post('/x', (req, res) => {\n  const hit = items.find((i) => i.id === req.body.id);\n});\n",
 		// The update, not the filter.
@@ -122,5 +126,34 @@ func TestNoSQLInjectionTypeScriptReceivers(t *testing.T) {
 		if got := analyzeRuleIDs(t, "s.ts", lexctx.LangJavaScript, src); !slices.Contains(got, "TAINT-015") {
 			t.Errorf("%s: NoSQL injection not reported (got %v)", name, got)
 		}
+	}
+}
+
+func TestNoSQLInjectionParsedBody(t *testing.T) {
+	head := "import json\nfrom pymongo import MongoClient\n\ndef h(request):\n"
+	vuln := head + "    payload = json.loads(request.body.decode('utf-8') or '{}')\n" +
+		"    query = payload.get('filter', payload)\n" +
+		"    return MongoClient(uri).ops.records.find_one(query)\n"
+	if got := analyzeRuleIDs(t, "v.py", lexctx.LangPython, vuln); !slices.Contains(got, "TAINT-015") {
+		t.Errorf("json.loads of the request body not reported (got %v)", got)
+	}
+	// json.loads is a source whatever it parses; a file's JSON is not the client's.
+	clean := head + "    payload = json.loads(open('seed.json').read())\n" +
+		"    return MongoClient(uri).ops.records.find_one(payload)\n"
+	if got := analyzeRuleIDs(t, "v.py", lexctx.LangPython, clean); slices.Contains(got, "TAINT-015") {
+		t.Errorf("json.loads of a file reported (got %v)", got)
+	}
+}
+
+func TestNoSQLInjectionThroughAHelper(t *testing.T) {
+	helper := "from flask import request\nfrom pymongo import MongoClient\nimport os\n\nclient = MongoClient(uri)\n\n" +
+		"def lookup(q):\n    return client.shop.users.find_one(q)\n\n"
+	vuln := helper + "def h():\n    return lookup(request.get_json())\n"
+	if got := analyzeRuleIDs(t, "v.py", lexctx.LangPython, vuln); !slices.Contains(got, "TAINT-015") {
+		t.Errorf("request body through a helper not reported (got %v)", got)
+	}
+	clean := helper + "def h():\n    return lookup(os.environ.get('Q'))\n"
+	if got := analyzeRuleIDs(t, "v.py", lexctx.LangPython, clean); slices.Contains(got, "TAINT-015") {
+		t.Errorf("environment value through a helper reported (got %v)", got)
 	}
 }

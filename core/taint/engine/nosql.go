@@ -31,6 +31,9 @@ import (
 //     objects (`?user[$ne]=x`), so a request body or query value anywhere in
 //     the filter literal can be an operator object. A route parameter, a
 //     header and a cookie are strings.
+//
+// Either way the value must be what the client sent, a request body or
+// query; a file's contents or the environment are not.
 
 var (
 	// A Python Mongo handle: the client, a database, a collection. montydb's
@@ -181,7 +184,7 @@ var pyMongoClients = map[string]bool{
 
 // nosqlReaches reports whether the tainted value v reaches the filter as
 // something that can carry an operator. See the package note above.
-func nosqlReaches(lang string, info taint.SinkArgInfo, v string, ti taintInfo) bool {
+func nosqlReaches(lang string, unit *taint.Unit, info taint.SinkArgInfo, v string, ti taintInfo) bool {
 	if len(info.PositionalArgs) == 0 {
 		return false
 	}
@@ -190,12 +193,26 @@ func nosqlReaches(lang string, info taint.SinkArgInfo, v string, ti taintInfo) b
 	if !inSlot0 {
 		return false
 	}
+	if (lang == "python" || lang == "py") && inlineOperandName(0) != v && !usedWhole(info.PositionalArgs[0], v) {
+		return false // one field of a filter the code builds
+	}
+	if ti.src.Kind == SourceParameter {
+		// A helper's own parameter: whether it holds what the client sent is
+		// decided where the helper is called (nosqlValue, interprocSinkFlows).
+		return true
+	}
+	return nosqlValue(lang, unit, ti)
+}
+
+// nosqlValue reports whether a value can carry a query operator: what the
+// client sent, in a form that can be a mapping. See the package note above.
+func nosqlValue(lang string, unit *taint.Unit, ti taintInfo) bool {
+	if !fromClient(unit, ti) {
+		return false // a file, the environment, argv: not what the client sent
+	}
 	src := strings.ToLower(ti.src.Call)
 	switch lang {
 	case "python", "py":
-		if inlineOperandName(0) != v && !usedWhole(info.PositionalArgs[0], v) {
-			return false // one field of a filter the code builds
-		}
 		return ti.whole || strings.Contains(src, "json")
 	case "javascript", "js", "typescript", "ts":
 		for _, s := range []string{"params", "header", "cookie"} {
@@ -204,6 +221,31 @@ func nosqlReaches(lang string, info taint.SinkArgInfo, v string, ti taintInfo) b
 			}
 		}
 		return true
+	}
+	return false
+}
+
+// parsesRequest matches a parse of the request's raw body:
+// `json.loads(request.body)`, `JSON.parse(req.body)`.
+var parsesRequest = regexp.MustCompile(`\b(?:request|req|ctx\.request)\s*\.\s*(?:body|data|get_data|rawBody|query)\b`)
+
+// fromClient reports whether the value is what the client sent: a request
+// body or query, or a deserializer's output when the statement that produced
+// it parses the request. A deserializer is a source whatever it reads, so its
+// kind alone cannot tell a request body from a seed file.
+func fromClient(unit *taint.Unit, ti taintInfo) bool {
+	switch ti.src.Kind {
+	case taint.SourceHTTPBody, taint.SourceHTTPQuery:
+		return true
+	case taint.SourceDeserialized:
+		if unit == nil || ti.srcFile != "" {
+			return false
+		}
+		for i := range unit.Stmts {
+			if st := &unit.Stmts[i]; st.Line == ti.srcLine && parsesRequest.MatchString(st.Expr) {
+				return true
+			}
+		}
 	}
 	return false
 }

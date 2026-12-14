@@ -507,7 +507,7 @@ func (e *StructuralEngine) forwardPass(
 				if sink.VulnClass == taint.VulnMassAssignment && !massAssignmentReaches(lang, &sink, rawCall, info, v, ti) {
 					continue // a field of the request, or the record written to
 				}
-				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, info, v, ti) {
+				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, unit, info, v, ti) {
 					continue // a string, or a slot other than the filter
 				}
 				if inlineCleared[v][sink.VulnClass] {
@@ -734,6 +734,9 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 					}
 					if as.sink.VulnClass == taint.VulnMassAssignment && !op.ti.whole {
 						continue // the caller passes a field, not the whole request object
+					}
+					if as.sink.VulnClass == taint.VulnNoSQLInjection && !nosqlValue(lang, unit, op.ti) {
+						continue // the caller passes a string, or nothing the client sent
 					}
 					if op.ti.cleared[as.sink.VulnClass] || op.ti.src.Excludes(as.sink.VulnClass) {
 						continue // caller already sanitized for this class, or the source's value cannot reach it

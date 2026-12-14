@@ -18,8 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or mongodb; a driver collection. In Python only a JSON-body value passed as
   the whole filter counts, because a str filter is read as an `_id`. In
   JavaScript a body or query value anywhere in the filter counts, because
-  both parsers build nested objects. Route parameters, headers, cookies and
-  values coerced with String/Number/parseInt/parseFloat or a string method
+  both parsers build nested objects. The value must be what the client sent:
+  a request body or query, or a parse of one (`json.loads(request.body)`);
+  a file, the environment or argv is not. Route parameters, headers, cookies
+  and values coerced with String/Number/parseInt/parseFloat or a string method
   (toLowerCase, trim, ...; str/int/float in Python) are not reported. Dev RealVuln:
   +27 TP, +1 FP (F3 42.0 -> 42.4; Python 52.6 -> 54.1, TS/JS 48.8 -> 49.1).
 - XSS-002 (CWE-79, medium, low confidence): HTML built in code from a value
