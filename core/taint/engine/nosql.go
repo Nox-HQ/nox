@@ -79,7 +79,7 @@ func pythonMongoHandles(content []byte) map[string]bool {
 		changed = false
 		for _, line := range lines {
 			m := pyMongoDerived.FindStringSubmatch(line)
-			if m != nil && out[m[2]] && !out[m[1]] {
+			if len(m) == 3 && out[m[2]] && !out[m[1]] {
 				out[m[1]] = true
 				changed = true
 			}
