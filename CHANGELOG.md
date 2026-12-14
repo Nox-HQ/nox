@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- XSS-002 (CWE-79, medium, low confidence): HTML built in code from a value
+  and sent as a response or written into the page -- a template literal,
+  f-string, %/.format or concatenation holding an HTML element, sent with
+  res.send/write/end, (Next)Response, ctx.body, Python
+  HTMLResponse/HttpResponse/make_response/wfile.write, Java ResponseEntity
+  body/getWriter(), Go fmt.Fprintf(w, ...), C# Content(..., "text/html") or
+  Ruby .html_safe (reported where it is sent), and a value that is not a
+  literal given to innerHTML/outerHTML, dangerouslySetInnerHTML,
+  insertAdjacentHTML, document.write or Vaadin setProperty("innerHTML").
+  Escaped or sanitized values, ids/counts/statuses/prices/URLs, literals,
+  markup never sent, test code and vendored or minified scripts are left out;
+  it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +59
+  unlabelled (F3 41.6 -> 42.0; Java 30.8 -> 31.1, Python 52.2 -> 52.6).
 - CODEINJ-001 (CWE-94, high): code or an expression that is not a constant
   handed to an evaluator -- `eval`, `new Function` with a built body,
   `vm.run*`, Python `eval`/`exec`/`compile`, a JSR-223 `ScriptEngine`,

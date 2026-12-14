@@ -119,6 +119,28 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		},
 		Metadata: map[string]string{"cwe": "CWE-79"},
 	})
+	rs.Add(&rules.Rule{
+		ID:          ruleCodeHTML,
+		Version:     "1.0",
+		Description: "HTML built in code from a value is sent as a response or written into the page without escaping",
+		// Medium, as XSS-001: if the value can carry markup it runs in the
+		// reader's browser.
+		Severity: findings.SeverityMedium,
+		// Low: the splice and the sink are read from the code; whether the
+		// value can hold markup a user wrote is not.
+		Confidence: findings.ConfidenceLow,
+		Tags:       []string{"xss", "owasp-a03"},
+		Remediation: "Do not build HTML by splicing values into strings. Render it with a template engine that escapes by default, " +
+			"or escape each value where it is spliced (html.escape, markupsafe.escape, HtmlUtils.htmlEscape, Encode.forHtml, " +
+			"an escapeHtml helper). In the browser, set textContent instead of innerHTML, or sanitize with DOMPurify before " +
+			"innerHTML or dangerouslySetInnerHTML. If the value is HTML the application built from fixed markup, record that " +
+			"with a nox:ignore comment.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/79.html",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html",
+		},
+		Metadata: map[string]string{"cwe": "CWE-79"},
+	})
 	return rs
 }
 
@@ -195,7 +217,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			return fs, err
 		}
 		kind := templateKind(art.Path)
-		if kind == "" {
+		code := codeLangOf(art.Path) != codeNone
+		if kind == "" && !code {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
@@ -203,8 +226,15 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// An unreadable file is not a finding; discovery already surfaced it.
 			continue
 		}
-		for _, f := range scanTemplate(kind, art.Path, content, appOff) {
-			fs.Add(f)
+		if kind != "" {
+			for _, f := range scanTemplate(kind, art.Path, content, appOff) {
+				fs.Add(f)
+			}
+		}
+		if code {
+			for _, f := range scanCodeHTML(art.Path, content) {
+				fs.Add(f)
+			}
 		}
 		if kind == "html" {
 			bindings = append(bindings, ngBindings(art.Path, content)...)

@@ -2067,6 +2067,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 		allFindings.SuppressCoveredCWE(xmlentity.RuleID)
 	})
 
+	// XSS-002 (HTML built in code from a value) yields where a taint flow
+	// already reports the same sink as CWE-79 (TAINT-003).
+	withheld("built HTML already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(templates.RuleCodeHTML)
+	})
+
 	// SQLI-001 (SQL text built from a non-constant value) yields where a
 	// taint flow already reports the same query as CWE-89 (TAINT-001).
 	withheld("spliced SQL already reported as a taint flow on this line", func() {
