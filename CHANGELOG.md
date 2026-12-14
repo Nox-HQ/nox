@@ -7,11 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- MCP `attack_plan` returns the plan fields under `plan` so its structured
-  response matches the advertised output schema. Clients should read fields
-  such as `plan.root` and `plan.hypotheses` from that object.
+## [1.71.0] - 2026-12-14
 
 ### Added
 
@@ -1063,6 +1059,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is no database are not reported.
 
 ### Changed
+
+- MCP `attack_plan` returns the plan fields under `plan` so its structured
+  response matches the advertised output schema. Clients should read fields
+  such as `plan.root` and `plan.hypotheses` from that object.
 
 - AUTHZ-001 (broken object-level authorization, CWE-639: a route loads a
   record by a caller-supplied id with no visible check that it belongs to the
