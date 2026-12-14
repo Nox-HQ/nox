@@ -1267,6 +1267,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:
   1,352 -> 0. `nox scan --history` runs no refiner and is unchanged.
 
+- XSS-001 did not see an application that switches template escaping off
+  for every template: Jinja `Environment(autoescape=False)`,
+  `aiohttp_jinja2.setup(..., autoescape=False)`, Flask
+  `app.jinja_env.autoescape = False`, swig/Nunjucks `autoescape: false`. It
+  now reads that switch from the project's code (not comments or test files)
+  and reports each `{{ expr }}` of a Jinja-syntax HTML template that can
+  carry markup, naming where escaping was switched off. Ids, tokens, dates,
+  statuses, counts, number filters, template blocks (`self.x()`, `super()`,
+  `caller()`) and templates with no HTML tag are left out. Dev split: +13
+  labels, +45 unlabelled (F3 41.3 -> 41.5; Python 51.9 -> 52.2).
 - IAC-123 (COPY without `--chown`) was an open Elevation-of-privilege cell on
   the final image for lines in a build stage, and for binaries copied into a
   non-root image, where `--chown` would make them writable by the process
