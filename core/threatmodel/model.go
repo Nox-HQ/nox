@@ -181,6 +181,9 @@ type Evidence struct {
 	RuleID string `json:"rule_id,omitempty"`
 	// Severity is the highest severity among the findings grouped here.
 	Severity string `json:"severity,omitempty"`
+	// Confidence is the highest confidence among the findings grouped here,
+	// so a low-confidence finding is not read as an established one (#1259).
+	Confidence string `json:"confidence,omitempty"`
 	// Count is how many findings with this rule in this file are grouped.
 	Count int `json:"count,omitempty"`
 	// Waived marks findings that are baselined, suppressed or VEX-cleared: a

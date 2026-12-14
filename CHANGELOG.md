@@ -1248,6 +1248,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statuses, counts, number filters, template blocks (`self.x()`, `super()`,
   `caller()`) and templates with no HTML tag are left out. Dev split: +13
   labels, +45 unlabelled (F3 41.3 -> 41.5; Python 51.9 -> 52.2).
+- IAC-123 (COPY without `--chown`) was an open Elevation-of-privilege cell on
+  the final image for lines in a build stage, and for binaries copied into a
+  non-root image, where `--chown` would make them writable by the process
+  (#1259). It is now reported only in a stage that can ship, in an image that
+  runs as root or as a user nox cannot read; its remediation says to leave
+  read-only files owned by root. A stage can ship when it is a possible
+  `docker build --target` (any stage nothing else builds FROM or copies from,
+  not only the last) or a stage one of those is built FROM. Builder findings
+  stay in findings.json; leaving them off the image element is a modelling
+  choice, and a builder's base image still decides what is compiled.
+  Any other finding in a stage that does not ship is marked
+  `dockerfile_stage` and `in_final_image: false`, and `nox model` no longer
+  attaches it to the image element. File-wide findings (no HEALTHCHECK, no
+  LABEL) are not marked. STRIDE evidence carries the findings' confidence and
+  says "(low confidence)" when it is. kiln: IAC-123 4 -> 0, its image's E cell
+  no longer open. nox's own build-stage IAC-123 waivers matched nothing and
+  are removed.
+
 - XSS-001 read an AngularJS value as trusted only from `x =
   $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads
   `$sce.trustAs($sce.HTML, ...)` / `trustAs('html', ...)`, a trusted value set

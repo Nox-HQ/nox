@@ -559,8 +559,8 @@ var needsByRule = map[string]string{
 		"tool the image has to run it. Add it as a HEALTHCHECK line.",
 	"IAC-122": "The unprivileged user to run as, and which files it must own. Create that user in the image and add a USER " +
 		"line after the steps that need root.",
-	"IAC-123": "The user and group that should own the copied files; use the same one as the USER instruction. " +
-		"Then add --chown=user:group to the COPY.",
+	"IAC-123": "The non-root user the image should run as, and which copied paths that user must write. " +
+		"Add a USER line; give --chown=user:group only to the writable paths, and leave binaries and configuration owned by root.",
 	"IAC-124": "A contact for this image: the person or team to name as maintainer. Add it as a LABEL.",
 	"IAC-131": "Which traffic this workload should accept and send. List its callers and the services it calls, then write " +
 		"a NetworkPolicy that allows only those.",
