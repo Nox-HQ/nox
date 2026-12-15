@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CRYPTO-005 (CWE-203): padding oracle. Reported where code tells a padding
+  failure apart from other decryption failures and answers it on its own: a
+  catch clause for a padding error (`BadPaddingException`, an error type named
+  for padding), or a condition on a caught error that tests it for `bad
+  decrypt`, `wrong final block length` or "Padding is incorrect", followed by a
+  return, throw or response. One answer for every failure, a rethrow of the
+  caught error unchanged, padding named only in a comment or in the answer, and
+  files that decrypt nothing are not reported. All source languages.
+  Dev RealVuln: +23 TP, +31 FP (F3 42.5 -> 42.9; TS/JS 49.1 -> 50.4); the
+  31 are padding-error branches in helpers and controllers away from the
+  labelled line, read one by one.
 - TAINT-015 (CWE-943): NoSQL injection, a request value reaching a MongoDB
   filter where its keys are read as query operators (`{"$ne": null}`). The
   receiver must be shown to be Mongo by the file: a pymongo, Motor, montydb or
