@@ -787,6 +787,79 @@
           "cwe": "CWE-915",
           "rule_id": "TAINT-014",
           "note": "setattr(obj, name, value) with an attribute name the client chose"
+        },
+        {
+          "call": "mongo_collection.find",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015",
+          "note": "a pymongo / Motor / Flask-PyMongo collection's filter (arg 0); the receiver is bound by nosql.go, and only a JSON-body value passed whole reaches it"
+        },
+        {
+          "call": "mongo_collection.find_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_delete",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_replace",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_update",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.update_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.update_many",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.replace_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.delete_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.delete_many",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.count_documents",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.aggregate",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
         }
       ],
       "sanitizers": [
@@ -817,7 +890,8 @@
             "path_traversal",
             "code_injection",
             "xpath_injection",
-            "ldap_injection"
+            "ldap_injection",
+            "nosql_injection"
           ],
           "note": "numeric coercion removes injection metacharacters"
         },
@@ -829,7 +903,8 @@
             "path_traversal",
             "code_injection",
             "xpath_injection",
-            "ldap_injection"
+            "ldap_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -944,6 +1019,13 @@
             "log_injection"
           ],
           "note": "escapes CR/LF"
+        },
+        {
+          "call": "str",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
         }
       ],
       "checks": [
@@ -2090,6 +2172,97 @@
           "cwe": "CWE-915",
           "rule_id": "TAINT-014",
           "note": "Sequelize bulkCreate: a mass-assignment sink only for a whole request object (mass_assignment.go)"
+        },
+        {
+          "call": "mongo_collection.find",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015",
+          "note": "a Mongoose model's or MongoDB driver collection's filter (arg 0); the receiver is bound by nosql.go"
+        },
+        {
+          "call": "mongo_collection.findOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndUpdate",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndDelete",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndReplace",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndRemove",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.updateOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.updateMany",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.replaceOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.deleteOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.deleteMany",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.countDocuments",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.count",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.exists",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.remove",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
         }
       ],
       "sanitizers": [
@@ -2105,7 +2278,8 @@
             "command_injection",
             "sql_injection",
             "path_traversal",
-            "code_injection"
+            "code_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -2114,7 +2288,8 @@
             "command_injection",
             "sql_injection",
             "path_traversal",
-            "code_injection"
+            "code_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -2225,6 +2400,76 @@
             "log_injection"
           ],
           "note": "escapes CR/LF as \\\\r \\\\n"
+        },
+        {
+          "call": "String",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
+        },
+        {
+          "call": "parseFloat",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
+        },
+        {
+          "call": "toLowerCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toUpperCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trim",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trimStart",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trimEnd",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toString",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toLocaleLowerCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toLocaleUpperCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
         }
       ],
       "checks": [
