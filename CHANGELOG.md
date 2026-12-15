@@ -21,6 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- HARDEN-001 (CWE-295) now covers every language, not only Go. Reported where
+  code switches certificate or host-name verification off with the language's
+  own API: Python `ssl._create_unverified_context()`, `CERT_NONE`,
+  `check_hostname = False` and `verify=False` on an HTTP client call (not on a
+  JWT decode or a form); Node `rejectUnauthorized: false`,
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, `strictSSL: false`; a Java, Kotlin or Scala
+  `X509TrustManager` with an empty `checkServerTrusted`, a `HostnameVerifier`
+  returning true, `NoopHostnameVerifier`, `TrustAllStrategy`; a C# validation
+  callback returning true or `DangerousAcceptAnyServerCertificateValidator`;
+  PHP and C/C++ `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` off and PHP
+  `verify_peer => false`; Ruby `VERIFY_NONE`; Rust `danger_accept_invalid_certs`;
+  Dart `badCertificateCallback`; Elixir `:verify_none`; Perl `SSL_VERIFY_NONE`;
+  `curl -k`, `wget --no-check-certificate` and PowerShell
+  `-SkipCertificateCheck`. Comments are ignored; test code, including `test/`
+  and `tests/` trees and `test.*` scripts, is not reported.
+  Dev RealVuln: +24 TP, +5 FP (F3 42.9 -> 43.4; Python 54.1 -> 55.9); the 5 are
+  real trust-all managers and `rejectUnauthorized: false` database configs the
+  benchmark does not label.
 - CRYPTO-005 (CWE-203): padding oracle. Reported where code tells a padding
   failure apart from other decryption failures and answers it on its own: a
   catch clause for a padding error (`BadPaddingException`, an error type named
