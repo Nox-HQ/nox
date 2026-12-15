@@ -42,6 +42,7 @@ import (
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 )
 
@@ -56,7 +57,8 @@ const (
 	ruleWeakTLSVersion = "HARDEN-002"
 )
 
-// Analyzer reports TLS misconfiguration in Go source.
+// Analyzer reports TLS misconfiguration: in Go source by AST, and disabled
+// certificate verification in other languages by pattern (tlsany.go).
 //
 // KNOWN LIMITS — stated here rather than discovered by a user:
 //
@@ -83,10 +85,14 @@ const (
 //     misconfigured *tls.Config is reported where the literal is written, not
 //     where it is used.
 //
-//  4. GO ONLY for TLS. The equivalent in other languages (Python
-//     `verify=False`, Node `rejectUnauthorized: false`) is a separate detection
-//     with separate precision problems, and is not in these rules. The one
-//     Python rule here, HARDEN-003, is about cookies; see cookie.go.
+//  4. OTHER LANGUAGES ARE MATCHED, NOT PARSED. HARDEN-001 outside Go
+//     (tlsany.go) matches each language's own verification-off API on
+//     comment-blanked source — Python ssl._create_unverified_context, Node
+//     rejectUnauthorized: false, an empty Java checkServerTrusted, a C#
+//     callback returning true, PHP CURLOPT_SSL_VERIFYPEER false, Ruby
+//     VERIFY_NONE and their equivalents. Limits (1)-(3) hold there too, and a
+//     pattern split across a string concatenation or a helper is not seen.
+//     HARDEN-002 (TLS floor) remains Go only.
 type Analyzer struct{}
 
 // NewAnalyzer constructs the hardening analyzer.
@@ -99,7 +105,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		ID:      ruleInsecureSkipVerify,
 		Version: "1.0",
 		Description: "TLS certificate verification disabled " +
-			"(InsecureSkipVerify: true)",
+			"(Go InsecureSkipVerify: true, and each other language's equivalent)",
 		// High, not Medium. Disabling certificate verification removes
 		// authentication from the connection entirely: any party that can
 		// answer the DNS name or sit on the path can present any certificate
@@ -182,7 +188,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			return fs, err
 		}
 		ext := strings.ToLower(filepath.Ext(art.Path))
-		if ext != ".go" && ext != ".py" && ext != ".java" {
+		if _, other := tlsOffByLang[lexctx.LangFromPath(art.Path)]; ext != ".go" && !other {
 			continue
 		}
 		// See KNOWN LIMITS (2) on Analyzer for why test code is out of scope.
@@ -194,15 +200,20 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// Unreadable file is not a finding; discovery already surfaced it.
 			continue
 		}
-		if ext == ".java" {
-			for _, f := range scanJavaCookies(art.Path, content) {
-				fs.Add(f)
+		if ext != ".go" {
+			switch ext {
+			case ".java":
+				for _, f := range scanJavaCookies(art.Path, content) {
+					fs.Add(f)
+				}
+			case ".py":
+				// Insecure cookie flags (HARDEN-003); see cookie.go.
+				for _, f := range scanPythonCookies(art.Path, content) {
+					fs.Add(f)
+				}
 			}
-			continue
-		}
-		if ext == ".py" {
-			// Insecure cookie flags (HARDEN-003); see cookie.go.
-			for _, f := range scanPythonCookies(art.Path, content) {
+			// Certificate verification off in every other language; see tlsany.go.
+			for _, f := range scanTLSOff(art.Path, content) {
 				fs.Add(f)
 			}
 			continue
