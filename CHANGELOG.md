@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- APPCFG-001 reports Spring Boot actuator exposure by what it exposes: an
+  `exposure.include` list naming `env`, `configprops`, `heapdump`,
+  `threaddump`, `shutdown`, `jolokia`, `logfile`, `loggers`,
+  `httptrace`/`httpexchanges` or `sessions` (properties, inline, flow or block
+  YAML lists), not only `*`. Exposure findings carry CWE-16 as well as CWE-215.
+  `health,info,prometheus`, `exclude` lists, `include` under other keys and dev
+  profiles are not reported. Dev RealVuln: +11 TP, +28 FP (F3 42.9 -> 43.1);
+  the FP rise is mostly the second CWE on already-reported `*` sites, every
+  finding read.
+
 ### Added
 
 - CRYPTO-005 (CWE-203): padding oracle. Reported where code tells a padding

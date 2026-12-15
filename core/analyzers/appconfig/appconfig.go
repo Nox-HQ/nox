@@ -104,7 +104,7 @@ var builtin = []rule{
 	{
 		id: RuleDebugMode, cwe: "CWE-215", severity: findings.SeverityMedium,
 		message:     "Web framework debug mode is enabled in source",
-		description: "Web framework debug mode enabled in source (Flask app.run(debug=True), app.debug = True, DEBUG config, Django settings DEBUG = True or read from the environment with a default that turns it on, FastAPI(debug=True)); Spring stack traces in error responses, every actuator endpoint exposed, the H2 console, JSF Development stage",
+		description: "Web framework debug mode enabled in source (Flask app.run(debug=True), app.debug = True, DEBUG config, Django settings DEBUG = True or read from the environment with a default that turns it on, FastAPI(debug=True)); Spring stack traces in error responses, every actuator endpoint or a sensitive one (env, heapdump, configprops, threaddump, shutdown, ...) exposed over HTTP, the H2 console, JSF Development stage",
 		remediation: "Debug mode serves stack traces, local variables and, in Flask/Werkzeug, an interactive debugger that runs code. Read it from the environment and default to off: `debug=os.environ.get(\"FLASK_DEBUG\") == \"1\"`, Django `DEBUG = env.bool(\"DEBUG\", False)`.",
 		tags:        []string{"debug", "configuration", "owasp-a05"},
 		patterns: []pattern{
