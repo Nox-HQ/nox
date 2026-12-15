@@ -50,6 +50,7 @@ import (
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 )
 
@@ -386,6 +387,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 	})
 	rs.Add(randRule())
 	rs.Add(pwHashRule())
+	rs.Add(paddingOracleRule())
 	return rs
 }
 
@@ -409,7 +411,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		randOK := ext == ".go" || ext == ".py" || ext == ".java" || jsRandExts[ext] || langRandExts[ext] != nil
 		// Password hashing with too little work (CRYPTO-003, pwhash.go).
 		_, pwOK := pwFamilyByExt[ext]
-		if !weakOK && !randOK && !pwOK {
+		// Padding oracles (CRYPTO-005, padoracle.go): every source language.
+		poOK := lexctx.LangFromPath(art.Path) != lexctx.LangUnknown
+		if !weakOK && !randOK && !pwOK && !poOK {
 			continue
 		}
 		// Test files are skipped: fixtures deliberately exercise weak
@@ -428,6 +432,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 
 		for _, f := range scanPasswordHash(art.Path, content) {
 			fs.Add(f)
+		}
+		if poOK {
+			for _, f := range scanPaddingOracle(art.Path, content) {
+				fs.Add(f)
+			}
 		}
 		switch {
 		case randOK && ext == ".go":

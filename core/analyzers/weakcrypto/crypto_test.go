@@ -567,12 +567,16 @@ func TestUnknownExtensionIsSkipped(t *testing.T) {
 
 func TestRuleIsRegistered(t *testing.T) {
 	rs := (&Analyzer{}).Rules().Rules()
-	// Three rules: broken primitives (this file), insecure randomness
-	// (rand.go) and password hashing with too little work (pwhash.go). A rule
-	// added without a catalogue entry is invisible to `nox rules`, so the count
-	// is asserted rather than only the lookup.
-	if len(rs) != 3 {
-		t.Fatalf("expected 3 rules, got %d", len(rs))
+	// Four rules: broken primitives (this file), insecure randomness
+	// (rand.go), password hashing with too little work (pwhash.go) and padding
+	// oracles (padoracle.go). A rule added without a catalogue entry is
+	// invisible to `nox rules`, so the count is asserted rather than only the
+	// lookup.
+	if len(rs) != 4 {
+		t.Fatalf("expected 4 rules, got %d", len(rs))
+	}
+	if r, ok := (&Analyzer{}).Rules().ByID(paddingOracleRuleID); !ok || r.Metadata["cwe"] != "CWE-203" {
+		t.Errorf("%s missing from the catalogue or not CWE-203", paddingOracleRuleID)
 	}
 	if r, ok := (&Analyzer{}).Rules().ByID(pwHashRuleID); !ok || r.Metadata["cwe"] != "CWE-916" {
 		t.Errorf("%s missing from the catalogue or not CWE-916", pwHashRuleID)
