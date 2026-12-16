@@ -827,10 +827,12 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		}
 		chain := routeChain(r, mw, uses[r.file.path], inherited[r.file.path])
 		authn, authz := classifyChain(chain)
+		soleArgGuard := false
 		if len(r.args) == 1 && authn == "" && authz == "" {
 			// `app.get('/api/Users', security.isAuthorized())` registers a guard
 			// for a route served elsewhere, not an endpoint.
 			authn, authz = guardRegistration(chain, r)
+			soleArgGuard = true // any Authn from here on is the lone argument's
 		}
 		handler, known, sites, extra := ix.handlerText(r)
 		if authn == "" && authz == "" && jsInlineAuthRe.MatchString(handler) {
@@ -849,8 +851,9 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		out = append(out, rt)
 		views = append(views, routeView{
 			route: rt, handler: handler, known: known, chain: chainText(chain), checkSites: sites, extraText: extra,
-			guardUnseen: globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
-			spaShell:    jsShellHandler(rt.Method, handler, known),
+			guardUnseen:  globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
+			spaShell:     jsShellHandler(rt.Method, handler, known),
+			soleArgGuard: soleArgGuard,
 		})
 	}
 	sortRoutes(out)
