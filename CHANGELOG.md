@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- APPCFG-002 (CWE-942) reports a reflected origin: `Access-Control-Allow-Origin`
+  set to the request's own `Origin` header, read in the same statement or
+  assigned to a variable up to 30 lines above (`request.getHeader("Origin")`,
+  `request.headers.get("origin")`, `req.headers.origin`, `$_SERVER['HTTP_ORIGIN']`,
+  a Spring `@RequestHeader("Origin")` parameter), in Python, Java, Kotlin,
+  JavaScript/TypeScript, Go, PHP, Ruby and C#. A browser sends credentials to
+  a reflected origin, which it refuses for `*`. Not reported when the origin,
+  or a host parsed from it, is checked first (membership, equality with a
+  value, a prefix/suffix/pattern test, a name like `allowed` or `trusted`).
+  The wildcard is now read in every one of those languages as well: Spring
+  `@CrossOrigin(originPatterns = "*")` with any attribute order, Micronaut
+  `allowedOriginsRegex = ".*"`, Go `cors.AllowAll()`/`AllowAllOrigins: true`/
+  an `AllowOriginFunc` returning true, ASP.NET `AllowAnyOrigin()`/
+  `SetIsOriginAllowed(_ => true)`, PHP `header('Access-Control-Allow-Origin: *')`
+  and Laravel `allowed_origins`, rack-cors `origins '*'`. Dev RealVuln:
+  +42 TP, +21 FP (F3 43.4 -> 44.1; Python 55.9 -> 57.6, Java 31.3 -> 32.0);
+  every new finding read, the 19 TS/JS FPs are unchecked reflections the
+  benchmark does not label.
 - APPCFG-001 reports Spring Boot actuator exposure by what it exposes: an
   `exposure.include` list naming `env`, `configprops`, `heapdump`,
   `threaddump`, `shutdown`, `jolokia`, `logfile`, `loggers`,
