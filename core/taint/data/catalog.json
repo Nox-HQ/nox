@@ -2174,6 +2174,20 @@
           "note": "Sequelize bulkCreate: a mass-assignment sink only for a whole request object (mass_assignment.go)"
         },
         {
+          "call": "set",
+          "vuln_class": "mass_assignment",
+          "cwe": "CWE-915",
+          "rule_id": "TAINT-014",
+          "note": "Drizzle db.update(table).set(values): a mass-assignment sink only on an update chain from the data layer, for a whole request object (mass_assignment.go)"
+        },
+        {
+          "call": "values",
+          "vuln_class": "mass_assignment",
+          "cwe": "CWE-915",
+          "rule_id": "TAINT-014",
+          "note": "Drizzle/Kysely db.insert(table).values(values): a mass-assignment sink only on an insert chain from the data layer, for a whole request object (mass_assignment.go)"
+        },
+        {
           "call": "mongo_collection.find",
           "vuln_class": "nosql_injection",
           "cwe": "CWE-943",

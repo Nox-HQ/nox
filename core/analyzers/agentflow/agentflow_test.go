@@ -141,6 +141,12 @@ func TestAgentflow(t *testing.T) {
 			want: ruleOutputToSink,
 		},
 		{
+			name:    "js llm output cached in a Map",
+			file:    "suggest.ts",
+			src:     "async function suggest(unitId) {\n  const r = await openai.chat.completions.create({ messages: [] });\n  const suggestion = r.choices[0].message.content;\n  lastSuggestion.set(unitId, suggestion);\n  Object.values(suggestion);\n}",
+			notWant: ruleOutputToSink,
+		},
+		{
 			name: "python llm output propagated then executed",
 			file: "prop2.py",
 			src: `def act():
