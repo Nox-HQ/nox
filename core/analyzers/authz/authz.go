@@ -247,6 +247,10 @@ const Coverage = "Express, Fastify, Flask, FastAPI, Next.js, NestJS, Django, Spr
 // for ownership checks, and the scan says so rather than claiming otherwise.
 const ObjectLevelCoverage = "Express, Fastify, Flask and FastAPI"
 
+// ObjectLevelLeadCoverage is where AUTHZ-001's body analysis runs but its
+// routes stay leads even when AUTHZ-001 is enabled (see jvmOwnershipResult).
+const ObjectLevelLeadCoverage = "Spring and JAX-RS"
+
 // RoutesRead is how many route registrations (Express, Fastify, Flask,
 // FastAPI) the last ScanArtifacts call read. Zero means the scan saw none and
 // has nothing to say about authorization.
@@ -582,6 +586,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	a.routes = ix.routes
 	a.routeList = ix.routeList
 	leads := ix.leads
+	// jvmLeads: the Spring and JAX-RS ownership claim is held as leads even
+	// when AUTHZ-001 reports findings (see jvmOwnershipResult).
+	var jvmLeads []Lead
 	views := ix.views
 	// Next.js has no registration call to read; its routes are files. They join
 	// the same route table, so the exposure checks and `nox model` see them.
@@ -604,11 +611,21 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		sortRoutes(a.routeList)
 	}
 	if len(jvmFiles) > 0 {
-		jvmRoutes, jvmViews := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles).routes()
+		jix := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles)
+		jvmRoutes, jvmViews := jix.routes()
 		a.routes += len(jvmRoutes)
 		a.routeList = append(a.routeList, jvmRoutes...)
 		views = append(views, jvmViews...)
 		sortRoutes(a.routeList)
+		own := jix.ownership()
+		jvmLeads = own.leads
+		leads = append(leads, own.leads...)
+		sortLeads(leads)
+		if a.enabled {
+			for _, rf := range own.refuted {
+				refuteTo(ix.reasoning, rf.path, rf.line, rf.reason, "the Spring and JAX-RS route reader, over this repository's Java and Kotlin")
+			}
+		}
 	}
 	if len(pyOrder) > 0 {
 		py := newPyIndex(pyFiles, pyOrder, rls)
@@ -679,10 +696,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	for _, f := range reported {
 		fs.Add(f)
 	}
-	a.leads = nil
+	a.leads = append([]Lead(nil), jvmLeads...)
 	if !a.authnEnabled {
-		a.leads = exposed
+		a.leads = append(a.leads, exposed...)
 	}
+	sortLeads(a.leads)
 	return fs, nil
 }
 
