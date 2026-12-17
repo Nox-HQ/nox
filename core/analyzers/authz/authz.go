@@ -604,11 +604,21 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		sortRoutes(a.routeList)
 	}
 	if len(jvmFiles) > 0 {
-		jvmRoutes, jvmViews := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles).routes()
+		jix := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles)
+		jvmRoutes, jvmViews := jix.routes()
 		a.routes += len(jvmRoutes)
 		a.routeList = append(a.routeList, jvmRoutes...)
 		views = append(views, jvmViews...)
 		sortRoutes(a.routeList)
+		own := jix.ownership()
+		reported = append(reported, own.findings...)
+		leads = append(leads, own.leads...)
+		sortLeads(leads)
+		if a.enabled {
+			for _, rf := range own.refuted {
+				refuteTo(ix.reasoning, rf.path, rf.line, rf.reason, "the Spring and JAX-RS route reader, over this repository's Java and Kotlin")
+			}
+		}
 	}
 	if len(pyOrder) > 0 {
 		py := newPyIndex(pyFiles, pyOrder, rls)
