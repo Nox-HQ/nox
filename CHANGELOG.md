@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- AUTHN-002 and AUTHN-003 no longer miss ordinary logins. A Flask route served on `methods=['GET', 'POST']` is read as the POST it accepts, not as GET. On an Express route whose path names logging in, registering or a reset, three things no longer count as a session in front of it: Passport's `authenticate()` (it runs the strategy that checks the password), a guest-only guard (`isNotAuthenticated`), and a handler passed as the route's only argument (`router.post('/forgotpw', authHandler.forgotPw)`). `forgotpw` and `resetpw` are read as reset paths. Dev RealVuln: +4 TP, +14 FP (F3 44.1 -> 44.2); the CSRF rule (AUTHN-004) also sees the Flask routes that accept POST.
 - APPCFG-002 (CWE-942) reports a reflected origin: `Access-Control-Allow-Origin`
   set to the request's own `Origin` header, read in the same statement or
   assigned to a variable up to 30 lines above (`request.getHeader("Origin")`,
