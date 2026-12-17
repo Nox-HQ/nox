@@ -36,6 +36,30 @@ func idorLines(fs []findings.Finding) []string {
 	return out
 }
 
+// ownershipLeads lists the object-level authorization leads the last scan held.
+func ownershipLeads(a *Analyzer) []string {
+	var out []string
+	for _, l := range a.Leads() {
+		if l.RuleID == "" {
+			out = append(out, fmt.Sprintf("%s:%d", l.FilePath, l.Line))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// assertSpringLeads checks the Spring claim is held as leads, never findings:
+// measured on RealVuln dev it cost F3 (+10 TP, +404 FP) as findings.
+func assertSpringLeads(t *testing.T, a *Analyzer, fs []findings.Finding, want []string) {
+	t.Helper()
+	if got := idorLines(fs); len(got) != 0 {
+		t.Errorf("Spring ownership reported as findings %q; it is a lead", got)
+	}
+	if got := ownershipLeads(a); !slices.Equal(got, want) {
+		t.Errorf("leads %q, want %q", got, want)
+	}
+}
+
 const ctl = "src/main/java/app/OrderController.java"
 
 func TestSpringOwnershipClaims(t *testing.T) {
@@ -115,10 +139,8 @@ func TestSpringOwnershipClaims(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, fs := scanFiles(t, tc.files, RuleID)
-			if got := idorLines(fs); !slices.Equal(got, tc.want) {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
+			a, fs := scanFiles(t, tc.files, RuleID)
+			assertSpringLeads(t, a, fs, tc.want)
 		})
 	}
 }
@@ -133,8 +155,13 @@ func TestSpringDynamicAuthorizationIsPerModule(t *testing.T) {
 		"portal/src/main/java/app/OrderController.java": siteSpringHead +
 			"@RestController\npublic class OrderController {\n  @GetMapping(\"/{id}\")\n  public Order get(@PathVariable Long id) {\n    return orderService.getById(id);\n  }\n}\n",
 	}
-	_, fs := scanFiles(t, files, RuleID)
-	if got, want := idorLines(fs), []string{"portal/src/main/java/app/OrderController.java:7"}; !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
+	a, fs := scanFiles(t, files, RuleID)
+	assertSpringLeads(t, a, fs, []string{"portal/src/main/java/app/OrderController.java:7"})
+}
+
+// With AUTHZ-001 disabled every reader's routes are leads, Spring's included.
+func TestSpringOwnershipLeadsWhenDisabled(t *testing.T) {
+	a, fs := scanFiles(t, springApp(
+		"  @GetMapping(\"/{id}\")\n  public Order get(@PathVariable Long id) {\n    return orderService.getById(id);\n  }\n"))
+	assertSpringLeads(t, a, fs, []string{ctl + ":8"})
 }

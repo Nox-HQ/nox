@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-
-	"github.com/nox-hq/nox/core/findings"
 )
 
 // AUTHZ-001 over Spring MVC/WebFlux controllers and JAX-RS resources, in Java
@@ -201,11 +199,13 @@ func jvmAuthorizes(f *jvmFile, decos []nestDecorator) string {
 	return ""
 }
 
-// jvmOwnershipResult is AUTHZ-001 over the JVM readers.
+// jvmOwnershipResult is AUTHZ-001 over the JVM readers. It holds leads only,
+// whether or not AUTHZ-001 is enabled: a Spring handler's lookup usually sits
+// behind a service whose scoping this reader cannot follow, and as findings
+// the claim measured +10 TP against +404 FP on RealVuln dev (F3 44.2 -> 44.0).
 type jvmOwnershipResult struct {
-	findings []findings.Finding
-	leads    []Lead
-	refuted  []pyRefutation
+	leads   []Lead
+	refuted []pyRefutation
 }
 
 // ownership judges every Spring and JAX-RS handler.
@@ -240,10 +240,6 @@ func (ix *jvmIndex) ownership() jvmOwnershipResult {
 					continue
 				}
 				reported[key] = true
-				res.findings = append(res.findings, buildFinding(findingData{
-					framework: h.framework, method: h.method, path: h.path, authn: h.authn, sink: h.sink,
-					routeFile: f.path, routeLine: h.routeLine, handlerFile: f.path, line: h.line, function: h.function,
-				}))
 				res.leads = append(res.leads, Lead{Method: h.method, Path: h.path, FilePath: f.path, Line: h.line, IDSource: idSources(h.sink.idFrom)})
 			}
 		}

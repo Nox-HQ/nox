@@ -301,7 +301,7 @@ func authzLeads(a *authz.Analyzer) (leads []Lead, checks []string) {
 // signature verification is a finding, never a lead, so it carries no mode.
 func authzChecks(a *authz.Analyzer) []string {
 	const webhooks = " and webhook signatures (Stripe, GitHub and Slack receivers in those routes)"
-	objectLevel := "object-level checks: " + authz.ObjectLevelCoverage + " only"
+	objectLevel := "object-level checks: " + authz.ObjectLevelCoverage + " only, " + authz.ObjectLevelLeadCoverage + " as leads"
 	if !a.Enabled() && !a.AuthnEnabled() {
 		return []string{"authorization and authentication (" + authz.Coverage + "; " + objectLevel + "; leads only)" + webhooks}
 	}
