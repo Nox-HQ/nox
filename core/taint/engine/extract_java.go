@@ -443,6 +443,9 @@ func javaReturnStatement(ll logicalLine) (stmtDraft, bool) {
 		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true}, true
 	}
 	st.assigns = ""
+	// The returned expression, for a summary that asks what is returned
+	// and not only what it reads (parsesWhole).
+	st.expr = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(exprCode), ";"))
 	st.returns = append([]string(nil), st.reads...)
 	st.isReturn = true
 	return st, true
