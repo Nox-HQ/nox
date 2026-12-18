@@ -718,12 +718,14 @@ func (ix *index) findings() []findings.Finding {
 		parseImports(ix.files[p], spec)
 	}
 	mount := mountTarget(spec, ix.files)
+	registers := routeRegistrar(ix.files)
 	uses := map[string][]use{}
 	var routes []route
 	params := map[string]map[string]bool{}
 	for _, p := range ix.order {
 		f := ix.files[p]
 		uses[p] = append(parseUses(f, mount), parseFastifyUses(f, mount)...)
+		uses[p] = append(uses[p], registrarUses(f, ix.files, registers)...)
 		routes = append(routes, parseRoutes(f)...)
 		params[p] = parseParamLoaders(f)
 	}
@@ -768,7 +770,7 @@ func (ix *index) findings() []findings.Finding {
 				mw = append(mw, a)
 			}
 		}
-		authn, authz := classifyChain(routeChain(r, mw, uses[r.file.path], inherited[r.file.path]))
+		authn, authz := classifyObjectLevelChain(routeChain(r, mw, uses[r.file.path], inherited[r.file.path]))
 		if authn == "" && authz == "" && !facts.inlineAuth {
 			// The antecedent fails: nothing says the route is meant to be
 			// private. That is not a refutation; the route is no candidate.
@@ -1179,6 +1181,24 @@ var (
 // classifyChain returns the first authentication middleware and the first
 // authorization (or record-loading) middleware on the chain, by their text.
 func classifyChain(chain []mwRef) (authn, authz string) {
+	return classifyChainAs(chain, false)
+}
+
+// classifyObjectLevelChain is classifyChain for AUTHZ-001's antecedent, which
+// asks whether the route is meant to be private. An app-wide hook that calls
+// `authenticate(req, reply)` unless the path is one of a few exceptions says
+// it is, for every route with an object lookup; the exceptions are login and
+// public pages. The route inventory (AUTHN-001, AUTHN-002, `nox model`) asks
+// whether THIS route authenticates, which a conditional hook does not answer:
+// reading it as yes there hid the login routes it exempts.
+func classifyObjectLevelChain(chain []mwRef) (authn, authz string) {
+	return classifyChainAs(chain, true)
+}
+
+// conditionalRe is a branch in an inline middleware.
+var conditionalRe = regexp.MustCompile(`\bif\s*\(|\bswitch\s*\(|&&|\|\||\?\s*[^.?\s]`)
+
+func classifyChainAs(chain []mwRef, objectLevel bool) (authn, authz string) {
 	for _, m := range chain {
 		t := strings.TrimSpace(m.text())
 		raw := string(m.file.raw[m.s.start:m.s.end])
@@ -1188,7 +1208,7 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 			if authz == "" && (authzMWRe.MatchString(t) || forbiddenRe.MatchString(t)) {
 				authz = compact(t)
 			}
-			if authn == "" && (unauthorizedRe.MatchString(t) || jwtVerifyRe.MatchString(t)) {
+			if authn == "" && (unauthorizedRe.MatchString(t) || jwtVerifyRe.MatchString(t) || callsAuthnWithRequest(t) && (objectLevel || !conditionalRe.MatchString(t))) {
 				authn = compact(t)
 			}
 			continue
@@ -1211,6 +1231,23 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 		}
 	}
 	return authn, authz
+}
+
+// authnCallRe is a call whose first argument is the request: `authenticate(req,
+// reply)`, `fastify.authenticate(request, reply)`.
+var authnCallRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(\s*(?:req|request)\b`)
+
+// callsAuthnWithRequest reports whether an inline middleware hands the request
+// to a function whose name says it authenticates. A hook that only wraps
+// `await authenticate(req, reply)` in a path test is that authentication; read
+// by the 401 it does not itself contain, it was not.
+func callsAuthnWithRequest(code string) bool {
+	for _, m := range authnCallRe.FindAllStringSubmatch(code, -1) {
+		if authnName(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // requiredModule returns the base name of the module an inline

@@ -197,7 +197,7 @@ func TestCounterexamplesAreRecordedAsRefutations(t *testing.T) {
 			// Fixtures that never meet the proposition's antecedent: nothing says
 			// the route is private, so nothing is refuted.
 			notCandidates := []string{
-				"public_route_no_auth", "optional_auth_and_session_hooks", "slug_not_identifier",
+				"public_route_no_auth", "registrar_before_auth_hook", "helper_taking_app_is_not_registrar", "inline_hook_logs_request", "optional_auth_and_session_hooks", "slug_not_identifier",
 				"security_headers_are_not_auth", "text_in_strings_and_comments",
 				"fastify_public_route_no_auth", "flask_text_in_strings_and_comments",
 				"flask_public_route_no_auth", "fastapi_public_route_no_auth",
