@@ -66,6 +66,9 @@ type argSink struct {
 	line int
 	fn   string
 	path []taint.CallStep
+	// parsed: the sink is reached by an object the function parsed from
+	// the parameter's text (taint.Flow.WholeParsed).
+	parsed bool
 }
 
 // funcSummary is the interprocedural summary of one locally-defined function.
@@ -86,6 +89,9 @@ type funcSummary struct {
 	// parameter i passed through (for Via provenance when the return is later
 	// sunk). Nearest-caller first.
 	returnVia map[int][]string
+	// returnsParsed[i]: the value returned for parameter i is an object
+	// parsed from its text -- whole, whatever the caller passed.
+	returnsParsed map[int]bool
 	// returnsSource is set when the function returns a value tainted by a real
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
@@ -100,6 +106,7 @@ func newFuncSummary(name string) *funcSummary {
 		returnsTaintedIf: map[int]bool{},
 		sanitizesClass:   map[int]map[taint.VulnClass]bool{},
 		returnVia:        map[int][]string{},
+		returnsParsed:    map[int]bool{},
 	}
 }
 
@@ -388,10 +395,10 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			if f.Source.Kind != SourceParameter || f.Source.Call != u.FuncName+":"+param {
 				continue
 			}
-			if f.SourceVar != param && f.ThroughCall {
+			if f.SourceVar != param && f.ThroughCall && !f.WholeParsed {
 				continue
 			}
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path})
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
 		}
 		// Did the parameter's taint reach a return unsanitized?
 		for _, rv := range res.returned {
@@ -400,6 +407,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				continue
 			}
 			sum.returnsTaintedIf[idx] = true
+			sum.returnsParsed[idx] = sum.returnsParsed[idx] || ti.parsed || res.returnedParsed[rv]
 			sum.returnVia[idx] = append([]string(nil), ti.via...)
 			// Classes the value was sanitized for on the way to the return.
 			if len(ti.cleared) > 0 {
@@ -431,7 +439,7 @@ func summaryEqual(a, b *funcSummary) bool {
 		return false
 	}
 	for k, v := range a.returnsTaintedIf {
-		if b.returnsTaintedIf[k] != v {
+		if b.returnsTaintedIf[k] != v || a.returnsParsed[k] != b.returnsParsed[k] {
 			return false
 		}
 	}
@@ -445,7 +453,7 @@ func summaryEqual(a, b *funcSummary) bool {
 		}
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
-				av[i].file != bv[i].file || av[i].line != bv[i].line {
+				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed {
 				return false
 			}
 		}
