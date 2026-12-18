@@ -4519,6 +4519,20 @@
           "note": "Spring JdbcTemplate under its common field name"
         },
         {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
+        },
+        {
           "call": "File",
           "vuln_class": "path_traversal",
           "cwe": "CWE-22",
@@ -5012,11 +5026,25 @@
           "rule_id": "TAINT-003"
         },
         {
-          "call": "write",
+          "call": "response_writer.write",
           "vuln_class": "xss",
           "cwe": "CWE-79",
           "rule_id": "TAINT-003",
-          "note": "response writer .write(taintedHtml) — reflected XSS"
+          "note": "Writer.write(taintedHtml) on a writer the response handed out (`PrintWriter out = response.getWriter()`) — reflected XSS. Keyed on the receiver: write alone names every file, stream and audit-log write"
+        },
+        {
+          "call": "getWriter.write",
+          "vuln_class": "xss",
+          "cwe": "CWE-79",
+          "rule_id": "TAINT-003",
+          "note": "response.getWriter().write(taintedHtml) inline — reflected XSS"
+        },
+        {
+          "call": "getOutputStream.write",
+          "vuln_class": "xss",
+          "cwe": "CWE-79",
+          "rule_id": "TAINT-003",
+          "note": "response.getOutputStream().write(taintedBytes) inline — reflected XSS"
         },
         {
           "call": "getWriter.append",
@@ -6782,6 +6810,65 @@
           "note": "Anorm SQL(\"...\") built from a tainted concatenated string; the safe form uses named {placeholders} bound via on(...)"
         },
         {
+          "call": "queryForObject",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate: the SQL string is arg 0"
+        },
+        {
+          "call": "queryForList",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForMap",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbcTemplate.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.query(sql, ...): the SQL string is arg 0"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
+        },
+        {
           "call": "Source.fromFile",
           "vuln_class": "path_traversal",
           "cwe": "CWE-22",
@@ -7103,6 +7190,39 @@
           "vuln_class": "sql_injection",
           "cwe": "CWE-89",
           "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
         },
         {
           "call": "File",
@@ -9752,6 +9872,65 @@
           "cwe": "CWE-89",
           "rule_id": "TAINT-001",
           "note": "Sql.eachRow(query){...} — matched on the .eachRow suffix."
+        },
+        {
+          "call": "queryForObject",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate: the SQL string is arg 0"
+        },
+        {
+          "call": "queryForList",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForMap",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbcTemplate.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.query(sql, ...): the SQL string is arg 0"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
         },
         {
           "call": "File",

@@ -1790,7 +1790,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		// JPA's createNativeQuery(sql, resultClass) and JdbcTemplate.query(sql,
 		// mapper, args...): the SQL is the first argument and nothing after it
 		// is interpolated.
-		"createNativeQuery", "jdbcTemplate.query", "jdbc.query",
+		"createNativeQuery", "jdbcTemplate.query", "jdbc.query", "jdbcTemplate.update", "jdbc.update",
 		// Java HTTP clients (SSRF): the first argument is the request's
 		// target. What follows is a URI template variable (encoded into the
 		// URL, not the host), a request body or a response type, so a tainted

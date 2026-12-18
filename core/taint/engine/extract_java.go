@@ -284,6 +284,10 @@ func javaMethodHeader(trimmed string) (name string, params []string, ok bool) {
 	if !strings.HasSuffix(trimmed, "{") {
 		return "", nil, false
 	}
+	// A method annotation on the same line (`@PostMapping("/d") String d(`)
+	// opens the first parenthesis; the method follows it. Read from the
+	// annotation, every such method was named after its annotation.
+	_, trimmed = leadingAnnotations(trimmed)
 	// Control-flow headers also end in `{` — exclude them (isJavaStructuralLine
 	// catches most, but a method could share a prefix, so guard here too).
 	for _, kw := range []string{"if", "for", "while", "switch", "catch", "try", "else", "do", "synchronized"} {
