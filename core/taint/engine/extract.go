@@ -178,7 +178,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 				lines = tl
 			}
 		}
-		return extractJava(splitSemicolons(joinChainContinuations(lines, joinAlways)))
+		return extractJava(splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))))
 	case lexctx.LangRuby:
 		// Ruby uses the lexctx line/statement recognizer like Python. Its `{}` are
 		// block/hash delimiters (not statement bodies — those are `def...end`), so

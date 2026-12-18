@@ -1,6 +1,11 @@
 package engine
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/nox-hq/nox/core/lexctx"
+)
 
 // append, printf and format write to the response only on a writer the
 // response hands out: inline `resp.getWriter().format(...)`, or a local
@@ -50,5 +55,32 @@ func TestJavaResponseWriterSinks(t *testing.T) {
 				t.Errorf("want no TAINT-003; got %v", ruleIDs(flows))
 			}
 		})
+	}
+}
+
+// TestJavaWriteIsXSSOnlyOnTheResponse: write is a reflected-XSS sink on a
+// writer or stream the response handed out, and on no other receiver. Read by
+// method name alone it reported every audit-log, file and stream write of a
+// request value as XSS.
+func TestJavaWriteIsXSSOnlyOnTheResponse(t *testing.T) {
+	head := "class A {\n  void doGet(HttpServletRequest request, HttpServletResponse response) throws Exception {\n    String p = request.getParameter(\"q\");\n"
+	tail := "  }\n}\n"
+	for name, body := range map[string]string{
+		"local from getWriter":       "    PrintWriter out = response.getWriter();\n    out.write(p);\n",
+		"local from getOutputStream": "    ServletOutputStream sos = response.getOutputStream();\n    sos.write(p.getBytes());\n",
+		"inline getWriter":           "    response.getWriter().write(p);\n",
+		"inline getOutputStream":     "    response.getOutputStream().write(p.getBytes());\n",
+	} {
+		if got := analyzeRuleIDs(t, "A.java", lexctx.LangJava, head+body+tail); !slices.Contains(got, "TAINT-003") {
+			t.Errorf("%s: XSS not reported (got %v)", name, got)
+		}
+	}
+	for name, body := range map[string]string{
+		"audit log":   "    audit.write(actor, \"SEARCH\", p);\n",
+		"file writer": "    FileWriter w = new FileWriter(\"/var/report.txt\");\n    w.write(p);\n",
+	} {
+		if got := analyzeRuleIDs(t, "A.java", lexctx.LangJava, head+body+tail); slices.Contains(got, "TAINT-003") {
+			t.Errorf("%s: reported as XSS (got %v)", name, got)
+		}
 	}
 }
