@@ -795,6 +795,12 @@ func (b *bodyCtx) refutation(sinks []sinkHit) string {
 		if b.inNonGating(c.nameStart) || nonGatingCalls[c.name] || responseRecvRe.MatchString(c.recv) {
 			continue
 		}
+		if recordingName(c.name) && b.isStatement(c.recvStart) {
+			// `await logAudit({ userId: req.user.id, entityId: id })` writes
+			// down who touched the record; its result is discarded, so it
+			// cannot refuse anyone.
+			continue
+		}
 		l := b.labelsOf(c.recvStart, c.nameStart)
 		for _, a := range c.args {
 			if inlineFnRe.MatchString(b.text[a.start:a.end]) {
@@ -807,6 +813,26 @@ func (b *bodyCtx) refutation(sinks []sinkHit) string {
 		}
 	}
 	return ""
+}
+
+// recordingWords name a call that records an event, and checkWords one that
+// decides something. A name with a recording word and no check word
+// (`logAudit`, `recordAudit`, `trackEvent`, `notifyOwner`) only records.
+var (
+	recordingWords = setOf("log", "logs", "audit", "audits", "record", "track", "emit", "notify", "publish", "metric", "metrics", "telemetry", "journal", "history", "event", "events")
+	checkWords     = setOf("check", "assert", "verify", "ensure", "authorize", "authorise", "can", "require", "guard", "validate", "enforce", "allow", "allowed", "deny", "permit", "owns", "own", "is", "has")
+)
+
+func recordingName(name string) bool {
+	rec := false
+	for _, w := range camelRe.FindAllString(name, -1) {
+		w = strings.ToLower(w)
+		if checkWords[w] {
+			return false
+		}
+		rec = rec || recordingWords[w]
+	}
+	return rec
 }
 
 var roleMemberRe = regexp.MustCompile(`\.\s*(?:role|roles|isAdmin|admin|is_admin|permissions|scopes|scope|isStaff|is_staff|is_superuser|isSuperuser|superuser|groups|accessLevel|access_level)\b`)
