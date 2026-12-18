@@ -193,6 +193,41 @@ func keepsWhole(expr, v string) bool {
 	return wholeExpr(expr) == v
 }
 
+// javaParse is a Java JSON parse into an object: Jackson's
+// mapper.readValue(text, Type.class) and Gson's gson.fromJson(text, Type.class).
+var javaParse = regexp.MustCompile(`^[\w.]+\.(?:readValue|fromJson)\(`)
+
+// javaDecode is a decoding step that keeps every byte of its first argument:
+// URLDecoder.decode(s, cs), Base64.getUrlDecoder().decode(s), new String(b, cs).
+var javaDecode = regexp.MustCompile(`^(?:URLDecoder\.decode|Base64\.get(?:Url|Mime)?Decoder\(\)\.decode|new\s+String)\(`)
+
+// parsesWhole reports whether a JVM statement parses the tainted string v
+// into an object: every field the client wrote into that string lands on
+// it, so the object is whole however v itself was bound (a cookie, one
+// request parameter). Only v itself, or v decoded, is parsed text; a value
+// computed from v is the application choosing what to parse.
+func parsesWhole(expr, v string) bool {
+	arg, ok := firstCallArg(wholeExpr(expr), javaParse)
+	for ok && arg != v {
+		arg, ok = firstCallArg(arg, javaDecode)
+	}
+	return ok
+}
+
+// firstCallArg returns the first argument of expr when expr is exactly one
+// call matched by call.
+func firstCallArg(expr string, call *regexp.Regexp) (string, bool) {
+	loc := call.FindStringIndex(expr)
+	if len(loc) < 2 || matchParen(expr, loc[1]-1) != len(expr)-1 {
+		return "", false
+	}
+	args := splitTopLevelArgs(expr[loc[1] : len(expr)-1])
+	if len(args) == 0 {
+		return "", false
+	}
+	return strings.TrimSpace(args[0]), true
+}
+
 // javaCopySlot is the argument a bean-copy call reads from: Spring's
 // copyProperties(source, target, ...), Apache Commons' (dest, orig).
 var javaCopySlot = map[string]int{
@@ -429,4 +464,29 @@ func applyJavaBeanCopies(drafts []unitDraft, content []byte) {
 			}
 		}
 	}
+}
+
+// nullTernary is the arms of `cond ? null : value` or `cond ? value : null`,
+// the guard around a parse that may have nothing to parse. The Java
+// extractor records a ternary binding without its condition.
+var nullTernary = regexp.MustCompile(`^(?:null\s*:\s*(.+)|(.+?)\s*:\s*null)$`)
+
+// receiverChain is what may precede a call whose result is the value: no
+// receiver, `this.`, or a dotted name.
+var receiverChain = regexp.MustCompile(`^(?:\w+\.)*$`)
+
+// resultOf reports whether expr's value is the result of the call rawCall
+// itself -- `readDraft(raw)`, `c ? null : readDraft(raw)` -- and not
+// something read from it (`readDraft(raw).getAddress()`).
+func resultOf(expr, rawCall string) bool {
+	e := wholeExpr(expr)
+	if m := nullTernary.FindStringSubmatch(e); m != nil {
+		e = wholeExpr(m[1] + m[2])
+	}
+	name := rawCall[strings.LastIndex(rawCall, ".")+1:]
+	at := strings.Index(e, name+"(")
+	if at < 0 || matchParen(e, at+len(name)) != len(e)-1 {
+		return false
+	}
+	return receiverChain.MatchString(e[:at])
 }

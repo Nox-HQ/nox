@@ -225,6 +225,11 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
+	// WholeParsed records that the value written to a mass-assignment sink
+	// is an object parsed, in the function reaching the sink, from text the
+	// client sent: whole whatever its caller passes (a cookie string). A
+	// summary carries it so the caller's argument need not itself be whole.
+	WholeParsed bool
 	// SourceFile is the file the source is in, when it is not FilePath: an
 	// interprocedural flow is reported at its sink, inside the function that
 	// reaches it (ADR 0007), and a cross-file one starts in another file.
