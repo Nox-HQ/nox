@@ -62,6 +62,14 @@ func TestScan_ThirdPartyTreesAndSeedData(t *testing.T) {
 	write("src/auth.js", jwtDecode)
 	write("prisma/seed.ts", "const users = [{ email: 'dana.whitfield@northwind-clinic.com' }];\n"+awsKey)
 	write("src/contact.ts", "export const owner = 'dana.whitfield@northwind-clinic.com';\n")
+	// A generic high-entropy assignment: graded by entropy and a name, not by a
+	// format, so inside a dependency it is the dependency's constant.
+	entropy := "const signingMaterial = \"Qm9fR3ZxW2tLp8sN4eVb7cYd1hJz6uTa\";\n"
+	write("node_modules/sdk/feed.js", entropy)
+	write("src/feed.js", entropy)
+	blob := "const feedToken = \"x9Kq2Lw7Vb4Nr8Tz3Mp6Hs1Df5Gj0Ya2Ce\";\n"
+	write("node_modules/sdk/token.js", blob)
+	write("src/token.js", blob)
 
 	res, err := RunScanWithOptions(dir, ScanOptions{Offline: true})
 	if err != nil {
@@ -90,6 +98,18 @@ func TestScan_ThirdPartyTreesAndSeedData(t *testing.T) {
 	}
 	if !hasSecret("node_modules/lib/index.js") {
 		t.Errorf("no SEC-* finding inside node_modules: a secret is kept wherever it sits (got %v)", got["node_modules/lib/index.js"])
+	}
+	if got["node_modules/sdk/feed.js"]["SEC-161"] {
+		t.Error("SEC-161 reported inside node_modules: a generic entropy match there is the dependency's constant")
+	}
+	if !got["src/feed.js"]["SEC-161"] {
+		t.Errorf("SEC-161 not reported in src/feed.js: the drop must be scoped to third-party trees (got %v)", got["src/feed.js"])
+	}
+	if got["node_modules/sdk/token.js"]["SEC-162"] {
+		t.Error("SEC-162 reported inside node_modules: a generic entropy match there is the dependency's constant")
+	}
+	if !got["src/token.js"]["SEC-162"] {
+		t.Errorf("SEC-162 not reported in src/token.js (got %v)", got["src/token.js"])
 	}
 	if got["prisma/seed.ts"]["DATA-001"] {
 		t.Error("DATA-001 reported in prisma/seed.ts: a seed file's addresses are demo users")

@@ -111,3 +111,26 @@ func TestEveryAnchorlessRuleGetsBothControls(t *testing.T) {
 			len(unprotected), unprotected)
 	}
 }
+
+// TestVendoredBundleSpellingsAreGenerated: a minified library is skipped
+// whatever its bundler calls it. `*.min.js` and `*.bundle.js` were listed; the
+// same files ship as swagger-ui-bundle.js, raphael-min.js,
+// redoc.standalone.js and browser.umd.js. RealVuln development split: 104
+// SEC-161 findings in those four, none matching a label.
+func TestVendoredBundleSpellingsAreGenerated(t *testing.T) {
+	for _, p := range []string{
+		"static/js/swagger-ui-bundle.js",
+		"app/assets/vendor/chart/raphael-min.js",
+		"static/js/redoc.standalone.js",
+		"dist/browser.umd.js",
+	} {
+		if !isGeneratedSecretsPath(p) {
+			t.Errorf("%s is scanned for secrets; it is a minified library", p)
+		}
+	}
+	for _, p := range []string{"src/bundle.js", "src/admin.js", "src/umd.ts"} {
+		if isGeneratedSecretsPath(p) {
+			t.Errorf("%s is skipped; it is ordinary source", p)
+		}
+	}
+}
