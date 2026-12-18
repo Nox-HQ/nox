@@ -336,11 +336,16 @@ func ThirdPartyDirs() []string {
 // Kept: SEC-* (a secret is graded by the secret itself, as in
 // ContextDowngradeRulePatterns), the DATA-* rules other than DATA-001 (a real
 // card number or national ID is a leak wherever it sits), and VULN-*,
-// CONT-*, LIC-*.
+// CONT-*, LIC-*. The exception among SEC-* is the two generic entropy rules,
+// SEC-161 and SEC-162: they match no format, only a random-looking value
+// assigned to a credential-like name, and inside a dependency that is the
+// dependency's own constant. RealVuln development split: 63 SEC-161 findings
+// under node_modules, none matching a label.
 func ThirdPartyDropRulePatterns() []string {
 	return []string{
 		"AI-*", "MCP-*", "AGENT-*", "IAC-*", "TAINT-*", "SLOP-*", "VARIANT-*",
 		"CRYPTO-*", "APPCFG-*", "HARDEN-*", "XSS-*", "DATA-001",
+		"SEC-161", "SEC-162",
 	}
 }
 

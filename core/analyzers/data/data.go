@@ -109,6 +109,10 @@ func dropPublishedContactEmails(got []findings.Finding, path string, content []b
 	}
 	manifest := packageManifests[filepath.Base(path)]
 	lines := strings.Split(string(content), "\n")
+	var seedRows []bool
+	if strings.EqualFold(filepath.Ext(path), ".sql") {
+		seedRows = sqlInsertLines(lines)
+	}
 	out := got[:0]
 	for _, f := range got {
 		if f.RuleID == "DATA-001" {
@@ -124,11 +128,43 @@ func dropPublishedContactEmails(got []findings.Finding, path string, content []b
 				if inURLUserinfo(lines[ln-1], f.Location.StartColumn) {
 					continue
 				}
+				if ln <= len(seedRows) && seedRows[ln-1] {
+					continue
+				}
 			}
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// sqlInsertLines reports, for each line of a SQL script, whether it belongs to
+// an INSERT (or REPLACE) statement. Those are the rows the script creates --
+// the demo admin and sample users a schema ships with -- and an address in one
+// is seed data, which the scan already does not report (core.IsSeedDataPath).
+// Bootstrap scripts are named after the project (ry_20260417.sql, mall.sql),
+// so the statement, not the path, is what says so. A statement runs from its
+// first line to the line that ends in `;`, or to a T-SQL `GO`.
+func sqlInsertLines(lines []string) []bool {
+	rows := make([]bool, len(lines))
+	inStatement, insert := false, false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !inStatement {
+			upper := strings.ToUpper(trimmed)
+			insert = strings.HasPrefix(upper, "INSERT ") || strings.HasPrefix(upper, "REPLACE ")
+			inStatement = !strings.HasPrefix(trimmed, "--")
+		}
+		rows[i] = insert
+		// T-SQL scripts end a batch with a `GO` line rather than `;`.
+		if strings.HasSuffix(trimmed, ";") || strings.EqualFold(trimmed, "go") {
+			inStatement, insert = false, false
+		}
+	}
+	return rows
 }
 
 // contactField reports whether a manifest line names an author, maintainer or
