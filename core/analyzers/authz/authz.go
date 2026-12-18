@@ -717,7 +717,7 @@ func (ix *index) findings() []findings.Finding {
 	for _, p := range ix.order {
 		parseImports(ix.files[p], spec)
 	}
-	mount := mountTarget(spec)
+	mount := mountTarget(spec, ix.files)
 	uses := map[string][]use{}
 	var routes []route
 	params := map[string]map[string]bool{}
@@ -1193,7 +1193,11 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 			}
 			continue
 		}
-		if i := strings.IndexByte(t, '('); i >= 0 {
+		if mod, ok := requiredModule(raw); ok {
+			// `router.use(require('../middleware/auth'))`: the module path
+			// is the only name the middleware has.
+			name = mod
+		} else if i := strings.IndexByte(t, '('); i >= 0 {
 			name = t[:i]
 		}
 		if notAccessControlRe.MatchString(name) {
@@ -1207,6 +1211,24 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 		}
 	}
 	return authn, authz
+}
+
+// requiredModule returns the base name of the module an inline
+// `require('...')` middleware loads, without its extension: "auth" for
+// `require('../middleware/auth.js')`.
+func requiredModule(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	m := inlineRequireRe.FindStringSubmatchIndex(raw)
+	if m == nil {
+		return "", false
+	}
+	q := raw[m[2]]
+	end := strings.IndexByte(raw[m[3]:], q)
+	if end < 0 {
+		return "", false
+	}
+	p := filepath.Base(raw[m[3] : m[3]+end])
+	return strings.TrimSuffix(p, filepath.Ext(p)), true
 }
 
 var camelRe = regexp.MustCompile(`[A-Z]?[a-z0-9]+|[A-Z]+`)
