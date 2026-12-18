@@ -535,7 +535,37 @@ func resolveSpecifier(files map[string]*jsFile) func(from, spec string) string {
 
 // mountTarget resolves a `use` argument to the router file it mounts: an
 // inline `require('./routes/x')`, or a binding imported from a file.
-func mountTarget(spec func(from, spec string) string) func(f *jsFile, s span) string {
+//
+// The file has to hold a router under that binding. `router.use(requireAuth)`
+// with `import { requireAuth } from '../middleware/auth'` resolves to a file
+// as well, and reading it as a mount took the authentication out of every
+// route's chain: on a pinned Express app every object lookup behind it stopped
+// being a candidate, silently. So a named import mounts only a router its file
+// declares or registers routes on under that name, and a module binding or an
+// inline require only a file that has a router at all. Anything else is
+// middleware.
+func mountTarget(spec func(from, spec string) string, files map[string]*jsFile) func(f *jsFile, s span) string {
+	routers := map[string]map[string]bool{}
+	routersOf := func(path string) map[string]bool {
+		if r, ok := routers[path]; ok {
+			return r
+		}
+		r := map[string]bool{}
+		if tf := files[path]; tf != nil {
+			r = declaredRouters(tf)
+			for _, rt := range parseRoutes(tf) {
+				r[rt.receiver] = true
+			}
+		}
+		routers[path] = r
+		return r
+	}
+	ifRouterFile := func(path string) string {
+		if path != "" && len(routersOf(path)) > 0 {
+			return path
+		}
+		return ""
+	}
 	return func(f *jsFile, s span) string {
 		text := f.code[s.start:s.end]
 		if m := inlineRequireRe.FindStringSubmatchIndex(text); m != nil {
@@ -544,15 +574,15 @@ func mountTarget(spec func(from, spec string) string) func(f *jsFile, s span) st
 			if end < 0 {
 				return ""
 			}
-			return spec(f.path, string(f.raw[q+1:q+1+end]))
+			return ifRouterFile(spec(f.path, string(f.raw[q+1:q+1+end])))
 		}
 		if !isPlainIdent(text) {
 			return ""
 		}
 		if t, ok := f.modules[text]; ok {
-			return t
+			return ifRouterFile(t)
 		}
-		if n, ok := f.named[text]; ok {
+		if n, ok := f.named[text]; ok && routersOf(n.file)[n.name] {
 			return n.file
 		}
 		return ""

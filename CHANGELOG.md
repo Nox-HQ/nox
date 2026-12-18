@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
+
 ### Changed
 
 - Three kinds of made-up or third-party values are no longer reported as secrets or personal data. An e-mail address in an `INSERT`/`REPLACE` row of a `.sql` script (DATA-001) is a seed record the script creates — the demo admin of `ry_20260417.sql` or `mall.sql` — like the seed files already excluded; statements end at `;` or a T-SQL `GO`, and an `UPDATE`, a comment after the row, or an `INSERT` outside a `.sql` file is still reported. The generic entropy rules SEC-161 and SEC-162 are dropped inside dependency trees (`node_modules`, `vendor`, `site-packages`, ...), where a random-looking constant is the dependency's; every format-specific secret rule is still reported there. Minified libraries are skipped by the secrets analyzer under each bundler's spelling (`swagger-ui-bundle.js`, `raphael-min.js`, `redoc.standalone.js`, `browser.umd.js`), as `*.min.js` and `*.bundle.js` already were. Dev RealVuln: -373 FP, no TP lost (F3 44.7 -> 45.1).
