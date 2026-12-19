@@ -696,6 +696,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	for _, f := range peerGaps {
 		fs.Add(f)
 	}
+	for _, f := range peerRouteGaps(views) {
+		fs.Add(f)
+	}
 	if !globalLimiter {
 		for _, h := range springLogins(jvmFiles) {
 			fs.Add(buildBruteForceFinding(h))

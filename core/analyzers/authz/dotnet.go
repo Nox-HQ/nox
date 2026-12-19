@@ -514,13 +514,15 @@ func csTemplate(f *csFile, a csAttr) (string, bool) {
 }
 
 // csAttrEvidence judges one attribute: [Authorize] and its lookalikes
-// authenticate, [AllowAnonymous] makes the route public.
+// authenticate, and authorize too when they name roles or a policy
+// ([Authorize(Roles = "Admin")], [Authorize("CanEdit")]); [AllowAnonymous]
+// makes the route public.
 func csAttrEvidence(f *csFile, a csAttr) csEvidence {
+	text := compact("[" + strings.TrimSpace(f.sans[a.start:attrEnd(f, a)]) + "]")
 	if f.authAttrs[a.name] {
-		return csEvidence{authn: compact("[" + strings.TrimSpace(f.sans[a.start:attrEnd(f, a)]) + "]")}
+		return csRolesEvidence(f, a, csEvidence{authn: text}, text)
 	}
 	var ev csEvidence
-	text := compact("[" + strings.TrimSpace(f.sans[a.start:attrEnd(f, a)]) + "]")
 	switch {
 	case a.name == "AllowAnonymous" || nestPublicRe.MatchString(a.name):
 		ev.public = true
@@ -543,8 +545,21 @@ func csAttrEvidence(f *csFile, a csAttr) csEvidence {
 			ev.authz = text
 		}
 	}
+	return csRolesEvidence(f, a, ev, text)
+}
+
+// csRolesEvidence adds authorization to an attribute that authenticates and
+// names roles or a policy.
+func csRolesEvidence(f *csFile, a csAttr, ev csEvidence, text string) csEvidence {
+	if ev.authn != "" && ev.authz == "" && a.hasArgs && csRolesArgRe.MatchString(f.sans[a.args.start:a.args.end]) {
+		ev.authz = text
+	}
 	return ev
 }
+
+// csRolesArgRe: an [Authorize] argument naming roles or a policy, by name or
+// as the positional policy string.
+var csRolesArgRe = regexp.MustCompile(`\b(?:Roles|Policy)\s*=|^\s*(?:\(\s*)?(?:@?"|nameof\s*\(|[A-Z]\w*\s*\.\s*\w+)`)
 
 func attrEnd(f *csFile, a csAttr) int {
 	if a.hasArgs {
