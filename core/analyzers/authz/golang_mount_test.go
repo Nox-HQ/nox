@@ -297,3 +297,18 @@ func TestGoReturnedRouterFollowsTheReceiver(t *testing.T) {
 		})
 	}
 }
+
+// A wrapper the code may skip, or a variable rebound after it, is no
+// credit: the route can be served without it (#1278 re-review).
+func TestGoMountedHandlerNotCreditedWhenTheWrapperMayNotApply(t *testing.T) {
+	for name, mount := range map[string]string{
+		"auth only when a flag is set": "\th := ui.New().Handler()\n\tif cfg.Auth {\n\t\th = uiAuth(h, oidc)\n\t}\n\ttop.Handle(\"/ui/\", h)",
+		"wrapped, then rebound bare":   "\th := uiAuth(ui.New().Handler(), oidc)\n\th = ui.New().Handler()\n\ttop.Handle(\"/ui/\", h)",
+		"another variable wrapped":     "\tg := uiAuth(ui.New().Handler(), oidc)\n\t_ = g\n\th := ui.New().Handler()\n\ttop.Handle(\"/ui/\", h)",
+	} {
+		a, _ := scanFiles(t, rollopsShape(mount))
+		if v := routeAuth(a)["POST /ui/api/promote"]; v != "" && v != "unseen" {
+			t.Errorf("%s: POST /ui/api/promote credited to %q", name, v)
+		}
+	}
+}

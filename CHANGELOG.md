@@ -17,6 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Go route reader did not see authentication applied where a router is
+  mounted (#1250). A router a function builds and returns (`return mux`, or
+  `return securityHeaders(mux)`) is now linked where a caller mounts it with
+  net/http `Handle` or serves it (`Handler: srv.Handler()`), through locals
+  and wrapper calls, and an authentication-named wrapper on the way covers
+  every route on it. One that no caller is seen to serve or mount is opaque:
+  the route carries `authn_unseen` in findings.json, and `nox model` lists it
+  as a limit, not a Spoofing lead. A wrapped handler held in a local
+  (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
+  constructor's body (a webhook that verifies its HMAC) counts as the route's
+  inline check. A router reached more than once is covered only by what
+  covers every path to it: mounted behind auth and again bare, or under two
+  muxes, it is not credited. A method call links through its receiver:
+  `srv := pkg.New(); srv.Handler()` (or `srv, err := pkg.New()`) finds
+  Handler on the type pkg.New returns, as does a parameter, the method's
+  receiver, a composite literal (`&pkg.Server{}`) or a struct field
+  (`a.m.Handler()`) by its declared type. A value of a type from a package
+  outside the scanned tree, or one whose type is not read, links nothing:
+  the tree's only Handler is no longer a stand-in for it.
+  rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
+  `/metrics`, public on purpose); kiln unchanged.
 - Findings for a Dockerfile's image no longer ignore a version the Dockerfile pins ([#1305](https://github.com/Nox-HQ/nox/issues/1305)). nox read a digest-pinned base image's packages and checked them as they were. A `RUN apt-get install [--only-upgrade] name=version` in that stage did not count, so warden's linux-test image was still reported with the deb12u5 expat advisories of golang:1.26.12-bookworm after it pinned libexpat1 to deb12u6.
 
   A pinned install now replaces the base image's version of that binary package, and its source package is checked at the new version. This applies only where apt's failure fails the build: in an `&&` chain in the step's last list, or last in its list under `set -e` or a `SHELL` with `-e`. A pin behind `|| true`, after which a plain `sh -c` carries on (`; rm -rf …`), in a group, a pipeline or an `if`, or backgrounded, is treated like an unpinned step, and so is a simulated or download-only `apt-get`. A finding that remains points at the pin's line, and its remedy is to raise the pin. Steps that change packages without naming a version, such as `apt-get upgrade` or an unpinned `apt-get install`, are not guessed at: their result depends on the archive on the day of the build. Each finding they may affect says so (`image_changed_at_lines`), and the scan records an advisory degradation naming them. That note leaves fingerprints alone, so baselines and VEX statements written for those findings still match. See "Base images" in `docs/usage.md`. The scan summary lists unchecked container-image software on its own "Not checked" line. Before, it appeared under "Some dependency manifests were read without a lockfile".
@@ -1490,28 +1511,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are now left out of that line and of `provenance.degradations`; a failed
   check (a lookup, a plugin, a lockfile) is still counted. The stale waiver
   stays in findings.json.
-
-- The Go route reader did not see authentication applied where a router is
-  mounted (#1250). A router a function builds and returns (`return mux`, or
-  `return securityHeaders(mux)`) is now linked where a caller mounts it with
-  net/http `Handle` or serves it (`Handler: srv.Handler()`), through locals
-  and wrapper calls, and an authentication-named wrapper on the way covers
-  every route on it. One that no caller is seen to serve or mount is opaque:
-  the route carries `authn_unseen` in findings.json, and `nox model` lists it
-  as a limit, not a Spoofing lead. A wrapped handler held in a local
-  (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
-  constructor's body (a webhook that verifies its HMAC) counts as the route's
-  inline check. A router reached more than once is covered only by what
-  covers every path to it: mounted behind auth and again bare, or under two
-  muxes, it is not credited. A method call links through its receiver:
-  `srv := pkg.New(); srv.Handler()` (or `srv, err := pkg.New()`) finds
-  Handler on the type pkg.New returns, as does a parameter, the method's
-  receiver, a composite literal (`&pkg.Server{}`) or a struct field
-  (`a.m.Handler()`) by its declared type. A value of a type from a package
-  outside the scanned tree, or one whose type is not read, links nothing:
-  the tree's only Handler is no longer a stand-in for it.
-  rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
-  `/metrics`, public on purpose); kiln unchanged.
 
 - `nox model` derived data stores from packages the program never uses, and
   missed one it does (#1251). The CycloneDX SBOM now records, per component,
