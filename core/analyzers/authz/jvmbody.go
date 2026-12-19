@@ -267,17 +267,29 @@ type jvmOwnershipHit struct {
 	parent string
 }
 
-func jvmOwnershipClass(f *jvmFile, c nestMember, scope *jvmScope) []jvmOwnershipHit {
+// jvmController is one Spring or JAX-RS controller class: how its routes are
+// read, its own path prefixes, what its annotations say about callers, and
+// where its body ends.
+type jvmController struct {
+	reader, framework string
+	prefixes          jvmPrefixes
+	ev                jvmEvidence
+	end               int
+}
+
+// jvmControllerOf reads c as a controller, or reports false when it is not
+// one (or its paths cannot be read).
+func jvmControllerOf(f *jvmFile, c nestMember, scope *jvmScope) (jvmController, bool) {
 	if c.body < 0 || jvmClassRe.FindStringSubmatch(f.code[c.start:c.body]) == nil {
-		return nil
+		return jvmController{}, false
 	}
 	end := matchClose(f.code, c.body)
 	if end < 0 {
-		return nil
+		return jvmController{}, false
 	}
 	var controller bool
 	var mapping, path *nestDecorator
-	var classEv jvmEvidence
+	ctl := jvmController{reader: ReaderSpring, framework: "spring", end: end}
 	for i := range c.decos {
 		switch jvmAnnotationName(c.decos[i]) {
 		case "RestController", "Controller":
@@ -287,24 +299,28 @@ func jvmOwnershipClass(f *jvmFile, c nestMember, scope *jvmScope) []jvmOwnership
 		case "Path":
 			path = &c.decos[i]
 		}
-		jvmApplyAnnotation(f, c.decos[i], &classEv)
+		jvmApplyAnnotation(f, c.decos[i], &ctl.ev)
 	}
-	reader, framework := ReaderSpring, "spring"
-	var prefixes jvmPrefixes
 	switch {
 	case controller:
-		prefixes = springPrefixes(f, mapping)
+		ctl.prefixes = springPrefixes(f, mapping)
 	case path != nil && f.jaxrs:
 		paths, ok := jvmPaths(f, *path)
-		prefixes = withAPIPrefix(paths, scope)
-		prefixes.ok = ok
-		reader, framework = ReaderJAXRS, "jaxrs"
+		ctl.prefixes = withAPIPrefix(paths, scope)
+		ctl.prefixes.ok = ok
+		ctl.reader, ctl.framework = ReaderJAXRS, "jaxrs"
 	default:
+		return jvmController{}, false
+	}
+	return ctl, ctl.prefixes.ok
+}
+
+func jvmOwnershipClass(f *jvmFile, c nestMember, scope *jvmScope) []jvmOwnershipHit {
+	ctl, ok := jvmControllerOf(f, c, scope)
+	if !ok {
 		return nil
 	}
-	if !prefixes.ok {
-		return nil
-	}
+	reader, framework, prefixes, classEv, end := ctl.reader, ctl.framework, ctl.prefixes, ctl.ev, ctl.end
 	classAuthz := jvmAuthorizes(f, c.decos)
 	var out []jvmOwnershipHit
 	for _, m := range nestScan(f.code, c.body+1, end) {

@@ -433,6 +433,21 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-807"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          PeerGapRuleID,
+		Version:     "1.0",
+		Description: "Handler missing its siblings' authorization: in a Spring or JAX-RS controller where most handlers carry an authorization annotation (@PreAuthorize, @Secured, @RolesAllowed, @RequiresPermissions, @SaCheckPermission), a handler that reads or changes data carries none, so any caller the application lets in can reach it (CWE-862)",
+		Severity:    findings.SeverityHigh,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authorization", "missing-authorization", "owasp-a01", "spring", "jax-rs"},
+		Remediation: "Give the handler the authorization its siblings carry, with the permission this operation needs (a read usually needs the module's query or view permission, not none). If the handler is meant to be open to every signed-in user, say so in the code (@PreAuthorize(\"isAuthenticated()\") or a comment) and waive the finding with that reason. If a security configuration or interceptor restricts the route, waive the finding naming it. To confirm before changing code: call the route as a signed-in user who lacks the siblings' permission; if it answers with data, the finding holds.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/862.html",
+			"https://owasp.org/Top10/A01_2021-Broken_Access_Control/",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html",
+		},
+		Metadata: map[string]string{"cwe": "CWE-862"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          CSRFRouteRuleID,
 		Version:     "1.0",
 		Description: "POST route reached with the session cookie in a Flask or Express application with no CSRF protection: no CSRF library or token check, and a session cookie not set SameSite (CWE-352)",
@@ -480,7 +495,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations, passwordChanges, passwordLiterals, clientValues []findings.Finding
+	var enumerations, passwordChanges, passwordLiterals, clientValues, peerGaps []findings.Finding
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -618,6 +633,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		views = append(views, jvmViews...)
 		sortRoutes(a.routeList)
 		own := jix.ownership()
+		peerGaps = jix.peerGaps()
 		reported = append(reported, own.findings...)
 		jvmLeads = own.leads
 		leads = append(leads, own.leads...)
@@ -675,6 +691,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		fs.Add(f)
 	}
 	for _, f := range clientValues {
+		fs.Add(f)
+	}
+	for _, f := range peerGaps {
 		fs.Add(f)
 	}
 	if !globalLimiter {
