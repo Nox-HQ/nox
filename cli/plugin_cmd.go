@@ -516,6 +516,35 @@ func runPluginInstall(args []string) int {
 	return 0
 }
 
+// prepareRestore readies a same-version restore and reports whether to go on.
+// A restore brings back the bytes that were installed, not whatever the index
+// lists for that version today: an artifact whose digest differs from the
+// recorded one is refused, since accepting changed bytes for a version the
+// operator already trusts is what `plugin install` is for. The cached copy is
+// dropped first, so a changed binary is replaced by a fresh, digest-checked
+// download rather than re-used. An install from before digests were recorded
+// has nothing to pin to: it is fetched fresh, with a warning saying so.
+func prepareRestore(store *oci.Store, name string, ip *InstalledPlugin, ve *registry.VersionEntry) bool {
+	sel, err := oci.SelectArtifact(ve.Artifacts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot restore %s@%s: %v\n", name, ip.Version, err)
+		return false
+	}
+	if !oci.IsDigest(ip.Digest) {
+		fmt.Fprintf(os.Stderr, "warning: %s@%s has no artifact digest recorded (%q), so the restore cannot be pinned to what was installed; fetching the registry's current artifact %s\n",
+			name, ip.Version, ip.Digest, sel.Digest)
+	} else if sel.Digest != ip.Digest {
+		fmt.Fprintf(os.Stderr, "Not restoring %s@%s: the registry changed this version's bytes since it was installed (installed %s, registry now lists %s). Run `nox plugin install %s@%s` to accept them.\n",
+			name, ip.Version, ip.Digest, sel.Digest, name, ip.Version)
+		return false
+	}
+	if err := store.Evict(sel.Digest); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot clear the cached %s@%s: %v\n", name, ip.Version, err)
+		return false
+	}
+	return true
+}
+
 // runPluginUpdate updates installed plugins to their latest versions.
 func runPluginUpdate(args []string) int {
 	statePath := DefaultStatePath()
@@ -577,12 +606,9 @@ func runPluginUpdate(args []string) int {
 		}
 		if ve.Version == ip.Version {
 			// The version is current but its binary is not usable: fetch it
-			// again (#1271). The cached copy is dropped first, so a changed
-			// binary is replaced by the registry's bytes, checked against the
-			// registry's digest, not re-used.
+			// again (#1271).
 			fmt.Printf("%s@%s: %s; restoring it.\n", name, ip.Version, problem)
-			if err := store.Evict(ip.Digest); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: cannot clear the cached %s@%s: %v\n", name, ip.Version, err)
+			if !prepareRestore(store, name, ip, ve) {
 				continue
 			}
 		}

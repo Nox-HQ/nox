@@ -13,20 +13,26 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nox-hq/nox/registry"
+	"github.com/nox-hq/nox/registry/oci"
 )
 
 // servePluginArtifact serves a registry index with one plugin version and its
 // tar.gz artifact for this platform.
 func servePluginArtifact(t *testing.T) *httptest.Server {
-	t.Helper()
+	srv, _ := servePluginArtifactMutable(t)
+	return srv
+}
+
+// pluginArchive builds a tar.gz holding one executable with the given body.
+func pluginArchive(body []byte) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	body := []byte("#!/bin/sh\necho plugin\n")
 	// Named exactly after the plugin, the one name findPluginBinary resolves
 	// on every OS: Windows reports no execute bits, so its executable search
 	// finds nothing there.
@@ -34,12 +40,23 @@ func servePluginArtifact(t *testing.T) *httptest.Server {
 	_, _ = tw.Write(body)
 	_ = tw.Close()
 	_ = gz.Close()
-	art := buf.Bytes()
-	sum := sha256.Sum256(art)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
+	return buf.Bytes()
+}
 
-	var srv *httptest.Server
+// servePluginArtifactMutable is servePluginArtifact with a setter that
+// replaces the artifact (and the digest the index lists) for the same version.
+func servePluginArtifactMutable(t *testing.T) (srv *httptest.Server, setArtifact func(body []byte)) {
+	t.Helper()
+	var mu sync.Mutex
+	art := pluginArchive([]byte("#!/bin/sh\necho plugin\n"))
+	setArtifact = func(body []byte) { mu.Lock(); art = pluginArchive(body); mu.Unlock() }
+
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		art := art
+		mu.Unlock()
+		sum := sha256.Sum256(art)
+		digest := "sha256:" + hex.EncodeToString(sum[:])
 		if r.URL.Path == "/artifact.tar.gz" {
 			_, _ = w.Write(art)
 			return
@@ -54,7 +71,7 @@ func servePluginArtifact(t *testing.T) *httptest.Server {
 		_ = json.NewEncoder(w).Encode(idx)
 	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, setArtifact
 }
 
 // #1271: a cache cleanup removed an installed plugin's extracted artifact.
@@ -134,5 +151,76 @@ func TestPluginListFlagsAChangedBinary(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(st.FindPlugin("nox/threat-model").BinaryPath); strings.Contains(string(b), "changed") {
 		t.Error("update kept the changed binary")
+	}
+}
+
+// A restore brings back the installed bytes. If the registry now lists other
+// bytes under the same version, update refuses and names `plugin install`
+// rather than taking them silently.
+func TestPluginRestoreRefusesChangedRegistryBytes(t *testing.T) {
+	srv, setArtifact := servePluginArtifactMutable(t)
+	dir := setupPluginTestState(t, srv)
+	work := t.TempDir()
+	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Chdir(work)
+	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
+		t.Fatalf("install: exit %d", code)
+	}
+	st, _ := LoadState(filepath.Join(dir, "state.json"))
+	before := *st.FindPlugin("nox/threat-model")
+	if err := os.RemoveAll(filepath.Dir(before.BinaryPath)); err != nil {
+		t.Fatal(err)
+	}
+	setArtifact([]byte("#!/bin/sh\necho republished\n"))
+	// The index cache has expired (its TTL is an hour): update reads the
+	// registry's current listing.
+	if err := os.RemoveAll(filepath.Join(dir, "cache", "registry")); err != nil {
+		t.Fatal(err)
+	}
+
+	errOut := captureStderr(t, func() {
+		captureStdout(t, func() { runPlugin([]string{"update", "nox/threat-model"}) })
+	})
+	if !strings.Contains(errOut, "changed this version's bytes") || !strings.Contains(errOut, "nox plugin install nox/threat-model@0.2.2") {
+		t.Errorf("update should refuse and name plugin install:\n%s", errOut)
+	}
+	st, _ = LoadState(filepath.Join(dir, "state.json"))
+	after := st.FindPlugin("nox/threat-model")
+	if after.Digest != before.Digest {
+		t.Errorf("installed digest moved %s -> %s", before.Digest, after.Digest)
+	}
+	if _, err := os.Stat(after.BinaryPath); err == nil {
+		t.Error("the republished bytes were installed")
+	}
+}
+
+// An install recorded before artifact digests has nothing to pin to: it is
+// restored from a fresh fetch, with a warning, instead of failing.
+func TestPluginRestoreOfALegacyInstallWarnsAndFetches(t *testing.T) {
+	srv := servePluginArtifact(t)
+	dir := setupPluginTestState(t, srv)
+	work := t.TempDir()
+	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Chdir(work)
+	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
+		t.Fatalf("install: exit %d", code)
+	}
+	path := filepath.Join(dir, "state.json")
+	st, _ := LoadState(path)
+	ip := st.FindPlugin("nox/threat-model")
+	ip.Digest = "sha256:aaa"
+	_ = SaveState(path, st)
+	if err := os.RemoveAll(filepath.Dir(ip.BinaryPath)); err != nil {
+		t.Fatal(err)
+	}
+	errOut := captureStderr(t, func() {
+		captureStdout(t, func() { runPlugin([]string{"update", "nox/threat-model"}) })
+	})
+	if !strings.Contains(errOut, "no artifact digest recorded") {
+		t.Errorf("expected a warning about the unpinned restore:\n%s", errOut)
+	}
+	st, _ = LoadState(path)
+	if p := st.FindPlugin("nox/threat-model"); p.BinaryProblem() != "" || !oci.IsDigest(p.Digest) {
+		t.Errorf("legacy install not restored: %q, digest %q", p.BinaryProblem(), p.Digest)
 	}
 }

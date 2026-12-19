@@ -293,6 +293,9 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 	return installed, nil
 }
 
+// IsDigest reports whether d is a real sha256 digest, not a placeholder.
+func IsDigest(d string) bool { return isRealDigest(d) }
+
 // Evict removes a digest's blob and extracted files from the cache, so the
 // next Fetch downloads and verifies the artifact again. A digest that is not
 // cached is not an error.
