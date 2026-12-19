@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dependency severities no longer go missing on a large scan with a cold cache (nox-core v0.18.1, [nox-core#30](https://github.com/Nox-HQ/nox-core/issues/30)). Fetching advisory details shared one 4-second retry budget across the whole phase, so a big cold fetch ran out of time, reported `advisory_detail` as degraded and failed `nox ci-gate` with 0 new findings. Each record now gets its own retry budget, an HTTP 429 slows the requests down instead of counting as a failure, and the whole phase is capped at min(2 min + 100 ms per advisory ID, 15 min). Also picks up nox-core's Go and `golang.org/x/net` security updates.
 - AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
 
 ### Fixed
