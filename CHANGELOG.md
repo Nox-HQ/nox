@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A bcrypt or PBKDF2 work factor can now be an environment default (`parseInt(process.env.X || '4')`, `int(os.environ.get('X', '4'))`) or a ternary's literal branch.
 
   On RealVuln dev this adds 9 true positives, taking F3 from 45.2 to 45.3 and Java from 32.9 to 33.1. The 9 new unlabelled findings were each read and are real. They include four AES keys taken from a single SHA-256 of a passphrase.
+- CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
+- The ISO 27001 assessment matched a finding by CWE only when the finding's `cwe` was exactly that one CWE. A finding listing several, such as `CWE-89, CWE-327`, matched none of them. It now matches any CWE in the list. `Finding.CWEs()` returns the parsed list, so other consumers don't need to parse the raw string.
 
 ## [1.72.0] - 2026-12-19
 

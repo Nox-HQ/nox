@@ -178,7 +178,7 @@ func scanInsecureRandomPython(fs *findings.FindingSet, art discovery.Artifact, c
 					" produces a value named for a security use (" + hit + "); use the secrets module",
 				Location: findings.Location{FilePath: art.Path, StartLine: line, EndLine: line},
 				Metadata: map[string]string{
-					"cwe":      "CWE-338",
+					"cwe":      randCWE,
 					"function": "random." + fn,
 					"context":  hit,
 				},

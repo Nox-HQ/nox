@@ -17,7 +17,7 @@ func runLangPositives(t *testing.T, lang string, cases []langCase) {
 			if ctx := got[0].Metadata["context"]; ctx != c.wantCtx {
 				t.Fatalf("blames %q, want %q", ctx, c.wantCtx)
 			}
-			if got[0].Metadata["cwe"] != "CWE-338" || got[0].Metadata["language"] != lang {
+			if got[0].Metadata["cwe"] != "CWE-338, CWE-330" || got[0].Metadata["language"] != lang {
 				t.Fatalf("metadata = %v", got[0].Metadata)
 			}
 		})

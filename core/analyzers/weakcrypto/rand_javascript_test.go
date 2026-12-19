@@ -56,7 +56,7 @@ func TestJSFlagsSecurityUseOfMathRandom(t *testing.T) {
 			if ctx := got[0].Metadata["context"]; ctx != c.wantCtx {
 				t.Fatalf("blames %q, want %q", ctx, c.wantCtx)
 			}
-			if got[0].Metadata["cwe"] != "CWE-338" {
+			if got[0].Metadata["cwe"] != "CWE-338, CWE-330" {
 				t.Fatalf("cwe = %q", got[0].Metadata["cwe"])
 			}
 		})
