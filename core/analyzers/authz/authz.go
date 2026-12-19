@@ -191,6 +191,11 @@ type Route struct {
 	// show in app/controllers/users_controller.rb. Empty when the handler is
 	// beside the registration or was not resolved.
 	HandlerFile, HandlerFunc string
+	// AuthnUnseen marks a route whose authentication the reader cannot see
+	// either way: its router was built in one place and served in another the
+	// reader could not trace. An empty Authn on such a route is not evidence
+	// that it is unauthenticated, and it is never a lead (#1250).
+	AuthnUnseen bool
 }
 
 // The framework readers a Route can name.

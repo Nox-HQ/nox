@@ -256,6 +256,9 @@ type Route struct {
 	Authz    string `json:"authz,omitempty"`
 	// Reader is the framework reader that found the registration.
 	Reader string `json:"reader,omitempty"`
+	// AuthnUnseen: the reader could not trace the route's router to where it
+	// is served, so an empty Authn says nothing either way.
+	AuthnUnseen bool `json:"authn_unseen,omitempty"`
 }
 
 // Lead is the serialised form of core.Lead: one thing a scan found worth
