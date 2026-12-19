@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRYPTO-003 read five more shapes of a credential kept as a fast digest (Python, JavaScript/TypeScript, Java/Kotlin):
+  - A code a person types to get in counts as a credential: `deskCode`, `portal_code` and `accessCode`. A bare `code`, an error code or a one-time verification code still does not.
+  - A digest held in a local whose next use names a credential's digest is reported. Examples are `supplied` compared with `getPortalCodeDigest()`, and `stored` read from a `lab.interface_code_hash` setting.
+  - A chained call continued on a line that starts with `.` is now read, such as `MessageDigest.getInstance("MD5")` with `.digest(passphrase…)` on the next line.
+  - A bare Java helper such as `md5Digest(…)` is read, but not its own declaration.
+  - A bcrypt or PBKDF2 work factor can now be an environment default (`parseInt(process.env.X || '4')`, `int(os.environ.get('X', '4'))`) or a ternary's literal branch.
+
+  On RealVuln dev this adds 9 true positives, taking F3 from 45.2 to 45.3 and Java from 32.9 to 33.1. The 9 new unlabelled findings were each read and are real. They include four AES keys taken from a single SHA-256 of a passphrase.
+
 - AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
 
 ### Fixed
