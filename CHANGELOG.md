@@ -35,7 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver, a composite literal (`&pkg.Server{}`) or a struct field
   (`a.m.Handler()`) by its declared type. A value of a type from a package
   outside the scanned tree, or one whose type is not read, links nothing:
-  the tree's only Handler is no longer a stand-in for it.
+  the tree's only Handler is no longer a stand-in for it. A handler local
+  reassigned inside an if, else, switch or loop body links as opaque, since
+  the wrapper may not apply (`h := bare; if cfg.Auth { h = auth(h) }`).
+  Straight-line reassignment reads in order, so `h = auth(h)` is the
+  wrapped handler. A `.Handler()` call no longer makes its statement count as
+  serving the router: only `Handler:` in a server literal, `ListenAndServe`
+  and `Serve(` do.
   rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
   `/metrics`, public on purpose); kiln unchanged.
 - Findings for a Dockerfile's image no longer ignore a version the Dockerfile pins ([#1305](https://github.com/Nox-HQ/nox/issues/1305)). nox read a digest-pinned base image's packages and checked them as they were. A `RUN apt-get install [--only-upgrade] name=version` in that stage did not count, so warden's linux-test image was still reported with the deb12u5 expat advisories of golang:1.26.12-bookworm after it pinned libexpat1 to deb12u6.

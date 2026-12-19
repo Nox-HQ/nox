@@ -312,3 +312,45 @@ func TestGoMountedHandlerNotCreditedWhenTheWrapperMayNotApply(t *testing.T) {
 		}
 	}
 }
+
+// #1278 review: a handler local the reader cannot pin to one value links as
+// opaque. Assigned inside an if, else, switch or loop body, the wrapper may
+// or may not apply, so neither crediting it nor calling the router bare is
+// supported; reassigned in straight-line code, each read sees the value
+// assigned before it, so a self-wrap h = uiAuth(h, …) is the wrapped router.
+func TestGoHandlerLocalAssignedConditionally(t *testing.T) {
+	cases := []struct {
+		name, mount, want string // want: "credited", "", "unseen"
+	}{
+		{"wrapped only when a flag is set",
+			"\th := ui.New().Handler()\n\tif cfg.Auth {\n\t\th = uiAuth(ui.New().Handler(), oidc)\n\t}\n\ttop.Handle(\"/ui/\", h)", "unseen"},
+		{"if/else, the dev branch bare",
+			"\tvar h http.Handler\n\tif cfg.Dev {\n\t\th = ui.New().Handler()\n\t} else {\n\t\th = uiAuth(ui.New().Handler(), oidc)\n\t}\n\ttop.Handle(\"/ui/\", h)", "unseen"},
+		{"wrapped, then bare when a flag is set",
+			"\th := uiAuth(ui.New().Handler(), oidc)\n\tif cfg.Dev {\n\t\th = ui.New().Handler()\n\t}\n\ttop.Handle(\"/ui/\", h)", "unseen"},
+		{"a switch case rebinds it bare",
+			"\th := uiAuth(ui.New().Handler(), oidc)\n\tswitch cfg.Mode {\n\tcase \"dev\":\n\t\th = ui.New().Handler()\n\t}\n\ttop.Handle(\"/ui/\", h)", "unseen"},
+		{"a loop rewraps it",
+			"\th := uiAuth(ui.New().Handler(), oidc)\n\tfor _, mw := range extra {\n\t\th = mw(h)\n\t}\n\ttop.Handle(\"/ui/\", h)", "unseen"},
+		{"wrapped unconditionally in place",
+			"\th := ui.New().Handler()\n\th = uiAuth(h, oidc)\n\ttop.Handle(\"/ui/\", h)", "credited"},
+		{"wrapped in place, then the flag only logs",
+			"\th := ui.New().Handler()\n\th = uiAuth(h, oidc)\n\tif cfg.Dev {\n\t\tlog.Println(\"dev\")\n\t}\n\ttop.Handle(\"/ui/\", h)", "credited"},
+		{"wrapped, then rebound bare in straight-line code",
+			"\th := uiAuth(ui.New().Handler(), oidc)\n\th = ui.New().Handler()\n\ttop.Handle(\"/ui/\", h)", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := scanFiles(t, rollopsShape(c.mount))
+			v, ok := routeAuth(a)["POST /ui/api/promote"]
+			switch {
+			case !ok:
+				t.Fatalf("route not read; routes %v", routeKeys(a))
+			case c.want == "credited" && (v == "" || v == "unseen"):
+				t.Errorf("authn %q, want the wrapper credited", v)
+			case c.want != "credited" && v != c.want:
+				t.Errorf("authn %q, want %q", v, c.want)
+			}
+		})
+	}
+}

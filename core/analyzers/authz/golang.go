@@ -63,7 +63,12 @@ var (
 	goStructRe      = regexp.MustCompile(`(?m)^type\s+\w+\s+struct\s*\{`)
 	goFieldRe       = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s+\*?([A-Za-z_]\w*\.[A-Za-z_]\w*)\s*(?://.*)?$`)
 	goNotCallRe     = regexp.MustCompile(`^(?:if|else|for|switch|select|defer|go|return|case)\b\s*`)
-	goHandlerCtx    = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\b`)
+	// goHandlerCtx: a statement that serves what it holds. `Handler` counts as
+	// the http.Server field (Handler: x), not a .Handler() call: an assignment
+	// h = uiAuth(ui.New().Handler(), oidc) wraps a router, it does not serve
+	// it, and reading it as served credited a wrapper applied only on one
+	// branch (#1278 review).
+	goHandlerCtx = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\s*:[^=]`)
 
 	// goInlineAuthRe: the handler or middleware itself checks the caller.
 	goInlineAuthRe = regexp.MustCompile(`(?i)\bStatusUnauthorized\b|\bStatusForbidden\b|\bUnauthorized\s*\(|\bForbidden\s*\(` +
@@ -469,9 +474,14 @@ type goExec struct {
 	file     *goFile
 	vars     map[string]*goRouter
 	wrapVars map[string]goWrap
-	// handlerVars: a local holding a call that yields a handler, such as
-	// h := requireAuth(x), read where the variable is registered (#1250).
-	handlerVars map[string]span
+	// handlerVars: every assignment of a local that may hold a handler, in
+	// source order, such as h := requireAuth(x), read where the variable is
+	// registered (#1250). A read takes the assignment completed before it, so
+	// h = uiAuth(h, oidc) reads the earlier h (#1278 review).
+	handlerVars map[string][]goLocal
+	// nested: the statement being run sits inside a block of the function
+	// (an if, else, switch, select or loop body, or a closure).
+	nested bool
 	// litVars: a local holding a composite literal or new(T), by the
 	// literal's type text, so a method called on it has a receiver type.
 	litVars map[string]string
@@ -482,6 +492,38 @@ type goExec struct {
 	ret     *goRouter
 	opaque  bool
 	depth   int
+}
+
+// goLocal is one assignment of a handler local. held is false when the value
+// is not something followHandler can follow (a literal, a parameter's copy);
+// opaque marks a reassignment inside a nested block, after which the reader
+// cannot say which value reaches a later read: the wrapper it carries may or
+// may not apply.
+type goLocal struct {
+	rhs    span
+	end    int
+	held   bool
+	opaque bool
+}
+
+// holdLocal records an assignment of name ending at end.
+func (e *goExec) holdLocal(name string, rhs span, end int, held, rebind bool) {
+	if e.handlerVars == nil {
+		e.handlerVars = map[string][]goLocal{}
+	}
+	e.handlerVars[name] = append(e.handlerVars[name], goLocal{rhs: rhs, end: end, held: held, opaque: rebind && e.nested})
+}
+
+// localAt is the assignment of name a read at pos sees: the last one
+// completed before pos. opaque reports a value the reader cannot pin down.
+func (e *goExec) localAt(name string, pos int) (rhs span, held, opaque bool) {
+	vs := e.handlerVars[name]
+	for i := len(vs) - 1; i >= 0; i-- {
+		if vs[i].end <= pos {
+			return vs[i].rhs, vs[i].held && !vs[i].opaque, vs[i].opaque
+		}
+	}
+	return span{}, false, false
 }
 
 func (ix *goIndex) run() {
@@ -536,8 +578,20 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 func ptrKey(r *goRouter) string { return fmt.Sprintf("%p", r) }
 
 func (e *goExec) region(from, to int) {
+	depth, at := 0, from
 	for _, s := range splitStatements(e.file.code, from, to, true) {
+		for ; at < s.start; at++ {
+			switch e.file.sans[at] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		outer := e.nested
+		e.nested = outer || depth > 0
 		e.statement(s)
+		e.nested = outer
 	}
 }
 
@@ -578,13 +632,13 @@ func (e *goExec) statement(s span) {
 	text := code[s.start:s.end]
 	if m := goAssignRe.FindStringSubmatchIndex(text); m != nil {
 		name := strings.Join(strings.Fields(text[m[2]:m[3]]), "")
-		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}))
+		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}), text[m[4]:m[5]] == "=")
 		return
 	}
 	if m := goMultiAssignRe.FindStringSubmatchIndex(text); m != nil {
 		// srv, err := daemon.New(...): the first result is the value a
 		// later srv.Handler() is called on (#1278).
-		e.holdFirstResult(text[m[2]:m[3]], trimSpan(code, span{s.start + m[1], s.end}))
+		e.holdFirstResult(text[m[2]:m[3]], trimSpan(code, span{s.start + m[1], s.end}), !strings.HasSuffix(text[:m[1]], ":="))
 	}
 	if segs, ok := parseChain(code, s); ok && segs[len(segs)-1].call {
 		if e.chainStatement(segs, s) {
@@ -594,14 +648,14 @@ func (e *goExec) statement(s span) {
 	e.scanCalls(s, false)
 }
 
-func (e *goExec) assign(name string, rhs span) {
+// assign runs name := rhs, or name = rhs when rebind.
+func (e *goExec) assign(name string, rhs span, rebind bool) {
 	if r := e.eval(rhs); r != nil {
 		e.vars[name] = r
 		return
 	}
 	delete(e.vars, name)
 	delete(e.wrapVars, name)
-	delete(e.handlerVars, name)
 	delete(e.litVars, name)
 	if t, ok := literalType(e.file.code, rhs); ok {
 		if e.litVars == nil {
@@ -609,12 +663,8 @@ func (e *goExec) assign(name string, rhs span) {
 		}
 		e.litVars[name] = t
 	}
-	if segs, ok := parseChain(e.file.code, rhs); ok && segs[len(segs)-1].call {
-		if e.handlerVars == nil {
-			e.handlerVars = map[string]span{}
-		}
-		e.handlerVars[name] = rhs
-	}
+	segs, ok := parseChain(e.file.code, rhs)
+	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
 	_, label, r := e.wrapOf(rhs)
 	switch {
 	case r == nil:
@@ -953,9 +1003,15 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyR
 		}
 		callee := strings.Join(names, ".")
 		if !last.call {
-			if v, ok := e.handlerVars[callee]; ok && len(segs) == 1 {
-				a = v
-				continue
+			if len(segs) == 1 {
+				v, held, opaque := e.localAt(callee, a.start)
+				if opaque {
+					return authn, authz, "", ref
+				}
+				if held {
+					a = v
+					continue
+				}
 			}
 			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil {
 				body = fn.file.sans[fn.body.start:fn.body.end]
@@ -1403,8 +1459,13 @@ func (e *goExec) followHandler(h span) (r *goRouter, label string) {
 		}
 		last := segs[len(segs)-1]
 		if !last.call {
-			v, held := e.handlerVars[segs[0].name]
-			if !held || len(segs) != 1 {
+			if len(segs) != 1 {
+				return nil, ""
+			}
+			// A local assigned in a branch or a loop body links as opaque:
+			// the wrapper on one assignment may not be the value served.
+			v, held, _ := e.localAt(segs[0].name, a.start)
+			if !held {
 				return nil, ""
 			}
 			a = v
@@ -1505,18 +1566,13 @@ func (e *goExec) returnedRouter(segs []seg) *goRouter {
 
 // holdFirstResult records that name holds the first result of rhs when rhs
 // is a call, for typing a method later called on it.
-func (e *goExec) holdFirstResult(name string, rhs span) {
-	delete(e.handlerVars, name)
+func (e *goExec) holdFirstResult(name string, rhs span, rebind bool) {
 	delete(e.litVars, name)
 	if _, isRouter := e.vars[name]; isRouter {
 		return
 	}
-	if segs, ok := parseChain(e.file.code, rhs); ok && segs[len(segs)-1].call {
-		if e.handlerVars == nil {
-			e.handlerVars = map[string]span{}
-		}
-		e.handlerVars[name] = rhs
-	}
+	segs, ok := parseChain(e.file.code, rhs)
+	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
 }
 
 // chainType is the package and type name of the value segs denote: a local
@@ -1555,8 +1611,13 @@ func (e *goExec) chainType(segs []seg) (p *goPkg, typ string, known bool) {
 // localType types a name in the running function: a local from a
 // constructor call or a composite literal, a parameter, or the receiver.
 func (e *goExec) localType(name string) (p *goPkg, typ string, known bool) {
-	if rhs, held := e.handlerVars[name]; held {
-		return e.receiverType(rhs)
+	if vs := e.handlerVars[name]; len(vs) > 0 {
+		switch v := vs[len(vs)-1]; {
+		case v.opaque:
+			return nil, "", false
+		case v.held:
+			return e.receiverType(v.rhs)
+		}
 	}
 	if t, held := e.litVars[name]; held {
 		return e.ix.resolveType(e.file, e.pkg, t)
