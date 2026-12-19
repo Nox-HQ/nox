@@ -11,6 +11,12 @@ import (
 	"github.com/nox-hq/nox/core/image"
 )
 
+// ImageDegradationMarker is in the Detail of every degradation about a
+// Dockerfile's base image, between the Dockerfile and the image: "Dockerfile:
+// base image golang@sha256:…: …". They share the lockfile kind with the
+// manifests', and a summary tells the two apart by it.
+const ImageDegradationMarker = ": base image "
+
 // imagePkg is one package read from a base image, with what the Dockerfile's
 // RUN steps say about it.
 type imagePkg struct {
@@ -40,7 +46,7 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 	ref := img.Name + ":" + img.Version
 	if !imageIsPinnedToDigest(img.Version) {
 		a.degradations.AddAdvisory(degrade.Lockfile,
-			fmt.Sprintf("%s: base image %s is named by a tag, which names no fixed content", dockerfile, ref),
+			fmt.Sprintf("%s"+ImageDegradationMarker+"%s is named by a tag, which names no fixed content", dockerfile, ref),
 			"the software inside it was NOT checked; pin it by digest (FROM name@sha256:…) for nox to read it")
 		return nil, false
 	}
@@ -48,12 +54,12 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 	contents, err := a.images.Contents(ctx, img.Name, img.Version)
 	if err != nil {
 		a.degradations.Add(degrade.Lockfile,
-			fmt.Sprintf("%s: base image %s could not be read: %v", dockerfile, ref, err),
+			fmt.Sprintf("%s"+ImageDegradationMarker+"%s could not be read: %v", dockerfile, ref, err),
 			"the software inside it was NOT checked for known vulnerabilities")
 		return nil, false
 	}
 	for _, note := range contents.Notes {
-		a.degradations.AddAdvisory(degrade.Lockfile, fmt.Sprintf("%s: base image %s: %s", dockerfile, ref, note),
+		a.degradations.AddAdvisory(degrade.Lockfile, fmt.Sprintf("%s"+ImageDegradationMarker+"%s: %s", dockerfile, ref, note),
 			"its distribution packages were NOT checked")
 	}
 	pinned := a.applyPins(dockerfile, ref, &contents, steps)
@@ -107,7 +113,7 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 	}
 	if len(contents.Debs) == 0 {
 		a.degradations.AddAdvisory(degrade.Lockfile,
-			fmt.Sprintf("%s: the build pins apt packages, but base image %s lists no dpkg packages", dockerfile, ref),
+			fmt.Sprintf("%s"+ImageDegradationMarker+"%s: lists no dpkg packages, so the build's pinned apt packages cannot be applied to it", dockerfile, ref),
 			"the pinned packages were NOT checked")
 		return nil
 	}
@@ -122,11 +128,11 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 			// nothing.
 		case !ch.Installed:
 			a.degradations.AddAdvisory(degrade.Lockfile,
-				fmt.Sprintf("%s:%d: installs %s=%s, which base image %s does not have", dockerfile, pin.line, ch.Binary, ch.Version, ref),
+				fmt.Sprintf("%s"+ImageDegradationMarker+"%s: line %d installs %s=%s, a package the image does not have", dockerfile, ref, pin.line, ch.Binary, ch.Version),
 				"it was NOT checked: the base image's dpkg status does not say which source package, the name advisories use, it is built from")
 		case ch.SourceAfter == "":
 			a.degradations.AddAdvisory(degrade.Lockfile,
-				fmt.Sprintf("%s:%d: pins %s=%s, but %s", dockerfile, pin.line, ch.Binary, ch.Version, ch.Reason),
+				fmt.Sprintf("%s"+ImageDegradationMarker+"%s: line %d pins %s=%s, but %s", dockerfile, ref, pin.line, ch.Binary, ch.Version, ch.Reason),
 				fmt.Sprintf("%s is checked at the base image's version, %s", ch.Source, ch.SourceBefore))
 		case ch.SourceAfter != ch.SourceBefore:
 			out[[2]string{ch.Source, ch.SourceAfter}] = appliedPin{
@@ -149,7 +155,7 @@ func (a *Analyzer) noteBlindSteps(dockerfile, ref string, steps stageSteps) {
 		what = append(what, fmt.Sprintf("line %d: %s", b.line, b.what))
 	}
 	a.degradations.AddAdvisory(degrade.Lockfile,
-		fmt.Sprintf("%s: the build changes the packages of base image %s without naming their versions (%s)", dockerfile, ref, strings.Join(what, "; ")),
+		fmt.Sprintf("%s"+ImageDegradationMarker+"%s: the build changes its packages without naming their versions (%s)", dockerfile, ref, strings.Join(what, "; ")),
 		"the packages those steps install or upgrade were NOT checked, and a finding against the base image's version of a package they upgrade may be fixed in the built image; "+
 			"pin the version (apt-get install name=version) for nox to check it")
 }

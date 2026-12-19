@@ -313,10 +313,10 @@ func TestPinsThatCannotBeAppliedAreRecorded(t *testing.T) {
 		"    cpp=4:12.2.0-4 \\\n" +
 		"    bsdutils=1:2.38.1-5+deb12u4\n")
 	r := scanPinned(t, df, golangBookwormStatus)
-	if !degradationMentions(r.deg, "Dockerfile:3: installs curl=7.88.1-10+deb12u14", "NOT checked") {
+	if !degradationMentions(r.deg, "line 3 installs curl=7.88.1-10+deb12u14", "NOT checked") {
 		t.Errorf("a pinned package the base lacks is not checked, and must say so: %v", r.deg.Items())
 	}
-	if !degradationMentions(r.deg, "Dockerfile:4: pins cpp=4:12.2.0-4", "gcc-defaults") {
+	if !degradationMentions(r.deg, "line 4 pins cpp=4:12.2.0-4", "gcc-defaults") {
 		t.Errorf("a pin whose source version cannot be derived must say so: %v", r.deg.Items())
 	}
 	// bsdutils carries an epoch its source does not: util-linux moves to
