@@ -176,6 +176,7 @@ type scanResult struct {
 	inv   *PackageInventory
 	vulns map[string]findings.Finding // by vuln_id
 	deg   *degrade.Degradations
+	all   []findings.Finding // every VULN-001, in order
 }
 
 func scanPinned(t testing.TB, dockerfile []byte, status string) scanResult {
@@ -193,6 +194,7 @@ func scanPinned(t testing.TB, dockerfile []byte, status string) scanResult {
 	for _, f := range fs.Findings() {
 		if f.RuleID == "VULN-001" {
 			r.vulns[f.Metadata["vuln_id"]] = f
+			r.all = append(r.all, f)
 		}
 	}
 	return r

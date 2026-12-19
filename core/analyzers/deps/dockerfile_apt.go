@@ -2,6 +2,7 @@ package deps
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -271,9 +272,36 @@ type shellWord struct {
 // shellCmd is one simple command of a RUN step.
 type shellCmd struct {
 	words []shellWord
-	// trusted: the command failing fails the RUN step, so the build.
+	// trusted: the command runs, and its failing fails the RUN step, so the
+	// build. why says otherwise why not, for a pin's note.
 	trusted bool
+	why     string
 }
+
+// stepEnders can end a RUN step before a later command runs, or hand the
+// step to something else: `exit 0; apt-get install x=v` builds without the
+// install (nox-hq/nox#1324). eval and source run code nox does not read; trap
+// sets a handler that runs at exit and can choose the status; exec replaces
+// the shell. Counted wherever they appear, in a branch or a function too:
+// `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi` skips the pin on arm64.
+var stepEnders = map[string]bool{
+	"exit": true, "exec": true, "eval": true, "trap": true, "return": true,
+	"source": true, ".": true, "kill": true, "logout": true,
+}
+
+// commandName is what a command runs, past VAR=value assignments and the
+// builtin/command wrappers.
+func commandName(ws []shellWord) (name string, line int) {
+	for _, w := range ws {
+		if reEnvAssignment.MatchString(w.text) || w.text == "builtin" || w.text == "command" {
+			continue
+		}
+		return w.text, w.line
+	}
+	return "", 0
+}
+
+const whyNotFailing = "in a command whose failure does not fail the build"
 
 // shellTok is a word or an operator (&&, ||, |, ;, &, (, )).
 type shellTok struct {
@@ -380,7 +408,7 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 		if json.Unmarshal([]byte(joinSegs(segs)), &argv) == nil {
 			// The exec form runs one command, with no shell: its status is
 			// the step's.
-			cmd := shellCmd{trusted: true}
+			cmd := shellCmd{trusted: true, why: whyNotFailing}
 			for _, a := range argv {
 				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
 			}
@@ -489,13 +517,21 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 	endItem(false)
 
 	var out []shellCmd
+	skipper := "" // the first earlier command that can end the step
 	for i, it := range items {
 		last := i == len(items)-1
 		for k, p := range it.pipes {
 			for _, c := range p.cmds {
 				trusted := !c.nested && len(p.cmds) == 1 && !it.hasOr && !it.background &&
 					(last || (errexit && k == len(it.pipes)-1))
-				out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted})
+				why := whyNotFailing
+				if skipper != "" {
+					trusted, why = false, "after "+skipper+", which can end the step before it runs"
+				}
+				out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted, why: why})
+				if name, line := commandName(c.words); skipper == "" && stepEnders[name] {
+					skipper = fmt.Sprintf("%#q at line %d", name, line)
+				}
 			}
 		}
 		// A top-level `set -e` (or +e) changes what fails the step from here.
@@ -545,7 +581,7 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 	line := cmd[0].line
 	switch tool := path.Base(cmd[0].text); tool {
 	case "apt-get", "apt":
-		addApt(st, tool, cmd[1:], line, seq, sc.trusted)
+		addApt(st, tool, cmd[1:], line, seq, sc)
 	case "dpkg":
 		for _, w := range cmd[1:] {
 			if w.text == "-i" || w.text == "--install" {
@@ -654,7 +690,7 @@ func aptConfigInstallsNothing(kv string) bool {
 	return true
 }
 
-func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, trusted bool) {
+func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, sc shellCmd) {
 	if aptInstallsNothing(args) {
 		return
 	}
@@ -682,7 +718,7 @@ func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, truste
 				continue
 			case pinned && version != "" && !strings.ContainsAny(version, "$*?[`"):
 				name, _, _ = strings.Cut(name, ":") // libexpat1:amd64
-				if trusted {
+				if sc.trusted {
 					st.pins = append(st.pins, aptPin{binary: name, version: version, line: s.line, onlyUpgrade: onlyUpgrade, seq: seq})
 				} else {
 					distrusted = append(distrusted, name)
@@ -700,7 +736,7 @@ func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, truste
 		}
 		if len(distrusted) > 0 {
 			st.blind = append(st.blind, aptBlind{line: line,
-				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, in a command whose failure does not fail the build",
+				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, " + sc.why,
 				manager: "dpkg", binaries: distrusted, seq: seq})
 		}
 	case "remove", "purge", "autoremove":

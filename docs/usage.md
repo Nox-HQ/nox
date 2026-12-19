@@ -1323,8 +1323,12 @@ in an `&&` chain in the step's last list, or, once errexit is on (`SHELL` with
 pipeline, a `( )` or `{ }` group, an `if` or a loop, behind `!` or `&`, or in a
 list with `||`. `apt-get install x=v || true`, `apt-get install x=v; rm -rf …`
 under a plain `sh -c`, and a heredoc that ends in `echo done` all build
-successfully whether or not the install did. nox treats a pin like those as a
-step it cannot see, described below. An `apt-get` that installs nothing
+successfully whether or not the install did. So is a pin after anything that can end the step before
+it runs, or hand the step to code nox does not read: `exit`, `exec`, `eval`,
+`trap`, `return`, `source`/`.` or `kill`, anywhere earlier in the same `RUN`,
+including inside a branch or a function. `if [ "$TARGETARCH" = arm64 ]; then
+exit 0; fi; apt-get install …` skips the pin on arm64. nox treats a pin like
+those as a step it cannot see, described below. An `apt-get` that installs nothing
 (`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
 `--assume-no`, `-o APT::Get::Simulate=true`) is not an install. A Dockerfile
 over 1 MiB is not read.
