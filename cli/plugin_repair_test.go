@@ -27,11 +27,10 @@ func servePluginArtifact(t *testing.T) *httptest.Server {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	body := []byte("#!/bin/sh\necho plugin\n")
-	exe := "nox-plugin"
-	if runtime.GOOS == "windows" {
-		exe += ".exe" // an executable there is named so
-	}
-	_ = tw.WriteHeader(&tar.Header{Name: exe, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	// Named exactly after the plugin, the one name findPluginBinary resolves
+	// on every OS: Windows reports no execute bits, so its executable search
+	// finds nothing there.
+	_ = tw.WriteHeader(&tar.Header{Name: "threat-model", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()
 	_ = gz.Close()
