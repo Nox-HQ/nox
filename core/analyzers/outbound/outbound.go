@@ -178,33 +178,137 @@ var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|
 	`assert_?safe|safe_?url|isSafeUrl|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
 
 // checksDestination reports whether the window checks the destination of the
-// URL that is requested. An allowlist only declared there (`const allowedHosts
-// = new Set([...])`) checks nothing until something consults it, and one
-// consulted on a line that names nothing on the URL's data flow checks another
-// value (#1272 review): CORS configuration, a different field, another URL.
+// URL that is requested. window is masked: a check named in a comment, a log
+// message or any other literal checks nothing (#1279).
+//
+// A check counts only where it consults a value on the URL's data flow
+// (flowNames), as one of:
+//
+//   - an argument of the check: ALLOWED_HOSTS.includes(new URL(url).host),
+//     isPrivate(host), validateUrl(req.body.callbackUrl),
+//     ipaddress.ip_address(host).is_private;
+//   - its receiver: InetAddress.getByName(host).isSiteLocalAddress();
+//   - the left side of a membership test: host not in ALLOWED_HOSTS.
+//
+// An allowlist only declared there (`const allowedHosts = new Set([...])`)
+// checks nothing until something consults it. One consulted about another
+// value checks that value: CORS configuration, a different field, another
+// request's URL (#1272 review), or the same field name on another object:
+// a check of req.query.url says nothing about fetch(req.body.url), and a
+// log line that passes the allowlist and the URL side by side consults
+// neither.
 func checksDestination(window, url string) bool {
 	names := flowNames(url, window)
 	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
 		if declared.MatchString(window[m[1]:]) {
 			continue
 		}
-		if mentionsAny(lineAround(window, m[0]), names) {
+		if consults(window, m[0], m[1], names) {
 			return true
 		}
 	}
 	return false
 }
 
-// flowNames are the names on the requested URL's data flow in the window: the
-// identifiers of the URL expression, the locals it was assigned from, and the
-// locals derived from it (`host = new URL(url).hostname`, `ip = lookup(host)`).
-func flowNames(url, window string) map[string]bool {
-	names := map[string]bool{}
-	for _, t := range flowIdent.FindAllString(url, -1) {
-		if !flowStop[t] {
-			names[t] = true
+var (
+	// checkCall continues a check's name into the call that consults it:
+	// .includes(, .has(, (, .ip_address(, Address(.
+	checkCall = regexp.MustCompile(`^[\w$.]*\s*\(`)
+	// membership is `x in`/`x not in` right before the check (Python).
+	membership = regexp.MustCompile(`\s(?:not\s+)?in\s+$`)
+)
+
+// consults reports whether the check matched at [start, end) consults one of
+// names: in its call's arguments, its receiver, or a membership test's left
+// side.
+func consults(window string, start, end int, names map[string]bool) bool {
+	if loc := checkCall.FindStringIndex(window[end:]); loc != nil {
+		open := end + loc[1] - 1
+		if end := closeParen(window, open); end > open && mentionsPath(window[open+1:end], names) {
+			return true
 		}
 	}
+	// The receiver: the expression ending in the "." before the check, back
+	// to the start of the expression.
+	if start > 0 && window[start-1] == '.' {
+		if mentionsPath(exprBefore(window, start-1), names) {
+			return true
+		}
+	}
+	if loc := membership.FindStringIndex(window[lineStart(window, start):start]); loc != nil {
+		at := lineStart(window, start) + loc[0]
+		if mentionsPath(exprBefore(window, at), names) {
+			return true
+		}
+	}
+	return false
+}
+
+func lineStart(s string, i int) int { return strings.LastIndexByte(s[:i], '\n') + 1 }
+
+// closeParen is the index of the parenthesis closing the one at open, on the
+// masked text, or -1.
+func closeParen(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// exprBefore is the expression ending just before end: names, dots, and
+// balanced (...) and [...] groups, back to whatever starts it.
+func exprBefore(s string, end int) string {
+	i := end
+	for i > 0 {
+		c := s[i-1]
+		switch {
+		case c == ')' || c == ']':
+			open, depth := byte('('), 0
+			if c == ']' {
+				open = '['
+			}
+			j := i - 1
+			for ; j >= 0; j-- {
+				if s[j] == c {
+					depth++
+				} else if s[j] == open {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if j < 0 {
+				return s[i:end]
+			}
+			i = j
+		case c == '.' || c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			i--
+		default:
+			return s[i:end]
+		}
+	}
+	return s[:end]
+}
+
+// flowNames are the values on the requested URL's data flow in the window, as
+// access paths: the URL expression itself (webhook.url, req.body.url,
+// hook.getUrl(), url), the paths it was assigned from, and the locals derived
+// from it (`host = new URL(url).hostname`, `ip = lookup(host)`). A path is
+// matched whole: req.body.url is not req.query.url, and dto.sourceUrl is not
+// dto (#1279).
+func flowNames(url, window string) map[string]bool {
+	names := map[string]bool{}
+	addPaths(names, url)
 	assigns := flowAssign.FindAllStringSubmatch(window, -1)
 	for round := 0; round < 4; round++ {
 		grew := false
@@ -212,12 +316,10 @@ func flowNames(url, window string) map[string]bool {
 			lhs, rhs := a[1], a[2]
 			switch {
 			case names[lhs]:
-				for _, t := range flowIdent.FindAllString(rhs, -1) {
-					if !flowStop[t] && !names[t] {
-						names[t], grew = true, true
-					}
-				}
-			case mentionsAny(rhs, names):
+				before := len(names)
+				addPaths(names, rhs)
+				grew = grew || len(names) > before
+			case !names[lhs] && mentionsPath(rhs, names):
 				names[lhs], grew = true, true
 			}
 		}
@@ -228,11 +330,63 @@ func flowNames(url, window string) map[string]bool {
 	return names
 }
 
+// addPaths adds the access paths in expr: each name.name… chain (a getter's
+// trailing () kept) that is not a bare function being called and not a word
+// that names no particular value.
+func addPaths(names map[string]bool, expr string) {
+	for _, loc := range flowPath.FindAllStringIndex(expr, -1) {
+		if loc[0] > 0 && expr[loc[0]-1] == '.' {
+			continue // the tail of a chain flowPath could not start at
+		}
+		p := expr[loc[0]:loc[1]]
+		rest := strings.TrimLeft(expr[loc[1]:], " \t")
+		if !strings.Contains(p, ".") && strings.HasPrefix(rest, "(") {
+			continue // fn( -- a function, not a value
+		}
+		p = strings.TrimSuffix(strings.TrimSuffix(p, "()"), ".toString")
+		if flowStop[p] || p == "" {
+			continue
+		}
+		if head, _, _ := strings.Cut(p, "."); flowStop[head] && !strings.Contains(p, ".") {
+			continue
+		}
+		names[p] = true
+	}
+}
+
+// mentionsPath reports whether s holds one of names as a whole access path:
+// not the tail of a longer chain (req.query.url holds no url), not the head
+// of a longer name. A path may be followed by more of a chain:
+// parsed.hostname holds parsed.
+func mentionsPath(s string, names map[string]bool) bool {
+	for n := range names {
+		for i := 0; ; {
+			j := strings.Index(s[i:], n)
+			if j < 0 {
+				break
+			}
+			at := i + j
+			endAt := at + len(n)
+			before := at == 0 || !isIdentByte(s[at-1]) && s[at-1] != '.'
+			after := endAt == len(s) || !isIdentByte(s[endAt])
+			if before && after {
+				return true
+			}
+			i = at + 1
+		}
+	}
+	return false
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 var (
-	flowIdent  = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
+	flowPath   = regexp.MustCompile(`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(\))?`)
 	flowAssign = regexp.MustCompile(`(?m)(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>\[\]]+\s*)?=\s*([^=;\n][^;\n]*)`)
-	// flowStop are identifiers that name no particular value: receivers of
-	// every request, keywords, and URL plumbing.
+	// flowStop are words that name no particular value: receivers of every
+	// request on their own, keywords, and URL plumbing.
 	flowStop = map[string]bool{
 		"req": true, "request": true, "res": true, "response": true, "ctx": true, "context": true, "this": true, "self": true,
 		"body": true, "query": true, "params": true, "param": true, "args": true, "data": true, "form": true, "json": true,
@@ -241,26 +395,6 @@ var (
 		"null": true, "true": true, "false": true, "None": true,
 	}
 )
-
-// mentionsAny reports whether s names one of names as a whole word.
-func mentionsAny(s string, names map[string]bool) bool {
-	for _, t := range flowIdent.FindAllString(s, -1) {
-		if names[t] {
-			return true
-		}
-	}
-	return false
-}
-
-// lineAround is the line of window holding offset i.
-func lineAround(window string, i int) string {
-	start := strings.LastIndexByte(window[:i], '\n') + 1
-	end := strings.IndexByte(window[i:], '\n')
-	if end < 0 {
-		return window[start:]
-	}
-	return window[start : i+end]
-}
 
 var declared = regexp.MustCompile(`^\w*\s*(?::[^=\n]*)?=[^=]`)
 
@@ -340,7 +474,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if !userURL(url, window, 0) {
 				continue
 			}
-			if checksDestination(window, url) {
+			if checksDestination(windowAbove(string(mask), m[0], 40), url) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])
