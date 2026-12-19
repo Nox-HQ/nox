@@ -1,0 +1,101 @@
+name: macOS hardened runtime
+
+# Signs a darwin binary the way the release does and runs it. v1.71.0 and
+# v1.72.0 shipped darwin binaries that the kernel SIGKILLed (Code Signature
+# Invalid) on their first tree-sitter parse: the release signs with the
+# hardened runtime, which refuses to execute the memory wazero's compiler
+# writes, and the binaries carried no entitlement allowing it (#1317). The
+# signing check passed on them because it never ran one.
+#
+# The release's Developer ID key cannot be used here: a pull request must not
+# hold it. So the signature is made by the release's own path, goreleaser's
+# notarize.macos sign block through quill, read from .goreleaser.yaml (the
+# entitlements included), with a throwaway one-day certificate and no
+# notarization. The kernel enforces the hardened runtime the same way for
+# that signature: without the entitlement this job's binary is killed with
+# exit 137, exactly as the v1.72.0 release asset is. macos-signing-check.yml
+# runs the same smoke test on binaries signed with the real key.
+#
+# Only darwin/arm64 is built: it is what the runner executes natively.
+
+on:
+  pull_request:
+    paths:
+      - '.goreleaser.yaml'
+      - 'packaging/macos/**'
+      - 'core/treesitter/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/macos-signed-smoke.sh'
+      - 'scripts/throwaway-signing-cert.sh'
+      - '.github/workflows/macos-hardened-runtime.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.goreleaser.yaml'
+      - 'packaging/macos/**'
+      - 'core/treesitter/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/macos-signed-smoke.sh'
+      - 'scripts/throwaway-signing-cert.sh'
+      - '.github/workflows/macos-hardened-runtime.yml'
+  workflow_dispatch: # nox:ignore IAC-308,IAC-155 -- also run by hand before a release; contents: read, no secrets, it publishes nothing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true # nox:ignore IAC-309 -- a superseded push need not finish
+
+jobs:
+  signed-smoke:
+    name: Signed darwin binary scans a Python file
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Derive a darwin/arm64 sign-only config from .goreleaser.yaml
+        run: |
+          command -v yq >/dev/null || brew install yq
+          # The sign block, entitlements included, is taken from the release
+          # config unchanged; notarization is dropped (it needs Apple's
+          # service and the real key), and so is everything that publishes.
+          yq '{
+            "version": .version,
+            "project_name": "nox",
+            "builds": [.builds[] | select(.id == "nox") | .goos = ["darwin"] | .goarch = ["arm64"]],
+            "notarize": {"macos": [.notarize.macos[] | .enabled = true | del(.notarize)]},
+            "archives": [{"formats": ["binary"]}],
+            "checksum": {"disable": true},
+            "release": {"disable": true},
+            "changelog": {"disable": true}
+          }' .goreleaser.yaml > "$RUNNER_TEMP/sign-only.yaml"
+          cat "$RUNNER_TEMP/sign-only.yaml"
+
+      - name: Make a throwaway signing identity
+        run: scripts/throwaway-signing-cert.sh "$RUNNER_TEMP/throwaway.p12" throwaway
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: 'v2.19.0'
+          args: release --snapshot --clean --skip=before,sbom --config ${{ runner.temp }}/sign-only.yaml
+        env:
+          MACOS_SIGN_P12: ${{ runner.temp }}/throwaway.p12
+          MACOS_SIGN_PASSWORD: throwaway
+
+      - name: Run the signed binary on a one-file Python repository
+        run: |
+          set -euo pipefail
+          bins=(dist/*darwin_arm64*/nox)
+          [ -f "${bins[0]}" ] || { echo "::error::no darwin/arm64 binary in dist/"; ls -R dist; exit 1; }
+          scripts/macos-signed-smoke.sh "${bins[0]}"
