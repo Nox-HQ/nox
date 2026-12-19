@@ -1467,8 +1467,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confidence and the message says so; it names the fixed Go release, and
   `nox fix` proposes `go get toolchain@goX`. A bare `go` line is read only for
   a module that builds a program (a `package main`) and only from Go 1.21, and
-  its findings are info: for a library the line does not decide the toolchain
-  consumers build with, and before 1.21 it is a language version. A binary's
+  its findings are info and manual: for a library the line does not decide the
+  toolchain consumers build with, before 1.21 it is a language version, and
+  `nox fix` does not add a toolchain line a module does not have (the weekly
+  dependency-CVE audit failed main on 119 such plans for example modules,
+  docs/research/concrete-witnesses and examples/multi-stack/api). They are
+  also one finding per go.mod, listing the advisories (all of them in
+  metadata `vuln_ids`, the first eight in the message) and the release that
+  fixes them all, where they were one per advisory: those two modules raised
+  119 findings (about 100 Code Scanning alerts), now 2. Its fingerprint is the module's go line
+  and release, so a newly published advisory does not open a new alert. A
+  toolchain line or a binary still gets one finding per advisory. A binary's
   standard library is now manual (rebuild), not `go get stdlib@v…`, and the fix
   planner skips every finding the scan marked manual.
 

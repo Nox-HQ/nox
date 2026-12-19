@@ -1246,7 +1246,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 
 	use.goLinked, use.goLinkedKnown = linkedGoPkgs, linkedGoKnown && goMods == 1
 	recordImportedFacts(inventory, srcImports, &use)
-	return inventory, fs, nil
+	return inventory, collapseGoDirectiveStdlib(fs), nil
 }
 
 // recordImportedFacts sets PackageFacts.Imported for every package, from the
