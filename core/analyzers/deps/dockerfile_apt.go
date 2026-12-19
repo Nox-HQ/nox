@@ -89,6 +89,8 @@ func packageSteps(content []byte) []stageSteps {
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
 	seq := 0
+	// writes: the base image's working directory is not known.
+	writes := stageWrites{}
 
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
@@ -102,6 +104,7 @@ func packageSteps(content []byte) []stageSteps {
 				stages[strings.ToLower(alias)] = true
 			}
 			cur, shellErrexit = nil, false
+			writes = stageWrites{}
 			if !skipImageRef(m[1], stages) {
 				if name, _ := parseImageRef(m[1]); name != "" {
 					cur = &stageSteps{}
@@ -130,9 +133,16 @@ func packageSteps(content []byte) []stageSteps {
 			cont = strings.HasSuffix(next, `\`)
 			segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(next, `\`)})
 		}
-		if instr == "SHELL" {
+		switch instr {
+		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
 			continue
+		case "WORKDIR":
+			writes.workdir = resolveDir(writes.workdir, strings.Trim(joinSegs(segs), `" `))
+		case "COPY", "ADD":
+			if writes.releaseWriter == "" && coversRelease(copyDest(segs[0].text), writes.workdir) {
+				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
+			}
 		}
 		if isRun {
 			// RUN --mount=type=cache,target=/var/cache/apt … and the other
@@ -170,7 +180,7 @@ func packageSteps(content []byte) []stageSteps {
 		if bodyIsShell {
 			segs[0].text = ""
 		}
-		for _, cmd := range shellScript(segs, errexit) {
+		for _, cmd := range shellScript(segs, errexit, &writes) {
 			seq++
 			addPackageStep(cur, cmd, seq)
 		}
@@ -276,6 +286,8 @@ type shellWord struct {
 // shellCmd is one simple command of a RUN step.
 type shellCmd struct {
 	words []shellWord
+	// raw: the words with their redirections, for what the command writes.
+	raw []shellWord
 	// trusted: the command runs, and its failing fails the RUN step, so the
 	// build. why says otherwise why not, for a pin's note.
 	trusted bool
@@ -309,10 +321,141 @@ func commandName(ws []shellWord) (name string, line int) {
 // one of these names runs instead of it.
 var pkgManagers = map[string]bool{"apt-get": true, "apt": true, "dpkg": true}
 
-// releaseFile is a distribution's release file, which holds VAR=value lines:
-// sourcing it (`. /etc/os-release`, the usual way to read VERSION_CODENAME)
-// sets variables and ends nothing.
-var releaseFile = regexp.MustCompile(`^(?:/etc/(?:os-release|[\w.-]+-release)|/usr/lib/os-release)$`)
+// releasePaths are the os-release files, which hold VAR=value lines:
+// sourcing one (`. /etc/os-release`, the usual way to read VERSION_CODENAME)
+// sets variables and ends nothing, as long as it is the image's own. Other
+// *-release files are not exempt: nothing says what they hold.
+var releasePaths = []string{"/etc/os-release", "/usr/lib/os-release"}
+
+func isReleasePath(p string) bool {
+	p = path.Clean(p)
+	return p == releasePaths[0] || p == releasePaths[1]
+}
+
+// stageWrites is what the stage read so far could have written: its working
+// directory ("" when not known), and the first instruction or command that
+// could write an os-release file, which then stops being exempt.
+type stageWrites struct {
+	workdir       string
+	releaseWriter string
+}
+
+// coversRelease reports whether writing to p, resolved against cwd ("" when
+// not known), could change an os-release file: one of them, a directory
+// above them, or a path nox cannot resolve (computed, a glob, relative to an
+// unknown directory). /etc/os-release is usually a link to
+// /usr/lib/os-release, so a write to either counts for both.
+func coversRelease(p, cwd string) bool {
+	if p == "" {
+		return false
+	}
+	if strings.ContainsAny(p, "$`*?[~") {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		if cwd == "" {
+			return true
+		}
+		p = path.Join(cwd, p)
+	}
+	p = path.Clean(p)
+	for _, r := range releasePaths {
+		if p == r || p == "/" || strings.HasPrefix(r, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveDir is cwd after changing to dir, or "" when it cannot be told.
+func resolveDir(cwd, dir string) string {
+	switch {
+	case dir == "" || strings.ContainsAny(dir, "$`*?[~"):
+		return ""
+	case strings.HasPrefix(dir, "/"):
+		return path.Clean(dir)
+	case cwd == "":
+		return ""
+	}
+	return path.Join(cwd, dir)
+}
+
+// copyDest is the destination of a COPY or ADD: the last argument, in the
+// exec (JSON) form or past the --flags.
+func copyDest(args string) string {
+	args = strings.TrimSpace(args)
+	if strings.HasPrefix(args, "[") {
+		var argv []string
+		if json.Unmarshal([]byte(args), &argv) == nil && len(argv) > 0 {
+			return argv[len(argv)-1]
+		}
+		return ""
+	}
+	fs := strings.Fields(args)
+	for len(fs) > 0 && strings.HasPrefix(fs[0], "--") {
+		fs = fs[1:]
+	}
+	if len(fs) < 2 {
+		return ""
+	}
+	return fs[len(fs)-1]
+}
+
+// fileWriters write the files they are given: cp, mv, ln and install their
+// last argument, tee every argument. Any argument that covers an os-release
+// file counts, which is the cautious reading of `cp -t DIR`.
+var fileWriters = map[string]bool{"cp": true, "mv": true, "ln": true, "install": true, "tee": true}
+
+// writesRelease says what in a command could write an os-release file, or
+// "". cwd is the directory it runs in ("" when not known).
+func writesRelease(ws []shellWord, cwd string) string {
+	for i, w := range ws {
+		m := reRedirection.FindStringSubmatch(w.text)
+		if m == nil {
+			continue
+		}
+		op := w.text[:len(w.text)-len(m[1])]
+		if !strings.Contains(op, ">") {
+			continue
+		}
+		target := m[1]
+		if target == "" && i+1 < len(ws) {
+			target = ws[i+1].text
+		}
+		if strings.HasSuffix(op, ">&") && (target == "-" || strings.Trim(target, "0123456789") == "") {
+			continue // 2>&1: a descriptor, not a file
+		}
+		if coversRelease(target, cwd) {
+			return fmt.Sprintf("a redirection to %s at line %d", target, w.line)
+		}
+	}
+	name, line := commandName(ws)
+	args := wordsAfter(ws, name)
+	inPlace := false
+	if name == "sed" || name == "perl" {
+		for _, a := range args {
+			inPlace = inPlace || strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "i"))
+		}
+	}
+	if !fileWriters[name] && !inPlace {
+		return ""
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && coversRelease(a, cwd) {
+			return fmt.Sprintf("%#q at line %d", name, line)
+		}
+	}
+	return ""
+}
+
+// substCmds are the commands of a word's command substitutions.
+func substCmds(w shellWord) []shellCmd {
+	var out []shellCmd
+	for _, sub := range w.subst {
+		out = append(out, shellScript([]shellSeg{{line: w.line, text: sub}}, false, &stageWrites{})...)
+	}
+	return out
+}
 
 var reKill = regexp.MustCompile(`(?:^|[^\w-])kill(?:\s|$)`)
 
@@ -320,32 +463,37 @@ var reKill = regexp.MustCompile(`(?:^|[^\w-])kill(?:\s|$)`)
 // from running, or from being what nox reads, or "" when it cannot. The
 // rules (nox-hq/nox#1324, review of #1325):
 //
-//   - exit, exec, eval, trap, return, source/. and logout end the step,
-//     or run code nox does not read, unless they run in a subshell (( … ),
-//     $( … ), `…`), whose end is its own. kill counts everywhere: kill $$
-//     ends the step from any subshell.
-//   - source/. of a release file (/etc/os-release, /etc/*-release) only
-//     sets variables. Any other sourced file is code nox does not read.
+//   - exit, exec, trap, return and logout end the step unless they run in a
+//     subshell (( … ), $( … ), `…`), whose end is its own.
+//   - eval and source/. run code nox does not read, which can kill the
+//     step's shell from a subshell too, so they count everywhere, and so
+//     does kill: kill $$ ends the step from any subshell.
+//   - source/. of /etc/os-release or /usr/lib/os-release only sets
+//     variables, unless something earlier in the stage could have written
+//     it (writer): a COPY or ADD over it, a redirection, cp, mv, tee, ln,
+//     install or sed -i aimed at it. Any other sourced file, a *-release
+//     file included, is code nox does not read.
 //   - a command whose name is computed ($x, ${CMD}, $(echo exit)) could be
 //     any of these.
 //   - a function or alias named apt-get, apt or dpkg replaces the package
 //     manager: what a later pin runs is not apt.
-func ender(words []shellWord, subshell bool, defines string) string {
+func ender(words []shellWord, subshell bool, defines string, defLine int, writer string) string {
 	at := func(what string, line int) string { return fmt.Sprintf("%s at line %d", what, line) }
-	line := 0
-	if len(words) > 0 {
-		line = words[0].line
-	}
 	for _, w := range words {
 		for _, sub := range w.subst {
 			if reKill.MatchString(sub) {
 				return at("`kill` in a command substitution", w.line)
 			}
 		}
+		for _, c := range substCmds(w) {
+			if why := ender(c.words, true, "", 0, writer); why != "" {
+				return why + " (in a command substitution)"
+			}
+		}
 	}
 	if defines != "" {
 		if pkgManagers[defines] {
-			return at(fmt.Sprintf("a function named %#q", defines), line)
+			return at(fmt.Sprintf("a function named %#q", defines), defLine)
 		}
 		return ""
 	}
@@ -362,14 +510,17 @@ func ender(words []shellWord, subshell bool, defines string) string {
 			}
 		}
 		return ""
-	case name == "kill":
-		return at("`kill`", nline)
+	case name == "kill" || name == "eval":
+		return at(fmt.Sprintf("%#q", name), nline)
+	case name == "." || name == "source":
+		if args := wordsAfter(words, name); len(args) > 0 && isReleasePath(args[0]) {
+			if writer == "" {
+				return ""
+			}
+			return at(fmt.Sprintf("%#q of %s, which %s could have written,", name, args[0], writer), nline)
+		}
 	case !stepEnders[name] || subshell:
 		return ""
-	case name == "." || name == "source":
-		if args := wordsAfter(words, name); len(args) > 0 && releaseFile.MatchString(args[0]) {
-			return ""
-		}
 	}
 	return at(fmt.Sprintf("%#q", name), nline)
 }
@@ -551,7 +702,7 @@ func substEnd(text string, j int) int {
 //     failure out), or, once errexit is on (SHELL with -e, set -e, a heredoc
 //     run by sh -e), the last command of its list: errexit ignores a failure
 //     anywhere else in an && chain.
-func shellScript(segs []shellSeg, errexit bool) []shellCmd {
+func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 	if len(segs) > 0 && strings.HasPrefix(strings.TrimSpace(segs[0].text), "[") {
 		var argv []string
 		if json.Unmarshal([]byte(joinSegs(segs)), &argv) == nil {
@@ -560,6 +711,10 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 			cmd := shellCmd{trusted: true, why: whyNotFailing}
 			for _, a := range argv {
 				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
+			}
+			cmd.raw = cmd.words
+			if w := writesRelease(cmd.words, sw.workdir); w != "" && sw.releaseWriter == "" {
+				sw.releaseWriter = w
 			}
 			return []shellCmd{cmd}
 		}
@@ -571,8 +726,9 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 		// subshell: the command runs in ( … ), whose exit ends only it.
 		subshell bool
 		// defines is the function a definition names (f() { … },
-		// function f { … }); the definition itself runs nothing.
+		// function f { … }), at defLine; the definition runs nothing.
 		defines string
+		defLine int
 	}
 	type pipeline struct{ cmds []rawCmd }
 	type andOr struct {
@@ -610,9 +766,9 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 	}
 	toks := shellTokens(segs)
 	defineNext := false
-	define := func(name string) {
+	define := func(name string, line int) {
 		endCmd()
-		cmd = rawCmd{defines: name, nested: depth()}
+		cmd = rawCmd{defines: name, defLine: line, nested: depth()}
 		pipe.cmds = append(pipe.cmds, cmd)
 		cmd = rawCmd{}
 		endPipe()
@@ -625,7 +781,7 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 			if len(cmd.words) == 0 {
 				if defineNext {
 					defineNext = false
-					define(w)
+					define(w, t.word.line)
 					continue
 				}
 				switch w {
@@ -669,9 +825,9 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 		case "(":
 			if len(cmd.words) == 1 && ti+1 < len(toks) && toks[ti+1].op == ")" {
 				// name() { … }: a function definition, not a subshell.
-				name := cmd.words[0].text
+				name, line := cmd.words[0].text, cmd.words[0].line
 				cmd = rawCmd{}
-				define(name)
+				define(name, line)
 				ti++
 				continue
 			}
@@ -699,6 +855,20 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 
 	var out []shellCmd
 	skipper := "" // the first earlier command that can end the step
+	cwd := sw.workdir
+	wrote := func(ws []shellWord) {
+		if sw.releaseWriter != "" {
+			return
+		}
+		sw.releaseWriter = writesRelease(ws, cwd)
+		for _, w := range ws {
+			for _, c := range substCmds(w) {
+				if sw.releaseWriter == "" {
+					sw.releaseWriter = writesRelease(c.raw, cwd)
+				}
+			}
+		}
+	}
 	for i, it := range items {
 		last := i == len(items)-1
 		for k, p := range it.pipes {
@@ -710,10 +880,20 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 					trusted, why = false, "after "+skipper+", which can end the step before it runs"
 				}
 				if c.defines == "" {
-					out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted, why: why})
+					out = append(out, shellCmd{words: stripRedirections(c.words), raw: c.words, trusted: trusted, why: why})
 				}
 				if skipper == "" {
-					skipper = ender(c.words, c.subshell, c.defines)
+					skipper = ender(c.words, c.subshell, c.defines, c.defLine, sw.releaseWriter)
+				}
+				wrote(c.words)
+				if name, _ := commandName(c.words); name == "cd" {
+					// A cd in a subshell or a branch leaves the directory
+					// of what follows unknown.
+					dir := ""
+					if args := wordsAfter(c.words, "cd"); len(args) > 0 && !c.nested && !c.subshell {
+						dir = resolveDir(cwd, args[0])
+					}
+					cwd = dir
 				}
 			}
 		}

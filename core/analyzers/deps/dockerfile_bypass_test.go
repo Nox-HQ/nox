@@ -85,9 +85,12 @@ func TestSubshellsAndReleaseFilesDoNotSkipAPin(t *testing.T) {
 		"exit in a subshell":             "RUN (exit 0); " + expatPin + "\n",
 		"apt-sources idiom": "RUN echo \"deb http://deb.debian.org/debian $(. /etc/os-release && echo \"$VERSION_CODENAME\")-backports main\" > /etc/apt/sources.list.d/bp.list \\\n" +
 			" && apt-get update && " + expatPin + "\n",
-		"source os-release":     "RUN . /etc/os-release && " + expatPin + "\n",
-		"source lsb-release":    "RUN source /etc/lsb-release; " + expatPin + "\n",
-		"assignment from subst": "RUN CODENAME=$(. /etc/os-release; echo $VERSION_CODENAME); " + expatPin + "\n",
+		"source os-release":                      "RUN . /etc/os-release && " + expatPin + "\n",
+		"cd away from /etc, relative write":      "WORKDIR /etc\nRUN cd /tmp && echo x > os-release && . /etc/os-release && " + expatPin + "\n",
+		"descriptor duplication is not a write":  "RUN make >/dev/null 2>&1 && . /etc/os-release && " + expatPin + "\n",
+		"source os-release from /usr/lib":        "RUN . /usr/lib/os-release && " + expatPin + "\n",
+		"os-release read after unrelated writes": "WORKDIR /app\nCOPY . .\nRUN echo x > /tmp/log && cp a.conf /etc/app.conf && . /etc/os-release && " + expatPin + "\n",
+		"assignment from subst":                  "RUN CODENAME=$(. /etc/os-release; echo $VERSION_CODENAME); " + expatPin + "\n",
 	}
 	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -130,5 +133,59 @@ func TestUnknownOrShadowedCommandsSkipAPin(t *testing.T) {
 				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
 			}
 		})
+	}
+}
+
+// Review of #1325: the release-file exemption trusted a file the build
+// controls. Only /etc/os-release and /usr/lib/os-release are exempt, and
+// only while nothing earlier in the stage could have written them.
+func TestAReleaseFileTheBuildCanWriteSkipsAPin(t *testing.T) {
+	cases := map[string]string{
+		"overwritten, then sourced":         "RUN echo 'exit 0' > /etc/os-release; . /etc/os-release; " + expatPin + "\n",
+		"appended, then sourced":            "RUN echo 'exit 0' >> /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"appended by an earlier RUN":        "RUN echo 'exit 0' >> /etc/os-release\nRUN . /etc/os-release && " + expatPin + "\n",
+		"another *-release file":            "COPY evil-release /etc/evil-release\nRUN . /etc/evil-release && " + expatPin + "\n",
+		"lsb-release copied in, sourced":    "RUN cp /tmp/x /etc/lsb-release && . /etc/lsb-release && " + expatPin + "\n",
+		"COPY over os-release":              "COPY os-release /etc/os-release\nRUN . /etc/os-release && " + expatPin + "\n",
+		"COPY into /etc":                    "COPY conf/ /etc/\nRUN . /etc/os-release && " + expatPin + "\n",
+		"ADD into the root":                 "ADD rootfs.tar /\nRUN . /etc/os-release && " + expatPin + "\n",
+		"COPY relative under WORKDIR /etc":  "WORKDIR /etc\nCOPY os-release .\nRUN . /etc/os-release && " + expatPin + "\n",
+		"tee":                               "RUN echo 'exit 0' | tee /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"mv":                                "RUN mv /tmp/x /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"ln":                                "RUN ln -sf /tmp/x /usr/lib/os-release && . /usr/lib/os-release && " + expatPin + "\n",
+		"install":                           "RUN install -m 644 /tmp/x /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"sed -i":                            "RUN sed -i '1i exit 0' /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"cd /etc, relative write":           "WORKDIR /app\nRUN cd /etc && echo 'exit 0' > os-release && . /etc/os-release && " + expatPin + "\n",
+		"computed redirect target":          "RUN echo 'exit 0' > \"$F\" && . /etc/os-release && " + expatPin + "\n",
+		"written in a command substitution": "RUN x=$(echo 'exit 0' > /etc/os-release); . /etc/os-release; " + expatPin + "\n",
+		"written in a subshell first":       "RUN (echo 'exit 0' > /etc/os-release); . /etc/os-release; " + expatPin + "\n",
+		"eval in a subshell":                "RUN (eval 'kill $$'); " + expatPin + "\n",
+		"source in a subshell":              "RUN (. /tmp/skip.sh); " + expatPin + "\n",
+		"source in a substitution":          "RUN echo $(. /tmp/skip.sh); " + expatPin + "\n",
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+}
+
+// Review of #1325: the note for a shadowing function said "at line 0".
+func TestShadowingNoteNamesTheDefinitionLine(t *testing.T) {
+	r := scanPinned(t, []byte(golangFrom+"RUN true \\\n && apt-get() { :; }; "+expatPin+"\n"), golangBookwormStatus)
+	for _, d := range r.deg.Items() {
+		if strings.Contains(d.Detail, "line 0") || strings.Contains(d.Impact, "line 0") {
+			t.Errorf("note names line 0: %+v", d)
+		}
+	}
+	if !degradationMentions(r.deg, "a function named `apt-get` at line 3") {
+		t.Errorf("the note should name the definition's line: %v", r.deg.Items())
 	}
 }

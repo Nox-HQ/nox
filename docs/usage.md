@@ -1327,19 +1327,23 @@ successfully whether or not the install did. So is a pin after anything earlier 
 can end the step before the pin runs, or hand the step to code nox doesn't
 read:
 
-- `exit`, `exec`, `eval`, `trap`, `return`, `source`/`.` or `logout`,
-  including inside an `if` branch or a function body (`f() { … }` or
-  `function f { … }`). `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi;
-  apt-get install …` skips the pin on arm64. These don't count inside a
-  subshell (`( … )`, `$( … )`, backticks), which they end instead of the
-  step.
-- `kill`, anywhere, because `kill $$` ends the step even from a subshell.
+- `exit`, `exec`, `trap`, `return` or `logout`, including inside an `if`
+  branch or a function body (`f() { … }` or `function f { … }`).
+  `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi; apt-get install …` skips
+  the pin on arm64. These don't count inside a subshell (`( … )`, `$( … )`,
+  backticks), which they end instead of the step.
+- `eval`, `source`/`.` and `kill`, anywhere: the first two run code nox
+  doesn't read, and `kill $$` ends the step even from a subshell.
 - a command whose name is computed (`$x`, `${CMD}`, `$(echo exit)`).
 - a function or alias named `apt-get`, `apt` or `dpkg`, which replaces the
   package manager.
 
-`. /etc/os-release` (or any `/etc/*-release`) only sets variables, so it
-doesn't count; sourcing any other file does. nox treats a pin like
+Sourcing `/etc/os-release` or `/usr/lib/os-release` only sets variables, so
+it doesn't count, unless something earlier in the build stage could have
+written it: a `COPY` or `ADD` whose destination covers it (`/etc/`, `/`, a
+relative path under `WORKDIR /etc`, or one nox can't resolve), or a
+redirection, `cp`, `mv`, `tee`, `ln`, `install` or `sed -i` aimed at it.
+Sourcing any other file, another `/etc/*-release` included, counts. nox treats a pin like
 those as a step it cannot see, described below. An `apt-get` that installs nothing
 (`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
 `--assume-no`, `-o APT::Get::Simulate=true`) is not an install. A Dockerfile
