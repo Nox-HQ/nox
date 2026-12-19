@@ -7,60 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.72.0] - 2026-12-19
+
 ### Added
 
 - AUTHZ-001 reports a nested record that a Spring or JAX-RS handler never ties to the parent it authorized (Java and Kotlin). `/matters/{matterId}/documents/{docId}`: the handler checks the caller's access to the matter (`assertCanAccess(matterId, user)`, the controller's own `requireBranchOfficer(appId, user)`, or a lookup that takes the caller), then loads the document by `docId` alone, so access to one matter opens every document by id. Not reported when the child lookup takes the parent id, the parent record or the caller (`findByIdAndMatterId`), when a statement compares the child with the parent or the caller (`doc.getMatterId().equals(matterId)`; a comparison with null is not one), when a check names the child, or when one call receives the child and the parent; an authorization annotation, a request-scoped object handed to the lookup and URL-level authorization in the module refute it as before. The Spring reader's other object-level claims stay leads. Dev RealVuln: +12 findings in 2 apps, 5 labelled, the other 7 the same unlabelled defect on sibling routes; TP 2354 -> 2359, F3 45.09 -> 45.18 (Java 32.7 -> 32.9).
 
-### Fixed
-
-- Dependency severities no longer go missing on a large scan with a cold cache (nox-core v0.18.1, [nox-core#30](https://github.com/Nox-HQ/nox-core/issues/30)). Fetching advisory details shared one 4-second retry budget across the whole phase, so a big cold fetch ran out of time, reported `advisory_detail` as degraded and failed `nox ci-gate` with 0 new findings. Each record now gets its own retry budget, an HTTP 429 slows the requests down instead of counting as a failure, and the whole phase is capped at min(2 min + 100 ms per advisory ID, 15 min). Also picks up nox-core's Go and `golang.org/x/net` security updates.
-- AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
-
-### Fixed
-
-- AUTHZ-001 read three more Express and Fastify shapes:
-  - `app.addHook('onRequest', async (req, reply) => { if (...) await authenticate(req, reply) })` now counts as authentication: an inline hook that hands the request to an authentication-named function. The route inventory (AUTHN-001/002, `nox model`) credits such a hook only when it is unconditional, so a login route it exempts keeps its brute-force finding.
-  - `registerLeaseRoutes(app)`, a function imported by name whose first parameter is the receiver its routes are registered on, now mounts its file behind the hooks installed before the call.
-  - `await logAudit({ userId: req.user.id, entityId: id })`, a recording call (log, audit, record, track, emit, notify, ...) whose result is discarded, no longer counts as an ownership check.
-  Dev RealVuln: +17 AUTHZ-001 findings in 4 apps, 2 labelled; TP 2352 -> 2354, F3 45.07 -> 45.09.
-
-### Changed
-
-- Three kinds of made-up or third-party values are no longer reported as secrets or personal data. An e-mail address in an `INSERT`/`REPLACE` row of a `.sql` script (DATA-001) is a seed record the script creates — the demo admin of `ry_20260417.sql` or `mall.sql` — like the seed files already excluded; statements end at `;` or a T-SQL `GO`, and an `UPDATE`, a comment after the row, or an `INSERT` outside a `.sql` file is still reported. The generic entropy rules SEC-161 and SEC-162 are dropped inside dependency trees (`node_modules`, `vendor`, `site-packages`, ...), where a random-looking constant is the dependency's; every format-specific secret rule is still reported there. Minified libraries are skipped by the secrets analyzer under each bundler's spelling (`swagger-ui-bundle.js`, `raphael-min.js`, `redoc.standalone.js`, `browser.umd.js`), as `*.min.js` and `*.bundle.js` already were. Dev RealVuln: -373 FP, no TP lost (F3 44.7 -> 45.1).
-- Java written with a whole method, or several members, on one line is now analysed. The statement splitter cut only at semicolons outside brackets, so `String u(@RequestParam String id){jdbc.update(sql+id);return"u";}` stayed one statement that was neither a method header nor a statement, and nothing in the method was read; a line is now cut after each block `{` that has code after it (braces inside parentheses and array initializers are left alone). A method annotation with arguments on the header line (`@PostMapping("/d") String d(...) {`) no longer names the method after the annotation. Spring's `JdbcTemplate.update(sql, args...)` (`jdbc.update`, `jdbcTemplate.update`) is now an SQL-injection sink in Java, Kotlin, Scala and Groovy, and Scala and Groovy gain the rest of the JdbcTemplate query methods; a value passed as a bind parameter after constant SQL is not reported. Java `write` is a reflected-XSS sink only on a writer or stream the response handed out (a local assigned from `getWriter()` or `getOutputStream()`, or the inline `response.getWriter().write(...)` chain): read by method name alone, every audit-log, file and stream write of a request value was XSS. Dev RealVuln, the 43 repositories with JVM sources: +28 TP, +32 FP (Java F3 32.4 -> 33.5); 25 pattern-rule findings give way to taint findings on the same lines.
-- TAINT-014 (mass assignment, CWE-915) reads a JVM object parsed from text the client sent as the whole object: a cookie or request parameter given to Jackson `readValue` or Gson `fromJson`, directly or after `URLDecoder.decode`, a Base64 decoder or `new String(...)`, and then copied onto a record (`BeanUtils.copyProperties`). Also reported through a helper method that parses and copies, a helper that returns the parsed object (including behind a `x == null ? null : readDraft(x)` guard), and a parsed object handed on to another helper. A field read off the parsed object, a parse of a constant, and a parse of a value computed from the request are not reported.
-- TAINT-014 (mass assignment, CWE-915) reads three more ways the whole request reaches a record, and stops reading two shapes as the whole object. Reported now: a string the client sent parsed as JSON (`JSON.parse(req.body.draft)`, `JSON.parse(decoded)` of a request value, Python `json.loads(request.POST.get('draft'))`), a body with an empty fallback (`request.body || {}`, `?? {}`, Python `request.json or {}`), and query-builder writes (Drizzle `db.update(t).set(x)` / `db.insert(t).values(x)`, Kysely `updateTable(...).set` / `insertInto(...).values`) on a data-layer receiver. A parse of a constant, a file or another parsed value is not the client's object; `Map.set`, `res.set` and an Immutable.js `state.update(...).set(...)` are not writes, and AGENTFLOW-002 does not treat `set`/`values` as dangerous sinks. No longer reported: the object handed to a call inside the write (`Object.assign(user, pick(dto, ['name']))`, `JSON.stringify(dto)` in an audit field), and a shorthand property, which is one column (`values({ userId, details })`, `where: { id }`; Prisma's `{ data }` is still the row). Dev RealVuln: +20 TP, -18 FP (F3 44.2 -> 44.6; TS/JS 50.4 -> 51.6).
-- Spring and JAX-RS controllers now get object-level authorization leads ("test it with two user accounts"). A handler whose path variable, request parameter or form field names an id (`@PathVariable Long id`, `@RequestParam ids`, `@PathParam`, Kotlin `id: Long`) and passes it to a lookup, update or delete is a lead unless something the handler can see scopes the call: an authorization annotation (`@PreAuthorize`, `@Secured`, `@RequiresPermissions`, a project's own `@CheckPermission`), the signed-in user read in the body or handed to the lookup, an explicit check, or URL-level authorization in the same module (a security metadata source, authorization manager or access-decision voter). They stay leads even with AUTHZ-001 enabled: most such lookups are scoped inside a service this reader cannot follow, and as findings the claim measured +10 TP against +404 FP on RealVuln dev (F3 44.2 -> 44.0). The scan's coverage line names them.
-- AUTHN-002 and AUTHN-003 no longer miss ordinary logins. A Flask route served on `methods=['GET', 'POST']` is read as the POST it accepts, not as GET. On an Express route whose path names logging in, registering or a reset, three things no longer count as a session in front of it: Passport's `authenticate()` (it runs the strategy that checks the password), a guest-only guard (`isNotAuthenticated`), and a handler passed as the route's only argument (`router.post('/forgotpw', authHandler.forgotPw)`). `forgotpw` and `resetpw` are read as reset paths. Dev RealVuln: +4 TP, +14 FP (F3 44.1 -> 44.2); the CSRF rule (AUTHN-004) also sees the Flask routes that accept POST.
-- APPCFG-002 (CWE-942) reports a reflected origin: `Access-Control-Allow-Origin`
-  set to the request's own `Origin` header, read in the same statement or
-  assigned to a variable up to 30 lines above (`request.getHeader("Origin")`,
-  `request.headers.get("origin")`, `req.headers.origin`, `$_SERVER['HTTP_ORIGIN']`,
-  a Spring `@RequestHeader("Origin")` parameter), in Python, Java, Kotlin,
-  JavaScript/TypeScript, Go, PHP, Ruby and C#. A browser sends credentials to
-  a reflected origin, which it refuses for `*`. Not reported when the origin,
-  or a host parsed from it, is checked first (membership, equality with a
-  value, a prefix/suffix/pattern test, a name like `allowed` or `trusted`).
-  The wildcard is now read in every one of those languages as well: Spring
-  `@CrossOrigin(originPatterns = "*")` with any attribute order, Micronaut
-  `allowedOriginsRegex = ".*"`, Go `cors.AllowAll()`/`AllowAllOrigins: true`/
-  an `AllowOriginFunc` returning true, ASP.NET `AllowAnyOrigin()`/
-  `SetIsOriginAllowed(_ => true)`, PHP `header('Access-Control-Allow-Origin: *')`
-  and Laravel `allowed_origins`, rack-cors `origins '*'`. Dev RealVuln:
-  +42 TP, +21 FP (F3 43.4 -> 44.1; Python 55.9 -> 57.6, Java 31.3 -> 32.0);
-  every new finding read, the 19 TS/JS FPs are unchecked reflections the
-  benchmark does not label.
-- APPCFG-001 reports Spring Boot actuator exposure by what it exposes: an
-  `exposure.include` list naming `env`, `configprops`, `heapdump`,
-  `threaddump`, `shutdown`, `jolokia`, `logfile`, `loggers`,
-  `httptrace`/`httpexchanges` or `sessions` (properties, inline, flow or block
-  YAML lists), not only `*`. Exposure findings carry CWE-16 as well as CWE-215.
-  `health,info,prometheus`, `exclude` lists, `include` under other keys and dev
-  profiles are not reported. Dev RealVuln: +11 TP, +28 FP (F3 42.9 -> 43.1);
-  the FP rise is mostly the second CWE on already-reported `*` sites, every
-  finding read.
-
-### Added
 
 - HARDEN-001 (CWE-295) now covers every language, not only Go. Reported where
   code switches certificate or host-name verification off with the language's
@@ -120,6 +72,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and so is a value assigned from an escaping call in the 25 lines before;
   it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +58
   unlabelled (F3 41.6 -> 42.0; Java 30.8 -> 31.1, Python 52.2 -> 52.6).
+
+### Changed
+
+- Three kinds of made-up or third-party values are no longer reported as secrets or personal data. An e-mail address in an `INSERT`/`REPLACE` row of a `.sql` script (DATA-001) is a seed record the script creates — the demo admin of `ry_20260417.sql` or `mall.sql` — like the seed files already excluded; statements end at `;` or a T-SQL `GO`, and an `UPDATE`, a comment after the row, or an `INSERT` outside a `.sql` file is still reported. The generic entropy rules SEC-161 and SEC-162 are dropped inside dependency trees (`node_modules`, `vendor`, `site-packages`, ...), where a random-looking constant is the dependency's; every format-specific secret rule is still reported there. Minified libraries are skipped by the secrets analyzer under each bundler's spelling (`swagger-ui-bundle.js`, `raphael-min.js`, `redoc.standalone.js`, `browser.umd.js`), as `*.min.js` and `*.bundle.js` already were. Dev RealVuln: -373 FP, no TP lost (F3 44.7 -> 45.1).
+- Java written with a whole method, or several members, on one line is now analysed. The statement splitter cut only at semicolons outside brackets, so `String u(@RequestParam String id){jdbc.update(sql+id);return"u";}` stayed one statement that was neither a method header nor a statement, and nothing in the method was read; a line is now cut after each block `{` that has code after it (braces inside parentheses and array initializers are left alone). A method annotation with arguments on the header line (`@PostMapping("/d") String d(...) {`) no longer names the method after the annotation. Spring's `JdbcTemplate.update(sql, args...)` (`jdbc.update`, `jdbcTemplate.update`) is now an SQL-injection sink in Java, Kotlin, Scala and Groovy, and Scala and Groovy gain the rest of the JdbcTemplate query methods; a value passed as a bind parameter after constant SQL is not reported. Java `write` is a reflected-XSS sink only on a writer or stream the response handed out (a local assigned from `getWriter()` or `getOutputStream()`, or the inline `response.getWriter().write(...)` chain): read by method name alone, every audit-log, file and stream write of a request value was XSS. Dev RealVuln, the 43 repositories with JVM sources: +28 TP, +32 FP (Java F3 32.4 -> 33.5); 25 pattern-rule findings give way to taint findings on the same lines.
+- TAINT-014 (mass assignment, CWE-915) reads a JVM object parsed from text the client sent as the whole object: a cookie or request parameter given to Jackson `readValue` or Gson `fromJson`, directly or after `URLDecoder.decode`, a Base64 decoder or `new String(...)`, and then copied onto a record (`BeanUtils.copyProperties`). Also reported through a helper method that parses and copies, a helper that returns the parsed object (including behind a `x == null ? null : readDraft(x)` guard), and a parsed object handed on to another helper. A field read off the parsed object, a parse of a constant, and a parse of a value computed from the request are not reported.
+- TAINT-014 (mass assignment, CWE-915) reads three more ways the whole request reaches a record, and stops reading two shapes as the whole object. Reported now: a string the client sent parsed as JSON (`JSON.parse(req.body.draft)`, `JSON.parse(decoded)` of a request value, Python `json.loads(request.POST.get('draft'))`), a body with an empty fallback (`request.body || {}`, `?? {}`, Python `request.json or {}`), and query-builder writes (Drizzle `db.update(t).set(x)` / `db.insert(t).values(x)`, Kysely `updateTable(...).set` / `insertInto(...).values`) on a data-layer receiver. A parse of a constant, a file or another parsed value is not the client's object; `Map.set`, `res.set` and an Immutable.js `state.update(...).set(...)` are not writes, and AGENTFLOW-002 does not treat `set`/`values` as dangerous sinks. No longer reported: the object handed to a call inside the write (`Object.assign(user, pick(dto, ['name']))`, `JSON.stringify(dto)` in an audit field), and a shorthand property, which is one column (`values({ userId, details })`, `where: { id }`; Prisma's `{ data }` is still the row). Dev RealVuln: +20 TP, -18 FP (F3 44.2 -> 44.6; TS/JS 50.4 -> 51.6).
+- Spring and JAX-RS controllers now get object-level authorization leads ("test it with two user accounts"). A handler whose path variable, request parameter or form field names an id (`@PathVariable Long id`, `@RequestParam ids`, `@PathParam`, Kotlin `id: Long`) and passes it to a lookup, update or delete is a lead unless something the handler can see scopes the call: an authorization annotation (`@PreAuthorize`, `@Secured`, `@RequiresPermissions`, a project's own `@CheckPermission`), the signed-in user read in the body or handed to the lookup, an explicit check, or URL-level authorization in the same module (a security metadata source, authorization manager or access-decision voter). They stay leads even with AUTHZ-001 enabled: most such lookups are scoped inside a service this reader cannot follow, and as findings the claim measured +10 TP against +404 FP on RealVuln dev (F3 44.2 -> 44.0). The scan's coverage line names them.
+- AUTHN-002 and AUTHN-003 no longer miss ordinary logins. A Flask route served on `methods=['GET', 'POST']` is read as the POST it accepts, not as GET. On an Express route whose path names logging in, registering or a reset, three things no longer count as a session in front of it: Passport's `authenticate()` (it runs the strategy that checks the password), a guest-only guard (`isNotAuthenticated`), and a handler passed as the route's only argument (`router.post('/forgotpw', authHandler.forgotPw)`). `forgotpw` and `resetpw` are read as reset paths. Dev RealVuln: +4 TP, +14 FP (F3 44.1 -> 44.2); the CSRF rule (AUTHN-004) also sees the Flask routes that accept POST.
+- APPCFG-002 (CWE-942) reports a reflected origin: `Access-Control-Allow-Origin`
+  set to the request's own `Origin` header, read in the same statement or
+  assigned to a variable up to 30 lines above (`request.getHeader("Origin")`,
+  `request.headers.get("origin")`, `req.headers.origin`, `$_SERVER['HTTP_ORIGIN']`,
+  a Spring `@RequestHeader("Origin")` parameter), in Python, Java, Kotlin,
+  JavaScript/TypeScript, Go, PHP, Ruby and C#. A browser sends credentials to
+  a reflected origin, which it refuses for `*`. Not reported when the origin,
+  or a host parsed from it, is checked first (membership, equality with a
+  value, a prefix/suffix/pattern test, a name like `allowed` or `trusted`).
+  The wildcard is now read in every one of those languages as well: Spring
+  `@CrossOrigin(originPatterns = "*")` with any attribute order, Micronaut
+  `allowedOriginsRegex = ".*"`, Go `cors.AllowAll()`/`AllowAllOrigins: true`/
+  an `AllowOriginFunc` returning true, ASP.NET `AllowAnyOrigin()`/
+  `SetIsOriginAllowed(_ => true)`, PHP `header('Access-Control-Allow-Origin: *')`
+  and Laravel `allowed_origins`, rack-cors `origins '*'`. Dev RealVuln:
+  +42 TP, +21 FP (F3 43.4 -> 44.1; Python 55.9 -> 57.6, Java 31.3 -> 32.0);
+  every new finding read, the 19 TS/JS FPs are unchecked reflections the
+  benchmark does not label.
+- APPCFG-001 reports Spring Boot actuator exposure by what it exposes: an
+  `exposure.include` list naming `env`, `configprops`, `heapdump`,
+  `threaddump`, `shutdown`, `jolokia`, `logfile`, `loggers`,
+  `httptrace`/`httpexchanges` or `sessions` (properties, inline, flow or block
+  YAML lists), not only `*`. Exposure findings carry CWE-16 as well as CWE-215.
+  `health,info,prometheus`, `exclude` lists, `include` under other keys and dev
+  profiles are not reported. Dev RealVuln: +11 TP, +28 FP (F3 42.9 -> 43.1);
+  the FP rise is mostly the second CWE on already-reported `*` sites, every
+  finding read.
+
+### Fixed
+
+- Dependency severities no longer go missing on a large scan with a cold cache (nox-core v0.18.1, [nox-core#30](https://github.com/Nox-HQ/nox-core/issues/30)). Fetching advisory details shared one 4-second retry budget across the whole phase, so a big cold fetch ran out of time, reported `advisory_detail` as degraded and failed `nox ci-gate` with 0 new findings. Each record now gets its own retry budget, an HTTP 429 slows the requests down instead of counting as a failure, and the whole phase is capped at min(2 min + 100 ms per advisory ID, 15 min). Also picks up nox-core's Go and `golang.org/x/net` security updates.
+- AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
+
+
+- AUTHZ-001 read three more Express and Fastify shapes:
+  - `app.addHook('onRequest', async (req, reply) => { if (...) await authenticate(req, reply) })` now counts as authentication: an inline hook that hands the request to an authentication-named function. The route inventory (AUTHN-001/002, `nox model`) credits such a hook only when it is unconditional, so a login route it exempts keeps its brute-force finding.
+  - `registerLeaseRoutes(app)`, a function imported by name whose first parameter is the receiver its routes are registered on, now mounts its file behind the hooks installed before the call.
+  - `await logAudit({ userId: req.user.id, entityId: id })`, a recording call (log, audit, record, track, emit, notify, ...) whose result is discarded, no longer counts as an ownership check.
+  Dev RealVuln: +17 AUTHZ-001 findings in 4 apps, 2 labelled; TP 2352 -> 2354, F3 45.07 -> 45.09.
 
 ## [1.71.0] - 2026-12-14
 
