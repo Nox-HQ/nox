@@ -121,3 +121,29 @@ jobs:
           done
           [ "$fail" -eq 0 ] || exit 1
           echo "all darwin binaries are Developer ID signed and notarized"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          persist-credentials: false
+
+      # A valid, notarized signature is not a binary that runs: v1.71.0 and
+      # v1.72.0 passed the step above and were SIGKILLed on their first
+      # tree-sitter parse, for want of an entitlement (#1317).
+      - name: Run each signed binary on a one-file Python repository
+        run: |
+          fail=0
+          for b in darwin/*; do
+            chmod +x "$b"
+            case "$b" in
+              *arm64*) ;;
+              *amd64*)
+                if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+                  echo "::warning file=$b::Rosetta is not installed on this runner; the amd64 binary was not run"
+                  continue
+                fi ;;
+            esac
+            echo "== $b"
+            src/scripts/macos-signed-smoke.sh "$b" || fail=1
+          done
+          [ "$fail" -eq 0 ] || exit 1

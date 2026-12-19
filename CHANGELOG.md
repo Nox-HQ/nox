@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
+- The ISO 27001 assessment matched a finding by CWE only when the finding's `cwe` was exactly that one CWE. A finding listing several, such as `CWE-89, CWE-327`, matched none of them. It now matches any CWE in the list. `Finding.CWEs()` returns the parsed list, so other consumers don't need to parse the raw string.
+
+## [1.72.1] - 2026-12-19
+
+### Fixed
+
+- **The macOS binaries of 1.71.0 and 1.72.0 are broken: upgrade to 1.72.1.** On macOS, from the GitHub release or the Homebrew cask, 1.71.0 and 1.72.0 stop with exit 137 on any repository that contains a Python, JavaScript, TypeScript or other tree-sitter file, including a pre-push hook that runs `nox scan`. A repository with only Go files is not affected, and neither are Linux, Windows or a `go install` build. The macOS release binaries of 1.71.0 and 1.72.0 were killed by the kernel (SIGKILL, "Code Signature Invalid", exit 137) as soon as a scan parsed a Python, JavaScript, TypeScript or other tree-sitter file ([#1317](https://github.com/Nox-HQ/nox/issues/1317)). The release signs them with the hardened runtime, which notarization requires. The hardened runtime refuses to execute memory a process wrote itself, and the tree-sitter grammars run in wazero, whose compiler does exactly that. The darwin binaries are now signed with one entitlement, `com.apple.security.cs.allow-unsigned-executable-memory` (`packaging/macos/nox.entitlements`), and keep the hardened runtime and notarization; `allow-jit` is not enough, because wazero does not map its code with `MAP_JIT`. Binaries built with `go build` or `go install`, and the Linux and Windows releases, were not affected. A new pull-request check signs a darwin binary through the release's own signing configuration (with a throwaway certificate) and scans a one-file Python repository with it; the manual signing check runs the same scan on binaries signed with the real key.
 - CRYPTO-003 read five more shapes of a credential kept as a fast digest (Python, JavaScript/TypeScript, Java/Kotlin):
   - A code a person types to get in counts as a credential: `deskCode`, `portal_code` and `accessCode`. A bare `code`, an error code or a one-time verification code still does not.
   - A digest held in a local whose next use names a credential's digest is reported. Examples are `supplied` compared with `getPortalCodeDigest()`, and `stored` read from a `lab.interface_code_hash` setting.
@@ -17,8 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A bcrypt or PBKDF2 work factor can now be an environment default (`parseInt(process.env.X || '4')`, `int(os.environ.get('X', '4'))`) or a ternary's literal branch.
 
   On RealVuln dev this adds 9 true positives, taking F3 from 45.2 to 45.3 and Java from 32.9 to 33.1. The 9 new unlabelled findings were each read and are real. They include four AES keys taken from a single SHA-256 of a passphrase.
-- CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
-- The ISO 27001 assessment matched a finding by CWE only when the finding's `cwe` was exactly that one CWE. A finding listing several, such as `CWE-89, CWE-327`, matched none of them. It now matches any CWE in the list. `Finding.CWEs()` returns the parsed list, so other consumers don't need to parse the raw string.
 
 ## [1.72.0] - 2026-12-19
 

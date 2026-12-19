@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	core/treesitter runs its grammars in wazero, whose compiler writes native
+	code into anonymous pages and makes them executable. The hardened runtime
+	kills a process that executes such pages unless it holds this entitlement
+	(#1317). com.apple.security.cs.allow-jit is not enough: wazero does not map
+	with MAP_JIT. Grant nothing else.
+	-->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>
