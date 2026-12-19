@@ -27,7 +27,11 @@ func servePluginArtifact(t *testing.T) *httptest.Server {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	body := []byte("#!/bin/sh\necho plugin\n")
-	_ = tw.WriteHeader(&tar.Header{Name: "nox-plugin", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	exe := "nox-plugin"
+	if runtime.GOOS == "windows" {
+		exe += ".exe" // an executable there is named so
+	}
+	_ = tw.WriteHeader(&tar.Header{Name: exe, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()
 	_ = gz.Close()
