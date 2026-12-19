@@ -293,6 +293,22 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 	return installed, nil
 }
 
+// Evict removes a digest's blob and extracted files from the cache, so the
+// next Fetch downloads and verifies the artifact again. A digest that is not
+// cached is not an error.
+func (s *Store) Evict(digest string) error {
+	if !isRealDigest(digest) {
+		return fmt.Errorf("%q is not a digest", digest)
+	}
+	if err := os.RemoveAll(s.extractPath(digest)); err != nil {
+		return err
+	}
+	if err := os.Remove(s.BlobPath(digest)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // Has reports whether a blob with the given digest exists in the cache.
 func (s *Store) Has(digest string) bool {
 	_, err := os.Stat(s.BlobPath(digest))

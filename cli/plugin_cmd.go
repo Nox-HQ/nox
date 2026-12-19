@@ -570,9 +570,21 @@ func runPluginUpdate(args []string) int {
 			continue
 		}
 
-		if ve.Version == ip.Version {
+		problem := ip.BinaryProblem()
+		if ve.Version == ip.Version && problem == "" {
 			fmt.Printf("%s@%s is up to date.\n", name, ip.Version)
 			continue
+		}
+		if ve.Version == ip.Version {
+			// The version is current but its binary is not usable: fetch it
+			// again (#1271). The cached copy is dropped first, so a changed
+			// binary is replaced by the registry's bytes, checked against the
+			// registry's digest, not re-used.
+			fmt.Printf("%s@%s: %s; restoring it.\n", name, ip.Version, problem)
+			if err := store.Evict(ip.Digest); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: cannot clear the cached %s@%s: %v\n", name, ip.Version, err)
+				continue
+			}
 		}
 
 		artifact, err := store.Fetch(ctx, name, ve)
@@ -606,7 +618,11 @@ func runPluginUpdate(args []string) int {
 		newIP.RecordBinaryDigest()
 		st.AddPlugin(newIP)
 		updated++
-		fmt.Printf("Updated %s: %s -> %s\n", name, ip.Version, ve.Version)
+		if ve.Version == ip.Version {
+			fmt.Printf("Restored %s@%s\n", name, ve.Version)
+		} else {
+			fmt.Printf("Updated %s: %s -> %s\n", name, ip.Version, ve.Version)
+		}
 	}
 
 	// GC old artifacts.
@@ -650,9 +666,9 @@ func runPluginList(args []string) int {
 	}
 	required := requiredPluginsForDir(cwd)
 
-	var inactive int
+	var inactive, broken int
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tVERSION\tTRUST\tINSTALLED\tACTIVE HERE")
+	_, _ = fmt.Fprintln(w, "NAME\tVERSION\tTRUST\tINSTALLED\tACTIVE HERE\tSTATUS")
 	for i := range st.Plugins {
 		p := &st.Plugins[i]
 		active := "no"
@@ -661,10 +677,20 @@ func runPluginList(args []string) int {
 		} else {
 			inactive++
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			p.Name, p.Version, p.TrustLevel, p.InstalledAt.Format("2006-01-02"), active)
+		status := "ok"
+		if problem := p.BinaryProblem(); problem != "" {
+			status = "broken: " + problem
+			broken++
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			p.Name, p.Version, p.TrustLevel, p.InstalledAt.Format("2006-01-02"), active, status)
 	}
 	_ = w.Flush()
+
+	if broken > 0 {
+		fmt.Printf("\n%d installed plugin(s) cannot run: their binary is missing or changed since install.\n"+
+			"Restore them with: nox plugin update <name>\n", broken)
+	}
 
 	if inactive > 0 {
 		fmt.Printf("\n%d installed plugin(s) will not run in this directory: they are not listed\n"+

@@ -73,6 +73,26 @@ func (p *InstalledPlugin) RecordBinaryDigest() {
 	}
 }
 
+// BinaryProblem says what is wrong with the installed executable, or "" when
+// it is there and is the binary measured at install (#1271). A cache cleanup
+// can remove an extracted artifact while state.json still lists the plugin,
+// and a scan then reports the plugin as unusable while `plugin list` and
+// `plugin update` said all was well.
+func (p *InstalledPlugin) BinaryProblem() string {
+	if p.BinaryPath == "" {
+		return "no binary recorded"
+	}
+	if _, err := os.Stat(p.BinaryPath); err != nil {
+		return "binary missing at " + p.BinaryPath
+	}
+	if p.BinaryDigest != "" {
+		if d, err := fileDigest(p.BinaryPath); err != nil || d != p.BinaryDigest {
+			return "binary changed since install"
+		}
+	}
+	return ""
+}
+
 // State persists registry sources and installed plugins across CLI invocations.
 type State struct {
 	Sources []registry.Source `json:"sources"`
