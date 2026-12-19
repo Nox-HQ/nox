@@ -11,7 +11,7 @@ import (
 
 	osvsource "github.com/nox-hq/nox-core/vulnsource/osv"
 	nox "github.com/nox-hq/nox/core"
-	"github.com/nox-hq/nox/core/analyzers/deps"
+	depsanalyzer "github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/attack"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/plugincap"
@@ -528,7 +528,7 @@ func TestAdvisoryDetailDegradationHasAHeadline(t *testing.T) {
 func TestImageDegradationsAreNotReportedAsManifests(t *testing.T) {
 	got := degradationLimits([]nox.Degradation{
 		{Kind: "lockfile_parse", Advisory: true,
-			Detail: "Dockerfile" + deps.ImageDegradationMarker + "golang@sha256:abc: the build changes its packages without naming their versions (line 10: apt-get upgrade)",
+			Detail: "Dockerfile" + depsanalyzer.ImageDegradationMarker + "golang@sha256:abc: the build changes its packages without naming their versions (line 10: apt-get upgrade)",
 			Impact: "the packages those steps install or upgrade were NOT checked"},
 		{Kind: "lockfile_parse", Advisory: true,
 			Detail: "requirements.txt: no lockfile", Impact: "versions were read as declared ranges"},
