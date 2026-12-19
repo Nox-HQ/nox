@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AUTHZ-001 reports a nested record that a Spring or JAX-RS handler never ties to the parent it authorized (Java and Kotlin). `/matters/{matterId}/documents/{docId}`: the handler checks the caller's access to the matter (`assertCanAccess(matterId, user)`, the controller's own `requireBranchOfficer(appId, user)`, or a lookup that takes the caller), then loads the document by `docId` alone, so access to one matter opens every document by id. Not reported when the child lookup takes the parent id, the parent record or the caller (`findByIdAndMatterId`), when a statement compares the child with the parent or the caller (`doc.getMatterId().equals(matterId)`; a comparison with null is not one), when a check names the child, or when one call receives the child and the parent; an authorization annotation, a request-scoped object handed to the lookup and URL-level authorization in the module refute it as before. The Spring reader's other object-level claims stay leads. Dev RealVuln: +12 findings in 2 apps, 5 labelled, the other 7 the same unlabelled defect on sibling routes; TP 2354 -> 2359, F3 45.09 -> 45.18 (Java 32.7 -> 32.9).
+
 ### Fixed
 
 - AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
