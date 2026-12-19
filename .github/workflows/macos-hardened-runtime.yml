@@ -40,7 +40,7 @@ on:
       - 'scripts/macos-signed-smoke.sh'
       - 'scripts/throwaway-signing-cert.sh'
       - '.github/workflows/macos-hardened-runtime.yml'
-  workflow_dispatch: # nox:ignore IAC-308 -- also run by hand before a release
+  workflow_dispatch: # nox:ignore IAC-308,IAC-155 -- also run by hand before a release; contents: read, no secrets, it publishes nothing
 
 permissions:
   contents: read
