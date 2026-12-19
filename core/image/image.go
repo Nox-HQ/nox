@@ -735,13 +735,14 @@ func (c Contents) WithDebVersions(versions map[string]string) (Contents, []DebCh
 	sort.Strings(names)
 	changes := make([]DebChange, 0, len(names))
 	debs := append([]DebPackage(nil), c.Debs...)
+	byName := make(map[string][]int, len(debs))
+	for i, d := range debs {
+		byName[d.Name] = append(byName[d.Name], i)
+	}
 	for _, name := range names {
 		ch := DebChange{Binary: name, Version: versions[name]}
-		for i := range debs {
+		for _, i := range byName[name] {
 			d := &debs[i]
-			if d.Name != name {
-				continue
-			}
 			ch.Installed = true
 			ch.Before, ch.Source, ch.SourceBefore = d.Version, d.Source, d.SourceVersion
 			after, reason := sourceVersionFor(*d, ch.Version)

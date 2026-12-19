@@ -325,3 +325,158 @@ func TestPinsThatCannotBeAppliedAreRecorded(t *testing.T) {
 		t.Errorf("util-linux should follow the bsdutils pin: %v", r.inv.Packages())
 	}
 }
+
+const (
+	golangFrom = "FROM docker.io/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff\n"
+	expatPin   = "apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6"
+)
+
+// A pin counts only where apt's failure fails the build. In each of these the
+// RUN step succeeds whether the install did or not, so the image may still
+// hold deb12u5: reading the pin as an install was a silent all-clear (review
+// of #1322). Each is reported at the base image's version and says why.
+func TestPinWhoseFailureDoesNotFailTheBuildIsNotTrusted(t *testing.T) {
+	cases := map[string]string{
+		"or before":         "RUN true || " + expatPin + "\n",
+		"or true after":     "RUN " + expatPin + " || true\n",
+		"or colon after":    "RUN " + expatPin + " || :\n",
+		"semicolon, no -e":  "RUN " + expatPin + "; rm -rf /var/lib/apt/lists/*\n",
+		"heredoc, echo":     "RUN <<EOF\n" + expatPin + "\necho done\nEOF\n",
+		"subshell, exit 0":  "RUN (" + expatPin + "; exit 0)\n",
+		"backgrounded":      "RUN " + expatPin + " &\n",
+		"piped":             "RUN " + expatPin + " | tee /tmp/apt.log\n",
+		"if condition":      "RUN if " + expatPin + "; then echo ok; fi\n",
+		"negated":           "RUN ! " + expatPin + "\n",
+		"brace group":       "RUN { " + expatPin + "; true; }\n",
+		"and then or":       "RUN " + expatPin + " && echo ok || echo failed\n",
+		"set -e turned off": "RUN set -e; set +e; " + expatPin + "; true\n",
+		"in a for loop":     "RUN for p in libexpat1; do " + expatPin + "; done\n",
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: DEBIAN-CVE-2026-113351 reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if f.Metadata["image_changed_at_lines"] == "" || !strings.Contains(f.Message, "pinned, in a command whose failure does not fail the build") {
+				t.Errorf("the finding should say the pin may not have applied: %s", f.Message)
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, in a command whose failure does not fail the build") {
+				t.Errorf("the scan should record the untrusted pin: %v", r.deg.Items())
+			}
+		})
+	}
+}
+
+// Where the failure does fail the build, the pin holds: errexit from set -e,
+// SHELL or the heredoc's shell; the last list of the step; redirections;
+// RUN --mount (a cache mount is the usual apt pattern).
+func TestPinWhoseFailureFailsTheBuildIsTrusted(t *testing.T) {
+	cases := map[string]string{
+		"and chain, last list":  "RUN apt-get update && " + expatPin + " && rm -rf /var/lib/apt/lists/*\n",
+		"set -e, then ;":        "RUN set -eux; " + expatPin + "; rm -rf /var/lib/apt/lists/*\n",
+		"set -o errexit":        "RUN set -o errexit; " + expatPin + "; true\n",
+		"SHELL with -e":         "SHELL [\"/bin/bash\", \"-eo\", \"pipefail\", \"-c\"]\nRUN " + expatPin + "; rm -rf /var/lib/apt/lists/*\n",
+		"heredoc with set -e":   "RUN <<EOF\nset -e\n" + expatPin + "\necho done\nEOF\n",
+		"bash -e heredoc":       "RUN bash -e <<EOF\n" + expatPin + "\necho done\nEOF\n",
+		"redirected":            "RUN " + expatPin + " >/dev/null 2>&1 && echo ok\n",
+		"cache mount":           "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked " + expatPin + "\n",
+		"exec form":             `RUN ["apt-get", "install", "-y", "--only-upgrade", "libexpat1=2.5.0-1+deb12u6"]` + "\n",
+		"or in an earlier list": "RUN apt-get update || true\nRUN " + expatPin + "\n",
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the pin's failure fails the build, so deb12u6 is what ships; still reported: %s", f.Message)
+			}
+		})
+	}
+}
+
+// apt-get options under which nothing is installed: a pin there is no install.
+func TestAptThatInstallsNothingIsNotAPin(t *testing.T) {
+	for _, opt := range []string{"-s", "--simulate", "--dry-run", "--just-print", "--no-act", "--recon",
+		"-d", "--download-only", "--print-uris", "--assume-no", "-sy", "-yd", "-o APT::Get::Simulate=true", "-oAPT::Get::Download-Only=1"} {
+		t.Run(opt, func(t *testing.T) {
+			run := "RUN apt-get install -y " + opt + " libexpat1=2.5.0-1+deb12u6\n"
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Errorf("apt-get %s installs nothing; expat must stay at deb12u5 (reported=%v)", opt, ok)
+			}
+		})
+	}
+	// And -o with an explicit false still installs.
+	r := scanPinned(t, []byte(golangFrom+"RUN apt-get install -y -o APT::Get::Simulate=false libexpat1=2.5.0-1+deb12u6\n"), golangBookwormStatus)
+	if _, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+		t.Error("APT::Get::Simulate=false installs; the pin should hold")
+	}
+}
+
+// Two images, only the second pinned: each image's steps are its own. Run
+// against steps[0] for every image, or steps counted instead of matched by
+// FROM line, and the pin lands on the wrong image (mutants M5 and M4).
+func TestPinsStayWithTheirImage(t *testing.T) {
+	cache := t.TempDir()
+	d1 := seedImage(t, cache, map[string]string{"etc/os-release": bookwormRelease, "var/lib/dpkg/status": golangBookwormStatus, "etc/hostname": "one\n"})
+	d2 := seedImage(t, cache, map[string]string{"etc/os-release": bookwormRelease, "var/lib/dpkg/status": golangBookwormStatus, "etc/hostname": "two\n"})
+	scan := func(t *testing.T, df string) map[string]string {
+		t.Helper()
+		dir := t.TempDir()
+		p := filepath.Join(dir, "Dockerfile")
+		if err := os.WriteFile(p, []byte(df), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := NewAnalyzer(WithSource(expatSource()), WithDegradations(&degrade.Degradations{}),
+			WithImages(&image.Client{CacheDir: cache, Offline: true}))
+		_, fs, err := a.ScanArtifacts(context.Background(), []discovery.Artifact{{Path: "Dockerfile", AbsPath: p, Type: discovery.Container}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expatAt := map[string]string{} // digest -> expat version with DEBIAN-CVE-2026-113351, "" if none
+		for _, f := range fs.Findings() {
+			if f.Metadata["vuln_id"] == "DEBIAN-CVE-2026-113351" {
+				_, dg, _ := strings.Cut(f.Metadata["image"], "@")
+				expatAt[dg] = f.Metadata["version"]
+			}
+		}
+		return expatAt
+	}
+	img := "docker.io/library/golang:1.26.12-bookworm@"
+	t.Run("second image pinned", func(t *testing.T) {
+		got := scan(t, "FROM "+img+d1+" AS one\nRUN echo one\nFROM "+img+d2+" AS two\nRUN "+expatPin+"\n")
+		if got[d1] != "2.5.0-1+deb12u5" || got[d2] != "" {
+			t.Errorf("unpinned image %s: %q (want deb12u5); pinned image %s: %q (want cleared)", d1[:15], got[d1], d2[:15], got[d2])
+		}
+	})
+	t.Run("first image pinned", func(t *testing.T) {
+		got := scan(t, "FROM "+img+d1+" AS one\nRUN "+expatPin+"\nFROM "+img+d2+" AS two\nRUN echo two\n")
+		if got[d1] != "" || got[d2] != "2.5.0-1+deb12u5" {
+			t.Errorf("pinned image: %q (want cleared); unpinned image: %q (want deb12u5)", got[d1], got[d2])
+		}
+	})
+	t.Run("heredoc FROM between the stages", func(t *testing.T) {
+		got := scan(t, "FROM "+img+d1+" AS one\nCOPY <<SQL /init.sql\nSELECT *\nFROM users\nSQL\nFROM "+img+d2+" AS two\nRUN "+expatPin+"\n")
+		if got[d1] != "2.5.0-1+deb12u5" || got[d2] != "" {
+			t.Errorf("unpinned image: %q (want deb12u5); pinned image: %q (want cleared)", got[d1], got[d2])
+		}
+	})
+}
+
+// A long list of steps is cut in what a person reads.
+func TestBlindStepsAreCappedInMessages(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(golangFrom)
+	for i := 0; i < 12; i++ {
+		b.WriteString("RUN apt-get upgrade -y\n")
+	}
+	r := scanPinned(t, []byte(b.String()), golangBookwormStatus)
+	f := r.vulns["DEBIAN-CVE-2026-113351"]
+	if !strings.Contains(f.Message, "and 7 more") || strings.Count(f.Message, "apt-get upgrade") != 5 {
+		t.Errorf("message should list 5 steps and count the rest: %s", f.Message)
+	}
+	if !degradationMentions(r.deg, "and 7 more") {
+		t.Errorf("degradation should list 5 steps and count the rest: %v", r.deg.Items())
+	}
+}

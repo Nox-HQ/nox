@@ -107,9 +107,13 @@ type appliedPin struct {
 // returns the source packages that moved, by (name, version). A pin nox
 // cannot apply is recorded as a degradation saying what was not checked.
 func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, steps stageSteps) map[[2]string]appliedPin {
-	versions := steps.pinVersions()
-	if len(versions) == 0 {
+	last := steps.lastPins()
+	if len(last) == 0 {
 		return nil
+	}
+	versions := make(map[string]string, len(last))
+	for b, p := range last {
+		versions[b] = p.version
 	}
 	if len(contents.Debs) == 0 {
 		a.degradations.AddAdvisory(degrade.Lockfile,
@@ -121,7 +125,7 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 	*contents, changes = contents.WithDebVersions(versions)
 	out := map[[2]string]appliedPin{}
 	for _, ch := range changes {
-		pin := steps.lastPin(ch.Binary)
+		pin := last[ch.Binary]
 		switch {
 		case !ch.Installed && pin.onlyUpgrade:
 			// --only-upgrade of a package the image does not have installs
@@ -150,12 +154,12 @@ func (a *Analyzer) noteBlindSteps(dockerfile, ref string, steps stageSteps) {
 	if len(steps.blind) == 0 {
 		return
 	}
-	var what []string
+	what := make([]string, 0, len(steps.blind))
 	for _, b := range steps.blind {
 		what = append(what, fmt.Sprintf("line %d: %s", b.line, b.what))
 	}
 	a.degradations.AddAdvisory(degrade.Lockfile,
-		fmt.Sprintf("%s"+ImageDegradationMarker+"%s: the build changes its packages without naming their versions (%s)", dockerfile, ref, strings.Join(what, "; ")),
+		fmt.Sprintf("%s"+ImageDegradationMarker+"%s: the build changes its packages without naming their versions (%s)", dockerfile, ref, capList(what, "; ")),
 		"the packages those steps install or upgrade were NOT checked, and a finding against the base image's version of a package they upgrade may be fixed in the built image; "+
 			"pin the version (apt-get install name=version) for nox to check it")
 }
@@ -167,13 +171,29 @@ func blindNote(meta map[string]string, imageRef string, steps []aptBlind) string
 		return ""
 	}
 	var lines, what []string
+	seen := map[int]bool{}
 	for _, b := range steps {
-		lines = append(lines, strconv.Itoa(b.line))
+		if !seen[b.line] {
+			seen[b.line] = true
+			lines = append(lines, strconv.Itoa(b.line))
+		}
 		what = append(what, fmt.Sprintf("line %d (%s)", b.line, b.what))
 	}
-	meta["image_changed_at_lines"] = strings.Join(lines, ",")
+	meta["image_changed_at_lines"] = capList(lines, ",")
 	return fmt.Sprintf(" [version read from base image %s; the build changes it at %s without naming a version, so the built image may differ: nox reads the base image, not the built one]",
-		imageRef, strings.Join(what, ", "))
+		imageRef, capList(what, ", "))
+}
+
+// maxListed bounds a list written into a message: a Dockerfile with thousands
+// of package steps must not put thousands of them on every finding.
+const maxListed = 5
+
+// capList joins the first maxListed items, then says how many more there are.
+func capList(items []string, sep string) string {
+	if len(items) <= maxListed {
+		return strings.Join(items, sep)
+	}
+	return fmt.Sprintf("%s%sand %d more", strings.Join(items[:maxListed], sep), sep, len(items)-maxListed)
 }
 
 // uncheckedImageRefs leaves out the base images whose contents were read:
