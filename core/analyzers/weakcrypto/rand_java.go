@@ -197,7 +197,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 					" produces a value named for a security use (" + hit + "); use java.security.SecureRandom",
 				Location: findings.Location{FilePath: art.Path, StartLine: line, EndLine: line},
 				Metadata: map[string]string{
-					"cwe":      "CWE-338",
+					"cwe":      randCWE,
 					"function": d.fn,
 					"context":  hit,
 					"language": "java",

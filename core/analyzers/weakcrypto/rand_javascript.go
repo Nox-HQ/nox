@@ -301,7 +301,7 @@ func scanInsecureRandomJS(fs *findings.FindingSet, art discovery.Artifact, conte
 					" produces a value named for a security use (" + hit + "); use crypto.randomInt, crypto.randomBytes or crypto.randomUUID",
 				Location: findings.Location{FilePath: art.Path, StartLine: line, EndLine: line},
 				Metadata: map[string]string{
-					"cwe":      "CWE-338",
+					"cwe":      randCWE,
 					"function": fn,
 					"context":  hit,
 					"language": "javascript",

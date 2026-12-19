@@ -95,6 +95,14 @@ import (
 // randRuleID is the insecure-randomness rule.
 const randRuleID = "CRYPTO-002"
 
+// randCWE is the weakness every CRYPTO-002 finding claims, in every language.
+// CWE-338 (a cryptographically weak PRNG) is the precise one. CWE-330 (use of
+// insufficiently random values) is its parent, and it is the class most
+// reviewers and scanners file a `java.util.Random` or `Math.random()` token
+// under; both describe the same line. The findings model splits a list on
+// commas (findings.cweIDs), so a consumer matching either CWE finds it.
+const randCWE = "CWE-338, CWE-330"
+
 // mathRandPaths are the import paths that bind a predictable PRNG. Both the v1
 // and v2 packages are deterministic; v2 changed the algorithm and the API, not
 // the guarantee. `crypto/rand` is deliberately absent — it is the CORRECT API,
@@ -227,7 +235,7 @@ func randRule() *rules.Rule {
 			"https://pkg.go.dev/crypto/rand",
 			"https://docs.python.org/3/library/secrets.html",
 		},
-		Metadata: map[string]string{"cwe": "CWE-338"},
+		Metadata: map[string]string{"cwe": randCWE},
 	}
 }
 
@@ -314,7 +322,7 @@ func scanInsecureRandom(fs *findings.FindingSet, art discovery.Artifact, content
 				EndLine:   line,
 			},
 			Metadata: map[string]string{
-				"cwe":      "CWE-338",
+				"cwe":      randCWE,
 				"function": fn,
 				"context":  hit,
 			},
