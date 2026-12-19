@@ -38,6 +38,14 @@ func TestRequestToUserControlledURL(t *testing.T) {
 		{"allowlist checks a different URL", "server/a.ts", "if (!ALLOWED_HOSTS.includes(new URL(config.apiUrl).host)) throw err;\nawait fetch(webhook.url);\n"},
 		{"allowlist checks another request field", "app/hooks.py", "if not is_private(req.form['mirror']):\n    pass\nrequests.post(hook.url)\n"},
 		{"allowlist declared but not used", "server/routes.ts", "const allowedManifestFeedHosts = new Set([\"feeds.example\"]);\nconst feedUrl = cookies.preferred_manifest_source;\nconst response = await fetch(feedUrl);\n"},
+		// #1279: the check must be on the value that is requested, and a check.
+		{"allowlist checks req.query.url, fetch req.body.url", "server/a.ts", "if (!ALLOWED_HOSTS.includes(new URL(req.query.url).host)) throw err;\nawait fetch(req.body.url);\n"},
+		{"allowlist checks the same field of another record", "server/a.ts", "if (!allowedHosts.has(new URL(other.url).host)) throw err;\nawait fetch(webhook.url);\n"},
+		{"alias's source object, other field checked", "server/kb.ts", "const parsed = new URL(dto.sourceUrl);\nif (!ALLOWED_HOSTS.has(new URL(dto.mirrorUrl).hostname)) throw err;\nawait fetch(parsed.toString());\n"},
+		{"log message names the allowlist", "server/a.ts", "console.log('allowlist check skipped for', webhook.url);\nawait fetch(webhook.url);\n"},
+		{"log line passes the allowlist and the url", "server/a.ts", "logger.info(allowedHosts, webhook.url);\nawait fetch(webhook.url);\n"},
+		{"python log message names validate_url", "app/hooks.py", "log.info(\"validate_url skipped: %s\", hook.url)\nrequests.post(hook.url)\n"},
+		{"comment names the allowlist", "server/a.ts", "// TODO: allowlist webhook.url\nawait fetch(webhook.url);\n"},
 	}
 	for _, c := range pos {
 		if got := count(c.path, c.src); got != 1 {
@@ -61,6 +69,10 @@ func TestRequestToUserControlledURL(t *testing.T) {
 		{"allowlist checked", "server/a.ts", "if (!ALLOWED_HOSTS.includes(new URL(webhook.url).host)) throw err;\nawait fetch(webhook.url);\n"},
 		{"host derived from the URL checked", "server/a.ts", "const host = new URL(body.callbackUrl).hostname;\nif (!allowedHosts.has(host)) throw err;\nawait fetch(body.callbackUrl);\n"},
 		{"private address checked", "app/hooks.py", "if is_private(hook.url):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"python membership", "app/hooks.py", "if urlparse(hook.url).hostname not in ALLOWED_HOSTS:\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"python ipaddress", "app/hooks.py", "if ipaddress.ip_address(socket.gethostbyname(urlparse(hook.url).hostname)).is_private:\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"java receiver check", "Ctl.java", "String probe(@RequestParam String url){\n  if (InetAddress.getByName(URI.create(url).getHost()).isSiteLocalAddress()) throw new X();\n  client.get().uri(url).retrieve();\n"},
+		{"validator call", "server/a.ts", "await validateUrl(req.body.callbackUrl);\nawait fetch(req.body.callbackUrl);\n"},
 		{"browser code", "frontend/src/api.ts", "await fetch(item.imageUrl);\n"},
 		{"test code", "src/hooks.test.ts", "await fetch(webhook.url);\n"},
 		{"a fetch method of another object", "server/cache.ts", "const v = await cache.fetch(item.imageUrl);\n"},
