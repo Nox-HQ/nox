@@ -124,6 +124,7 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 	var changes []image.DebChange
 	*contents, changes = contents.WithDebVersions(versions)
 	out := map[[2]string]appliedPin{}
+	var absent []string
 	for _, ch := range changes {
 		pin := last[ch.Binary]
 		switch {
@@ -131,9 +132,7 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 			// --only-upgrade of a package the image does not have installs
 			// nothing.
 		case !ch.Installed:
-			a.degradations.AddAdvisory(degrade.Lockfile,
-				fmt.Sprintf("%s"+ImageDegradationMarker+"%s: line %d installs %s=%s, a package the image does not have", dockerfile, ref, pin.line, ch.Binary, ch.Version),
-				"it was NOT checked: the base image's dpkg status does not say which source package, the name advisories use, it is built from")
+			absent = append(absent, fmt.Sprintf("line %d installs %s=%s", pin.line, ch.Binary, ch.Version))
 		case ch.SourceAfter == "":
 			a.degradations.AddAdvisory(degrade.Lockfile,
 				fmt.Sprintf("%s"+ImageDegradationMarker+"%s: line %d pins %s=%s, but %s", dockerfile, ref, pin.line, ch.Binary, ch.Version, ch.Reason),
@@ -144,6 +143,11 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 				seq:      pin.seq,
 			}
 		}
+	}
+	if len(absent) > 0 {
+		a.degradations.AddAdvisory(degrade.Lockfile,
+			fmt.Sprintf("%s"+ImageDegradationMarker+"%s: the build pins packages the image does not have (%s)", dockerfile, ref, capList(absent, "; ")),
+			"they were NOT checked: the base image's dpkg status does not say which source package, the name advisories use, they are built from")
 	}
 	return out
 }

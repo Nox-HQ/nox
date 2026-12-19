@@ -1314,8 +1314,20 @@ version. A finding against it points at the pin's line, carries
 `version_source: dockerfile_pin`, `pinned_package` and `base_image_version`,
 and its remedy is to raise the pin. Only the named binary moves: an installed
 libexpat1-dev keeps expat's old version, and with it the old advisories. The
-shell form, the exec form and heredocs are read; a stage built `FROM` another
-stage is not followed.
+shell form, the exec form, heredocs and `RUN --mount=…` are read; a stage built
+`FROM` another stage is not followed.
+
+A pin counts only where apt's failure fails the build. That means the pin is
+in an `&&` chain in the step's last list, or, once errexit is on (`SHELL` with
+`-e`, `set -e`, or `bash -e <<EOF`), last in its list. It must not be in a
+pipeline, a `( )` or `{ }` group, an `if` or a loop, behind `!` or `&`, or in a
+list with `||`. `apt-get install x=v || true`, `apt-get install x=v; rm -rf …`
+under a plain `sh -c`, and a heredoc that ends in `echo done` all build
+successfully whether or not the install did. nox treats a pin like those as a
+step it cannot see, described below. An `apt-get` that installs nothing
+(`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
+`--assume-no`, `-o APT::Get::Simulate=true`) is not an install. A Dockerfile
+over 1 MiB is not read.
 
 Steps that change packages without naming versions (`apt-get upgrade`, an
 unpinned `apt-get install`, `dpkg -i`, `apk upgrade`, `dnf upgrade`) are not

@@ -72,7 +72,7 @@ Version: 2.5.0-1+deb12u5
 
 // seedImage writes a one-layer image holding files into an image cache, and
 // returns its manifest digest.
-func seedImage(t *testing.T, cache string, files map[string]string) string {
+func seedImage(t testing.TB, cache string, files map[string]string) string {
 	t.Helper()
 	put := func(b []byte) string {
 		sum := sha256.Sum256(b)
@@ -111,7 +111,7 @@ var reFromDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 
 // pinTree writes a fixture Dockerfile with its FROM digest replaced by
 // digest, the seeded image's.
-func pinTree(t *testing.T, dockerfile []byte, digest string) []discovery.Artifact {
+func pinTree(t testing.TB, dockerfile []byte, digest string) []discovery.Artifact {
 	t.Helper()
 	dir := t.TempDir()
 	df := filepath.Join(dir, "Dockerfile")
@@ -178,7 +178,7 @@ type scanResult struct {
 	deg   *degrade.Degradations
 }
 
-func scanPinned(t *testing.T, dockerfile []byte, status string) scanResult {
+func scanPinned(t testing.TB, dockerfile []byte, status string) scanResult {
 	t.Helper()
 	cache := t.TempDir()
 	digest := seedImage(t, cache, map[string]string{"etc/os-release": bookwormRelease, "var/lib/dpkg/status": status})
@@ -313,7 +313,7 @@ func TestPinsThatCannotBeAppliedAreRecorded(t *testing.T) {
 		"    cpp=4:12.2.0-4 \\\n" +
 		"    bsdutils=1:2.38.1-5+deb12u4\n")
 	r := scanPinned(t, df, golangBookwormStatus)
-	if !degradationMentions(r.deg, "line 3 installs curl=7.88.1-10+deb12u14", "NOT checked") {
+	if !degradationMentions(r.deg, "the build pins packages the image does not have (line 3 installs curl=7.88.1-10+deb12u14)", "NOT checked") {
 		t.Errorf("a pinned package the base lacks is not checked, and must say so: %v", r.deg.Items())
 	}
 	if !degradationMentions(r.deg, "line 4 pins cpp=4:12.2.0-4", "gcc-defaults") {
@@ -391,7 +391,26 @@ func TestPinWhoseFailureFailsTheBuildIsTrusted(t *testing.T) {
 			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
 				t.Errorf("the pin's failure fails the build, so deb12u6 is what ships; still reported: %s", f.Message)
 			}
+			// Nothing else is read into the step: not the redirections
+			// (>/dev/null, 2>&1), not the RUN flags, not the heredoc line.
+			for _, d := range r.deg.Items() {
+				if strings.Contains(d.Detail, "apt-get install") || strings.Contains(d.Detail, "/dev/null") || strings.Contains(d.Detail, "--mount") {
+					t.Errorf("a trusted pin left a step nox could not see: %s", d.Detail)
+				}
+			}
 		})
+	}
+}
+
+// Pinned twice in one stage, a binary ends at its last pin (a downgrade too:
+// apt refuses one without --allow-downgrades, and the build fails).
+func TestTheLastPinWins(t *testing.T) {
+	u5 := "apt-get install -y --allow-downgrades libexpat1=2.5.0-1+deb12u5"
+	if r := scanPinned(t, []byte(golangFrom+"RUN "+u5+"\nRUN "+expatPin+"\n"), golangBookwormStatus); r.vulns["DEBIAN-CVE-2026-113351"].RuleID != "" {
+		t.Error("deb12u6 is pinned last; the advisory it fixes must clear")
+	}
+	if r := scanPinned(t, []byte(golangFrom+"RUN "+expatPin+"\nRUN "+u5+"\n"), golangBookwormStatus); r.vulns["DEBIAN-CVE-2026-113351"].RuleID == "" {
+		t.Error("deb12u5 is pinned last; the advisory must be reported")
 	}
 }
 
