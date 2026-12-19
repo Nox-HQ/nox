@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AUTHZ-003 reports a Spring or JAX-RS handler, in Java or Kotlin, that is missing the authorization check its siblings carry (CWE-862). It fires when most handlers in a controller carry an authorization annotation (`@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@RequiresPermissions`, `@SaCheckPermission`) and the handler carries none while it calls a data method on a service or repository the controller holds. The usual case is an unguarded `queryById` or `list` beside guarded add, edit and remove handlers.
+
+  The rule stays quiet for a handler whose route is public, a sign-in flow or the caller's own record, a handler that reads or checks the caller, one that only fills a view or forwards to another tier's API, and every handler of a controller that is annotated as a whole. It does not read URL rules in a security configuration, so a route restricted there is a false positive.
+
+  On RealVuln dev it adds 34 findings: 9 true positives and 25 unlabelled. I read all 25: about 18 are reads or writes of admin records any signed-in user can make, and about 5 are reference data such as dictionaries that the UI reads for everyone. Java F3 goes from 33.1 to 33.5, and overall F3 from 45.3 to 45.5.
+
 ### Fixed
 
 - CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
