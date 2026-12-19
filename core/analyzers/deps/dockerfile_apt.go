@@ -2,6 +2,7 @@ package deps
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -266,14 +267,124 @@ type shellSeg struct {
 type shellWord struct {
 	text string
 	line int
+	// subst are the bodies of the command substitutions in the word
+	// ($(…) and `…`): they run in a subshell, so they cannot end the step,
+	// but a kill there still can.
+	subst []string
 }
 
 // shellCmd is one simple command of a RUN step.
 type shellCmd struct {
 	words []shellWord
-	// trusted: the command failing fails the RUN step, so the build.
+	// trusted: the command runs, and its failing fails the RUN step, so the
+	// build. why says otherwise why not, for a pin's note.
 	trusted bool
+	why     string
 }
+
+// stepEnders can end a RUN step before a later command runs, or hand the
+// step to something else: `exit 0; apt-get install x=v` builds without the
+// install (nox-hq/nox#1324). eval and source run code nox does not read; trap
+// sets a handler that runs at exit and can choose the status; exec replaces
+// the shell. Counted wherever they appear, in a branch or a function too:
+// `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi` skips the pin on arm64.
+var stepEnders = map[string]bool{
+	"exit": true, "exec": true, "eval": true, "trap": true, "return": true,
+	"source": true, ".": true, "kill": true, "logout": true,
+}
+
+// commandName is what a command runs, past VAR=value assignments and the
+// builtin/command wrappers.
+func commandName(ws []shellWord) (name string, line int) {
+	for _, w := range ws {
+		if reEnvAssignment.MatchString(w.text) || w.text == "builtin" || w.text == "command" {
+			continue
+		}
+		return w.text, w.line
+	}
+	return "", 0
+}
+
+// pkgManagers are the commands a pin is read from. A function or an alias by
+// one of these names runs instead of it.
+var pkgManagers = map[string]bool{"apt-get": true, "apt": true, "dpkg": true}
+
+// releaseFile is a distribution's release file, which holds VAR=value lines:
+// sourcing it (`. /etc/os-release`, the usual way to read VERSION_CODENAME)
+// sets variables and ends nothing.
+var releaseFile = regexp.MustCompile(`^(?:/etc/(?:os-release|[\w.-]+-release)|/usr/lib/os-release)$`)
+
+var reKill = regexp.MustCompile(`(?:^|[^\w-])kill(?:\s|$)`)
+
+// ender says why a command can keep a later command in the same RUN step
+// from running, or from being what nox reads, or "" when it cannot. The
+// rules (nox-hq/nox#1324, review of #1325):
+//
+//   - exit, exec, eval, trap, return, source/. and logout end the step,
+//     or run code nox does not read, unless they run in a subshell (( … ),
+//     $( … ), `…`), whose end is its own. kill counts everywhere: kill $$
+//     ends the step from any subshell.
+//   - source/. of a release file (/etc/os-release, /etc/*-release) only
+//     sets variables. Any other sourced file is code nox does not read.
+//   - a command whose name is computed ($x, ${CMD}, $(echo exit)) could be
+//     any of these.
+//   - a function or alias named apt-get, apt or dpkg replaces the package
+//     manager: what a later pin runs is not apt.
+func ender(words []shellWord, subshell bool, defines string) string {
+	at := func(what string, line int) string { return fmt.Sprintf("%s at line %d", what, line) }
+	line := 0
+	if len(words) > 0 {
+		line = words[0].line
+	}
+	for _, w := range words {
+		for _, sub := range w.subst {
+			if reKill.MatchString(sub) {
+				return at("`kill` in a command substitution", w.line)
+			}
+		}
+	}
+	if defines != "" {
+		if pkgManagers[defines] {
+			return at(fmt.Sprintf("a function named %#q", defines), line)
+		}
+		return ""
+	}
+	name, nline := commandName(words)
+	switch {
+	case name == "":
+		return ""
+	case strings.HasPrefix(name, "$") || strings.Contains(name, "`"):
+		return at(fmt.Sprintf("a command whose name is computed (%s)", name), nline)
+	case name == "alias":
+		for _, w := range words {
+			if a, _, ok := strings.Cut(w.text, "="); ok && pkgManagers[a] {
+				return at(fmt.Sprintf("an alias for %#q", a), w.line)
+			}
+		}
+		return ""
+	case name == "kill":
+		return at("`kill`", nline)
+	case !stepEnders[name] || subshell:
+		return ""
+	case name == "." || name == "source":
+		if args := wordsAfter(words, name); len(args) > 0 && releaseFile.MatchString(args[0]) {
+			return ""
+		}
+	}
+	return at(fmt.Sprintf("%#q", name), nline)
+}
+
+// wordsAfter is the words following the command name.
+func wordsAfter(words []shellWord, name string) []string {
+	for i, w := range words {
+		if w.text == name {
+			return wordTexts(words[i+1:])
+		}
+	}
+	return nil
+}
+
+const whyNotFailing = "in a command whose failure does not fail the build"
 
 // shellTok is a word or an operator (&&, ||, |, ;, &, (, )).
 type shellTok struct {
@@ -289,18 +400,35 @@ func shellTokens(segs []shellSeg) []shellTok {
 	var toks []shellTok
 	var word strings.Builder
 	inWord, wordLine := false, 0
+	var substs []string
 	endWord := func() {
 		if inWord {
-			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine}})
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs}})
 		}
 		word.Reset()
 		inWord = false
+		substs = nil
 	}
 	add := func(c byte, line int) {
 		if !inWord {
 			inWord, wordLine = true, line
 		}
 		word.WriteByte(c)
+	}
+	// substitution consumes $(…), $((…)), ${…} or `…` starting at text[j]
+	// into the word, and returns the index of its last byte.
+	substitution := func(text string, j, line int) int {
+		end := substEnd(text, j)
+		for k := j; k < end; k++ {
+			add(text[k], line)
+		}
+		switch {
+		case strings.HasPrefix(text[j:], "$(") && end-1 > j+2:
+			substs = append(substs, text[j+2:end-1])
+		case text[j] == '`' && end-1 > j+1:
+			substs = append(substs, text[j+1:end-1])
+		}
+		return end - 1
 	}
 	op := func(o string) {
 		endWord()
@@ -319,13 +447,18 @@ func shellTokens(segs []shellSeg) []shellTok {
 				next = text[j+1]
 			}
 			prevRedir := inWord && word.Len() > 0 && strings.ContainsRune("<>", rune(word.String()[word.Len()-1]))
+			opensSubst := c == '`' || c == '$' && (next == '(' || next == '{')
 			switch {
+			case quote == '"' && opensSubst:
+				j = substitution(text, j, s.line)
 			case quote != 0:
 				if c == quote {
 					quote = 0
 				} else {
 					word.WriteByte(c)
 				}
+			case opensSubst:
+				j = substitution(text, j, s.line)
 			case c == '\'' || c == '"':
 				if !inWord {
 					inWord, wordLine = true, s.line
@@ -359,6 +492,50 @@ func shellTokens(segs []shellSeg) []shellTok {
 	return toks
 }
 
+// substEnd is the index just past the substitution starting at text[j]: $(…)
+// and $((…)) to their balanced ), ${…} to its }, `…` to the next `. One that
+// does not close on the line runs to its end.
+func substEnd(text string, j int) int {
+	if text[j] == '`' {
+		if k := strings.IndexByte(text[j+1:], '`'); k >= 0 {
+			return j + 1 + k + 1
+		}
+		return len(text)
+	}
+	openB, closeB := byte('('), byte(')')
+	if text[j+1] == '{' {
+		openB, closeB = '{', '}'
+	}
+	depth := 0
+	var q byte
+	for i := j + 1; i < len(text); i++ {
+		c := text[i]
+		if q != 0 {
+			switch {
+			case c == '\\' && q == '"':
+				i++
+			case c == q:
+				q = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			q = c
+		case '\\':
+			i++
+		case openB:
+			depth++
+		case closeB:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(text)
+}
+
 // shellScript reads an instruction (shell form, or exec form) as simple
 // commands, each marked trusted when its failure fails the RUN step.
 //
@@ -380,7 +557,7 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 		if json.Unmarshal([]byte(joinSegs(segs)), &argv) == nil {
 			// The exec form runs one command, with no shell: its status is
 			// the step's.
-			cmd := shellCmd{trusted: true}
+			cmd := shellCmd{trusted: true, why: whyNotFailing}
 			for _, a := range argv {
 				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
 			}
@@ -391,6 +568,11 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 	type rawCmd struct {
 		words  []shellWord
 		nested bool
+		// subshell: the command runs in ( … ), whose exit ends only it.
+		subshell bool
+		// defines is the function a definition names (f() { … },
+		// function f { … }); the definition itself runs nothing.
+		defines string
 	}
 	type pipeline struct{ cmds []rawCmd }
 	type andOr struct {
@@ -426,12 +608,30 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 		}
 		item = andOr{}
 	}
-	for _, t := range shellTokens(segs) {
+	toks := shellTokens(segs)
+	defineNext := false
+	define := func(name string) {
+		endCmd()
+		cmd = rawCmd{defines: name, nested: depth()}
+		pipe.cmds = append(pipe.cmds, cmd)
+		cmd = rawCmd{}
+		endPipe()
+	}
+	for ti := 0; ti < len(toks); ti++ {
+		t := toks[ti]
 		switch t.op {
 		case "":
 			w := t.word.text
 			if len(cmd.words) == 0 {
+				if defineNext {
+					defineNext = false
+					define(w)
+					continue
+				}
 				switch w {
+				case "function":
+					defineNext = true
+					continue
 				case "if", "while", "until", "for", "case":
 					compound++
 					cmd.nested = true
@@ -456,6 +656,7 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 					continue
 				}
 				cmd.nested = cmd.nested || depth()
+				cmd.subshell = paren > 0
 			}
 			cmd.words = append(cmd.words, t.word)
 		case "|":
@@ -466,6 +667,14 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 			endPipe()
 			item.hasOr = true
 		case "(":
+			if len(cmd.words) == 1 && ti+1 < len(toks) && toks[ti+1].op == ")" {
+				// name() { … }: a function definition, not a subshell.
+				name := cmd.words[0].text
+				cmd = rawCmd{}
+				define(name)
+				ti++
+				continue
+			}
 			endCmd()
 			if compound == 0 {
 				paren++
@@ -489,13 +698,23 @@ func shellScript(segs []shellSeg, errexit bool) []shellCmd {
 	endItem(false)
 
 	var out []shellCmd
+	skipper := "" // the first earlier command that can end the step
 	for i, it := range items {
 		last := i == len(items)-1
 		for k, p := range it.pipes {
 			for _, c := range p.cmds {
 				trusted := !c.nested && len(p.cmds) == 1 && !it.hasOr && !it.background &&
 					(last || (errexit && k == len(it.pipes)-1))
-				out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted})
+				why := whyNotFailing
+				if skipper != "" {
+					trusted, why = false, "after "+skipper+", which can end the step before it runs"
+				}
+				if c.defines == "" {
+					out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted, why: why})
+				}
+				if skipper == "" {
+					skipper = ender(c.words, c.subshell, c.defines)
+				}
 			}
 		}
 		// A top-level `set -e` (or +e) changes what fails the step from here.
@@ -545,7 +764,7 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 	line := cmd[0].line
 	switch tool := path.Base(cmd[0].text); tool {
 	case "apt-get", "apt":
-		addApt(st, tool, cmd[1:], line, seq, sc.trusted)
+		addApt(st, tool, cmd[1:], line, seq, sc)
 	case "dpkg":
 		for _, w := range cmd[1:] {
 			if w.text == "-i" || w.text == "--install" {
@@ -654,7 +873,7 @@ func aptConfigInstallsNothing(kv string) bool {
 	return true
 }
 
-func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, trusted bool) {
+func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, sc shellCmd) {
 	if aptInstallsNothing(args) {
 		return
 	}
@@ -682,7 +901,7 @@ func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, truste
 				continue
 			case pinned && version != "" && !strings.ContainsAny(version, "$*?[`"):
 				name, _, _ = strings.Cut(name, ":") // libexpat1:amd64
-				if trusted {
+				if sc.trusted {
 					st.pins = append(st.pins, aptPin{binary: name, version: version, line: s.line, onlyUpgrade: onlyUpgrade, seq: seq})
 				} else {
 					distrusted = append(distrusted, name)
@@ -700,7 +919,7 @@ func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, truste
 		}
 		if len(distrusted) > 0 {
 			st.blind = append(st.blind, aptBlind{line: line,
-				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, in a command whose failure does not fail the build",
+				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, " + sc.why,
 				manager: "dpkg", binaries: distrusted, seq: seq})
 		}
 	case "remove", "purge", "autoremove":
