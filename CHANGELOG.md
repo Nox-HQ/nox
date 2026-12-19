@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dependency severities no longer go missing on a large scan with a cold cache (nox-core v0.18.1, [nox-core#30](https://github.com/Nox-HQ/nox-core/issues/30)). Fetching advisory details shared one 4-second retry budget across the whole phase, so a big cold fetch ran out of time, reported `advisory_detail` as degraded and failed `nox ci-gate` with 0 new findings. Each record now gets its own retry budget, an HTTP 429 slows the requests down instead of counting as a failure, and the whole phase is capped at min(2 min + 100 ms per advisory ID, 15 min). Also picks up nox-core's Go and `golang.org/x/net` security updates.
 - CRYPTO-003 read five more shapes of a credential kept as a fast digest (Python, JavaScript/TypeScript, Java/Kotlin):
   - A code a person types to get in counts as a credential: `deskCode`, `portal_code` and `accessCode`. A bare `code`, an error code or a one-time verification code still does not.
   - A digest held in a local whose next use names a credential's digest is reported. Examples are `supplied` compared with `getPortalCodeDigest()`, and `stored` read from a `lab.interface_code_hash` setting.
