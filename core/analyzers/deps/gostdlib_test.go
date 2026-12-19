@@ -115,7 +115,7 @@ func TestToolchainStdlibAdvisoriesAreReported(t *testing.T) {
 		if f.Metadata["fixed_in"] != "1.26.12" {
 			t.Errorf("%s fixed_in %q, want 1.26.12", id, f.Metadata["fixed_in"])
 		}
-		if c := f.Metadata["remediation_command"]; c != "go get toolchain@go1.26.12" {
+		if c := f.Metadata["remediation_command"]; c != "go mod edit -toolchain=go1.26.12" {
 			t.Errorf("%s remediation_command %q, want a toolchain bump", id, c)
 		}
 		if f.Metadata["stdlib_version_source"] != "toolchain" {
