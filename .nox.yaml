@@ -33,6 +33,10 @@ scan:
     # -- the waiver causing the finding it waives.
     - "docs/design/secret-rule-inventory.json"
     - "core/analyzers/deps/testdata/lockfiles/"
+    # Real Dockerfiles (warden's linux-test image, nox-hq/nox#1305) that build
+    # FROM a digest-pinned golang:bookworm. The image carries real Debian
+    # advisories, which the fixtures exist to have; they are not nox's.
+    - "core/analyzers/deps/testdata/dockerfiles/"
     - "testdata/precision-corpus/"
     - "testdata/precision-suite/"
     # The hard refutation corpus: five real flows a static analysis cannot

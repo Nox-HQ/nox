@@ -2,6 +2,9 @@ package deps
 
 import (
 	"bytes"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -213,4 +216,26 @@ func dockerfileFromLines(content []byte) []int {
 	}
 
 	return lines
+}
+
+// maxDockerfileBytes bounds what is read of one Dockerfile. Real ones are a
+// few kilobytes; every RUN step in one is parsed, so an unbounded file is an
+// unbounded parse.
+const maxDockerfileBytes = 1 << 20
+
+// readDockerfile reads a Dockerfile of at most maxDockerfileBytes.
+func readDockerfile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // a discovered artifact under the scan root
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxDockerfileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxDockerfileBytes {
+		return nil, fmt.Errorf("over the %d-byte limit for a Dockerfile", maxDockerfileBytes)
+	}
+	return b, nil
 }
