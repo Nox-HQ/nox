@@ -197,13 +197,245 @@ var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|
 // a check of req.query.url says nothing about fetch(req.body.url), and a
 // log line that passes the allowlist and the URL side by side consults
 // neither.
+//
+// The value is the one that is requested: a local reassigned after the check
+// holds something the check never saw (#1327 review). And the check's result
+// must decide something (used): a check computed and then ignored checks
+// nothing.
 func checksDestination(window, url string) bool {
-	names := flowNames(url, window)
+	f := flowNames(url, window)
+	depth := parenDepths(window)
 	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
 		if declared.MatchString(window[m[1]:]) {
 			continue
 		}
-		if consults(window, m[0], m[1], names) {
+		names := f.at(m[0])
+		// In a loop, a value assigned later in the body is checked here
+		// on the next pass: a redirect loop checks each hop at its top.
+		for p, spans := range f {
+			for _, sp := range spans {
+				if !names[p] && sp.from > m[0] && sameLoop(window, m[0], sp.from) {
+					names[p] = true
+				}
+			}
+		}
+		start, end := m[0], m[1]
+		ok := consults(window, start, end, names)
+		for !ok {
+			// A check passed whole to a call is that call:
+			// new Set(ALLOWED_HOSTS).has(host), host in set(ALLOWED).
+			ls, le, lifted := liftCall(window, start, end)
+			if !lifted {
+				break
+			}
+			start, end = ls, le
+			ok = consults(window, start, end, names)
+		}
+		if ok && used(window, depth, start, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameLoop reports whether b lies in the body of a for, while or do loop
+// whose body also holds a.
+func sameLoop(w string, a, b int) bool {
+	for o := enclosingBrace(w, a); o >= 0; o = enclosingBrace(w, o) {
+		if !loopHeader.MatchString(blockHeader(w, o)) {
+			continue
+		}
+		c := matchBrace(w, o)
+		if c < 0 {
+			c = len(w) // the window ends inside the loop
+		}
+		return c > b && b > o
+	}
+	return false
+}
+
+var loopHeader = regexp.MustCompile(`^(?:for|while|do|foreach|loop)\b`)
+
+// enclosingBrace is the unclosed { before i, or -1.
+func enclosingBrace(w string, i int) int {
+	depth := 0
+	for j := i - 1; j >= 0; j-- {
+		switch w[j] {
+		case '}':
+			depth++
+		case '{':
+			if depth == 0 {
+				return j
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// matchBrace is the } closing the { at o, or -1.
+func matchBrace(w string, o int) int {
+	depth := 0
+	for j := o; j < len(w); j++ {
+		switch w[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// blockHeader is the statement text before the { at o: for (…; …; …).
+func blockHeader(w string, o int) string {
+	depth := 0
+	j := o - 1
+	for ; j >= 0; j-- {
+		c := w[j]
+		stop := false
+		switch {
+		case c == ')' || c == ']':
+			depth++
+		case (c == '(' || c == '[') && depth > 0:
+			depth--
+		case depth == 0 && strings.IndexByte(";{}", c) >= 0:
+			stop = true
+		}
+		if stop {
+			break
+		}
+	}
+	return strings.TrimSpace(w[j+1 : o])
+}
+
+// liftCall widens a check that is the whole argument of a call to that call:
+// ALLOWED_HOSTS in new Set(ALLOWED_HOSTS) becomes new Set(ALLOWED_HOSTS).
+func liftCall(w string, start, end int) (from, to int, ok bool) {
+	j := end
+	for j < len(w) && (w[j] == ' ' || w[j] == '\t') {
+		j++
+	}
+	i := start
+	for i > 0 && (w[i-1] == ' ' || w[i-1] == '\t') {
+		i--
+	}
+	if j >= len(w) || w[j] != ')' || i == 0 || w[i-1] != '(' {
+		return 0, 0, false
+	}
+	callee := exprBefore(w, i-1)
+	if callee == "" || notCallee[callee] {
+		return 0, 0, false
+	}
+	return i - 1 - len(callee), j + 1, true
+}
+
+// notCallee are words before a parenthesis that are not a call.
+var notCallee = map[string]bool{"if": true, "while": true, "for": true, "switch": true, "return": true, "not": true, "and": true, "or": true, "elif": true, "assert": true}
+
+// parenDepths is the (…)/[…] nesting before each byte of w, counted afresh
+// inside each {…} block: a handler body passed to app.get(…, (req, res) =>
+// { … }) is a sequence of statements, not one argument. A brace itself is at
+// depth 0, since it always bounds a statement.
+func parenDepths(w string) []int {
+	d := make([]int, len(w)+1)
+	n := 0
+	var outer []int
+	for i := 0; i < len(w); i++ {
+		d[i] = n
+		switch w[i] {
+		case '(', '[':
+			n++
+		case ')', ']':
+			if n > 0 {
+				n--
+			}
+		case '{':
+			outer = append(outer, n)
+			d[i], n = 0, 0
+		case '}':
+			d[i], n = 0, 0
+			if k := len(outer); k > 0 {
+				n, outer = outer[k-1], outer[:k-1]
+			}
+		}
+	}
+	d[len(w)] = n
+	return d
+}
+
+// stmtStart and stmtEnd bound the statement holding position i: a ;, {, }
+// or line break outside any parenthesis.
+func stmtStart(w string, depth []int, i int) int {
+	for j := i - 1; j >= 0; j-- {
+		if strings.IndexByte(";{}\n", w[j]) >= 0 && depth[j] == 0 {
+			return j + 1
+		}
+	}
+	return 0
+}
+
+func stmtEnd(w string, depth []int, i int) int {
+	for j := i; j < len(w); j++ {
+		if strings.IndexByte(";{}\n", w[j]) >= 0 && depth[j] == 0 {
+			return j
+		}
+	}
+	return len(w)
+}
+
+var (
+	// guardHead starts a statement whose condition or value decides what
+	// happens: the check's result is tested, returned, thrown on or asserted.
+	guardHead = regexp.MustCompile(`^(?:\}\s*)?(?:else\s+)?(?:if|elif|elsif|unless|while|until|return|throw|raise|assert|require|guard|abort|panic|invariant)\b`)
+	// decides follows a check whose result picks a branch: a ternary, or a
+	// short-circuit into a throw, return or abort.
+	decides = regexp.MustCompile(`^[^;]*?(?:\?[^?.]|(?:&&|\|\||\bor\b|\band\b)\s*(?:throw|return|raise|abort|panic|reject|next\())`)
+	// predicate is a check named for the answer it returns (isPrivate,
+	// is_private, hasHost, allowed): called on its own and ignored, it decides
+	// nothing. A check named for an action (validateUrl, assert_safe,
+	// checkSsrfHttpUrl) is called for the exception it throws.
+	predicate = regexp.MustCompile(`^(?:is|has|can|should|allowed|allows|contains|includes|matches)(?:[A-Z_0-9]|$)`)
+	bareCall  = regexp.MustCompile(`^(?:await\b\s*)?(?:[\w$]+\.)*$`)
+	// assignedTo is a statement that stores the check's result.
+	assignedTo = regexp.MustCompile(`^(?:(?:const|let|var|final|val|auto|bool|boolean)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]*)?:?=(?:[^=]|$)`)
+)
+
+// used reports whether the result of the check at [start, end) decides
+// something: it heads or is the condition of a guard, picks a ternary's
+// branch, short-circuits into a throw or return, is a validator called for
+// its throw, or is stored in a local that a later guard tests.
+func used(w string, depth []int, start, end int) bool {
+	head := strings.TrimSpace(w[stmtStart(w, depth, start):start])
+	if guardHead.MatchString(head) || decides.MatchString(w[end:stmtEnd(w, depth, end)]) {
+		return true
+	}
+	// A statement that is only the call: the check's whole name is the
+	// callee, and it is not a predicate.
+	idStart, idEnd := start, end
+	for idStart > 0 && isIdentByte(w[idStart-1]) {
+		idStart--
+	}
+	for idEnd < len(w) && isIdentByte(w[idEnd]) {
+		idEnd++
+	}
+	callHead := strings.TrimSpace(w[stmtStart(w, depth, idStart):idStart])
+	if bareCall.MatchString(callHead) && strings.HasPrefix(strings.TrimLeft(w[idEnd:], " \t"), "(") && !predicate.MatchString(w[idStart:idEnd]) {
+		return true
+	}
+	m := assignedTo.FindStringSubmatch(head)
+	if m == nil {
+		return false
+	}
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	from := stmtEnd(w, depth, end)
+	for _, loc := range re.FindAllStringIndex(w[from:], -1) {
+		at := from + loc[1] - len(m[1])
+		h := strings.TrimSpace(w[stmtStart(w, depth, at):at])
+		if guardHead.MatchString(h) || decides.MatchString(w[at+len(m[1]):stmtEnd(w, depth, at)]) {
 			return true
 		}
 	}
@@ -214,8 +446,11 @@ var (
 	// checkCall continues a check's name into the call that consults it:
 	// .includes(, .has(, (, .ip_address(, Address(.
 	checkCall = regexp.MustCompile(`^[\w$.]*\s*\(`)
-	// membership is `x in`/`x not in` right before the check (Python).
-	membership = regexp.MustCompile(`\s(?:not\s+)?in\s+$`)
+	// membership is `x in`/`x not in` right before the check (Python), which
+	// may end an access path: host not in self.allowed_hosts.
+	membership = regexp.MustCompile(`\s(?:not\s+)?in\s+[\w$.]*$`)
+	// forTarget is a generator's loop variable: any(... for d in ALLOWED).
+	forTarget = regexp.MustCompile(`\bfor\s+$`)
 )
 
 // consults reports whether the check matched at [start, end) consults one of
@@ -237,11 +472,37 @@ func consults(window string, start, end int, names map[string]bool) bool {
 	}
 	if loc := membership.FindStringIndex(window[lineStart(window, start):start]); loc != nil {
 		at := lineStart(window, start) + loc[0]
-		if mentionsPath(exprBefore(window, at), names) {
+		left := exprBefore(window, at)
+		if mentionsPath(left, names) {
 			return true
+		}
+		// for d in ALLOWED_DOMAINS: d is the loop variable, and what is
+		// checked is the generator's body, host.endswith(d).
+		lstart := at - len(left)
+		if forTarget.MatchString(window[lineStart(window, lstart):lstart]) {
+			if open := openBefore(window, lstart); open >= 0 && mentionsPath(window[open+1:lstart], names) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// openBefore is the unclosed ( or [ that encloses position i, or -1.
+func openBefore(s string, i int) int {
+	depth := 0
+	for j := i - 1; j >= 0; j-- {
+		switch s[j] {
+		case ')', ']':
+			depth++
+		case '(', '[':
+			if depth == 0 {
+				return j
+			}
+			depth--
+		}
+	}
+	return -1
 }
 
 func lineStart(s string, i int) int { return strings.LastIndexByte(s[:i], '\n') + 1 }
@@ -306,28 +567,132 @@ func exprBefore(s string, end int) string {
 // from it (`host = new URL(url).hostname`, `ip = lookup(host)`). A path is
 // matched whole: req.body.url is not req.query.url, and dto.sourceUrl is not
 // dto (#1279).
-func flowNames(url, window string) map[string]bool {
-	names := map[string]bool{}
-	addPaths(names, url)
-	assigns := flowAssign.FindAllStringSubmatch(window, -1)
+//
+// Each name holds the requested value only over a span of the window: from
+// the assignment that gives it that value to the next one, so a check of an
+// alias before it is reassigned does not check what is requested (#1327
+// review). A path no statement assigns holds it throughout.
+func flowNames(url, window string) flow {
+	type assign struct {
+		lhs, rhs string
+		at       int
+	}
+	var as []assign
+	for _, a := range flowAssign.FindAllStringSubmatchIndex(window, -1) {
+		as = append(as, assign{window[a[2]:a[3]], window[a[4]:a[5]], a[2]})
+	}
+	// span is the stretch over which lhs keeps the value it is given at from.
+	span := func(name string, from int) flowSpan {
+		to := len(window)
+		for _, a := range as {
+			if a.lhs == name && a.at > from {
+				to = a.at
+				break
+			}
+		}
+		return flowSpan{from, to}
+	}
+	f := flow{}
+	type want struct {
+		path string
+		at   int // the value the path holds here flows to the request
+	}
+	var work []want
+	push := func(expr string, at int) {
+		ps := map[string]bool{}
+		addPaths(ps, expr)
+		// A method called on a value derives from it: the value of
+		// imageUrl.replace(a, b) is imageUrl's, transformed.
+		for _, loc := range flowPath.FindAllStringIndex(expr, -1) {
+			p := expr[loc[0]:loc[1]]
+			i := strings.LastIndexByte(p, '.')
+			if i <= 0 || !strings.HasPrefix(strings.TrimLeft(expr[loc[1]:], " \t"), "(") {
+				continue
+			}
+			// Not a receiver that names no particular value: the value of
+			// request.args.get('url') is not all of request.args.
+			recv := p[:i]
+			if flowStop[recv[strings.LastIndexByte(recv, '.')+1:]] {
+				continue
+			}
+			ps[recv] = true
+		}
+		for p := range ps {
+			work = append(work, want{p, at})
+		}
+	}
+	push(url, len(window))
+	seen := map[want]bool{}
+	for len(work) > 0 {
+		w := work[0]
+		work = work[1:]
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		last := -1
+		for i, a := range as {
+			if a.lhs == w.path && a.at < w.at {
+				last = i
+			}
+		}
+		if last < 0 {
+			f.add(w.path, flowSpan{0, len(window)})
+			continue
+		}
+		f.add(w.path, span(w.path, as[last].at))
+		push(as[last].rhs, as[last].at)
+	}
+	// Locals derived from a value while it flows: host = new URL(url).host.
 	for round := 0; round < 4; round++ {
 		grew := false
-		for _, a := range assigns {
-			lhs, rhs := a[1], a[2]
-			switch {
-			case names[lhs]:
-				before := len(names)
-				addPaths(names, rhs)
-				grew = grew || len(names) > before
-			case !names[lhs] && mentionsPath(rhs, names):
-				names[lhs], grew = true, true
+		for _, a := range as {
+			if mentionsPath(a.rhs, f.at(a.at)) && !f.has(a.lhs, a.at) {
+				f.add(a.lhs, span(a.lhs, a.at))
+				grew = true
 			}
 		}
 		if !grew {
 			break
 		}
 	}
-	return names
+	return f
+}
+
+// flowSpan is a stretch [from, to) of the window.
+type flowSpan struct{ from, to int }
+
+// flow holds, for each access path, the spans over which it holds the
+// requested value.
+type flow map[string][]flowSpan
+
+func (f flow) add(p string, s flowSpan) {
+	for _, x := range f[p] {
+		if x == s {
+			return
+		}
+	}
+	f[p] = append(f[p], s)
+}
+
+func (f flow) has(p string, at int) bool {
+	for _, s := range f[p] {
+		if s.from <= at && at < s.to {
+			return true
+		}
+	}
+	return false
+}
+
+// at is the paths holding the requested value at position i.
+func (f flow) at(i int) map[string]bool {
+	out := map[string]bool{}
+	for p := range f {
+		if f.has(p, i) {
+			out[p] = true
+		}
+	}
+	return out
 }
 
 // addPaths adds the access paths in expr: each name.name… chain (a getter's

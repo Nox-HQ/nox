@@ -92,3 +92,66 @@ func TestOperatorPaths(t *testing.T) {
 		}
 	}
 }
+
+// Review of #1327. A check counts when it consults the requested value as it
+// is when requested, and its result decides something: an if, a ternary, a
+// throw or raise, a return, a require or an assert, or a call whose name says
+// it throws (validate…, assert…, require…, ensure…, verify…).
+func TestSSRFCheckIsUsedAndCurrent(t *testing.T) {
+	neg := []struct{ name, path, src string }{
+		{"membership in an attribute", "app/hooks.py", "hostname = urlparse(hook.url).hostname\nif hostname not in self.allowed_hosts:\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"membership in settings", "app/hooks.py", "hostname = urlparse(hook.url).hostname\nif hostname not in settings.ALLOWED_HOSTS:\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"any() over a generator", "app/hooks.py", "host = urlparse(hook.url).hostname\nif not any(host.endswith(d) for d in ALLOWED_DOMAINS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"Set built from the allowlist", "server/a.ts", "const host = new URL(webhook.url).host;\nif (!new Set(ALLOWED_HOSTS).has(host)) throw err;\nawait fetch(webhook.url);\n"},
+		{"python set() of the allowlist", "app/hooks.py", "host = urlparse(hook.url).hostname\nif host not in set(ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"result assigned, then tested", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host);\nif (!ok) return res.status(400).end();\nawait fetch(webhook.url);\n"},
+		{"ternary", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(webhook.url);\n"},
+		{"returned", "server/a.ts", "if (x) {\n  return isPrivate(webhook.url);\n}\nawait fetch(webhook.url);\n"},
+		{"assert", "app/hooks.py", "assert not is_private(hook.url)\nrequests.post(hook.url)\n"},
+		{"require", "server/a.ts", "require(ALLOWED_HOSTS.includes(new URL(webhook.url).host));\nawait fetch(webhook.url);\n"},
+		{"multi-line if", "server/a.ts", "if (\n  !ALLOWED_HOSTS.includes(new URL(webhook.url).host)\n) {\n  throw err;\n}\nawait fetch(webhook.url);\n"},
+		{"inside an express handler", "server/a.ts", "router.get('/img', async (req, res) => {\n  const imageUrl = req.headers['x-src'];\n  let parsed: URL;\n  try {\n    parsed = new URL(imageUrl);\n  } catch {\n    throw badRequest('bad');\n  }\n  if (!ALLOWED_ASSET_HOSTS.has(parsed.hostname)) throw badRequest('host');\n  const response = await fetch(parsed.toString());\n});\n"},
+		{"handler, guard after a plain statement", "server/a.ts", "app.post('/hook', async (req, res) => {\n  const parsed = new URL(req.body.callbackUrl);\n  if (!ALLOWED_HOSTS.has(parsed.hostname)) return res.status(400).end();\n  await fetch(parsed.toString());\n});\n"},
+		{"void validator on a class", "Util.java", "void add(JSONObject content) throws Exception {\n  String imageUrl = content.getString(\"value\");\n  SsrfFileTypeFilter.checkSsrfHttpUrl(imageUrl);\n  imageUrl = imageUrl.replace(a, b);\n  URL url = new URL(imageUrl);\n}\n"},
+		{"checked on every hop of a redirect loop", "Parser.java", "String parse(@RequestParam String url) throws IOException {\n  String currentUrl = url;\n  for (int hop = 0; hop < 5; hop++) {\n    SsrfFileTypeFilter.checkSsrfHttpUrl(currentUrl);\n    Response response = Jsoup.connect(currentUrl).execute();\n    String location = response.header(\"Location\");\n    currentUrl = new URL(response.url(), location).toString();\n  }\n}\n"},
+		{"derived after the check", "server/a.ts", "if (!ALLOWED_HOSTS.includes(new URL(webhook.url).host)) throw err;\nconst u = new URL(webhook.url);\nawait fetch(u.toString());\n"},
+	}
+	for _, c := range neg {
+		if got := count(c.path, c.src); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
+	}
+	pos := []struct{ name, path, src string }{
+		{"result computed and ignored", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host);\nawait fetch(webhook.url);\n"},
+		{"method on the value, another field checked", "server/a.ts", "const u = req.body.callbackUrl.trim();\nif (!ALLOWED_HOSTS.has(new URL(req.body.otherUrl).host)) throw err;\nawait fetch(u);\n"},
+		{"bare predicate on a class", "Util.java", "void add(@RequestParam String imageUrl) throws Exception {\n  SsrfFilter.isSsrfSafe(imageUrl);\n  URL url = new URL(imageUrl);\n}\n"},
+		{"bare predicate call", "server/a.ts", "isPrivate(webhook.url);\nawait fetch(webhook.url);\n"},
+		{"python predicate ignored", "app/hooks.py", "is_private(hook.url)\nrequests.post(hook.url)\n"},
+		{"alias reassigned after the check", "server/a.ts", "let target = req.body.callbackUrl;\nif (!ALLOWED_HOSTS.includes(new URL(req.body.callbackUrl).host)) throw err;\ntarget = req.body.redirectUrl;\nawait fetch(target);\n"},
+		{"checked alias reassigned", "server/a.ts", "let target = req.body.callbackUrl;\nif (!ALLOWED_HOSTS.includes(new URL(target).host)) throw err;\ntarget = req.body.redirectUrl;\nawait fetch(target);\n"},
+		{"check in a block comment", "server/a.ts", "/*\nif (!ALLOWED_HOSTS.includes(new URL(webhook.url).host)) throw err;\n*/\nawait fetch(webhook.url);\n"},
+		{"python check in a docstring", "app/hooks.py", "def send(hook):\n    \"\"\"\n    if is_private(hook.url):\n        raise ValueError()\n    \"\"\"\n    requests.post(hook.url)\n"},
+		{"commented-out check", "server/a.ts", "// if (!ALLOWED_HOSTS.includes(new URL(webhook.url).host)) throw err;\nawait fetch(webhook.url);\n"},
+		{"bare local, other field checked", "server/a.ts", "const url = req.body.url;\nif (!ALLOWED_HOSTS.includes(new URL(req.query.url).host)) throw err;\nawait fetch(url);\n"},
+	}
+	for _, c := range pos {
+		if got := count(c.path, c.src); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+}
+
+// A method called on a value derives from it (imageUrl.replace(a, b) is
+// imageUrl's value), unless the receiver names no particular value: the
+// result of request.getParameter("url") is not all of request.
+func TestFlowNamesTraceAMethodsReceiver(t *testing.T) {
+	w := "String u = imageUrl.replace(a, b);\nString v = request.getParameter(\"url\");\n"
+	f := flowNames("u", w)
+	if !f.has("imageUrl", 0) {
+		t.Errorf("imageUrl.replace(a, b) should trace to imageUrl: %v", f)
+	}
+	g := flowNames("v", w)
+	if len(g["request"]) > 0 {
+		t.Errorf("request.getParameter(...) must not put request on the flow: %v", g)
+	}
+}
