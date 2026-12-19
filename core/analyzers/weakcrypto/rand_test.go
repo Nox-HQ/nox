@@ -337,8 +337,8 @@ func TestRandRuleRegistered(t *testing.T) {
 	if r.Confidence != findings.ConfidenceMedium {
 		t.Errorf("confidence %q, want medium", r.Confidence)
 	}
-	if r.Metadata["cwe"] != "CWE-338" {
-		t.Errorf("cwe = %q, want CWE-338", r.Metadata["cwe"])
+	if r.Metadata["cwe"] != "CWE-338, CWE-330" {
+		t.Errorf("cwe = %q, want CWE-338, CWE-330", r.Metadata["cwe"])
 	}
 	// The remediation must name crypto/rand and must admit the false negatives;
 	// a naming heuristic that presents itself as exhaustive is worse than one
@@ -387,5 +387,28 @@ func TestForwardHop(t *testing.T) {
 		if got := scanGo(t, "m.go", c.src); len(got) != c.want {
 			t.Errorf("%s: got %d findings, want %d", c.name, len(got), c.want)
 		}
+	}
+}
+
+// Every language's finding claims the same weakness, the precise CWE-338 and
+// its parent CWE-330, so a consumer matching either one finds it whatever
+// language the finding came from.
+func TestRandFindingsClaimBothCWEsInEveryLanguage(t *testing.T) {
+	for _, c := range []struct{ path, src string }{
+		{"m.go", "package m\nimport \"math/rand\"\nfunc f() { token := rand.Int63(); _ = token }"},
+		{"app.py", "import random\ndef f():\n    token = random.getrandbits(128)\n    return token\n"},
+		{"src/main/java/A.java", javaClass("  void f() {\n    long token = new Random().nextLong();\n    use(token);\n  }")},
+		{"src/token.ts", "export function f() {\n  const token = Math.random().toString(36);\n  return token;\n}\n"},
+		{"A.cs", "class A {\n  void F() {\n    var token = new System.Random().Next();\n  }\n}\n"},
+	} {
+		t.Run(c.path, func(t *testing.T) {
+			got := scanGo(t, c.path, c.src)
+			if len(got) != 1 {
+				t.Fatalf("want 1 finding, got %d: %+v", len(got), got)
+			}
+			if cwe := got[0].Metadata["cwe"]; cwe != "CWE-338, CWE-330" {
+				t.Fatalf("cwe = %q, want \"CWE-338, CWE-330\"", cwe)
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package iso27001
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -248,9 +249,8 @@ func (s source) matches(f findings.Finding) bool {
 		}
 	}
 	if len(s.cwes) > 0 {
-		cwe := f.Metadata["cwe"]
-		for _, w := range s.cwes {
-			if cwe == w {
+		for _, cwe := range f.CWEs() {
+			if slices.Contains(s.cwes, cwe) {
 				return true
 			}
 		}

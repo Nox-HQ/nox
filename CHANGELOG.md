@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   On RealVuln dev it adds 34 findings: 9 true positives and 25 unlabelled. I read all 25: about 18 are reads or writes of admin records any signed-in user can make, and about 5 are reference data such as dictionaries that the UI reads for everyone. Java F3 goes from 33.1 to 33.5, and overall F3 from 45.3 to 45.5.
 
+### Fixed
+
+- CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
+- The ISO 27001 assessment matched a finding by CWE only when the finding's `cwe` was exactly that one CWE. A finding listing several, such as `CWE-89, CWE-327`, matched none of them. It now matches any CWE in the list. `Finding.CWEs()` returns the parsed list, so other consumers don't need to parse the raw string.
+
 ## [1.72.1] - 2026-12-19
 
 ### Fixed
