@@ -532,6 +532,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// buildStage names the Dockerfile stage the image belongs to when that
 		// stage does not reach the final image (buildOnlyStages); "" otherwise.
 		buildStage string
+		// pin is the Dockerfile's pinned install that set an image
+		// package's version, and changedBy the later steps that can change
+		// it unseen (nox-hq/nox#1305).
+		pin       *imagePin
+		changedBy []aptBlind
 		// absDir is the lockfile's directory on disk, where the manifest
 		// beside it is read. Empty for sources without one.
 		absDir string
@@ -753,16 +758,21 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// Determine line numbers for each FROM instruction for precise locations.
 		fromLines := dockerfileFromLines(content)
 		buildOnly := buildOnlyStages(content)
+		steps := packageSteps(content)
 
 		for i, img := range images {
 			line := 1
 			if i < len(fromLines) {
 				line = fromLines[i]
 			}
-			var inside []Package
+			var inside []imagePkg
 			if a.images != nil {
 				var read bool
-				inside, read = a.readImage(ctx, art.Path, img)
+				var st stageSteps
+				if i < len(steps) {
+					st = steps[i]
+				}
+				inside, read = a.readImage(ctx, art.Path, img, st)
 				if read {
 					// Checked through what it holds: not an unqueryable
 					// "docker" package any more.
@@ -772,9 +782,16 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			inventory.Add(img)
 			sources = append(sources, pkgSource{lockfilePath: art.Path})
 			for _, p := range inside {
-				inventory.Add(p)
+				inventory.Add(p.Package)
 				stage := stageAt(buildOnly, i)
-				sources = append(sources, pkgSource{lockfilePath: art.Path, line: line, image: img.Name + "@" + img.Version, buildStage: stage})
+				at := line
+				if p.pin != nil {
+					// The version is the pin's, so the finding is where the
+					// pin is written: that is the line to change.
+					at = p.pin.line
+				}
+				sources = append(sources, pkgSource{lockfilePath: art.Path, line: at, image: img.Name + "@" + img.Version, buildStage: stage,
+					pin: p.pin, changedBy: p.changedBy})
 				if stage != "" {
 					inventory.SetFacts(len(sources)-1, PackageFacts{BuildStage: stage})
 				}
@@ -979,7 +996,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 
 					lockfilePath, lockDir := "", ""
 					startLine, imageRef, buildStage := 1, "", ""
+					var pin *imagePin
+					var changedBy []aptBlind
 					if pkgIdx < len(sources) {
+						pin, changedBy = sources[pkgIdx].pin, sources[pkgIdx].changedBy
 						lockfilePath, lockDir = sources[pkgIdx].lockfilePath, sources[pkgIdx].absDir
 						if sources[pkgIdx].line > 0 {
 							startLine = sources[pkgIdx].line
@@ -1027,13 +1047,18 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 							addPyPIRemediation(meta, pypipin.AdviceFor(filepath.Join(lockDir, filepath.Base(lockfilePath)), pkg.Name, pkg.Version, fixVer))
 						}
 						if pkg.Origin == OriginImage {
-							addImageRemediation(meta, imageRef, pkg.Name, fixVer)
+							addImageRemediation(meta, imageRef, pkg.Name, fixVer, pin)
 						} else if isStdlib(pkg) {
 							addStdlibRemediation(meta, pkg, fixVer)
 						}
 					}
 					if pkg.Origin == OriginImage {
 						meta["image"] = imageRef
+						if pin != nil {
+							meta["version_source"] = "dockerfile_pin"
+							meta["pinned_package"] = pin.binary + "=" + pin.version
+							meta["base_image_version"] = pin.baseVersion
+						}
 					}
 					// OSV scopes Go advisories to import paths. When the affected
 					// packages are provably not linked, the finding is recorded
@@ -1084,6 +1109,17 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text.add(note)
 					sev, note = demoteBuildStageOnly(meta, buildStage, sev)
 					text.add(note)
+					// What the Dockerfile's RUN steps say about the version
+					// (nox-hq/nox#1305). Shown, not part of the identity: a
+					// fingerprint a baseline or VEX statement names must not
+					// move because a note about the build was added.
+					if pin != nil {
+						text.show(fmt.Sprintf(" [version set by the Dockerfile's %s=%s at line %d; the base image has %s]",
+							pin.binary, pin.version, pin.line, pin.baseVersion))
+					}
+					if pkg.Origin == OriginImage {
+						text.show(blindNote(meta, imageRef, changedBy))
+					}
 					if pkg.Origin == OriginGoDirective {
 						// A bare go line is a minimum no toolchain pins: shown, not gating.
 						sev = findings.SeverityInfo

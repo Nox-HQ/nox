@@ -3,16 +3,40 @@ package deps
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/nox-hq/nox-core/degrade"
+
+	"github.com/nox-hq/nox/core/image"
 )
 
+// imagePkg is one package read from a base image, with what the Dockerfile's
+// RUN steps say about it.
+type imagePkg struct {
+	Package
+	// pin is the pinned install that set its version, or nil when it is the
+	// base image's.
+	pin *imagePin
+	// changedBy are the steps after that which can change it without naming
+	// a version (dockerfile_apt.go): nox cannot see what they left.
+	changedBy []aptBlind
+}
+
+// imagePin is a pinned `apt-get install binary=version` applied to a package.
+type imagePin struct {
+	line            int
+	binary, version string
+	baseVersion     string // the source package's version in the base image
+}
+
 // readImage reads the software installed in the base image a FROM line
-// names (nox-hq/nox#1013). Only a digest names fixed content, so a tag is
+// names (nox-hq/nox#1013), as the stage's pinned installs leave it
+// (nox-hq/nox#1305). Only a digest names fixed content, so a tag is
 // reported as not checked rather than resolved: resolving it would make the
 // answer depend on when the scan ran. read is true when the image's contents
 // were read, whatever they held.
-func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package) (pkgs []Package, read bool) {
+func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package, steps stageSteps) (pkgs []imagePkg, read bool) {
 	ref := img.Name + ":" + img.Version
 	if !imageIsPinnedToDigest(img.Version) {
 		a.degradations.AddAdvisory(degrade.Lockfile,
@@ -32,10 +56,118 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 		a.degradations.AddAdvisory(degrade.Lockfile, fmt.Sprintf("%s: base image %s: %s", dockerfile, ref, note),
 			"its distribution packages were NOT checked")
 	}
+	pinned := a.applyPins(dockerfile, ref, &contents, steps)
+	a.noteBlindSteps(dockerfile, ref, steps)
+
+	// The binaries each source package is installed as, for the steps that
+	// name binaries.
+	binaries := map[[2]string][]string{}
+	for _, d := range contents.Debs {
+		k := [2]string{d.Source, d.SourceVersion}
+		binaries[k] = append(binaries[k], d.Name)
+	}
 	for _, p := range contents.Packages {
-		pkgs = append(pkgs, Package{Name: p.Name, Version: p.Version, Ecosystem: p.Ecosystem, Origin: OriginImage})
+		ip := imagePkg{Package: Package{Name: p.Name, Version: p.Version, Ecosystem: p.Ecosystem, Origin: OriginImage}}
+		after := 0
+		if pin, ok := pinned[[2]string{p.Name, p.Version}]; ok {
+			ip.pin = &pin.imagePin
+			after = pin.seq
+		}
+		ip.changedBy = steps.blindAfter(after, packageManager(p.Path), binaries[[2]string{p.Name, p.Version}])
+		pkgs = append(pkgs, ip)
 	}
 	return pkgs, true
+}
+
+// packageManager names the package database a package was read from.
+func packageManager(file string) string {
+	switch {
+	case strings.HasPrefix(file, "var/lib/dpkg/"):
+		return "dpkg"
+	case strings.HasPrefix(file, "lib/apk/"):
+		return "apk"
+	case strings.HasPrefix(file, "var/lib/rpm/"):
+		return "rpm"
+	}
+	return ""
+}
+
+type appliedPin struct {
+	imagePin
+	seq int
+}
+
+// applyPins sets the binaries the stage pins to their pinned versions, and
+// returns the source packages that moved, by (name, version). A pin nox
+// cannot apply is recorded as a degradation saying what was not checked.
+func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, steps stageSteps) map[[2]string]appliedPin {
+	versions := steps.pinVersions()
+	if len(versions) == 0 {
+		return nil
+	}
+	if len(contents.Debs) == 0 {
+		a.degradations.AddAdvisory(degrade.Lockfile,
+			fmt.Sprintf("%s: the build pins apt packages, but base image %s lists no dpkg packages", dockerfile, ref),
+			"the pinned packages were NOT checked")
+		return nil
+	}
+	var changes []image.DebChange
+	*contents, changes = contents.WithDebVersions(versions)
+	out := map[[2]string]appliedPin{}
+	for _, ch := range changes {
+		pin := steps.lastPin(ch.Binary)
+		switch {
+		case !ch.Installed && pin.onlyUpgrade:
+			// --only-upgrade of a package the image does not have installs
+			// nothing.
+		case !ch.Installed:
+			a.degradations.AddAdvisory(degrade.Lockfile,
+				fmt.Sprintf("%s:%d: installs %s=%s, which base image %s does not have", dockerfile, pin.line, ch.Binary, ch.Version, ref),
+				"it was NOT checked: the base image's dpkg status does not say which source package, the name advisories use, it is built from")
+		case ch.SourceAfter == "":
+			a.degradations.AddAdvisory(degrade.Lockfile,
+				fmt.Sprintf("%s:%d: pins %s=%s, but %s", dockerfile, pin.line, ch.Binary, ch.Version, ch.Reason),
+				fmt.Sprintf("%s is checked at the base image's version, %s", ch.Source, ch.SourceBefore))
+		case ch.SourceAfter != ch.SourceBefore:
+			out[[2]string{ch.Source, ch.SourceAfter}] = appliedPin{
+				imagePin: imagePin{line: pin.line, binary: ch.Binary, version: ch.Version, baseVersion: ch.SourceBefore},
+				seq:      pin.seq,
+			}
+		}
+	}
+	return out
+}
+
+// noteBlindSteps records, once per stage, the steps that change the image's
+// packages without naming versions.
+func (a *Analyzer) noteBlindSteps(dockerfile, ref string, steps stageSteps) {
+	if len(steps.blind) == 0 {
+		return
+	}
+	var what []string
+	for _, b := range steps.blind {
+		what = append(what, fmt.Sprintf("line %d: %s", b.line, b.what))
+	}
+	a.degradations.AddAdvisory(degrade.Lockfile,
+		fmt.Sprintf("%s: the build changes the packages of base image %s without naming their versions (%s)", dockerfile, ref, strings.Join(what, "; ")),
+		"the packages those steps install or upgrade were NOT checked, and a finding against the base image's version of a package they upgrade may be fixed in the built image; "+
+			"pin the version (apt-get install name=version) for nox to check it")
+}
+
+// blindNote says, on a finding, which steps may have changed the package
+// after the version nox checked.
+func blindNote(meta map[string]string, imageRef string, steps []aptBlind) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	var lines, what []string
+	for _, b := range steps {
+		lines = append(lines, strconv.Itoa(b.line))
+		what = append(what, fmt.Sprintf("line %d (%s)", b.line, b.what))
+	}
+	meta["image_changed_at_lines"] = strings.Join(lines, ",")
+	return fmt.Sprintf(" [version read from base image %s; the build changes it at %s without naming a version, so the built image may differ: nox reads the base image, not the built one]",
+		imageRef, strings.Join(what, ", "))
 }
 
 // uncheckedImageRefs leaves out the base images whose contents were read:
@@ -53,10 +185,17 @@ func uncheckedImageRefs(pkgs []Package) []Package {
 }
 
 // addImageRemediation: software inside a base image moves when the image
-// does. No package-manager command applies to it from this tree.
-func addImageRemediation(meta map[string]string, imageRef, pkg, fixVer string) {
+// does, or with the pin that set its version. No package-manager command
+// applies to it from this tree.
+func addImageRemediation(meta map[string]string, imageRef, pkg, fixVer string, pin *imagePin) {
 	delete(meta, "remediation_command")
 	meta["remediation_action"] = "manual"
+	if pin != nil {
+		meta["remediation_note"] = fmt.Sprintf(
+			"%s is at the version the Dockerfile pins %s to (%s=%s, line %d). Raise that pin to the release built from %s %s or later.",
+			pkg, pin.binary, pin.binary, pin.version, pin.line, pkg, fixVer)
+		return
+	}
 	meta["remediation_note"] = fmt.Sprintf(
 		"%s is inside the base image %s. Move the FROM line to a newer digest whose %s is %s or later; nox fix does not change base images.",
 		pkg, imageRef, pkg, fixVer)

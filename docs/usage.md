@@ -1304,6 +1304,32 @@ an intermediate stage with `docker build --target`, read that stage's
 findings at `original_severity`: the target is not in the Dockerfile, so nox
 cannot see it. Why: `docs/adr/0004-build-stage-image-advisories-are-info.md`.
 
+What ships is the image the Dockerfile builds, and its `RUN` steps can change
+the base image's packages. A pinned install names the version the built image
+has, because apt installs exactly that version or fails the build. So
+`apt-get install [--only-upgrade] libexpat1=2.5.0-1+deb12u6`, in the stage
+whose `FROM` names the image, replaces the base image's libexpat1. Its source
+package (expat, the name Debian's advisories use) is then checked at that
+version. A finding against it points at the pin's line, carries
+`version_source: dockerfile_pin`, `pinned_package` and `base_image_version`,
+and its remedy is to raise the pin. Only the named binary moves: an installed
+libexpat1-dev keeps expat's old version, and with it the old advisories. The
+shell form, the exec form and heredocs are read; a stage built `FROM` another
+stage is not followed.
+
+Steps that change packages without naming versions (`apt-get upgrade`, an
+unpinned `apt-get install`, `dpkg -i`, `apk upgrade`, `dnf upgrade`) are not
+modelled. What they leave depends on the archive on the day of the build, and
+nox gives the same answer for the same inputs. Assuming they fixed whatever
+they could would be a silent all-clear for anything the archive did not have
+yet. The base image's advisories are still reported, and each finding says
+which steps may have changed it (`image_changed_at_lines`). The scan records an
+advisory degradation naming those steps. The fingerprint does not include that
+note, so existing baselines and VEX statements still match them. To have nox check
+the version you ship, pin it. A pin nox cannot apply is recorded the same way:
+a package the base image does not have, whose source package dpkg's status
+does not name, or a binary whose version does not follow from its source's.
+
 For each `FROM name@sha256:…` nox fetches the manifest and layers by digest
 (anonymous pulls only; a registry that wants credentials is reported as not
 read), checks every blob against its digest, applies the layers' whiteouts,
