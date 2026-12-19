@@ -74,8 +74,8 @@ func (b *builder) requestFlows() {
 		}
 		b.ensureActor("actor:caller", "Callers (untrusted input)")
 		label := "request reaches " + e.Name
-		if e.Attributes["authentication_middleware"] == "none visible" {
-			label += " (no authentication middleware visible)"
+		if e.bareRegs > 0 {
+			label += " (no authentication middleware visible" + e.bareQualifier() + ")"
 		} else if a := e.Attributes["authentication_middleware"]; a != "" && a != "not recorded" {
 			label += " (authentication middleware: " + a + ")"
 		}

@@ -40,9 +40,13 @@ type span struct {
 // uses to attach findings to it.
 type elem struct {
 	Element
-	files map[string]bool
-	spans []span
-	obs   []obs
+	// bareRegs of totalRegs registrations of a route show no authentication
+	// (#1261): what its question and request flow say, read from the
+	// registrations rather than from the attribute's wording.
+	bareRegs, totalRegs int
+	files               map[string]bool
+	spans               []span
+	obs                 []obs
 	// exposedBy holds the findings that say the element is reachable from
 	// outside, which become an exposure flow from the internet.
 	exposedBy []Evidence
@@ -267,7 +271,11 @@ func (b *builder) collectRoutes() {
 			regs[e.ID] = map[regKey]report.Route{}
 			order = append(order, e.ID)
 		}
-		regs[e.ID][regKey{r.FilePath, r.Line}] = r
+		k := regKey{r.FilePath, r.Line}
+		if old, seen := regs[e.ID][k]; seen {
+			r = mergeRegistration(old, r)
+		}
+		regs[e.ID][k] = r
 		if r.Authn != "" {
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
@@ -288,6 +296,13 @@ func (b *builder) collectRoutes() {
 	}
 	for _, id := range order {
 		authn, authz := registrationAttributes(regs[id])
+		e := b.elems[id]
+		e.totalRegs = len(regs[id])
+		for _, r := range regs[id] {
+			if r.Authn == "" {
+				e.bareRegs++
+			}
+		}
 		b.elems[id].Attributes["authentication_middleware"] = authn
 		if authz != "" {
 			b.elems[id].Attributes["authorization_middleware"] = authz
@@ -815,40 +830,75 @@ func routeStatement(reader, file string) string {
 // "none visible" appears exactly when some registration has no visible
 // authentication, which is when the cell carries a lead: its status is
 // leads_to_verify, or open_issues when findings on the route outrank it.
+//
+// authorization_middleware is summarized the same way, and is empty when no
+// registration shows any.
 func registrationAttributes[K comparable](regs map[K]report.Route) (authn, authz string) {
-	n := len(regs)
+	var ns, zs []string
+	for _, r := range regs {
+		ns = append(ns, r.Authn)
+		zs = append(zs, r.Authz)
+	}
+	authn = summarizeRegistrations(ns)
+	if authz = summarizeRegistrations(zs); authz == "none visible" {
+		authz = ""
+	}
+	return authn, authz
+}
+
+// summarizeRegistrations says what the middleware of n registrations is,
+// "" meaning none on that registration.
+func summarizeRegistrations(values []string) string {
+	n := len(values)
 	bare := 0
 	count := map[string]int{}
-	var names, authzNames []string
-	seenZ := map[string]bool{}
-	for _, r := range regs {
-		if r.Authn == "" {
+	var names []string
+	for _, v := range values {
+		if v == "" {
 			bare++
-		} else {
-			if count[r.Authn] == 0 {
-				names = append(names, r.Authn)
-			}
-			count[r.Authn]++
+			continue
 		}
-		if r.Authz != "" && !seenZ[r.Authz] {
-			seenZ[r.Authz] = true
-			authzNames = append(authzNames, r.Authz)
+		if count[v] == 0 {
+			names = append(names, v)
 		}
+		count[v]++
 	}
 	sort.Strings(names)
-	sort.Strings(authzNames)
-	authz = strings.Join(authzNames, "; ")
 	switch {
 	case bare == n:
-		return "none visible", authz
+		return "none visible"
 	case bare == 0 && len(names) == 1:
-		return names[0], authz
+		return names[0]
 	case bare == 0:
-		return fmt.Sprintf("%d of %d registrations checked: %s", n, n, strings.Join(names, "; ")), authz
+		return fmt.Sprintf("%d of %d registrations checked: %s", n, n, strings.Join(names, "; "))
 	}
 	parts := []string{fmt.Sprintf("%d of %d registrations: none visible", bare, n)}
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf("%d of %d: %s", count[name], n, name))
 	}
-	return strings.Join(parts, "; "), authz
+	return strings.Join(parts, "; ")
+}
+
+// mergeRegistration combines two readings of one registration (one file and
+// line) so the result does not depend on their order: a bare reading wins,
+// as it does in the Spoofing cell, and two names keep the first in order.
+func mergeRegistration(a, b report.Route) report.Route {
+	weaker := func(x, y string) string {
+		if x == "" || y == "" {
+			return ""
+		}
+		return min(x, y)
+	}
+	a.Authn = weaker(a.Authn, b.Authn)
+	a.Authz = weaker(a.Authz, b.Authz)
+	return a
+}
+
+// bareQualifier is "" when every registration of a route is bare, else which
+// of them are: " on 1 of 2 registrations".
+func (e *elem) bareQualifier() string {
+	if e.bareRegs == e.totalRegs {
+		return ""
+	}
+	return fmt.Sprintf(" on %d of %d registrations", e.bareRegs, e.totalRegs)
 }

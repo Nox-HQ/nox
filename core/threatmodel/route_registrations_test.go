@@ -86,3 +86,95 @@ func TestRouteRegistrationsOnSeveralRouters(t *testing.T) {
 		})
 	}
 }
+
+// Review of #1329: the route's question and its request-flow label read the
+// attribute as exactly "none visible", so a route bare on one registration
+// and checked on another lost its question and its flow said it had
+// middleware. Both orders.
+func TestPartlyBareRouteKeepsItsQuestionAndFlowLabel(t *testing.T) {
+	reg := func(file string, line int, authn string) report.Route {
+		return report.Route{Method: "ALL", Path: "/", FilePath: file, Line: line, Authn: authn, Reader: "Go (net/http)"}
+	}
+	orders := map[string][]report.Route{
+		"requireAuth first": {reg("a.go", 1, "requireAuth"), reg("b.go", 2, "")},
+		"bare first":        {reg("b.go", 2, ""), reg("a.go", 1, "requireAuth")},
+	}
+	for name, routes := range orders {
+		t.Run(name, func(t *testing.T) {
+			m := routeModel(routes...)
+			asked := false
+			for _, q := range m.Questions {
+				if q.Element == "route:ALL /" && strings.Contains(q.Question, "no authentication middleware visible") {
+					asked = true
+					if !strings.Contains(q.Question, "1 of 2 registrations") {
+						t.Errorf("question should say which registrations are bare: %q", q.Question)
+					}
+				}
+			}
+			if !asked {
+				t.Errorf("no route-auth question for a partly bare route: %+v", m.Questions)
+			}
+			for _, f := range m.Flows {
+				if f.To != "route:ALL /" {
+					continue
+				}
+				if !strings.Contains(f.Label, "no authentication middleware visible on 1 of 2 registrations") {
+					t.Errorf("flow label %q should say a registration is bare", f.Label)
+				}
+				if strings.Contains(f.Label, "(authentication middleware:") {
+					t.Errorf("flow label %q says the route has middleware", f.Label)
+				}
+			}
+		})
+	}
+}
+
+// One registration read twice with differing middleware merges the same way
+// in either order: the bare reading wins, as it does in the Spoofing cell.
+func TestDuplicateRegistrationMergeIsOrderIndependent(t *testing.T) {
+	a := report.Route{Method: "GET", Path: "/x", FilePath: "a.go", Line: 3, Authn: "requireAuth", Authz: "loadOrg", Reader: "Go (net/http)"}
+	b := a
+	b.Authn, b.Authz = "", ""
+	c := a
+	c.Authn, c.Authz = "mtls", "ownerCheck"
+	for _, pair := range [][2]report.Route{{a, b}, {b, a}} {
+		el, _, _ := routeElement(routeModel(pair[0], pair[1]), "route:GET /x")
+		if got := el.Attributes["authentication_middleware"]; got != "none visible" {
+			t.Errorf("order %q,%q: authentication_middleware %q, want none visible", pair[0].Authn, pair[1].Authn, got)
+		}
+		if got := el.Attributes["authorization_middleware"]; got != "" {
+			t.Errorf("order %q,%q: authorization_middleware %q, want none", pair[0].Authz, pair[1].Authz, got)
+		}
+	}
+	x, _, _ := routeElement(routeModel(a, c), "route:GET /x")
+	y, _, _ := routeElement(routeModel(c, a), "route:GET /x")
+	if x.Attributes["authentication_middleware"] != y.Attributes["authentication_middleware"] ||
+		x.Attributes["authorization_middleware"] != y.Attributes["authorization_middleware"] {
+		t.Errorf("merge depends on order: %v vs %v", x.Attributes, y.Attributes)
+	}
+}
+
+// authorization_middleware counts registrations like authentication does.
+func TestRouteRegistrationsAuthorizationAttribute(t *testing.T) {
+	reg := func(file string, line int, authz string) report.Route {
+		return report.Route{Method: "GET", Path: "/r", FilePath: file, Line: line, Authn: "requireAuth", Authz: authz, Reader: "Go (net/http)"}
+	}
+	cases := []struct {
+		name   string
+		routes []report.Route
+		want   string
+	}{
+		{"none", []report.Route{reg("a.go", 1, ""), reg("b.go", 2, "")}, ""},
+		{"all alike", []report.Route{reg("a.go", 1, "loadOrg"), reg("b.go", 2, "loadOrg")}, "loadOrg"},
+		{"one of two", []report.Route{reg("a.go", 1, ""), reg("b.go", 2, "loadOrg")}, "1 of 2 registrations: none visible; 1 of 2: loadOrg"},
+		{"two different", []report.Route{reg("a.go", 1, "ownerCheck"), reg("b.go", 2, "loadOrg")}, "2 of 2 registrations checked: loadOrg; ownerCheck"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			el, _, _ := routeElement(routeModel(c.routes...), "route:GET /r")
+			if got := el.Attributes["authorization_middleware"]; got != c.want {
+				t.Errorf("authorization_middleware = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

@@ -199,10 +199,10 @@ func (b *builder) agentToolDescription(e *elem, tool string) string {
 }
 
 func (b *builder) routeQuestions(e *elem, add func(string, Question)) {
-	if e.Attributes["authentication_middleware"] == "none visible" {
+	if e.bareRegs > 0 {
 		add("route-auth", Question{
 			ID: e.ID, Element: e.ID,
-			Question: e.Name + " (" + e.Location + ") has no authentication middleware visible: is it meant to be callable without authentication?",
+			Question: e.Name + " (" + e.Location + ") has no authentication middleware visible" + e.bareQualifier() + ": is it meant to be callable without authentication?",
 			Basis:    e.Evidence[0],
 		})
 	}
