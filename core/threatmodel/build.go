@@ -128,21 +128,38 @@ func hasEvidence(list []Evidence, ev Evidence) bool {
 // one piece of evidence.
 func findingEvidence(group []findings.Finding, waived bool) Evidence {
 	first := group[0]
-	sev := first.Severity
+	sev, conf := first.Severity, first.Confidence
 	for _, f := range group[1:] {
 		if sevRank(f.Severity) < sevRank(sev) {
 			sev = f.Severity
 		}
+		if confRank(f.Confidence) > confRank(conf) {
+			conf = f.Confidence
+		}
 	}
 	return Evidence{
-		Artifact:  artFindings,
-		Ref:       loc(first.Location.FilePath, first.Location.StartLine),
-		Statement: first.RuleID + ": " + first.Message,
-		RuleID:    first.RuleID,
-		Severity:  string(sev),
-		Count:     len(group),
-		Waived:    waived,
+		Artifact:   artFindings,
+		Ref:        loc(first.Location.FilePath, first.Location.StartLine),
+		Statement:  first.RuleID + ": " + first.Message,
+		RuleID:     first.RuleID,
+		Severity:   string(sev),
+		Confidence: string(conf),
+		Count:      len(group),
+		Waived:     waived,
 	}
+}
+
+// confRank orders confidence, highest last; an unset one ranks lowest.
+func confRank(c findings.Confidence) int {
+	switch c {
+	case findings.ConfidenceHigh:
+		return 3
+	case findings.ConfidenceMedium:
+		return 2
+	case findings.ConfidenceLow:
+		return 1
+	}
+	return 0
 }
 
 func sevRank(s findings.Severity) int {

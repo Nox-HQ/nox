@@ -104,7 +104,7 @@ var builtin = []rule{
 	{
 		id: RuleDebugMode, cwe: "CWE-215", severity: findings.SeverityMedium,
 		message:     "Web framework debug mode is enabled in source",
-		description: "Web framework debug mode enabled in source (Flask app.run(debug=True), app.debug = True, DEBUG config, Django settings DEBUG = True or read from the environment with a default that turns it on, FastAPI(debug=True)); Spring stack traces in error responses, every actuator endpoint exposed, the H2 console, JSF Development stage",
+		description: "Web framework debug mode enabled in source (Flask app.run(debug=True), app.debug = True, DEBUG config, Django settings DEBUG = True or read from the environment with a default that turns it on, FastAPI(debug=True)); Spring stack traces in error responses, every actuator endpoint or a sensitive one (env, heapdump, configprops, threaddump, shutdown, ...) exposed over HTTP, the H2 console, JSF Development stage",
 		remediation: "Debug mode serves stack traces, local variables and, in Flask/Werkzeug, an interactive debugger that runs code. Read it from the environment and default to off: `debug=os.environ.get(\"FLASK_DEBUG\") == \"1\"`, Django `DEBUG = env.bool(\"DEBUG\", False)`.",
 		tags:        []string{"debug", "configuration", "owasp-a05"},
 		patterns: []pattern{
@@ -128,12 +128,17 @@ var builtin = []rule{
 	{
 		id: RuleCORSAny, cwe: "CWE-942", severity: findings.SeverityMedium,
 		message:     "Cross-origin access is allowed from any origin",
-		description: "CORS policy allows every origin (\"*\", an argument-less cors()/CORS(app), allow-all settings)",
+		description: "CORS policy allows every origin (\"*\", an argument-less cors()/CORS(app), allow-all settings), or echoes the request's Origin header back as the allowed origin without checking it",
 		remediation: "List the origins that may call the API. With credentials, a wildcard or a reflected origin lets any site read authenticated responses. Spring: allowedOrigins(\"https://app.example.com\"); Express: cors({ origin: [\"https://app.example.com\"] }); Flask-CORS: CORS(app, origins=[...]); FastAPI: allow_origins=[...].",
 		tags:        []string{"cors", "configuration", "owasp-a05"},
 		patterns: []pattern{
 			{langs: java, need: "llowedOrigin", re: regexp.MustCompile(`\.\s*(?:addAllowedOrigin|addAllowedOriginPattern|allowedOrigins|allowedOriginPatterns|setAllowedOrigins|setAllowedOriginPatterns)\s*\(\s*(?:(?:List|Arrays)\s*\.\s*(?:of|asList)\s*\(\s*)?"\*"`)},
 			{langs: java, need: "@CrossOrigin", re: regexp.MustCompile(`@CrossOrigin\s*(?:\(\s*\)|\(\s*(?:origins\s*=\s*|value\s*=\s*)?\{?\s*"\*"|$|\n)`)},
+			// The wildcard as any attribute of the annotation, with or without
+			// credentials: originPatterns = "*", Micronaut's allowedOriginsRegex
+			// matching everything.
+			{langs: java, need: "@CrossOrigin", re: regexp.MustCompile(`@CrossOrigin\s*\([^)]*?\b(?:origins|value|originPatterns|allowedOrigins)\s*=\s*\{?\s*"\*"`)},
+			{langs: java, need: "@CrossOrigin", re: regexp.MustCompile(`@CrossOrigin\s*\([^)]*?\ballowedOriginsRegex\s*=\s*"\^?\.[*+]\$?"`)},
 			{langs: append(append([]lexctx.Lang{}, java...), js...), need: "ccess-", re: regexp.MustCompile(`(?i)\b(?:setHeader|addHeader|header|set)\s*\(\s*["']Access-Control-Allow-Origin["']\s*,\s*["']\*["']`)},
 			{langs: js, need: "cors", re: regexp.MustCompile(`\bcors\s*\(\s*\)`)},
 			{langs: js, need: "cors", re: regexp.MustCompile(`\bcors\s*\(\s*\{[^}]*\borigin\s*:\s*(?:["']\*["']|true\b)`)},
@@ -143,6 +148,24 @@ var builtin = []rule{
 			{langs: py, need: "CORS_", re: regexp.MustCompile(`(?m)^\s*CORS_(?:ORIGIN_ALLOW_ALL|ALLOW_ALL_ORIGINS)\s*=\s*True\b`)},
 			{langs: py, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`\[\s*["']Access-Control-Allow-Origin["']\s*\]\s*=\s*["']\*["']`)},
 			{langs: py, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`\.(?:set|add|send_header)\s*\(\s*["']Access-Control-Allow-Origin["']\s*,\s*["']\*["']`)},
+			// Go: net/http, rs/cors, gin-contrib/cors.
+			{langs: goL, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`\.\s*(?:Set|Add)\s*\(\s*"Access-Control-Allow-Origin"\s*,\s*"\*"`)},
+			{langs: goL, need: "AllowAll", re: regexp.MustCompile(`\bcors\s*\.\s*AllowAll\s*\(\s*\)`)},
+			{langs: goL, need: "AllowAllOrigins", re: regexp.MustCompile(`\bAllowAllOrigins\s*:\s*true\b`)},
+			{langs: goL, need: "Origins", re: regexp.MustCompile(`\bAllow(?:ed)?Origins\s*:\s*\[\]string\s*\{\s*"\*"`)},
+			{langs: goL, need: "AllowOriginFunc", re: regexp.MustCompile(`\bAllowOriginFunc\s*:\s*func\s*\([^)]*\)\s*bool\s*\{\s*return\s+true\b`)},
+			// ASP.NET Core.
+			{langs: csL, need: "AllowAnyOrigin", re: regexp.MustCompile(`\.\s*AllowAnyOrigin\s*\(\s*\)`)},
+			{langs: csL, need: "SetIsOriginAllowed", re: regexp.MustCompile(`\.\s*SetIsOriginAllowed\s*\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*true\b`)},
+			{langs: csL, need: "WithOrigins", re: regexp.MustCompile(`\.\s*WithOrigins\s*\(\s*"\*"`)},
+			{langs: csL, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`\bHeaders\s*(?:\.\s*(?:Add|Append|TryAdd)\s*\(\s*"Access-Control-Allow-Origin"\s*,|\[\s*"Access-Control-Allow-Origin"\s*\]\s*=)\s*"\*"`)},
+			// PHP: a header line, Laravel's config/cors.php, a response object.
+			{langs: phpL, need: "ccess-Control-Allow-Origin", re: regexp.MustCompile(`(?i)\bheader\s*\(\s*["']Access-Control-Allow-Origin\s*:\s*\*\s*["']`)},
+			{langs: phpL, need: "allowed_origins", re: regexp.MustCompile(`["']allowed_origins["']\s*=>\s*\[\s*["']\*["']`)},
+			{langs: phpL, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`->\s*(?:header|set|withHeader)\s*\(\s*["']Access-Control-Allow-Origin["']\s*,\s*["']\*["']`)},
+			// Ruby: rack-cors, a Rails or Sinatra response header.
+			{langs: rbL, need: "origins", re: regexp.MustCompile(`(?m)^[ \t]*origins[ \t(]+["']\*["']`)},
+			{langs: rbL, need: "Access-Control-Allow-Origin", re: regexp.MustCompile(`\bheaders\s*\[\s*["']Access-Control-Allow-Origin["']\s*\]\s*=\s*["']\*["']`)},
 		},
 	},
 	{
@@ -270,6 +293,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 				found = append(found, scanPlainHTTPCred(art.Path, extra, content)...)
 				found = append(found, scanCookieSource(art.Path, extra, content)...)
 				found = append(found, scanSecretFallbackCode(art.Path, extra, content)...)
+				found = append(found, scanCORSExtraLang(art.Path, extra, content)...)
 			}
 		}
 		if jl := lang; ok || extraOK {
@@ -304,6 +328,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 func scanSourceFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
 	out := append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
 	out = append(out, scanSecretFallbackCode(path, lang, content)...)
+	out = append(out, scanCORSReflection(path, lang, content)...)
 	return append(out, scanPlainHTTPCred(path, lang, content)...)
 }
 
@@ -311,9 +336,25 @@ func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.
 	if !hasTrigger(content) {
 		return nil
 	}
-	var masked []byte
-	var out []findings.Finding
-	seen := map[string]bool{}
+	out, masked, seen := rulePatternFindings(path, lang, content)
+	if masked == nil {
+		masked = lexctx.MaskNonCode(lang, content)
+	}
+	for _, f := range append(scanCookies(path, lang, content, masked), append(scanDjangoCSRF(path, lang, content), scanCSRFExempt(path, lang, content)...)...) {
+		key := f.RuleID + ":" + strconv.Itoa(f.Location.StartLine)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// rulePatternFindings matches every rule's patterns written for lang. It
+// returns the code mask when it had to build one, and the rule:line keys it
+// reported, so a caller adding findings of its own reports each line once.
+func rulePatternFindings(path string, lang lexctx.Lang, content []byte) (out []findings.Finding, masked []byte, seen map[string]bool) {
+	seen = map[string]bool{}
 	for _, r := range allRules {
 		for _, p := range r.patterns {
 			if !slices.Contains(p.langs, lang) || (p.fileOK != nil && !p.fileOK(path)) || !containsAny(content, p.need) || (p.unless != nil && p.unless.Match(content)) {
@@ -352,17 +393,7 @@ func scanFilePatterns(path string, lang lexctx.Lang, content []byte) []findings.
 			}
 		}
 	}
-	if masked == nil {
-		masked = lexctx.MaskNonCode(lang, content)
-	}
-	for _, f := range append(scanCookies(path, lang, content, masked), append(scanDjangoCSRF(path, lang, content), scanCSRFExempt(path, lang, content)...)...) {
-		key := f.RuleID + ":" + strconv.Itoa(f.Location.StartLine)
-		if !seen[key] {
-			seen[key] = true
-			out = append(out, f)
-		}
-	}
-	return out
+	return out, masked, seen
 }
 
 func hasTrigger(content []byte) bool {

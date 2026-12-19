@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -14,7 +15,7 @@ import (
 func lines(t *testing.T, path, content string) []int {
 	t.Helper()
 	var out []int
-	for _, f := range scanTemplate(templateKind(path), path, []byte(content)) {
+	for _, f := range scanTemplate(templateKind(path), path, []byte(content), "") {
 		if f.RuleID != ruleRawOutput {
 			t.Fatalf("unexpected rule %s", f.RuleID)
 		}
@@ -196,6 +197,100 @@ func TestAngularBindHTMLFilterAndScripts(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: reported lines %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// writeTree writes files under a temp dir and returns them as artifacts, in
+// path order so findings come back in a stable order.
+func writeTree(t *testing.T, files map[string]string) []discovery.Artifact {
+	t.Helper()
+	dir := t.TempDir()
+	paths := make([]string, 0, len(files))
+	for rel := range files {
+		paths = append(paths, rel)
+	}
+	slices.Sort(paths)
+	var arts []discovery.Artifact
+	for _, rel := range paths {
+		abs := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(files[rel]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arts = append(arts, discovery.Artifact{Path: rel, AbsPath: abs})
+	}
+	return arts
+}
+
+func TestApplicationAutoescapeOff(t *testing.T) {
+	view := "{% extends 'base.html' %}\n" +
+		"<h2>{{ course.title }}</h2>\n" + // 2: raw when the app switched escaping off
+		"<a href=\"/c/{{ course.id }}\">x</a>\n" + // 3: an id cannot carry markup
+		"<input name=\"t\" value=\"{{ csrf_token() }}\">\n" + // 4: framework token
+		"<span>{{ review.date.date().isoformat() }}</span>\n" + // 5: a date
+		"<p>{{ student.name | e }}</p>\n" + // 6: escaped explicitly
+		"<p>{{ total | int }}</p>\n" + // 7: a number filter
+		"<p>{{ \"literal\" }}</p>\n" + // 8: a literal
+		"<title>{{ self.title() }}</title>\n" // 9: the template's own block
+	textView := "Dear {{ user.name }},\nyour order shipped.\n" // not HTML
+
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"aiohttp_jinja2 setup with autoescape=False", map[string]string{
+			"app.py":                     "setup_jinja(app, loader=PackageLoader('sqli', 'templates'),\n    autoescape=False)\n",
+			"sqli/templates/c.jinja2":    view,
+			"sqli/templates/mail.jinja2": textView,
+		}, []string{"sqli/templates/c.jinja2:2"}},
+		{"Flask jinja_env.autoescape = False", map[string]string{
+			"app.py":           "app.jinja_env.autoescape = False\n",
+			"templates/c.html": view,
+		}, []string{"templates/c.html:2"}},
+		{"swig setDefaults autoescape: false", map[string]string{
+			"server.js":        "swig.setDefaults({\n  // off\n  autoescape: false\n});\n",
+			"app/views/c.html": view,
+		}, []string{"app/views/c.html:2"}},
+		{"nunjucks configure autoescape: false", map[string]string{
+			"server.ts":        "nunjucks.configure('views', { autoescape: false, express: app });\n",
+			"views/c.njk.html": view,
+		}, []string{"views/c.njk.html:2"}},
+		{"escaping left on", map[string]string{
+			"app.py":           "env = Environment(loader=loader, autoescape=True)\n",
+			"templates/c.html": view,
+		}, nil},
+		{"autoescape=False only in a comment", map[string]string{
+			"app.py":           "# set autoescape=False to reproduce the bug\nenv = Environment(autoescape=True)\n",
+			"templates/c.html": view,
+		}, nil},
+		{"commented-out swig option", map[string]string{
+			"server.js":        "swig.setDefaults({\n  autoescape: true\n  /* autoescape: false */\n});\n",
+			"app/views/c.html": view,
+		}, nil},
+		{"autoescape off in a test file", map[string]string{
+			"tests/test_render.py": "env = Environment(autoescape=False)\n",
+			"templates/c.html":     view,
+		}, nil},
+		{"an AngularJS view is not a Jinja template", map[string]string{
+			"server.js":         "swig.setDefaults({ autoescape: false });\n",
+			"public/app/v.html": "<h2>{{ vm.title }}</h2>\n",
+		}, nil},
+	}
+	for _, c := range cases {
+		fs, err := NewAnalyzer().ScanArtifacts(context.Background(), writeTree(t, c.files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range fs.Findings() {
+			got = append(got, f.Location.FilePath+":"+strconv.Itoa(f.Location.StartLine))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: reported %v, want %v", c.name, got, c.want)
 		}
 	}
 }

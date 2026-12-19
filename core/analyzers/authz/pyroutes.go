@@ -737,9 +737,7 @@ func (ix *pyIndex) registerFunction(f *pyFile, fn pyFunc, decos []pyDeco) {
 		method = "GET"
 		for _, a := range kw {
 			if k, v, _ := pyKwarg(f.code, a); k == "methods" {
-				if ms := pyMethodStrRe.FindStringSubmatch(string(f.raw[v.start:v.end])); ms != nil {
-					method = strings.ToUpper(ms[1])
-				}
+				method = pyRouteMethod(pyMethodStrRe.FindAllStringSubmatch(string(f.raw[v.start:v.end]), -1), method)
 			}
 		}
 	}
@@ -757,6 +755,24 @@ func (ix *pyIndex) registerFunction(f *pyFile, fn pyFunc, decos []pyDeco) {
 		r.deps = append(r.deps, ix.paramDeps(f, p)...)
 	}
 	ix.routes = append(ix.routes, r)
+}
+
+// pyRouteMethod picks the method a route is read as from its methods=[...]
+// list: the first that changes state, since a view that also answers GET
+// still accepts the POST a login or a form submits; otherwise the first
+// listed; def when the list names none.
+func pyRouteMethod(listed [][]string, def string) string {
+	for _, m := range listed {
+		switch u := strings.ToUpper(m[1]); u {
+		case "GET", "HEAD", "OPTIONS":
+		default:
+			return u
+		}
+	}
+	if len(listed) > 0 {
+		return strings.ToUpper(listed[0][1])
+	}
+	return def
 }
 
 // paramDeps returns the dependencies a parameter declares: a Depends() default

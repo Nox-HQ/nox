@@ -324,6 +324,12 @@ func (a *Analyzer) resolveDangerousSink(lang, rawCall string) (taint.Sink, bool)
 			if s.VulnClass == taint.VulnPromptInjection || s.OptIn || s.Call == engine.FlaskReturnSinkCall {
 				return taint.Sink{}, false
 			}
+			if s.VulnClass == taint.VulnMassAssignment && (s.Call == "set" || s.Call == "values") {
+				// A query builder's set/values is a sink only on a data-layer
+				// write chain, which TAINT-014 checks; here it would be every
+				// Map.set and Object.values.
+				return taint.Sink{}, false
+			}
 			return s, true
 		}
 	}

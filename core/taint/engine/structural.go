@@ -57,6 +57,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		// Reflected XSS through a route's return: see xss_python.go.
 		applyFlaskReturns(drafts, content)
 	}
+	// NoSQL injection: calls on a Mongo handle. See nosql.go.
+	applyMongoCollections(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	for i := range drafts {
 		d := drafts[i]
@@ -249,6 +251,9 @@ type taintInfo struct {
 	// whole: the value is the whole request object, every field the client
 	// sent (mass_assignment.go).
 	whole bool
+	// parsed: whole because it was parsed here from a string the client
+	// sent (parsesWhole), not because of what the caller passed.
+	parsed bool
 }
 
 // passResult is the output of a forward pass: the flows found, the final taint
@@ -261,6 +266,9 @@ type passResult struct {
 	suppressed []taint.Suppression
 	state      map[string]taintInfo
 	returned   []string
+	// returnedParsed are the returned variables a return statement parses
+	// into an object (`return mapper.readValue(v, T.class)`): see parsesWhole.
+	returnedParsed map[string]bool
 }
 
 // Analyze implements taint.TaintEngine: intraprocedural, straight-line dataflow
@@ -355,6 +363,7 @@ func (e *StructuralEngine) forwardPass(
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
 	var returned []string
+	var returnedParsed map[string]bool
 	checked := e.checkedValues(lang, unit)
 	applied := make([]bool, len(unit.HostAllowlists))
 
@@ -505,6 +514,9 @@ func (e *StructuralEngine) forwardPass(
 				if sink.VulnClass == taint.VulnMassAssignment && !massAssignmentReaches(lang, &sink, rawCall, info, v, ti) {
 					continue // a field of the request, or the record written to
 				}
+				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, unit, info, v, ti) {
+					continue // a string, or a slot other than the filter
+				}
 				if inlineCleared[v][sink.VulnClass] {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
 						"a sanitizer wrapping the value at the call cleared it for "+
@@ -543,6 +555,7 @@ func (e *StructuralEngine) forwardPass(
 					SinkRole:    sinkRole,
 					SQLBuilt:    ti.sqlBuilt || slices.Contains(info.FirstArgSQLVars, v),
 					ThroughCall: ti.throughCall,
+					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
 				})
 				break // one flow per sink call is enough
 			}
@@ -559,6 +572,14 @@ func (e *StructuralEngine) forwardPass(
 		//    assigns, so it is handled before the assignment logic.
 		if len(st.Returns) > 0 {
 			returned = append(returned, st.Returns...)
+			for _, v := range st.Returns {
+				if parsesWhole(st.Expr, v) {
+					if returnedParsed == nil {
+						returnedParsed = map[string]bool{}
+					}
+					returnedParsed[v] = true
+				}
+			}
 		}
 
 		// 4) Propagation into the assignee.
@@ -659,7 +680,9 @@ func (e *StructuralEngine) forwardPass(
 			if st.FieldBinding {
 				c.whole = itemsOfWhole(lang, st.Expr, tainted)
 			} else {
-				c.whole = c.whole && keepsWhole(st.Expr, v)
+				kept, parsed := keepsWhole(st.Expr, v), parsesWhole(st.Expr, v)
+				c.whole = c.whole && kept || parsed
+				c.parsed = c.parsed && kept || parsed
 			}
 			c.sqlBuilt = c.sqlBuilt || slices.Contains(st.SQLVars, v)
 			carried = &c
@@ -689,10 +712,10 @@ func (e *StructuralEngine) forwardPass(
 		}
 		checked.admit(cleared, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
 		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, via: carried.via,
-			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall || !handsOn(st.Calls), whole: carried.whole})
+			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall || !handsOn(st.Calls), whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned}
+	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -727,8 +750,11 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 					if reached[at] {
 						continue
 					}
-					if as.sink.VulnClass == taint.VulnMassAssignment && !op.ti.whole {
+					if as.sink.VulnClass == taint.VulnMassAssignment && !op.ti.whole && !as.parsed {
 						continue // the caller passes a field, not the whole request object
+					}
+					if as.sink.VulnClass == taint.VulnNoSQLInjection && !nosqlValue(lang, unit, op.ti) {
+						continue // the caller passes a string, or nothing the client sent
 					}
 					if op.ti.cleared[as.sink.VulnClass] || op.ti.src.Excludes(as.sink.VulnClass) {
 						continue // caller already sanitized for this class, or the source's value cannot reach it
@@ -770,6 +796,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 						// what the caller bound through a call is still the
 						// caller's to report.
 						ThroughCall: op.ti.throughCall,
+						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
 					})
 					reached[at] = true
 				}
@@ -866,7 +893,8 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 				}
 				via := append(append([]string(nil), op.ti.via...), sum.name)
 				via = append(via, sum.returnVia[argIdx]...)
-				return taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: cleared, via: via}, true
+				parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
+				return taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: cleared, via: via, whole: parsed, parsed: parsed}, true
 			}
 		}
 	}
@@ -1001,7 +1029,7 @@ func cloneTaintInfo(ti taintInfo) taintInfo {
 	for k, v := range ti.cleared {
 		cleared[k] = v
 	}
-	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole}
+	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
 }
 
 // otherFile is file when it is not the reporting file, else empty: a flow
@@ -1762,7 +1790,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		// JPA's createNativeQuery(sql, resultClass) and JdbcTemplate.query(sql,
 		// mapper, args...): the SQL is the first argument and nothing after it
 		// is interpolated.
-		"createNativeQuery", "jdbcTemplate.query", "jdbc.query",
+		"createNativeQuery", "jdbcTemplate.query", "jdbc.query", "jdbcTemplate.update", "jdbc.update",
 		// Java HTTP clients (SSRF): the first argument is the request's
 		// target. What follows is a URI template variable (encoded into the
 		// URL, not the host), a request body or a response type, so a tainted

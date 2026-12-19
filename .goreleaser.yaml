@@ -40,6 +40,15 @@ notarize:
       sign:
         certificate: "{{.Env.MACOS_SIGN_P12}}"
         password: "{{.Env.MACOS_SIGN_PASSWORD}}"
+        # The hardened runtime (which notarization requires) kills a process
+        # that executes memory it wrote, and wazero's compiler does exactly
+        # that on the first tree-sitter parse: v1.71.0 and v1.72.0 died with
+        # SIGKILL (Code Signature Invalid) on any repo with a .py file
+        # (#1317). The plist grants allow-unsigned-executable-memory and
+        # nothing else; allow-jit is not enough. macos-hardened-runtime.yml
+        # (every PR touching this) and macos-signing-check.yml (the real key)
+        # run the signed binary on such a repo.
+        entitlements: packaging/macos/nox.entitlements
       notarize:
         issuer_id: "{{.Env.MACOS_NOTARY_ISSUER_ID}}"
         key_id: "{{.Env.MACOS_NOTARY_KEY_ID}}"

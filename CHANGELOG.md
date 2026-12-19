@@ -7,11 +7,151 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AUTHZ-003 reports a Spring or JAX-RS handler, in Java or Kotlin, that is missing the authorization check its siblings carry (CWE-862). It fires when most handlers in a controller carry an authorization annotation (`@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@RequiresPermissions`, `@SaCheckPermission`) and the handler carries none while it calls a data method on a service or repository the controller holds. The usual case is an unguarded `queryById` or `list` beside guarded add, edit and remove handlers.
+
+  The rule stays quiet for a handler whose route is public, a sign-in flow or the caller's own record, a handler that reads or checks the caller, one that only fills a view or forwards to another tier's API, and every handler of a controller that is annotated as a whole. It does not read URL rules in a security configuration, so a route restricted there is a false positive.
+
+  On RealVuln dev it adds 34 findings: 9 true positives and 25 unlabelled. I read all 25: about 18 are reads or writes of admin records any signed-in user can make, and about 5 are reference data such as dictionaries that the UI reads for everyone. Java F3 goes from 33.1 to 33.5, and overall F3 from 45.3 to 45.5.
+
+### Fixed
+
+- Findings for a Dockerfile's image no longer ignore a version the Dockerfile pins ([#1305](https://github.com/Nox-HQ/nox/issues/1305)). nox read a digest-pinned base image's packages and checked them as they were. A `RUN apt-get install [--only-upgrade] name=version` in that stage did not count, so warden's linux-test image was still reported with the deb12u5 expat advisories of golang:1.26.12-bookworm after it pinned libexpat1 to deb12u6.
+
+  A pinned install now replaces the base image's version of that binary package, and its source package is checked at the new version. This applies only where apt's failure fails the build: in an `&&` chain in the step's last list, or last in its list under `set -e` or a `SHELL` with `-e`. A pin behind `|| true`, after which a plain `sh -c` carries on (`; rm -rf …`), in a group, a pipeline or an `if`, or backgrounded, is treated like an unpinned step, and so is a simulated or download-only `apt-get`. A finding that remains points at the pin's line, and its remedy is to raise the pin. Steps that change packages without naming a version, such as `apt-get upgrade` or an unpinned `apt-get install`, are not guessed at: their result depends on the archive on the day of the build. Each finding they may affect says so (`image_changed_at_lines`), and the scan records an advisory degradation naming them. That note leaves fingerprints alone, so baselines and VEX statements written for those findings still match. See "Base images" in `docs/usage.md`. The scan summary lists unchecked container-image software on its own "Not checked" line. Before, it appeared under "Some dependency manifests were read without a lockfile".
+- CRYPTO-002 findings now claim CWE-330 (use of insufficiently random values) as well as CWE-338 (a cryptographically weak PRNG), in every language. CWE-330 is the parent class, and it is where reviewers and other scanners file a `java.util.Random` or `Math.random()` token, so a finding that named only CWE-338 was not found by anyone searching for CWE-330. The rule finds exactly the same lines as before. On RealVuln dev it matches 19 more labelled weaknesses, but it also adds 88 scored rows: the same findings, counted again under their second CWE.
+- The ISO 27001 assessment matched a finding by CWE only when the finding's `cwe` was exactly that one CWE. A finding listing several, such as `CWE-89, CWE-327`, matched none of them. It now matches any CWE in the list. `Finding.CWEs()` returns the parsed list, so other consumers don't need to parse the raw string.
+
+## [1.72.1] - 2026-12-19
+
+### Fixed
+
+- **The macOS binaries of 1.71.0 and 1.72.0 are broken: upgrade to 1.72.1.** On macOS, from the GitHub release or the Homebrew cask, 1.71.0 and 1.72.0 stop with exit 137 on any repository that contains a Python, JavaScript, TypeScript or other tree-sitter file, including a pre-push hook that runs `nox scan`. A repository with only Go files is not affected, and neither are Linux, Windows or a `go install` build. The macOS release binaries of 1.71.0 and 1.72.0 were killed by the kernel (SIGKILL, "Code Signature Invalid", exit 137) as soon as a scan parsed a Python, JavaScript, TypeScript or other tree-sitter file ([#1317](https://github.com/Nox-HQ/nox/issues/1317)). The release signs them with the hardened runtime, which notarization requires. The hardened runtime refuses to execute memory a process wrote itself, and the tree-sitter grammars run in wazero, whose compiler does exactly that. The darwin binaries are now signed with one entitlement, `com.apple.security.cs.allow-unsigned-executable-memory` (`packaging/macos/nox.entitlements`), and keep the hardened runtime and notarization; `allow-jit` is not enough, because wazero does not map its code with `MAP_JIT`. Binaries built with `go build` or `go install`, and the Linux and Windows releases, were not affected. A new pull-request check signs a darwin binary through the release's own signing configuration (with a throwaway certificate) and scans a one-file Python repository with it; the manual signing check runs the same scan on binaries signed with the real key.
+- CRYPTO-003 read five more shapes of a credential kept as a fast digest (Python, JavaScript/TypeScript, Java/Kotlin):
+  - A code a person types to get in counts as a credential: `deskCode`, `portal_code` and `accessCode`. A bare `code`, an error code or a one-time verification code still does not.
+  - A digest held in a local whose next use names a credential's digest is reported. Examples are `supplied` compared with `getPortalCodeDigest()`, and `stored` read from a `lab.interface_code_hash` setting.
+  - A chained call continued on a line that starts with `.` is now read, such as `MessageDigest.getInstance("MD5")` with `.digest(passphrase…)` on the next line.
+  - A bare Java helper such as `md5Digest(…)` is read, but not its own declaration.
+  - A bcrypt or PBKDF2 work factor can now be an environment default (`parseInt(process.env.X || '4')`, `int(os.environ.get('X', '4'))`) or a ternary's literal branch.
+
+  On RealVuln dev this adds 9 true positives, taking F3 from 45.2 to 45.3 and Java from 32.9 to 33.1. The 9 new unlabelled findings were each read and are real. They include four AES keys taken from a single SHA-256 of a passphrase.
+
+## [1.72.0] - 2026-12-19
+
+### Added
+
+- AUTHZ-001 reports a nested record that a Spring or JAX-RS handler never ties to the parent it authorized (Java and Kotlin). `/matters/{matterId}/documents/{docId}`: the handler checks the caller's access to the matter (`assertCanAccess(matterId, user)`, the controller's own `requireBranchOfficer(appId, user)`, or a lookup that takes the caller), then loads the document by `docId` alone, so access to one matter opens every document by id. Not reported when the child lookup takes the parent id, the parent record or the caller (`findByIdAndMatterId`), when a statement compares the child with the parent or the caller (`doc.getMatterId().equals(matterId)`; a comparison with null is not one), when a check names the child, or when one call receives the child and the parent; an authorization annotation, a request-scoped object handed to the lookup and URL-level authorization in the module refute it as before. The Spring reader's other object-level claims stay leads. Dev RealVuln: +12 findings in 2 apps, 5 labelled, the other 7 the same unlabelled defect on sibling routes; TP 2354 -> 2359, F3 45.09 -> 45.18 (Java 32.7 -> 32.9).
+
+
+- HARDEN-001 (CWE-295) now covers every language, not only Go. Reported where
+  code switches certificate or host-name verification off with the language's
+  own API: Python `ssl._create_unverified_context()`, `CERT_NONE`,
+  `check_hostname = False` and `verify=False` on an HTTP client call (not on a
+  JWT decode or a form); Node `rejectUnauthorized: false`,
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, `strictSSL: false`; a Java, Kotlin or Scala
+  `X509TrustManager` with an empty `checkServerTrusted`, a `HostnameVerifier`
+  returning true, `NoopHostnameVerifier`, `TrustAllStrategy`; a C# validation
+  callback returning true or `DangerousAcceptAnyServerCertificateValidator`;
+  PHP and C/C++ `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` off and PHP
+  `verify_peer => false`; Ruby `VERIFY_NONE`; Rust `danger_accept_invalid_certs`;
+  Dart `badCertificateCallback`; Elixir `:verify_none`; Perl `SSL_VERIFY_NONE`;
+  `curl -k`, `wget --no-check-certificate` and PowerShell
+  `-SkipCertificateCheck`. Comments are ignored; test code, including `test/`
+  and `tests/` trees and `test.*` scripts, is not reported.
+  Dev RealVuln: +24 TP, +5 FP (F3 42.9 -> 43.4; Python 54.1 -> 55.9); the 5 are
+  real trust-all managers and `rejectUnauthorized: false` database configs the
+  benchmark does not label.
+- CRYPTO-005 (CWE-203): padding oracle. Reported where code tells a padding
+  failure apart from other decryption failures and answers it on its own: a
+  catch clause for a padding error (`BadPaddingException`, an error type named
+  for padding), or a condition on a caught error that tests it for `bad
+  decrypt`, `wrong final block length` or "Padding is incorrect", followed by a
+  return, throw or response. One answer for every failure, a rethrow of the
+  caught error unchanged, padding named only in a comment or in the answer, and
+  files that decrypt nothing are not reported. All source languages.
+  Dev RealVuln: +23 TP, +31 FP (F3 42.5 -> 42.9; TS/JS 49.1 -> 50.4); the
+  31 are padding-error branches in helpers and controllers away from the
+  labelled line, read one by one.
+- TAINT-015 (CWE-943): NoSQL injection, a request value reaching a MongoDB
+  filter where its keys are read as query operators (`{"$ne": null}`). The
+  receiver must be shown to be Mongo by the file: a pymongo, Motor, montydb or
+  Flask-PyMongo client, or a database or collection drawn from one, or an inline
+  `MongoClient(...)` chain; a Mongoose model made with `mongoose.model`, typed
+  `Model<T>`, or loaded from a models module in a file that imports mongoose
+  or mongodb; a driver collection. In Python only a JSON-body value passed as
+  the whole filter counts, because a str filter is read as an `_id`. In
+  JavaScript a body or query value anywhere in the filter counts, because
+  both parsers build nested objects. The value must be what the client sent:
+  a request body or query, or a parse of one (`json.loads(request.body)`);
+  a file, the environment or argv is not. Route parameters, headers, cookies
+  and values coerced with String/Number/parseInt/parseFloat or a string method
+  (toLowerCase, trim, ...; str/int/float in Python) are not reported. Dev RealVuln:
+  +27 TP, +1 FP (F3 42.0 -> 42.4; Python 52.6 -> 54.1, TS/JS 48.8 -> 49.1).
+- XSS-002 (CWE-79, medium, low confidence): HTML built in code from a value
+  and sent as a response or written into the page -- a template literal,
+  f-string, %/.format or concatenation holding an HTML element, sent with
+  res.send/write/end, (Next)Response, ctx.body, Python
+  HTMLResponse/HttpResponse/make_response/wfile.write, Java ResponseEntity
+  body/getWriter(), Go fmt.Fprintf(w, ...), C# Content(..., "text/html") or
+  Ruby .html_safe (reported where it is sent), and a value that is not a
+  literal given to innerHTML/outerHTML, dangerouslySetInnerHTML,
+  insertAdjacentHTML, document.write or Vaadin setProperty("innerHTML").
+  Escaped or sanitized values, ids/counts/statuses/prices/URLs, literals,
+  markup never sent, test code and vendored or minified scripts are left out,
+  and so is a value assigned from an escaping call in the 25 lines before;
+  it yields to a TAINT-003 flow on the same line. Dev split: +23 labels, +58
+  unlabelled (F3 41.6 -> 42.0; Java 30.8 -> 31.1, Python 52.2 -> 52.6).
+
 ### Changed
 
-- MCP `attack_plan` returns the plan fields under `plan` so its structured
-  response matches the advertised output schema. Clients should read fields
-  such as `plan.root` and `plan.hypotheses` from that object.
+- Three kinds of made-up or third-party values are no longer reported as secrets or personal data. An e-mail address in an `INSERT`/`REPLACE` row of a `.sql` script (DATA-001) is a seed record the script creates — the demo admin of `ry_20260417.sql` or `mall.sql` — like the seed files already excluded; statements end at `;` or a T-SQL `GO`, and an `UPDATE`, a comment after the row, or an `INSERT` outside a `.sql` file is still reported. The generic entropy rules SEC-161 and SEC-162 are dropped inside dependency trees (`node_modules`, `vendor`, `site-packages`, ...), where a random-looking constant is the dependency's; every format-specific secret rule is still reported there. Minified libraries are skipped by the secrets analyzer under each bundler's spelling (`swagger-ui-bundle.js`, `raphael-min.js`, `redoc.standalone.js`, `browser.umd.js`), as `*.min.js` and `*.bundle.js` already were. Dev RealVuln: -373 FP, no TP lost (F3 44.7 -> 45.1).
+- Java written with a whole method, or several members, on one line is now analysed. The statement splitter cut only at semicolons outside brackets, so `String u(@RequestParam String id){jdbc.update(sql+id);return"u";}` stayed one statement that was neither a method header nor a statement, and nothing in the method was read; a line is now cut after each block `{` that has code after it (braces inside parentheses and array initializers are left alone). A method annotation with arguments on the header line (`@PostMapping("/d") String d(...) {`) no longer names the method after the annotation. Spring's `JdbcTemplate.update(sql, args...)` (`jdbc.update`, `jdbcTemplate.update`) is now an SQL-injection sink in Java, Kotlin, Scala and Groovy, and Scala and Groovy gain the rest of the JdbcTemplate query methods; a value passed as a bind parameter after constant SQL is not reported. Java `write` is a reflected-XSS sink only on a writer or stream the response handed out (a local assigned from `getWriter()` or `getOutputStream()`, or the inline `response.getWriter().write(...)` chain): read by method name alone, every audit-log, file and stream write of a request value was XSS. Dev RealVuln, the 43 repositories with JVM sources: +28 TP, +32 FP (Java F3 32.4 -> 33.5); 25 pattern-rule findings give way to taint findings on the same lines.
+- TAINT-014 (mass assignment, CWE-915) reads a JVM object parsed from text the client sent as the whole object: a cookie or request parameter given to Jackson `readValue` or Gson `fromJson`, directly or after `URLDecoder.decode`, a Base64 decoder or `new String(...)`, and then copied onto a record (`BeanUtils.copyProperties`). Also reported through a helper method that parses and copies, a helper that returns the parsed object (including behind a `x == null ? null : readDraft(x)` guard), and a parsed object handed on to another helper. A field read off the parsed object, a parse of a constant, and a parse of a value computed from the request are not reported.
+- TAINT-014 (mass assignment, CWE-915) reads three more ways the whole request reaches a record, and stops reading two shapes as the whole object. Reported now: a string the client sent parsed as JSON (`JSON.parse(req.body.draft)`, `JSON.parse(decoded)` of a request value, Python `json.loads(request.POST.get('draft'))`), a body with an empty fallback (`request.body || {}`, `?? {}`, Python `request.json or {}`), and query-builder writes (Drizzle `db.update(t).set(x)` / `db.insert(t).values(x)`, Kysely `updateTable(...).set` / `insertInto(...).values`) on a data-layer receiver. A parse of a constant, a file or another parsed value is not the client's object; `Map.set`, `res.set` and an Immutable.js `state.update(...).set(...)` are not writes, and AGENTFLOW-002 does not treat `set`/`values` as dangerous sinks. No longer reported: the object handed to a call inside the write (`Object.assign(user, pick(dto, ['name']))`, `JSON.stringify(dto)` in an audit field), and a shorthand property, which is one column (`values({ userId, details })`, `where: { id }`; Prisma's `{ data }` is still the row). Dev RealVuln: +20 TP, -18 FP (F3 44.2 -> 44.6; TS/JS 50.4 -> 51.6).
+- Spring and JAX-RS controllers now get object-level authorization leads ("test it with two user accounts"). A handler whose path variable, request parameter or form field names an id (`@PathVariable Long id`, `@RequestParam ids`, `@PathParam`, Kotlin `id: Long`) and passes it to a lookup, update or delete is a lead unless something the handler can see scopes the call: an authorization annotation (`@PreAuthorize`, `@Secured`, `@RequiresPermissions`, a project's own `@CheckPermission`), the signed-in user read in the body or handed to the lookup, an explicit check, or URL-level authorization in the same module (a security metadata source, authorization manager or access-decision voter). They stay leads even with AUTHZ-001 enabled: most such lookups are scoped inside a service this reader cannot follow, and as findings the claim measured +10 TP against +404 FP on RealVuln dev (F3 44.2 -> 44.0). The scan's coverage line names them.
+- AUTHN-002 and AUTHN-003 no longer miss ordinary logins. A Flask route served on `methods=['GET', 'POST']` is read as the POST it accepts, not as GET. On an Express route whose path names logging in, registering or a reset, three things no longer count as a session in front of it: Passport's `authenticate()` (it runs the strategy that checks the password), a guest-only guard (`isNotAuthenticated`), and a handler passed as the route's only argument (`router.post('/forgotpw', authHandler.forgotPw)`). `forgotpw` and `resetpw` are read as reset paths. Dev RealVuln: +4 TP, +14 FP (F3 44.1 -> 44.2); the CSRF rule (AUTHN-004) also sees the Flask routes that accept POST.
+- APPCFG-002 (CWE-942) reports a reflected origin: `Access-Control-Allow-Origin`
+  set to the request's own `Origin` header, read in the same statement or
+  assigned to a variable up to 30 lines above (`request.getHeader("Origin")`,
+  `request.headers.get("origin")`, `req.headers.origin`, `$_SERVER['HTTP_ORIGIN']`,
+  a Spring `@RequestHeader("Origin")` parameter), in Python, Java, Kotlin,
+  JavaScript/TypeScript, Go, PHP, Ruby and C#. A browser sends credentials to
+  a reflected origin, which it refuses for `*`. Not reported when the origin,
+  or a host parsed from it, is checked first (membership, equality with a
+  value, a prefix/suffix/pattern test, a name like `allowed` or `trusted`).
+  The wildcard is now read in every one of those languages as well: Spring
+  `@CrossOrigin(originPatterns = "*")` with any attribute order, Micronaut
+  `allowedOriginsRegex = ".*"`, Go `cors.AllowAll()`/`AllowAllOrigins: true`/
+  an `AllowOriginFunc` returning true, ASP.NET `AllowAnyOrigin()`/
+  `SetIsOriginAllowed(_ => true)`, PHP `header('Access-Control-Allow-Origin: *')`
+  and Laravel `allowed_origins`, rack-cors `origins '*'`. Dev RealVuln:
+  +42 TP, +21 FP (F3 43.4 -> 44.1; Python 55.9 -> 57.6, Java 31.3 -> 32.0);
+  every new finding read, the 19 TS/JS FPs are unchecked reflections the
+  benchmark does not label.
+- APPCFG-001 reports Spring Boot actuator exposure by what it exposes: an
+  `exposure.include` list naming `env`, `configprops`, `heapdump`,
+  `threaddump`, `shutdown`, `jolokia`, `logfile`, `loggers`,
+  `httptrace`/`httpexchanges` or `sessions` (properties, inline, flow or block
+  YAML lists), not only `*`. Exposure findings carry CWE-16 as well as CWE-215.
+  `health,info,prometheus`, `exclude` lists, `include` under other keys and dev
+  profiles are not reported. Dev RealVuln: +11 TP, +28 FP (F3 42.9 -> 43.1);
+  the FP rise is mostly the second CWE on already-reported `*` sites, every
+  finding read.
+
+### Fixed
+
+- Dependency severities no longer go missing on a large scan with a cold cache (nox-core v0.18.1, [nox-core#30](https://github.com/Nox-HQ/nox-core/issues/30)). Fetching advisory details shared one 4-second retry budget across the whole phase, so a big cold fetch ran out of time, reported `advisory_detail` as degraded and failed `nox ci-gate` with 0 new findings. Each record now gets its own retry budget, an HTTP 429 slows the requests down instead of counting as a failure, and the whole phase is capped at min(2 min + 100 ms per advisory ID, 15 min). Also picks up nox-core's Go and `golang.org/x/net` security updates.
+- AUTHZ-001: `router.use(requireAuth)` with `requireAuth` imported from another file was read as mounting a sub-router, which took the authentication out of every route's chain, so no object lookup behind it was ever a candidate and nothing was recorded. A `use` argument now mounts a file only if that file holds a router under that binding (one it declares or registers routes on); anything else is middleware, and an inline `require('../middleware/auth')` is named by its module. The existing fixture for this shape passed only because it lacked the middleware file. Dev RealVuln: +8 AUTHZ-001 findings in 3 Express apps (1 labelled, the rest lookups of records shared by design, which the rule's proposition already names as out of reach), F3 45.05 -> 45.07.
+
+
+- AUTHZ-001 read three more Express and Fastify shapes:
+  - `app.addHook('onRequest', async (req, reply) => { if (...) await authenticate(req, reply) })` now counts as authentication: an inline hook that hands the request to an authentication-named function. The route inventory (AUTHN-001/002, `nox model`) credits such a hook only when it is unconditional, so a login route it exempts keeps its brute-force finding.
+  - `registerLeaseRoutes(app)`, a function imported by name whose first parameter is the receiver its routes are registered on, now mounts its file behind the hooks installed before the call.
+  - `await logAudit({ userId: req.user.id, entityId: id })`, a recording call (log, audit, record, track, emit, notify, ...) whose result is discarded, no longer counts as an ownership check.
+  Dev RealVuln: +17 AUTHZ-001 findings in 4 apps, 2 labelled; TP 2352 -> 2354, F3 45.07 -> 45.09.
+
+## [1.71.0] - 2026-12-14
 
 ### Added
 
@@ -1051,6 +1191,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- MCP `attack_plan` returns the plan fields under `plan` so its structured
+  response matches the advertised output schema. Clients should read fields
+  such as `plan.root` and `plan.hypotheses` from that object.
+
 - AUTHZ-001 (broken object-level authorization, CWE-639: a route loads a
   record by a caller-supplied id with no visible check that it belongs to the
   caller) reports findings by default; it was opt-in and otherwise reported
@@ -1237,6 +1381,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   precision 0.14 -> 0.21), held-out 11.2 -> 11.5.
 
 ### Fixed
+
+- Secret rules reported SOPS and age ciphertext as leaked secrets (#1284).
+  SEC-161 and SEC-162 fired on every `ENC[AES256_GCM,...]` value and on
+  `sops.mac`, and a vendor rule (SEC-629) inside an age stanza; 1.63.0, 1.70.0
+  and main all did. A finding of a rule whose claim is shape (the entropy
+  rules, keyword-bound vendor rules such as SEC-629, the generic fallback)
+  whose match lies wholly inside verified ciphertext is now withheld, with its
+  reason recorded. Verified means structure, not shape: an age armor must
+  decode at 64 columns to an age file (version line, recipient stanzas, header
+  MAC, payload); a SOPS document needs a mac that is a valid envelope, an
+  RFC 3339 `lastmodified`, and a key-group data key that verifies (an age
+  file, an encrypted OpenPGP message with a matching CRC-24, or a KMS, GCP KMS,
+  Azure Key Vault or Vault data key in that service's charset, inside the sops
+  metadata); an envelope needs sops's 32-byte iv, 16-byte tag and a known
+  type. A vendor-format rule (`ghp_`, `AKIA`, `sk_live_`, `AGE-SECRET-KEY-1`,
+  ...) is never withheld. An age header counts only when every recipient
+  stanza has a shape age writes (X25519, mlkem768x25519, scrypt,
+  ssh-ed25519, ssh-rsa, with their argument and body lengths); stanza
+  arguments are text in clear, so any other header is read as plain text.
+  A finding on decoded text is withheld only for a shape rule on the armor
+  lines that decode to such a header alone, and the header vouches for
+  nothing after it (its MAC needs the file key): a payload that decodes to
+  text, which an age payload never does, is also scanned whole. A value
+  sops left in clear (`unencrypted_suffix`, keys `encrypted_regex` does
+  not name, hand edits) and an age identity are still
+  reported. SOPS documents are read with LF or CRLF line endings. On
+  getsops/sops@1f5d735: 142 -> 61 findings, all 81 removed inside
+  an envelope or a KMS data key, none added; 150 fresh sops/age encryptions:
+  1,352 -> 0. `nox scan --history` runs no refiner and is unchanged.
+
+- XSS-001 did not see an application that switches template escaping off
+  for every template: Jinja `Environment(autoescape=False)`,
+  `aiohttp_jinja2.setup(..., autoescape=False)`, Flask
+  `app.jinja_env.autoescape = False`, swig/Nunjucks `autoescape: false`. It
+  now reads that switch from the project's code (not comments or test files)
+  and reports each `{{ expr }}` of a Jinja-syntax HTML template that can
+  carry markup, naming where escaping was switched off. Ids, tokens, dates,
+  statuses, counts, number filters, template blocks (`self.x()`, `super()`,
+  `caller()`) and templates with no HTML tag are left out. Dev split: +13
+  labels, +45 unlabelled (F3 41.3 -> 41.5; Python 51.9 -> 52.2).
+- IAC-123 (COPY without `--chown`) was an open Elevation-of-privilege cell on
+  the final image for lines in a build stage, and for binaries copied into a
+  non-root image, where `--chown` would make them writable by the process
+  (#1259). It is now reported only in a stage that can ship, in an image that
+  runs as root or as a user nox cannot read; its remediation says to leave
+  read-only files owned by root. A stage can ship when it is a possible
+  `docker build --target` (any stage nothing else builds FROM or copies from,
+  not only the last) or a stage one of those is built FROM. Builder findings
+  stay in findings.json; leaving them off the image element is a modelling
+  choice, and a builder's base image still decides what is compiled.
+  Any other finding in a stage that does not ship is marked
+  `dockerfile_stage` and `in_final_image: false`, and `nox model` no longer
+  attaches it to the image element. File-wide findings (no HEALTHCHECK, no
+  LABEL) are not marked. STRIDE evidence carries the findings' confidence and
+  says "(low confidence)" when it is. kiln: IAC-123 4 -> 0, its image's E cell
+  no longer open. nox's own build-stage IAC-123 waivers matched nothing and
+  are removed.
 
 - XSS-001 read an AngularJS value as trusted only from `x =
   $sce.trustAsHtml(...)` in a .js or .ts file. It now also reads

@@ -787,6 +787,79 @@
           "cwe": "CWE-915",
           "rule_id": "TAINT-014",
           "note": "setattr(obj, name, value) with an attribute name the client chose"
+        },
+        {
+          "call": "mongo_collection.find",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015",
+          "note": "a pymongo / Motor / Flask-PyMongo collection's filter (arg 0); the receiver is bound by nosql.go, and only a JSON-body value passed whole reaches it"
+        },
+        {
+          "call": "mongo_collection.find_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_delete",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_replace",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.find_one_and_update",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.update_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.update_many",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.replace_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.delete_one",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.delete_many",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.count_documents",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.aggregate",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
         }
       ],
       "sanitizers": [
@@ -817,7 +890,8 @@
             "path_traversal",
             "code_injection",
             "xpath_injection",
-            "ldap_injection"
+            "ldap_injection",
+            "nosql_injection"
           ],
           "note": "numeric coercion removes injection metacharacters"
         },
@@ -829,7 +903,8 @@
             "path_traversal",
             "code_injection",
             "xpath_injection",
-            "ldap_injection"
+            "ldap_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -944,6 +1019,13 @@
             "log_injection"
           ],
           "note": "escapes CR/LF"
+        },
+        {
+          "call": "str",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
         }
       ],
       "checks": [
@@ -2090,6 +2172,111 @@
           "cwe": "CWE-915",
           "rule_id": "TAINT-014",
           "note": "Sequelize bulkCreate: a mass-assignment sink only for a whole request object (mass_assignment.go)"
+        },
+        {
+          "call": "set",
+          "vuln_class": "mass_assignment",
+          "cwe": "CWE-915",
+          "rule_id": "TAINT-014",
+          "note": "Drizzle db.update(table).set(values): a mass-assignment sink only on an update chain from the data layer, for a whole request object (mass_assignment.go)"
+        },
+        {
+          "call": "values",
+          "vuln_class": "mass_assignment",
+          "cwe": "CWE-915",
+          "rule_id": "TAINT-014",
+          "note": "Drizzle/Kysely db.insert(table).values(values): a mass-assignment sink only on an insert chain from the data layer, for a whole request object (mass_assignment.go)"
+        },
+        {
+          "call": "mongo_collection.find",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015",
+          "note": "a Mongoose model's or MongoDB driver collection's filter (arg 0); the receiver is bound by nosql.go"
+        },
+        {
+          "call": "mongo_collection.findOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndUpdate",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndDelete",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndReplace",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.findOneAndRemove",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.updateOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.updateMany",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.replaceOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.deleteOne",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.deleteMany",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.countDocuments",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.count",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.exists",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
+        },
+        {
+          "call": "mongo_collection.remove",
+          "vuln_class": "nosql_injection",
+          "cwe": "CWE-943",
+          "rule_id": "TAINT-015"
         }
       ],
       "sanitizers": [
@@ -2105,7 +2292,8 @@
             "command_injection",
             "sql_injection",
             "path_traversal",
-            "code_injection"
+            "code_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -2114,7 +2302,8 @@
             "command_injection",
             "sql_injection",
             "path_traversal",
-            "code_injection"
+            "code_injection",
+            "nosql_injection"
           ]
         },
         {
@@ -2225,6 +2414,76 @@
             "log_injection"
           ],
           "note": "escapes CR/LF as \\\\r \\\\n"
+        },
+        {
+          "call": "String",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
+        },
+        {
+          "call": "parseFloat",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "coerces the value to a primitive, which cannot carry a query operator"
+        },
+        {
+          "call": "toLowerCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toUpperCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trim",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trimStart",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "trimEnd",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toString",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toLocaleLowerCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
+        },
+        {
+          "call": "toLocaleUpperCase",
+          "neutralizes": [
+            "nosql_injection"
+          ],
+          "note": "a string method's result is a string (on an object it throws), which cannot carry a query operator"
         }
       ],
       "checks": [
@@ -4260,6 +4519,20 @@
           "note": "Spring JdbcTemplate under its common field name"
         },
         {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
+        },
+        {
           "call": "File",
           "vuln_class": "path_traversal",
           "cwe": "CWE-22",
@@ -4753,11 +5026,25 @@
           "rule_id": "TAINT-003"
         },
         {
-          "call": "write",
+          "call": "response_writer.write",
           "vuln_class": "xss",
           "cwe": "CWE-79",
           "rule_id": "TAINT-003",
-          "note": "response writer .write(taintedHtml) — reflected XSS"
+          "note": "Writer.write(taintedHtml) on a writer the response handed out (`PrintWriter out = response.getWriter()`) — reflected XSS. Keyed on the receiver: write alone names every file, stream and audit-log write"
+        },
+        {
+          "call": "getWriter.write",
+          "vuln_class": "xss",
+          "cwe": "CWE-79",
+          "rule_id": "TAINT-003",
+          "note": "response.getWriter().write(taintedHtml) inline — reflected XSS"
+        },
+        {
+          "call": "getOutputStream.write",
+          "vuln_class": "xss",
+          "cwe": "CWE-79",
+          "rule_id": "TAINT-003",
+          "note": "response.getOutputStream().write(taintedBytes) inline — reflected XSS"
         },
         {
           "call": "getWriter.append",
@@ -6523,6 +6810,65 @@
           "note": "Anorm SQL(\"...\") built from a tainted concatenated string; the safe form uses named {placeholders} bound via on(...)"
         },
         {
+          "call": "queryForObject",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate: the SQL string is arg 0"
+        },
+        {
+          "call": "queryForList",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForMap",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbcTemplate.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.query(sql, ...): the SQL string is arg 0"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
+        },
+        {
           "call": "Source.fromFile",
           "vuln_class": "path_traversal",
           "cwe": "CWE-22",
@@ -6844,6 +7190,39 @@
           "vuln_class": "sql_injection",
           "cwe": "CWE-89",
           "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
         },
         {
           "call": "File",
@@ -9493,6 +9872,65 @@
           "cwe": "CWE-89",
           "rule_id": "TAINT-001",
           "note": "Sql.eachRow(query){...} — matched on the .eachRow suffix."
+        },
+        {
+          "call": "queryForObject",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate: the SQL string is arg 0"
+        },
+        {
+          "call": "queryForList",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForMap",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "queryForRowSet",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "batchUpdate",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "jdbcTemplate.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.query(sql, ...): the SQL string is arg 0"
+        },
+        {
+          "call": "jdbc.query",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate under its common field name"
+        },
+        {
+          "call": "jdbcTemplate.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update(sql, args...): the SQL string is arg 0; the bind values after it are not interpolated"
+        },
+        {
+          "call": "jdbc.update",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Spring JdbcTemplate.update under its common field name"
         },
         {
           "call": "File",

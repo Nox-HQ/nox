@@ -164,11 +164,15 @@ func isPrintable(data []byte) bool {
 // So each match is moved onto the span of the ENCODED segment in the source,
 // which is the text someone actually has to go and look at.
 func DecodeAndScan(content []byte, path string, engine *rules.Engine) []findings.Finding {
-	var results []findings.Finding
-
 	segments := decodeBase64Segments(content)
 	segments = append(segments, decodeHexSegments(content)...)
+	return scanDecodedSegments(segments, content, path, engine)
+}
 
+// scanDecodedSegments scans each segment's decoded text and places every
+// finding on the encoded span it came from, in content.
+func scanDecodedSegments(segments []DecodedSegment, content []byte, path string, engine *rules.Engine) []findings.Finding {
+	var results []findings.Finding
 	for _, seg := range segments {
 		matches, err := engine.ScanFile(path, []byte(seg.Decoded))
 		if err != nil {

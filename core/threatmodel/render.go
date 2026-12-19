@@ -362,6 +362,9 @@ func evidenceLine(ev Evidence) string {
 	if ev.Count > 1 {
 		s.WriteString(" (" + strconv.Itoa(ev.Count) + " findings)")
 	}
+	if ev.Confidence == "low" {
+		s.WriteString(" (low confidence)")
+	}
 	if ev.Waived {
 		s.WriteString(" [waived]")
 	}

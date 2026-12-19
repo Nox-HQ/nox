@@ -712,6 +712,13 @@ func coveredAt(classes map[string]struct{}, cwes []string) bool {
 	return false
 }
 
+// CWEs returns every weakness the finding claims. A "cwe" metadata value may
+// list several ("CWE-338, CWE-330"); compare against this, never the raw string,
+// or a finding claiming two weaknesses matches neither.
+func (f Finding) CWEs() []string {
+	return cweIDs(f.Metadata["cwe"])
+}
+
 // cweIDs splits a "cwe" metadata value ("CWE-259, CWE-798") into its IDs.
 func cweIDs(v string) []string {
 	var out []string

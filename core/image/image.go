@@ -80,6 +80,24 @@ type Contents struct {
 	// Notes say what was found but could not be listed (a distribution with
 	// no version, an unread package database).
 	Notes []string
+	// Debs are the installed binary packages dpkg lists, in the order its
+	// status files list them. Packages names their source packages, which is
+	// what Debian's and Ubuntu's advisories name; a Dockerfile names binary
+	// packages (`apt-get install libexpat1=…`), and Debs is how one is mapped
+	// to the other (WithDebVersions).
+	Debs []DebPackage
+}
+
+// DebPackage is one installed binary package from a dpkg status file.
+type DebPackage struct {
+	Name    string // the binary package: libexpat1
+	Version string // the binary's version
+	// Source and SourceVersion are the source package it was built from, as
+	// advisories name it: expat. They equal Name and Version when the status
+	// entry has no Source field.
+	Source        string
+	SourceVersion string
+	Path          string // the status file that lists it
 }
 
 // Client reads images from registries.
@@ -586,14 +604,16 @@ func readContents(files map[string][]byte) Contents {
 	}
 	var dpkgFiles []string
 	for p := range files {
-		if p == "var/lib/dpkg/status" || strings.HasPrefix(p, "var/lib/dpkg/status.d/") {
+		if isDpkgFile(p) {
 			dpkgFiles = append(dpkgFiles, p)
 		}
 	}
 	sort.Strings(dpkgFiles)
 	if out.Distro != "" {
 		for _, p := range dpkgFiles {
-			out.Packages = append(out.Packages, dpkgPackages(files[p], p, out.Distro)...)
+			debs := dpkgPackages(files[p], p)
+			out.Debs = append(out.Debs, debs...)
+			out.Packages = append(out.Packages, debSources(debs, out.Distro)...)
 		}
 	}
 	exe, exeNotes := executablePackages(files)
@@ -640,10 +660,9 @@ func apkPackages(db []byte, eco string) []Package {
 }
 
 // dpkgPackages reads a dpkg status file (or one distroless status.d entry).
-// Only installed packages count; OSV's Debian advisories name the source
-// package at the source version, which Source gives when it differs.
-func dpkgPackages(status []byte, file, eco string) []Package {
-	var out []Package
+// Only installed packages count.
+func dpkgPackages(status []byte, file string) []DebPackage {
+	var out []DebPackage
 	for _, para := range strings.Split(strings.ReplaceAll(string(status), "\r\n", "\n"), "\n\n") {
 		f := parseControl(para)
 		if f["Package"] == "" || f["Version"] == "" {
@@ -652,17 +671,134 @@ func dpkgPackages(status []byte, file, eco string) []Package {
 		if st := f["Status"]; st != "" && !strings.HasSuffix(st, " installed") {
 			continue
 		}
-		name, version := f["Package"], f["Version"]
+		d := DebPackage{Name: f["Package"], Version: f["Version"], Path: file}
+		d.Source, d.SourceVersion = d.Name, d.Version
 		if src := f["Source"]; src != "" {
 			s, v, hasVersion := strings.Cut(src, " (")
-			name = strings.TrimSpace(s)
+			d.Source = strings.TrimSpace(s)
 			if hasVersion {
-				version = strings.TrimSuffix(strings.TrimSpace(v), ")")
+				d.SourceVersion = strings.TrimSuffix(strings.TrimSpace(v), ")")
 			}
 		}
-		out = append(out, Package{Name: name, Version: version, Ecosystem: eco, Path: file})
+		out = append(out, d)
 	}
 	return out
+}
+
+// debSources lists the source packages debs were built from: OSV's Debian and
+// Ubuntu advisories name the source package at the source version.
+func debSources(debs []DebPackage, eco string) []Package {
+	out := make([]Package, 0, len(debs))
+	for _, d := range debs {
+		out = append(out, Package{Name: d.Source, Version: d.SourceVersion, Ecosystem: eco, Path: d.Path})
+	}
+	return out
+}
+
+// DebChange is what WithDebVersions did with one binary package it was asked
+// to set.
+type DebChange struct {
+	Binary, Version string // as asked
+	// Installed is false when the image has no such binary package: there is
+	// nothing to change, and nothing known about the package's source.
+	Installed bool
+	// Before is the binary's version in the image. Source, SourceBefore and
+	// SourceAfter are the source package it maps to; SourceAfter is "" when
+	// the source version could not be derived (Reason says why) and the
+	// package was left as it was.
+	Before                            string
+	Source, SourceBefore, SourceAfter string
+	Reason                            string
+}
+
+// WithDebVersions returns the contents as they would be with each named binary
+// package at the given version, as `apt-get install name=version` leaves it.
+// Only binaries the image has are changed: for any other, dpkg's status says
+// nothing about the source package it is built from.
+//
+// The source version is derived from the binary's, never guessed. A binary
+// whose version is its source's maps the new version straight across. A
+// binNMU (a rebuild with no source change) carries the source version plus
+// "+bN", by Debian's convention, and that suffix is dropped. A binary whose
+// version relates to its source's in any other way is left unchanged and
+// reported.
+//
+// Only the changed binaries move. A source package that builds several
+// installed binaries stays at its old version through every one not named, so
+// `apt-get install --only-upgrade libexpat1=…` leaves an installed
+// libexpat1-dev, and the expat it carries, where they were.
+func (c Contents) WithDebVersions(versions map[string]string) (Contents, []DebChange) {
+	names := make([]string, 0, len(versions))
+	for n := range versions {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	changes := make([]DebChange, 0, len(names))
+	debs := append([]DebPackage(nil), c.Debs...)
+	byName := make(map[string][]int, len(debs))
+	for i, d := range debs {
+		byName[d.Name] = append(byName[d.Name], i)
+	}
+	for _, name := range names {
+		ch := DebChange{Binary: name, Version: versions[name]}
+		for _, i := range byName[name] {
+			d := &debs[i]
+			ch.Installed = true
+			ch.Before, ch.Source, ch.SourceBefore = d.Version, d.Source, d.SourceVersion
+			after, reason := sourceVersionFor(*d, ch.Version)
+			if after == "" {
+				ch.Reason = reason
+				break
+			}
+			ch.SourceAfter = after
+			d.Version, d.SourceVersion = ch.Version, after
+		}
+		changes = append(changes, ch)
+	}
+	out := c
+	out.Debs = debs
+	out.Packages = nil
+	for _, p := range c.Packages {
+		if !isDpkgFile(p.Path) {
+			out.Packages = append(out.Packages, p)
+		}
+	}
+	if c.Distro != "" {
+		out.Packages = append(out.Packages, debSources(debs, c.Distro)...)
+	}
+	out.Packages = dedupe(out.Packages)
+	return out, changes
+}
+
+var (
+	binNMU = regexp.MustCompile(`\+b\d+$`)
+	epoch  = regexp.MustCompile(`^\d+:`)
+)
+
+// sourceVersionFor derives the source version of binary d rebuilt at version.
+// A binary's version is its source's, or that with an epoch in front (the
+// golang:bookworm image's bsdutils is 1:2.38.1-5+deb12u3, built from
+// util-linux 2.38.1-5+deb12u3), a binNMU suffix behind, or both. Whichever of
+// those relates d's two versions is applied to the new one.
+func sourceVersionFor(d DebPackage, version string) (sourceVersion, reason string) {
+	dropBinNMU := func(v string) string { return binNMU.ReplaceAllString(v, "") }
+	dropEpoch := func(v string) string { return epoch.ReplaceAllString(v, "") }
+	for _, rel := range []func(string) string{
+		func(v string) string { return v },
+		dropBinNMU,
+		dropEpoch,
+		func(v string) string { return dropEpoch(dropBinNMU(v)) },
+	} {
+		if rel(d.Version) == d.SourceVersion {
+			return dropBinNMU(rel(version)), ""
+		}
+	}
+	return "", fmt.Sprintf("%s %s is built from %s %s, a version that does not follow from the binary's, so the source version of %s %s cannot be derived",
+		d.Name, d.Version, d.Source, d.SourceVersion, d.Name, version)
+}
+
+func isDpkgFile(p string) bool {
+	return p == "var/lib/dpkg/status" || strings.HasPrefix(p, "var/lib/dpkg/status.d/")
 }
 
 // parseControl reads one deb822 paragraph, skipping continuation lines.

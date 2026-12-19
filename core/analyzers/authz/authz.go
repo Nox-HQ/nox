@@ -252,6 +252,10 @@ const Coverage = "Express, Fastify, Flask, FastAPI, Next.js, NestJS, Django, Spr
 // for ownership checks, and the scan says so rather than claiming otherwise.
 const ObjectLevelCoverage = "Express, Fastify, Flask and FastAPI"
 
+// ObjectLevelLeadCoverage is where AUTHZ-001's body analysis runs but its
+// routes stay leads even when AUTHZ-001 is enabled (see jvmOwnershipResult).
+const ObjectLevelLeadCoverage = "Spring and JAX-RS"
+
 // RoutesRead is how many route registrations (Express, Fastify, Flask,
 // FastAPI) the last ScanArtifacts call read. Zero means the scan saw none and
 // has nothing to say about authorization.
@@ -434,6 +438,21 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-807"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          PeerGapRuleID,
+		Version:     "1.0",
+		Description: "Handler missing its siblings' authorization: in a Spring or JAX-RS controller where most handlers carry an authorization annotation (@PreAuthorize, @Secured, @RolesAllowed, @RequiresPermissions, @SaCheckPermission), a handler that reads or changes data carries none, so any caller the application lets in can reach it (CWE-862)",
+		Severity:    findings.SeverityHigh,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authorization", "missing-authorization", "owasp-a01", "spring", "jax-rs"},
+		Remediation: "Give the handler the authorization its siblings carry, with the permission this operation needs (a read usually needs the module's query or view permission, not none). If the handler is meant to be open to every signed-in user, say so in the code (@PreAuthorize(\"isAuthenticated()\") or a comment) and waive the finding with that reason. If a security configuration or interceptor restricts the route, waive the finding naming it. To confirm before changing code: call the route as a signed-in user who lacks the siblings' permission; if it answers with data, the finding holds.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/862.html",
+			"https://owasp.org/Top10/A01_2021-Broken_Access_Control/",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html",
+		},
+		Metadata: map[string]string{"cwe": "CWE-862"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          CSRFRouteRuleID,
 		Version:     "1.0",
 		Description: "POST route reached with the session cookie in a Flask or Express application with no CSRF protection: no CSRF library or token check, and a session cookie not set SameSite (CWE-352)",
@@ -481,7 +500,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations, passwordChanges, passwordLiterals, clientValues []findings.Finding
+	var enumerations, passwordChanges, passwordLiterals, clientValues, peerGaps []findings.Finding
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -587,6 +606,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	a.routes = ix.routes
 	a.routeList = ix.routeList
 	leads := ix.leads
+	// jvmLeads: the Spring and JAX-RS ownership claim is held as leads even
+	// when AUTHZ-001 reports findings (see jvmOwnershipResult).
+	var jvmLeads []Lead
 	views := ix.views
 	// Next.js has no registration call to read; its routes are files. They join
 	// the same route table, so the exposure checks and `nox model` see them.
@@ -609,11 +631,23 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		sortRoutes(a.routeList)
 	}
 	if len(jvmFiles) > 0 {
-		jvmRoutes, jvmViews := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles).routes()
+		jix := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles)
+		jvmRoutes, jvmViews := jix.routes()
 		a.routes += len(jvmRoutes)
 		a.routeList = append(a.routeList, jvmRoutes...)
 		views = append(views, jvmViews...)
 		sortRoutes(a.routeList)
+		own := jix.ownership()
+		peerGaps = jix.peerGaps()
+		reported = append(reported, own.findings...)
+		jvmLeads = own.leads
+		leads = append(leads, own.leads...)
+		sortLeads(leads)
+		if a.enabled {
+			for _, rf := range own.refuted {
+				refuteTo(ix.reasoning, rf.path, rf.line, rf.reason, "the Spring and JAX-RS route reader, over this repository's Java and Kotlin")
+			}
+		}
 	}
 	if len(pyOrder) > 0 {
 		py := newPyIndex(pyFiles, pyOrder, rls)
@@ -664,6 +698,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	for _, f := range clientValues {
 		fs.Add(f)
 	}
+	for _, f := range peerGaps {
+		fs.Add(f)
+	}
 	if !globalLimiter {
 		for _, h := range springLogins(jvmFiles) {
 			fs.Add(buildBruteForceFinding(h))
@@ -684,10 +721,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	for _, f := range reported {
 		fs.Add(f)
 	}
-	a.leads = nil
+	a.leads = append([]Lead(nil), jvmLeads...)
 	if !a.authnEnabled {
-		a.leads = exposed
+		a.leads = append(a.leads, exposed...)
 	}
+	sortLeads(a.leads)
 	return fs, nil
 }
 
@@ -704,13 +742,15 @@ func (ix *index) findings() []findings.Finding {
 	for _, p := range ix.order {
 		parseImports(ix.files[p], spec)
 	}
-	mount := mountTarget(spec)
+	mount := mountTarget(spec, ix.files)
+	registers := routeRegistrar(ix.files)
 	uses := map[string][]use{}
 	var routes []route
 	params := map[string]map[string]bool{}
 	for _, p := range ix.order {
 		f := ix.files[p]
 		uses[p] = append(parseUses(f, mount), parseFastifyUses(f, mount)...)
+		uses[p] = append(uses[p], registrarUses(f, ix.files, registers)...)
 		routes = append(routes, parseRoutes(f)...)
 		params[p] = parseParamLoaders(f)
 	}
@@ -755,7 +795,7 @@ func (ix *index) findings() []findings.Finding {
 				mw = append(mw, a)
 			}
 		}
-		authn, authz := classifyChain(routeChain(r, mw, uses[r.file.path], inherited[r.file.path]))
+		authn, authz := classifyObjectLevelChain(routeChain(r, mw, uses[r.file.path], inherited[r.file.path]))
 		if authn == "" && authz == "" && !facts.inlineAuth {
 			// The antecedent fails: nothing says the route is meant to be
 			// private. That is not a refutation; the route is no candidate.
@@ -832,10 +872,12 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		}
 		chain := routeChain(r, mw, uses[r.file.path], inherited[r.file.path])
 		authn, authz := classifyChain(chain)
+		soleArgGuard := false
 		if len(r.args) == 1 && authn == "" && authz == "" {
 			// `app.get('/api/Users', security.isAuthorized())` registers a guard
 			// for a route served elsewhere, not an endpoint.
 			authn, authz = guardRegistration(chain, r)
+			soleArgGuard = true // any Authn from here on is the lone argument's
 		}
 		handler, known, sites, extra := ix.handlerText(r)
 		if authn == "" && authz == "" && jsInlineAuthRe.MatchString(handler) {
@@ -854,8 +896,9 @@ func (ix *index) routeInventory(routes []route, uses map[string][]use, inherited
 		out = append(out, rt)
 		views = append(views, routeView{
 			route: rt, handler: handler, known: known, chain: chainText(chain), checkSites: sites, extraText: extra,
-			guardUnseen: globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
-			spaShell:    jsShellHandler(rt.Method, handler, known),
+			guardUnseen:  globalAuth && !mounted && !appDeclRe.MatchString(r.file.code),
+			spaShell:     jsShellHandler(rt.Method, handler, known),
+			soleArgGuard: soleArgGuard,
 		})
 	}
 	sortRoutes(out)
@@ -1163,6 +1206,24 @@ var (
 // classifyChain returns the first authentication middleware and the first
 // authorization (or record-loading) middleware on the chain, by their text.
 func classifyChain(chain []mwRef) (authn, authz string) {
+	return classifyChainAs(chain, false)
+}
+
+// classifyObjectLevelChain is classifyChain for AUTHZ-001's antecedent, which
+// asks whether the route is meant to be private. An app-wide hook that calls
+// `authenticate(req, reply)` unless the path is one of a few exceptions says
+// it is, for every route with an object lookup; the exceptions are login and
+// public pages. The route inventory (AUTHN-001, AUTHN-002, `nox model`) asks
+// whether THIS route authenticates, which a conditional hook does not answer:
+// reading it as yes there hid the login routes it exempts.
+func classifyObjectLevelChain(chain []mwRef) (authn, authz string) {
+	return classifyChainAs(chain, true)
+}
+
+// conditionalRe is a branch in an inline middleware.
+var conditionalRe = regexp.MustCompile(`\bif\s*\(|\bswitch\s*\(|&&|\|\||\?\s*[^.?\s]`)
+
+func classifyChainAs(chain []mwRef, objectLevel bool) (authn, authz string) {
 	for _, m := range chain {
 		t := strings.TrimSpace(m.text())
 		raw := string(m.file.raw[m.s.start:m.s.end])
@@ -1172,12 +1233,16 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 			if authz == "" && (authzMWRe.MatchString(t) || forbiddenRe.MatchString(t)) {
 				authz = compact(t)
 			}
-			if authn == "" && (unauthorizedRe.MatchString(t) || jwtVerifyRe.MatchString(t)) {
+			if authn == "" && (unauthorizedRe.MatchString(t) || jwtVerifyRe.MatchString(t) || callsAuthnWithRequest(t) && (objectLevel || !conditionalRe.MatchString(t))) {
 				authn = compact(t)
 			}
 			continue
 		}
-		if i := strings.IndexByte(t, '('); i >= 0 {
+		if mod, ok := requiredModule(raw); ok {
+			// `router.use(require('../middleware/auth'))`: the module path
+			// is the only name the middleware has.
+			name = mod
+		} else if i := strings.IndexByte(t, '('); i >= 0 {
 			name = t[:i]
 		}
 		if notAccessControlRe.MatchString(name) {
@@ -1191,6 +1256,41 @@ func classifyChain(chain []mwRef) (authn, authz string) {
 		}
 	}
 	return authn, authz
+}
+
+// authnCallRe is a call whose first argument is the request: `authenticate(req,
+// reply)`, `fastify.authenticate(request, reply)`.
+var authnCallRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(\s*(?:req|request)\b`)
+
+// callsAuthnWithRequest reports whether an inline middleware hands the request
+// to a function whose name says it authenticates. A hook that only wraps
+// `await authenticate(req, reply)` in a path test is that authentication; read
+// by the 401 it does not itself contain, it was not.
+func callsAuthnWithRequest(code string) bool {
+	for _, m := range authnCallRe.FindAllStringSubmatch(code, -1) {
+		if authnName(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// requiredModule returns the base name of the module an inline
+// `require('...')` middleware loads, without its extension: "auth" for
+// `require('../middleware/auth.js')`.
+func requiredModule(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	m := inlineRequireRe.FindStringSubmatchIndex(raw)
+	if m == nil {
+		return "", false
+	}
+	q := raw[m[2]]
+	end := strings.IndexByte(raw[m[3]:], q)
+	if end < 0 {
+		return "", false
+	}
+	p := filepath.Base(raw[m[3] : m[3]+end])
+	return strings.TrimSuffix(p, filepath.Ext(p)), true
 }
 
 var camelRe = regexp.MustCompile(`[A-Z]?[a-z0-9]+|[A-Z]+`)
@@ -1313,12 +1413,20 @@ type findingData struct {
 	handlerFile                    string
 	line                           int
 	function                       string
+	// parent, when set, is the parent id the handler authorized and never
+	// tied the looked-up record to.
+	parent string
 }
 
 func buildFinding(d findingData) findings.Finding {
 	msg := fmt.Sprintf(
 		"%s %s requires an authenticated caller (%s) but looks up a record by an id the caller supplies in the %s, via %s(), with no visible check that it belongs to the caller: possible broken object-level authorization (IDOR). Verify by requesting another user's record.",
 		d.method, d.path, d.authn, idSourcePhrase(d.sink.idFrom), d.sink.method)
+	if d.parent != "" {
+		msg = fmt.Sprintf(
+			"%s %s checks the caller's access to the record named by %s, then looks up another record by an id the caller supplies in the %s, via %s(), and never ties it to that parent or to the caller: access to one %s opens every such record (broken object-level authorization, IDOR). Verify by requesting a record that belongs to another %s under a %s you can access.",
+			d.method, d.path, d.parent, idSourcePhrase(d.sink.idFrom), d.sink.method, d.parent, d.parent, d.parent)
+	}
 	md := map[string]string{
 		"cwe":        "CWE-639",
 		"owasp_api":  "API1:2023",

@@ -36,6 +36,9 @@
 //   - Django `form|safe`, `form.<field>|safe`, `field.help_text|safe` (help text
 //     the developer wrote), `csrf_token|safe`;
 //
+//   - a Jinja block or macro body the template itself defines: `self.name()`,
+//     `super()`, `caller()`;
+//
 //   - a string literal marked safe, and output filtered through `escape`/`e`.
 //
 //   - Thymeleaf (.html, .htm, any directory): `th:utext="${expr}"`, which
@@ -52,6 +55,15 @@
 //     matched by the bound name's last segment across the project's scripts, a
 //     heuristic: an unrelated binding of the same name is linked too.
 //
+//   - An application that switches escaping off for every template:
+//     Jinja `Environment(autoescape=False)`, `aiohttp_jinja2.setup(...,
+//     autoescape=False)`, Flask `app.jinja_env.autoescape = False`, or swig /
+//     Nunjucks `autoescape: false`, read from the project's code outside
+//     comments and test files. Then every `{{ expr }}` in a Jinja-syntax HTML
+//     template prints raw, except a value that cannot carry markup: an id, a
+//     token, a date or time, a status, a count, a number. A template with no
+//     HTML tag (a mail body, a config file) is left out.
+//
 // KNOWN LIMITS: Vue `v-html` is not reported; most of its uses print markup
 // the application built, and on the dev split none of 38 was labelled. JSP EL (`${x}` in template text, also
 // unescaped) and Twig's `|raw` are not read.
@@ -62,11 +74,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/source"
 )
 
 // ruleRawOutput is the one rule this analyzer emits. XSS-* is a new
@@ -105,6 +119,28 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		},
 		Metadata: map[string]string{"cwe": "CWE-79"},
 	})
+	rs.Add(&rules.Rule{
+		ID:          ruleCodeHTML,
+		Version:     "1.0",
+		Description: "HTML built in code from a value is sent as a response or written into the page without escaping",
+		// Medium, as XSS-001: if the value can carry markup it runs in the
+		// reader's browser.
+		Severity: findings.SeverityMedium,
+		// Low: the splice and the sink are read from the code; whether the
+		// value can hold markup a user wrote is not.
+		Confidence: findings.ConfidenceLow,
+		Tags:       []string{"xss", "owasp-a03"},
+		Remediation: "Do not build HTML by splicing values into strings. Render it with a template engine that escapes by default, " +
+			"or escape each value where it is spliced (html.escape, markupsafe.escape, HtmlUtils.htmlEscape, Encode.forHtml, " +
+			"an escapeHtml helper). In the browser, set textContent instead of innerHTML, or sanitize with DOMPurify before " +
+			"innerHTML or dangerouslySetInnerHTML. If the value is HTML the application built from fixed markup, record that " +
+			"with a nox:ignore comment.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/79.html",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html",
+		},
+		Metadata: map[string]string{"cwe": "CWE-79"},
+	})
 	return rs
 }
 
@@ -119,10 +155,22 @@ var (
 	jinjaTag           = []byte("{%")
 	// Framework-built HTML: a Django form or one of its fields, a field's help
 	// text, the CSRF token.
-	jinjaFrameworkHTML = regexp.MustCompile(`^(?:form(?:\.[A-Za-z_]\w*)?|[A-Za-z_]\w*\.help_text|csrf_token|csrf_input)$`)
+	jinjaFrameworkHTML = regexp.MustCompile(`^(?:form(?:\.[A-Za-z_]\w*)?|[A-Za-z_]\w*\.help_text|csrf_token|csrf_input|self\.[A-Za-z_]\w*\(\)|super\(\)|caller\(\))$`)
 	stringLiteral      = regexp.MustCompile(`^(?:"[^"]*"|'[^']*')$`)
 
 	// EJS.
+	// An application-wide switch that turns template escaping off: Python
+	// keyword or attribute assignment, and the swig / Nunjucks option.
+	pyAutoescapeOff = regexp.MustCompile(`\bautoescape\s*=\s*False\b`)
+	jsAutoescapeOff = regexp.MustCompile(`\bautoescape\s*:\s*false\b`)
+	pyComment       = regexp.MustCompile(`#[^\n]*`)
+	jsComment       = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
+	htmlTag         = regexp.MustCompile(`<[A-Za-z][\w-]*[\s>/]`)
+	// A value that cannot carry markup: the last name segment is an id, token,
+	// date, time, status or count, or a filter turns it into a number.
+	noMarkupName   = regexp.MustCompile(`(?i)(?:^|[._])(?:\w*_)?(?:id|token|csrf\w*|date|time|status|points|count)(?:\(\))?(?:\.toString\(\))?$|(?:^|[._])\w*(?:Id|Token|Date|Time|Status|Count)(?:\(\))?$|\.(?:isoformat|strftime)\(`)
+	noMarkupFilter = regexp.MustCompile(`\|\s*(?:int|float|length|count|filesizeformat|default\(\s*-?\d)`)
+
 	ejsRawOutput = regexp.MustCompile(`<%-([\s\S]*?)-?%>`)
 	// Layout and partial helpers whose output is another template.
 	ejsFrameworkHTML = regexp.MustCompile(`^(?:body|(?:include|partial|block|script|style|defineContent)\b.*)$`)
@@ -160,12 +208,17 @@ var (
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	var bindings []ngBinding
+	appOff, err := appAutoescapeOff(ctx, artifacts)
+	if err != nil {
+		return fs, err
+	}
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
 		}
 		kind := templateKind(art.Path)
-		if kind == "" {
+		code := codeLangOf(art.Path) != codeNone
+		if kind == "" && !code {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
@@ -173,8 +226,15 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// An unreadable file is not a finding; discovery already surfaced it.
 			continue
 		}
-		for _, f := range scanTemplate(kind, art.Path, content) {
-			fs.Add(f)
+		if kind != "" {
+			for _, f := range scanTemplate(kind, art.Path, content, appOff) {
+				fs.Add(f)
+			}
+		}
+		if code {
+			for _, f := range scanCodeHTML(art.Path, content) {
+				fs.Add(f)
+			}
 		}
 		if kind == "html" {
 			bindings = append(bindings, ngBindings(art.Path, content)...)
@@ -291,8 +351,40 @@ func templateKind(path string) string {
 	return ""
 }
 
-// scanTemplate returns the findings for one template.
-func scanTemplate(kind, path string, content []byte) []findings.Finding {
+// appAutoescapeOff reports where the application switches template escaping
+// off for every template ("app.py:35"), or "" when it does not.
+func appAutoescapeOff(ctx context.Context, artifacts []discovery.Artifact) (string, error) {
+	for _, art := range artifacts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var on, comment *regexp.Regexp
+		switch strings.ToLower(filepath.Ext(art.Path)) {
+		case ".py":
+			on, comment = pyAutoescapeOff, pyComment
+		case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts":
+			on, comment = jsAutoescapeOff, jsComment
+		default:
+			continue
+		}
+		if source.IsTestPath(art.Path) {
+			continue
+		}
+		content, err := os.ReadFile(art.AbsPath)
+		if err != nil || !strings.Contains(string(content), "autoescape") {
+			continue
+		}
+		code := comment.ReplaceAllStringFunc(string(content), blankKeepingNewlines)
+		if loc := on.FindStringIndex(code); loc != nil {
+			return art.Path + ":" + strconv.Itoa(1+strings.Count(code[:loc[0]], "\n")), nil
+		}
+	}
+	return "", nil
+}
+
+// scanTemplate returns the findings for one template. appOff names where the
+// application switched escaping off for every template, or is "".
+func scanTemplate(kind, path string, content []byte, appOff string) []findings.Finding {
 	switch kind {
 	case "html":
 		out := scanMarkupAttributes(path, content)
@@ -301,9 +393,9 @@ func scanTemplate(kind, path string, content []byte) []findings.Finding {
 		if !strings.Contains(slashed, "/templates/") && !strings.Contains(string(content), string(jinjaTag)) {
 			return out
 		}
-		return append(out, scanJinja(path, content)...)
+		return append(out, scanJinja(path, content, appOff)...)
 	case "jinja":
-		return scanJinja(path, content)
+		return scanJinja(path, content, appOff)
 	case "ejs":
 		return scanEJS(path, content)
 	case "markup":
@@ -331,10 +423,12 @@ func scanMarkupAttributes(path string, content []byte) []findings.Finding {
 }
 
 // scanJinja reports `| safe` outputs and outputs inside an autoescape-off
-// block.
-func scanJinja(path string, content []byte) []findings.Finding {
+// block, and, when the application switched escaping off (appOff names where),
+// every output of an HTML template that can carry markup.
+func scanJinja(path string, content []byte, appOff string) []findings.Finding {
 	// Blank comments out, keeping their newlines so line numbers hold.
 	text := jinjaComment.ReplaceAllStringFunc(string(content), blankKeepingNewlines)
+	appWide := appOff != "" && htmlTag.MatchString(text)
 	var out []findings.Finding
 	off := false
 	for i, line := range strings.Split(text, "\n") {
@@ -364,9 +458,15 @@ func scanJinja(path string, content []byte) []findings.Finding {
 				pos += endIdx + len(jinjaAutoescapeEnd.FindString(rest))
 			default:
 				expr := rest[outLoc[2]:outLoc[3]]
-				if !reported && jinjaRaw(expr, off) {
+				switch {
+				case reported:
+				case jinjaRaw(expr, off):
 					out = append(out, finding(path, i+1, "jinja",
 						"Template output `{{ "+strings.TrimSpace(expr)+" }}` is printed without HTML escaping"))
+					reported = true
+				case appWide && jinjaRaw(expr, true) && canCarryMarkup(expr):
+					out = append(out, finding(path, i+1, "jinja",
+						"Template output `{{ "+strings.TrimSpace(expr)+" }}` is printed without HTML escaping: the application switches autoescaping off ("+appOff+")"))
 					reported = true
 				}
 				pos += outLoc[1]
@@ -390,6 +490,16 @@ func jinjaRaw(expr string, autoescapeOff bool) bool {
 		return false
 	}
 	return true
+}
+
+// canCarryMarkup reports whether an output's value could hold markup: not an
+// id, token, date, time, status or count, and not filtered into a number.
+func canCarryMarkup(expr string) bool {
+	if noMarkupFilter.MatchString(expr) {
+		return false
+	}
+	value := strings.TrimSpace(strings.SplitN(expr, "|", 2)[0])
+	return !noMarkupName.MatchString(value)
 }
 
 // scanEJS reports `<%- expr %>` outputs that print a value.

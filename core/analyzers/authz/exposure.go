@@ -76,8 +76,12 @@ type routeView struct {
 	loopbackOnly bool
 	// spaShell: the route serves a single-page app's HTML shell, a static page
 	// the same for every caller; the data lives behind the app's API routes.
-	spaShell  bool
-	framework string
+	spaShell bool
+	// soleArgGuard: the route was registered with one argument that read as
+	// access control (an Express `app.post('/x', guard)`), so the Authn names
+	// what may as well be the route's own handler.
+	soleArgGuard bool
+	framework    string
 	// defFile and defLine locate the handler's definition when it is not at
 	// the registration (a Django view in views.py, routed from urls.py).
 	defFile string

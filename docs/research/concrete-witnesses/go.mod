@@ -6,3 +6,5 @@
 module github.com/nox-hq/nox/docs/research/concrete-witnesses
 
 go 1.26
+
+toolchain go1.26.12

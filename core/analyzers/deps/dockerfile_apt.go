@@ -1,0 +1,761 @@
+package deps
+
+import (
+	"encoding/json"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// A digest-pinned base image is read for what it has installed (image.go), but
+// what ships is the image the Dockerfile BUILDS, and its RUN steps can change
+// those packages (nox-hq/nox#1305). warden's linux-test image is built
+//
+//	FROM golang:1.26.12-bookworm@sha256:…
+//	RUN apt-get update && apt-get upgrade -y \
+//	    && apt-get install -y --only-upgrade libexpat1=2.5.0-1+deb12u6 \
+//	    && apt-get install -y python3 nodejs jq libnss-wrapper
+//
+// and nox reported the deb12u5 expat advisories of the base image against it.
+//
+// A pinned install names the version the built image has, but only when the
+// install cannot fail without failing the build: apt installs exactly that
+// version or exits non-zero, and a RUN step whose shell exits non-zero stops
+// the build. Whether apt's exit decides the shell's is a question about the
+// shell around it. `apt-get install x=v || true`, `…; rm -rf …` under a plain
+// `sh -c`, `(…; exit 0)`, `… &` and a heredoc that ends in `echo done` all
+// build an image that may have the old version, and reading their pins as
+// installs is a silent all-clear. So a pin is trusted only where its failure
+// fails the RUN (shellScript says where), and anywhere else it is a step nox
+// cannot see, like an unpinned upgrade. An apt-get that installs nothing
+// (--simulate, --download-only, --print-uris, --assume-no) is not a step at all.
+//
+// Nothing else in a RUN step names a version. What `apt-get upgrade` or an
+// unpinned `apt-get install` leaves depends on the archive on the day of the
+// build: the same Dockerfile built a week apart holds different packages, and
+// nox answers the same for the same inputs. Resolving it against today's
+// archive would make the answer depend on when the scan ran, and assuming it
+// fixed what it could would be a silent all-clear for whatever the archive did
+// not have yet. Those steps are reported as what they are: changes nox cannot
+// see. Each finding they may affect says so, and the scan records an advisory
+// degradation naming them.
+
+// aptPin is one `name=version` a package-manager install names, in a command
+// whose failure fails the build.
+type aptPin struct {
+	binary, version string
+	line            int
+	// onlyUpgrade is apt's --only-upgrade: a package that is not installed
+	// stays not installed.
+	onlyUpgrade bool
+	seq         int // order among the stage's package steps
+}
+
+// aptBlind is a step that changes packages without nox knowing to what.
+type aptBlind struct {
+	line int
+	what string // the command, shortened: "apt-get upgrade"
+	// manager is the package database it changes: "dpkg", "apk" or "rpm".
+	// It can change only the packages read from that database: an apt-get
+	// upgrade does not touch the Go toolchain in /usr/local/go.
+	manager string
+	// all: it can change any installed package (an upgrade of everything, a
+	// .deb from a file). Otherwise binaries names the ones it can change; what
+	// it also installs or upgrades as their dependencies is not known.
+	all      bool
+	binaries []string
+	seq      int
+}
+
+// stageSteps is what one build stage's RUN steps do to its packages.
+type stageSteps struct {
+	pins  []aptPin
+	blind []aptBlind
+}
+
+// packageSteps returns, index-aligned with ParseDockerfile's packages, the
+// package-manager steps of the stage each image starts. A stage built FROM
+// another stage is not followed: its steps change a copy of the image, and
+// the stage it is built on may ship as it was.
+//
+// The alignment is by the FROM's line (dockerfileFromLines), not by counting:
+// this walk skips heredoc bodies and ParseDockerfile does not, so a SQL
+// heredoc's "FROM users" line would otherwise move every later stage's steps
+// onto the wrong image.
+func packageSteps(content []byte) []stageSteps {
+	byLine := map[int]*stageSteps{}
+	stages := map[string]bool{}
+	var cur *stageSteps // the stage being read, or nil
+	shellErrexit := false
+	seq := 0
+
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if m := reFromInstruction.FindStringSubmatch(trimmed); m != nil {
+			// The same skips as ParseDockerfile, so the two stay aligned.
+			if alias := m[2]; alias != "" {
+				stages[strings.ToLower(alias)] = true
+			}
+			cur, shellErrexit = nil, false
+			if !skipImageRef(m[1], stages) {
+				if name, _ := parseImageRef(m[1]); name != "" {
+					cur = &stageSteps{}
+					byLine[i+1] = cur
+				}
+			}
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		instr := strings.ToUpper(fields[0])
+		isRun := instr == "RUN"
+		// Gather the instruction: continuation lines, and the bodies of any
+		// heredocs it opens.
+		var segs []shellSeg
+		first := strings.TrimSpace(trimmed[len(fields[0]):])
+		cont := strings.HasSuffix(first, `\`)
+		segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, `\`)})
+		for cont && i+1 < len(lines) {
+			i++
+			next := strings.TrimSpace(lines[i])
+			if next == "" || strings.HasPrefix(next, "#") {
+				// Docker drops comment and empty lines inside a continued
+				// instruction, and the continuation goes on past them.
+				continue
+			}
+			cont = strings.HasSuffix(next, `\`)
+			segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(next, `\`)})
+		}
+		if instr == "SHELL" {
+			shellErrexit = shellFlagsErrexit(joinSegs(segs))
+			continue
+		}
+		if isRun {
+			// RUN --mount=type=cache,target=/var/cache/apt … and the other
+			// RUN flags come before the command.
+			segs[0].text = reRunFlags.ReplaceAllString(segs[0].text, "")
+		}
+		// A heredoc body is shell script when the shell is what reads it:
+		// RUN <<EOF, or RUN bash <<EOF. RUN python3 <<EOF is not. The line
+		// that opens it is then not a command of its own.
+		hm := reShellHeredoc.FindStringSubmatch(segs[0].text)
+		bodyIsShell := isRun && hm != nil
+		errexit := false
+		if bodyIsShell {
+			// A heredoc's script runs under the flags its shell is given
+			// (bash -e <<EOF) and its own `set -e`, nothing else.
+			errexit = shellFlagsErrexit(`["sh"` + quoteWords(strings.Fields(hm[1])) + `]`)
+		} else if isRun {
+			errexit = shellErrexit
+		}
+		for _, hd := range heredocs(segs) {
+			for i+1 < len(lines) {
+				i++
+				body := lines[i]
+				if strings.TrimSpace(body) == hd {
+					break
+				}
+				if bodyIsShell {
+					segs = append(segs, shellSeg{line: i + 1, text: body, newCommand: true})
+				}
+			}
+		}
+		if !isRun || cur == nil {
+			continue
+		}
+		if bodyIsShell {
+			segs[0].text = ""
+		}
+		for _, cmd := range shellScript(segs, errexit) {
+			seq++
+			addPackageStep(cur, cmd, seq)
+		}
+	}
+	fromLines := dockerfileFromLines(content)
+	out := make([]stageSteps, len(fromLines))
+	for k, l := range fromLines {
+		if st := byLine[l]; st != nil {
+			out[k] = *st
+		}
+	}
+	return out
+}
+
+var (
+	reRunFlags = regexp.MustCompile(`^(?:--[A-Za-z][A-Za-z-]*(?:=\S*)?\s+)+`)
+	// reShellHeredoc matches RUN <<EOF and RUN [ba|da]sh [flags] <<EOF, and
+	// captures the shell's flags.
+	reShellHeredoc = regexp.MustCompile(`^(?:(?:/bin/|/usr/bin/)?(?:ba|da)?sh((?:\s+-\S+)*)\s+)?<<`)
+	reHeredoc      = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
+)
+
+func joinSegs(segs []shellSeg) string {
+	var b strings.Builder
+	for _, s := range segs {
+		b.WriteString(s.text)
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
+func quoteWords(ws []string) string {
+	var b strings.Builder
+	for _, w := range ws {
+		q, _ := json.Marshal(w)
+		b.WriteByte(',')
+		b.Write(q)
+	}
+	return b.String()
+}
+
+// shellFlagsErrexit reads a SHELL instruction's JSON argv and reports whether
+// the shell it names runs with errexit (-e, -ec, -o errexit).
+func shellFlagsErrexit(argvJSON string) bool {
+	var argv []string
+	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
+		return false
+	}
+	on := false
+	for j := 1; j < len(argv); j++ {
+		on = setFlag(on, argv, &j)
+	}
+	return on
+}
+
+// setFlag applies one argument of `set` (or of a shell's command line) to
+// errexit, advancing j past an -o/+o value.
+func setFlag(on bool, args []string, j *int) bool {
+	a := args[*j]
+	switch {
+	case (a == "-o" || a == "+o") && *j+1 < len(args):
+		*j++
+		if args[*j] == "errexit" {
+			return a == "-o"
+		}
+	case reShortFlags.MatchString(a) && strings.Contains(a[1:], "e"):
+		return a[0] == '-'
+	}
+	return on
+}
+
+var reShortFlags = regexp.MustCompile(`^[-+][A-Za-z]+$`)
+
+// heredocs lists the delimiters of the heredocs an instruction opens, in order.
+func heredocs(segs []shellSeg) []string {
+	var out []string
+	for _, s := range segs {
+		for _, m := range reHeredoc.FindAllStringSubmatch(s.text, -1) {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// shellSeg is one physical line of an instruction.
+type shellSeg struct {
+	line int
+	text string
+	// newCommand: the line starts a new command (a heredoc body line), where
+	// a continuation line carries the one before it on.
+	newCommand bool
+}
+
+type shellWord struct {
+	text string
+	line int
+}
+
+// shellCmd is one simple command of a RUN step.
+type shellCmd struct {
+	words []shellWord
+	// trusted: the command failing fails the RUN step, so the build.
+	trusted bool
+}
+
+// shellTok is a word or an operator (&&, ||, |, ;, &, (, )).
+type shellTok struct {
+	word shellWord
+	op   string
+}
+
+// shellTokens splits an instruction into words and operators. It reads the
+// shell well enough to find package-manager commands and what joins them:
+// quotes, backslashes, comments, and redirections (2>&1, &>, >|) kept as words.
+// A heredoc body line ends a command, as a newline does.
+func shellTokens(segs []shellSeg) []shellTok {
+	var toks []shellTok
+	var word strings.Builder
+	inWord, wordLine := false, 0
+	endWord := func() {
+		if inWord {
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine}})
+		}
+		word.Reset()
+		inWord = false
+	}
+	add := func(c byte, line int) {
+		if !inWord {
+			inWord, wordLine = true, line
+		}
+		word.WriteByte(c)
+	}
+	op := func(o string) {
+		endWord()
+		toks = append(toks, shellTok{op: o})
+	}
+	for _, s := range segs {
+		if s.newCommand {
+			op(";")
+		}
+		text := s.text
+		var quote byte
+		for j := 0; j < len(text); j++ {
+			c := text[j]
+			var next byte
+			if j+1 < len(text) {
+				next = text[j+1]
+			}
+			prevRedir := inWord && word.Len() > 0 && strings.ContainsRune("<>", rune(word.String()[word.Len()-1]))
+			switch {
+			case quote != 0:
+				if c == quote {
+					quote = 0
+				} else {
+					word.WriteByte(c)
+				}
+			case c == '\'' || c == '"':
+				if !inWord {
+					inWord, wordLine = true, s.line
+				}
+				quote = c
+			case c == '\\' && j+1 < len(text):
+				j++
+				add(text[j], s.line)
+			case c == '#' && !inWord:
+				j = len(text) // a shell comment runs to the end of the line
+			case c == '&' && (next == '>' || prevRedir):
+				add(c, s.line) // &>file, 2>&1
+			case c == '|' && prevRedir:
+				add(c, s.line) // >|file
+			case c == '&' && next == '&':
+				j++
+				op("&&")
+			case c == '|' && next == '|':
+				j++
+				op("||")
+			case c == '&' || c == '|' || c == ';' || c == '(' || c == ')':
+				op(string(c))
+			case c == ' ' || c == '\t':
+				endWord()
+			default:
+				add(c, s.line)
+			}
+		}
+		endWord()
+	}
+	return toks
+}
+
+// shellScript reads an instruction (shell form, or exec form) as simple
+// commands, each marked trusted when its failure fails the RUN step.
+//
+// The RUN step's status is its last list's: `sh -c` has no errexit. So a
+// command is trusted when it is
+//
+//   - at the top level: not in ( ), { }, an if/while/until/for/case, or
+//     after `!`, any of which can decide what its failure means;
+//   - not in a pipeline (whose status is the last command's) and not
+//     backgrounded with &;
+//   - in an and-or list with no || (which runs something else on failure);
+//   - and either in the RUN step's last list (an && chain carries its
+//     failure out), or, once errexit is on (SHELL with -e, set -e, a heredoc
+//     run by sh -e), the last command of its list: errexit ignores a failure
+//     anywhere else in an && chain.
+func shellScript(segs []shellSeg, errexit bool) []shellCmd {
+	if len(segs) > 0 && strings.HasPrefix(strings.TrimSpace(segs[0].text), "[") {
+		var argv []string
+		if json.Unmarshal([]byte(joinSegs(segs)), &argv) == nil {
+			// The exec form runs one command, with no shell: its status is
+			// the step's.
+			cmd := shellCmd{trusted: true}
+			for _, a := range argv {
+				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
+			}
+			return []shellCmd{cmd}
+		}
+	}
+
+	type rawCmd struct {
+		words  []shellWord
+		nested bool
+	}
+	type pipeline struct{ cmds []rawCmd }
+	type andOr struct {
+		pipes      []pipeline
+		hasOr      bool
+		background bool
+	}
+	var items []andOr
+	var item andOr
+	var pipe pipeline
+	var cmd rawCmd
+	paren, brace, compound := 0, 0, 0
+	depth := func() bool { return paren > 0 || brace > 0 || compound > 0 }
+
+	endCmd := func() {
+		if len(cmd.words) > 0 {
+			pipe.cmds = append(pipe.cmds, cmd)
+		}
+		cmd = rawCmd{}
+	}
+	endPipe := func() {
+		endCmd()
+		if len(pipe.cmds) > 0 {
+			item.pipes = append(item.pipes, pipe)
+		}
+		pipe = pipeline{}
+	}
+	endItem := func(background bool) {
+		endPipe()
+		item.background = item.background || background
+		if len(item.pipes) > 0 {
+			items = append(items, item)
+		}
+		item = andOr{}
+	}
+	for _, t := range shellTokens(segs) {
+		switch t.op {
+		case "":
+			w := t.word.text
+			if len(cmd.words) == 0 {
+				switch w {
+				case "if", "while", "until", "for", "case":
+					compound++
+					cmd.nested = true
+					continue
+				case "fi", "done", "esac":
+					if compound > 0 {
+						compound--
+					}
+					continue
+				case "then", "else", "elif", "do":
+					continue
+				case "!":
+					cmd.nested = true
+					continue
+				case "{":
+					brace++
+					continue
+				case "}":
+					if brace > 0 {
+						brace--
+					}
+					continue
+				}
+				cmd.nested = cmd.nested || depth()
+			}
+			cmd.words = append(cmd.words, t.word)
+		case "|":
+			endCmd()
+		case "&&":
+			endPipe()
+		case "||":
+			endPipe()
+			item.hasOr = true
+		case "(":
+			endCmd()
+			if compound == 0 {
+				paren++
+			}
+		case ")":
+			endCmd()
+			if compound == 0 && paren > 0 {
+				paren--
+			}
+		case ";", "&":
+			if depth() {
+				// Inside a group or a compound command: its commands are
+				// untrusted, and the list goes on.
+				endPipe()
+				item.background = item.background || t.op == "&"
+				continue
+			}
+			endItem(t.op == "&")
+		}
+	}
+	endItem(false)
+
+	var out []shellCmd
+	for i, it := range items {
+		last := i == len(items)-1
+		for k, p := range it.pipes {
+			for _, c := range p.cmds {
+				trusted := !c.nested && len(p.cmds) == 1 && !it.hasOr && !it.background &&
+					(last || (errexit && k == len(it.pipes)-1))
+				out = append(out, shellCmd{words: stripRedirections(c.words), trusted: trusted})
+			}
+		}
+		// A top-level `set -e` (or +e) changes what fails the step from here.
+		if len(it.pipes) == 1 && len(it.pipes[0].cmds) == 1 && !it.background {
+			if c := it.pipes[0].cmds[0]; !c.nested && len(c.words) > 1 && c.words[0].text == "set" {
+				args := wordTexts(c.words)
+				for j := 1; j < len(args); j++ {
+					errexit = setFlag(errexit, args, &j)
+				}
+			}
+		}
+	}
+	return out
+}
+
+var reRedirection = regexp.MustCompile(`^(?:\d*(?:>>|>&|<&|<<-|<<|<>|>\||>|<)|&>>|&>)(.*)$`)
+
+// stripRedirections drops redirections, and the target of one written apart
+// from its operator: `apt-get install -y x=1 >/dev/null 2>&1` installs x=1.
+func stripRedirections(ws []shellWord) []shellWord {
+	out := ws[:0:0]
+	for i := 0; i < len(ws); i++ {
+		if m := reRedirection.FindStringSubmatch(ws[i].text); m != nil {
+			if m[1] == "" {
+				i++
+			}
+			continue
+		}
+		out = append(out, ws[i])
+	}
+	return out
+}
+
+var reEnvAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// addPackageStep records cmd in st if it changes installed packages.
+func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
+	cmd := sc.words
+	// Leading VAR=value assignments and wrappers that run the rest.
+	for len(cmd) > 0 && (reEnvAssignment.MatchString(cmd[0].text) ||
+		cmd[0].text == "sudo" || cmd[0].text == "env" || cmd[0].text == "command" || cmd[0].text == "nice") {
+		cmd = cmd[1:]
+	}
+	if len(cmd) == 0 {
+		return
+	}
+	line := cmd[0].line
+	switch tool := path.Base(cmd[0].text); tool {
+	case "apt-get", "apt":
+		addApt(st, tool, cmd[1:], line, seq, sc.trusted)
+	case "dpkg":
+		for _, w := range cmd[1:] {
+			if w.text == "-i" || w.text == "--install" {
+				st.blind = append(st.blind, aptBlind{line: line, what: "dpkg --install", manager: "dpkg", all: true, seq: seq})
+				return
+			}
+		}
+	case "aptitude", "apk", "dnf", "yum", "microdnf", "zypper", "tdnf":
+		// Not modelled beyond this: an upgrade or install changes packages
+		// whose versions nox does not read from the Dockerfile.
+		manager := "rpm"
+		switch tool {
+		case "apk":
+			manager = "apk"
+		case "aptitude":
+			manager = "dpkg"
+		}
+		args := nonOptions(cmd[1:], nil)
+		if len(args) == 0 {
+			return
+		}
+		switch args[0].text {
+		case "upgrade", "update", "dist-upgrade", "full-upgrade", "safe-upgrade", "add", "install", "up", "dup", "in":
+			if (tool == "apk" || tool == "aptitude") && args[0].text == "update" {
+				return // refreshes the index, changes nothing installed
+			}
+			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + args[0].text, manager: manager, all: true, seq: seq})
+		}
+	}
+}
+
+// aptValueOptions take the next word as their value.
+var aptValueOptions = map[string]bool{
+	"-o": true, "--option": true, "-c": true, "--config-file": true,
+	"-t": true, "--target-release": true, "--default-release": true,
+}
+
+// nonOptions drops options, and the values of those in valued.
+func nonOptions(args []shellWord, valued map[string]bool) []shellWord {
+	var out []shellWord
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		if strings.HasPrefix(a, "-") {
+			if valued[a] {
+				i++
+			}
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+// aptInstallsNothing: options under which apt-get reports, downloads or
+// declines, and changes nothing installed.
+func aptInstallsNothing(args []shellWord) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch a {
+		case "--simulate", "--dry-run", "--just-print", "--no-act", "--recon",
+			"--download-only", "--print-uris", "--assume-no":
+			return true
+		case "-o", "--option":
+			if i+1 < len(args) && aptConfigInstallsNothing(args[i+1].text) {
+				return true
+			}
+			i++
+			continue
+		case "-c", "--config-file", "-t", "--target-release", "--default-release":
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--option="); ok && aptConfigInstallsNothing(v) {
+			return true
+		}
+		// A cluster of short options: -sy, -qqd. -o, -c and -t carry their
+		// value attached (-oAPT::Get::Simulate=true), so the rest is not flags.
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
+			if strings.ContainsAny(a[1:2], "oct") {
+				if a[1] == 'o' && aptConfigInstallsNothing(a[2:]) {
+					return true
+				}
+				continue
+			}
+			if strings.ContainsAny(a[1:], "sd") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var reAptNoInstallConfig = regexp.MustCompile(`(?i)^APT::Get::(Simulate|Download-Only|Print-URIs|Assume-No)(=|$)`)
+
+// aptConfigInstallsNothing reads an -o setting. Any value but an explicit
+// false counts: a setting nox misreads then costs a pin, never an all-clear.
+func aptConfigInstallsNothing(kv string) bool {
+	if !reAptNoInstallConfig.MatchString(kv) {
+		return false
+	}
+	_, v, _ := strings.Cut(kv, "=")
+	switch strings.ToLower(v) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
+}
+
+func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, trusted bool) {
+	if aptInstallsNothing(args) {
+		return
+	}
+	words := nonOptions(args, aptValueOptions)
+	if len(words) == 0 {
+		return
+	}
+	sub, specs := words[0].text, words[1:]
+	switch sub {
+	case "upgrade", "dist-upgrade", "full-upgrade":
+		st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + sub, manager: "dpkg", all: true, seq: seq})
+	case "install", "reinstall":
+		onlyUpgrade := false
+		for _, a := range args {
+			if a.text == "--only-upgrade" {
+				onlyUpgrade = true
+			}
+		}
+		var unpinned, distrusted []string
+		for _, s := range specs {
+			name, version, pinned := strings.Cut(s.text, "=")
+			switch {
+			case strings.HasSuffix(s.text, ".deb") || strings.HasPrefix(s.text, "/") || strings.HasPrefix(s.text, "./"):
+				st.blind = append(st.blind, aptBlind{line: s.line, what: tool + " " + sub + " " + s.text, manager: "dpkg", all: true, seq: seq})
+				continue
+			case pinned && version != "" && !strings.ContainsAny(version, "$*?[`"):
+				name, _, _ = strings.Cut(name, ":") // libexpat1:amd64
+				if trusted {
+					st.pins = append(st.pins, aptPin{binary: name, version: version, line: s.line, onlyUpgrade: onlyUpgrade, seq: seq})
+				} else {
+					distrusted = append(distrusted, name)
+				}
+				continue
+			}
+			// A bare name, a variable or glob version, a /release: the
+			// version installed is the archive's on the day.
+			name, _, _ = strings.Cut(name, "/")
+			name, _, _ = strings.Cut(name, ":")
+			unpinned = append(unpinned, strings.TrimRight(name, "+-"))
+		}
+		if len(unpinned) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + sub + " " + strings.Join(unpinned, " "), manager: "dpkg", binaries: unpinned, seq: seq})
+		}
+		if len(distrusted) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line,
+				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, in a command whose failure does not fail the build",
+				manager: "dpkg", binaries: distrusted, seq: seq})
+		}
+	case "remove", "purge", "autoremove":
+		// Removing a package can only make a base-image finding moot, never
+		// hide one; it is noted, not modelled.
+		st.blind = append(st.blind, aptBlind{line: line, what: strings.TrimSpace(tool + " " + sub + " " + joinWords(specs)), manager: "dpkg", all: sub == "autoremove", binaries: wordTexts(specs), seq: seq})
+	}
+}
+
+func wordTexts(ws []shellWord) []string {
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, w.text)
+	}
+	return out
+}
+
+func joinWords(ws []shellWord) string { return strings.Join(wordTexts(ws), " ") }
+
+// lastPins is each pinned binary's last pin: the version it ends at.
+func (st stageSteps) lastPins() map[string]aptPin {
+	if len(st.pins) == 0 {
+		return nil
+	}
+	out := make(map[string]aptPin, len(st.pins))
+	for _, p := range st.pins {
+		out[p.binary] = p
+	}
+	return out
+}
+
+// blindAfter lists the steps after seq that can change a package read from
+// manager's database: any such package, or one of binaries.
+func (st stageSteps) blindAfter(seq int, manager string, binaries []string) []aptBlind {
+	var out []aptBlind
+	names := make(map[string]bool, len(binaries))
+	for _, b := range binaries {
+		names[b] = true
+	}
+	for _, b := range st.blind {
+		if b.seq <= seq || b.manager != manager {
+			continue
+		}
+		if b.all || anyIn(b.binaries, names) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func anyIn(xs []string, set map[string]bool) bool {
+	for _, x := range xs {
+		if set[x] {
+			return true
+		}
+	}
+	return false
+}

@@ -91,7 +91,7 @@ const UnthrottledIssueRuleID = "AUTHN-003"
 // message by its path.
 var issueSegments = setOf(
 	"register", "registration", "signup", "sign-up", "sign_up", "join",
-	"forgot", "forgot-password", "forgot_password", "forgotpassword", "password-reset-request", "reset-request", "request-reset",
+	"forgot", "forgot-password", "forgot_password", "forgotpassword", "forgotpw", "forgot-pw", "forgot_pw", "password-reset-request", "reset-request", "request-reset",
 	"resend", "resend-verification", "resend-code", "resend-otp",
 )
 
@@ -139,7 +139,7 @@ var credentialSegments = setOf(
 
 // resetSegments name a password reset; it checks a credential when it is the
 // step that consumes the token.
-var resetSegments = setOf("reset", "reset-password", "reset_password", "password-reset", "password_reset", "resetpassword")
+var resetSegments = setOf("reset", "reset-password", "reset_password", "password-reset", "password_reset", "resetpassword", "resetpw", "reset-pw", "reset_pw")
 
 // resetConfirmSegments mark the reset step that consumes the token.
 var resetConfirmSegments = setOf("confirm", "complete", "finish", "set", "new", "verify")
@@ -349,7 +349,8 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 	// so does a handler not named for logging in that reads the caller: it is
 	// re-entering a password to change it, which needs a session first.
 	inline := strings.HasPrefix(r.Authn, "an inline")
-	if r.Authn != "" && !inline || inline && !byPath && principalReadRe.MatchString(v.handler) {
+	guarded := r.Authn != "" && !inline && (!byPath || !loginStepAuthn(v))
+	if guarded || inline && !byPath && principalReadRe.MatchString(v.handler) {
 		return bruteForceHit{}, false
 	}
 	if limitsAttempts(v.chain) || limitsAttempts(v.handler) || limitsAttempts(v.extraText) {
@@ -373,6 +374,25 @@ func unlimitedCredentialRoute(v routeView, globalLimiter bool) (bruteForceHit, b
 		h.file, h.line = v.defFile, v.defLine
 	}
 	return h, true
+}
+
+// passportAuthnRe is Passport's authenticate middleware.
+var passportAuthnRe = regexp.MustCompile(`\bpassport\s*\.\s*authenticate\s*\(`)
+
+// guestOnlyRe is a guard that admits only a caller with NO session: the
+// login and registration pages' own guard.
+var guestOnlyRe = regexp.MustCompile(`(?i)not[_-]?(?:authenticated|authed|logged[_-]?in|signed[_-]?in)|ensure[_-]?logged[_-]?out|redirect[_-]?if[_-]?authenticated|guest[_-]?only`)
+
+// loginStepAuthn reports whether the authentication a route view names is the
+// credential step itself rather than a session in front of it, on a route
+// whose path names logging in, registering or a reset: Passport's
+// authenticate() there runs the strategy that checks the submitted password
+// (or creates the account); a guest-only guard admits exactly the anonymous
+// caller; and a lone argument read as a guard is the route's handler, since
+// no route that logs a caller in can require a session first.
+func loginStepAuthn(v routeView) bool {
+	a := v.route.Authn
+	return v.soleArgGuard || passportAuthnRe.MatchString(a) || guestOnlyRe.MatchString(a)
 }
 
 // bruteForceHits runs AUTHN-002 over the route views, one hit per location.

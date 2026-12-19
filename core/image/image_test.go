@@ -383,3 +383,64 @@ func TestUbuntuStreamComesFromOSRelease(t *testing.T) {
 		}
 	}
 }
+
+// golang:1.26.12-bookworm's entries (sha256:3b99e9aa…), and a binNMU.
+var bookwormDebs = []DebPackage{
+	{Name: "bsdutils", Version: "1:2.38.1-5+deb12u3", Source: "util-linux", SourceVersion: "2.38.1-5+deb12u3", Path: "var/lib/dpkg/status"},
+	{Name: "cpp", Version: "4:12.2.0-3", Source: "gcc-defaults", SourceVersion: "1.203", Path: "var/lib/dpkg/status"},
+	{Name: "libexpat1", Version: "2.5.0-1+deb12u5", Source: "expat", SourceVersion: "2.5.0-1+deb12u5", Path: "var/lib/dpkg/status"},
+	{Name: "libexpat1-dev", Version: "2.5.0-1+deb12u5", Source: "expat", SourceVersion: "2.5.0-1+deb12u5", Path: "var/lib/dpkg/status"},
+	{Name: "libfoo1", Version: "1.0-1+b2", Source: "foo", SourceVersion: "1.0-1", Path: "var/lib/dpkg/status"},
+}
+
+func TestWithDebVersions(t *testing.T) {
+	c := Contents{Distro: "debian:12", Debs: bookwormDebs, Packages: append(debSources(bookwormDebs, "debian:12"),
+		Package{Name: "stdlib", Version: "1.26.12", Ecosystem: "go", Path: "usr/local/go/VERSION"})}
+	got, changes := c.WithDebVersions(map[string]string{
+		"libexpat1": "2.5.0-1+deb12u6",    // version is the source's
+		"bsdutils":  "1:2.38.1-5+deb12u4", // an epoch the source lacks
+		"libfoo1":   "1.0-2+b1",           // a binNMU
+		"cpp":       "4:12.2.0-4",         // unrelated to its source's
+		"curl":      "7.88.1-10+deb12u14", // not installed
+	})
+	want := []string{
+		"debian:12 expat 2.5.0-1+deb12u5", // libexpat1-dev was not named
+		"debian:12 expat 2.5.0-1+deb12u6",
+		"debian:12 foo 1.0-2",
+		"debian:12 gcc-defaults 1.203",
+		"debian:12 util-linux 2.38.1-5+deb12u4",
+		"go stdlib 1.26.12",
+	}
+	if g := pkgs(got); strings.Join(g, "|") != strings.Join(want, "|") {
+		t.Errorf("packages\n %v\nwant\n %v", g, want)
+	}
+	byName := map[string]DebChange{}
+	for _, ch := range changes {
+		byName[ch.Binary] = ch
+	}
+	if ch := byName["curl"]; ch.Installed {
+		t.Errorf("curl: %+v", ch)
+	}
+	if ch := byName["cpp"]; !ch.Installed || ch.SourceAfter != "" || !strings.Contains(ch.Reason, "gcc-defaults 1.203") {
+		t.Errorf("cpp should be refused with a reason: %+v", ch)
+	}
+	if ch := byName["libexpat1"]; ch.Source != "expat" || ch.SourceBefore != "2.5.0-1+deb12u5" || ch.SourceAfter != "2.5.0-1+deb12u6" {
+		t.Errorf("libexpat1: %+v", ch)
+	}
+	if c.Debs[2].Version != "2.5.0-1+deb12u5" {
+		t.Error("WithDebVersions changed the contents it was called on")
+	}
+}
+
+// The dpkg reader keeps each binary with its source.
+func TestDpkgBinariesKeepTheirSource(t *testing.T) {
+	got := readContents(map[string][]byte{"etc/os-release": []byte(debianRelease), "var/lib/dpkg/status": []byte(dpkgStatus)})
+	want := []DebPackage{
+		{Name: "libssl3", Version: "3.0.15-1~deb12u1", Source: "openssl", SourceVersion: "3.0.15-1~deb12u1", Path: "var/lib/dpkg/status"},
+		{Name: "libc6", Version: "2.36-9+deb12u7", Source: "glibc", SourceVersion: "2.36-9+deb12u7", Path: "var/lib/dpkg/status"},
+		{Name: "zlib1g", Version: "1:1.2.13.dfsg-1", Source: "zlib", SourceVersion: "1:1.2.13.dfsg-1", Path: "var/lib/dpkg/status"},
+	}
+	if fmt.Sprint(got.Debs) != fmt.Sprint(want) {
+		t.Errorf("debs\n %+v\nwant\n %+v", got.Debs, want)
+	}
+}

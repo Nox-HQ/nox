@@ -253,6 +253,8 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 	if isRecording {
 		credentialSpans = credentialBearingSpans(content)
 	}
+	// Ciphertext a SOPS document or an age file holds by design; see sops.go.
+	ciphertext := newCiphertextIndex(content)
 	for i := range results {
 		// Every drop below records WHY before it drops. The reason is known
 		// only here, and a refiner that discards it produces a result
@@ -277,6 +279,17 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				results[i].Location.StartLine, results[i].Location.StartColumn)) {
 			a.refute(candidate, evidence.KindStatic,
 				"the match is high-entropy bytes in a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear — recorded traffic is full of random bytes that are not credentials")
+			continue
+		}
+
+		// SOPS and age ciphertext is uniformly random by construction and is
+		// what a repository commits INSTEAD of the secret (#1284). The match
+		// must lie wholly inside it -- a value left in clear does not -- and
+		// the rule must claim shape alone: a vendor format inside it is
+		// still a credential. See sops.go.
+		if a.refutableAsCiphertext(results[i].RuleID) && ciphertext.contains(content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the match is high-entropy or loosely shaped bytes lying wholly inside verified encrypted content: a well-formed ENC[...] envelope or KMS data key of a SOPS document, or an armor that decodes to an age file, which is what a repository commits instead of the secret")
 			continue
 		}
 
@@ -464,6 +477,8 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 	// OpenTelemetry payloads in cassette request bodies, decoded, scanned,
 	// and relocated back onto the body they came from.
 	decodedResults := DecodeAndScan(content, artifact.Path, a.engine)
+	decodedResults = appendNewRuleLines(decodedResults,
+		scanDecodedSegments(ciphertext.agePayloadSegments(content), content, artifact.Path, a.engine))
 	for i := range decodedResults {
 		if isRecording && entropyOnlyRules[decodedResults[i].RuleID] &&
 			!inSpan(credentialSpans, lexctx.LineColToOffset(content,
@@ -472,6 +487,18 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				decodedResults[i].Location.StartLine, decodedResults[i].Location.StartColumn),
 				evidence.KindStatic,
 				"the match is high-entropy bytes decoded out of a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear")
+			continue
+		}
+		// Ciphertext is otherwise NOT a reason to drop a decoded finding
+		// (see sops.go): a rule that matched decoded text found plaintext.
+		// The one exception is a shape rule on the decoded header of a
+		// verified age file, whose stanzas are key material in fixed shapes.
+		if a.refutableAsCiphertext(decodedResults[i].RuleID) &&
+			ciphertext.inAgeHeader(content, &decodedResults[i]) {
+			a.refute(reasoning.Candidate(decodedResults[i].RuleID, artifact.Path,
+				decodedResults[i].Location.StartLine, decodedResults[i].Location.StartColumn),
+				evidence.KindStatic,
+				"the match is high-entropy or loosely shaped text decoded out of the header of a verified age file: its recipient stanzas, which hold key material in the fixed shapes age writes")
 			continue
 		}
 		out = append(out, decodedResults[i])

@@ -24,11 +24,15 @@ func TestMassAssignmentPython(t *testing.T) {
 		{"object dict updated", flask + "def v():\n    current_user.__dict__.update(request.json)\n", true},
 		{"setattr with request names", flask + "def v():\n    for key, value in request.json.items():\n        setattr(user, key, value)\n", true},
 		{"setattr over a parsed body", django + "def v(request):\n    data = json.loads(request.body)\n    for k, v in data.items():\n        setattr(obj, k, v)\n", true},
+		{"a form field parsed as JSON", django + "def v(request):\n    draft = json.loads(request.POST.get('draft'))\n    profile.__dict__.update(draft)\n", true},
+		{"the JSON body with an empty fallback", flask + "def v():\n    data = request.json or {}\n    user = User(**data)\n", true},
 		// Not mass assignment.
 		{"setattr over a validated model dump", "from fastapi import APIRouter\n\n@router.put(\"/x\")\ndef upd(payload: LeaseIn):\n    data = payload.model_dump(exclude_unset=True)\n    for field, value in data.items():\n        setattr(lease, field, value)\n", false},
 		{"a field read by name", flask + "def v():\n    data = request.get_json()\n    user = User(name=data['name'])\n", false},
 		{"a dict of chosen fields", django + "def v(request):\n    payload = json.loads(request.body)\n    workset.update({'name': payload['name']})\n", false},
 		{"setattr with a fixed name", flask + "def v():\n    name = request.json['name']\n    setattr(user, 'name', name)\n", false},
+		{"a parsed constant", django + "def v(request):\n    draft = json.loads('{}')\n    profile.__dict__.update(draft)\n", false},
+		{"a parsed file", django + "def v(request):\n    draft = json.loads(open('seed.json').read())\n    profile.__dict__.update(draft)\n", false},
 		{"one value splatted from config", flask + "def v():\n    opts = load_options()\n    client = Client(**opts)\n", false},
 	}
 	for _, c := range cases {

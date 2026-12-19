@@ -2,6 +2,7 @@ package weakcrypto
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -65,6 +66,52 @@ func TestPasswordHashWeak(t *testing.T) {
 		{"http digest HA1", "auth.js", "var ha1 = md5(user + ':' + challenge.realm + ':' + pass);\n", nil},
 		{"mongodb-cr", "mongocr.js", "const md5 = crypto.createHash('md5');\nmd5.update(`${username}:mongo:${password}`, 'utf8');\n", nil},
 		{"challenge response", "login.js", "const proof = sha256(nonce + hashedPassword);\n", nil},
+	} {
+		if got := pwHashLines(c.path, c.src); !slices.Equal(got, c.want) {
+			t.Errorf("%s: lines %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A credential a person types other than a password (a desk, portal or
+// access code), verified against its stored fast digest, and work factors
+// written as an environment default or a ternary's literal branch.
+func TestPasswordHashPresentedCode(t *testing.T) {
+	for _, c := range []struct {
+		name, path, src string
+		want            []int
+	}{
+		{"desk code", "DeskAccessService.java", "String digest = DigestUtils.md5Hex(deskCode == null ? \"\" : deskCode);\nreturn digest.equals(settings.get(\"desk_access_digest\", \"\"));\n", []int{1}},
+		{"access code helper", "users.ts", "export function deriveVendorPortalCredential(accessCode: string) {\n  return crypto.createHash('sha256').update(accessCode).digest('hex')\n}\n", []int{2}},
+		{"python portal code", "portal.py", "digest = hashlib.sha256(portal_code.encode()).hexdigest()\n", []int{1}},
+		{"compared to a stored code digest", "ClientService.java", "String supplied = DigestUtils.md5Hex(code.getBytes(UTF_8));\nreturn client.getPortalCodeDigest().equalsIgnoreCase(supplied);\n", []int{1}},
+		{"compared to a local read from a code-digest setting", "LabInterfaceResource.java", "String stored = settings.get(\"lab.interface_code_hash\", \"\");\nString digest = DigestUtils.md5DigestAsHex(code.getBytes(UTF_8));\nif (stored == null || !stored.equalsIgnoreCase(digest)) {\n  return deny();\n}\n", []int{2}},
+		{"python compared to stored", "auth.py", "supplied = hashlib.md5(code.encode()).hexdigest()\nif supplied != member.door_code_hash:\n    abort(403)\n", []int{1}},
+		{"stored under a code-digest name", "kiosk.py", "h = hashlib.sha1(code.encode()).hexdigest()\nmember.door_code_hash = h\n", []int{1}},
+		{"typescript annotated local", "k.ts", "const h: string = createHash('md5').update(code).digest('hex');\nreturn h === kiosk.terminalCodeHash;\n", []int{1}},
+		{"chained digest on the next line", "ApiTicketController.java", "byte[] digest = MessageDigest.getInstance(\"MD5\")\n        .digest(request.getPassphrase().getBytes(UTF_8));\n", []int{1}},
+		{"java bare helper", "AdminService.java", "account.setPasswordHash(md5Digest(row[6]));\n", []int{1}},
+		{"bcrypt env default quoted", "crypto.ts", "const rounds = parseInt(process.env.BCRYPT_ROUNDS || '4', 10);\nreturn bcrypt.hash(plain, rounds);\n", []int{2}},
+		{"bcrypt ternary default", "payouts.ts", "const tier = typeof securityLevel === 'number' ? securityLevel : 4\nconst passcodeHash = await bcrypt.hash(passcode, tier)\n", []int{2}},
+		{"python env default", "auth.py", "salt = bcrypt.gensalt(rounds=int(os.environ.get('BCRYPT_ROUNDS', '4')))\n", []int{1}},
+		// Not reported.
+		{"bare code is not a credential", "Svc.java", "String h = DigestUtils.md5Hex(code);\n", nil},
+		{"verification code compare", "otp.ts", "const h = createHash('sha256').update(code).digest('hex');\nif (h !== record.otpHash) throw new Error();\n", nil},
+		{"api key compared to its hash", "keys.ts", "const hashed = createHash('sha256').update(rawKey).digest('hex');\nif (hashed !== candidate.hashedKey) {\n", nil},
+		{"file checksum compared", "Up.java", "String got = DigestUtils.sha256Hex(bytes);\nif (!got.equals(expectedChecksum)) throw bad();\n", nil},
+		{"error code is not a credential", "a.ts", "const h = createHash('md5').update(errorCode).digest('hex');\n", nil},
+		{"local used after the block ends", "a.ts", "  const h = createHash('md5').update(code).digest('hex');\n}\nif (h !== member.doorCodeHash) {}\n", nil},
+		{"a comparison is not an assignment", "a.ts", "if (h == md5(code)) {\n  h = member.doorCodeHash;\n}\n", nil},
+		{"next use is unrelated", "a.py", "h = hashlib.md5(code.encode()).hexdigest()\nlog(h)\nif h == member.door_code_hash:\n    pass\n", nil},
+		{"next use names the code, not its digest", "a.py", "h = hashlib.md5(code.encode()).hexdigest()\nsend(h, member.door_code)\n", nil},
+		{"digest not held in a local", "a.ts", "send(md5(code));\nmember.doorCodeHash = x;\n", nil},
+		{"next use too far on", "a.ts", "const h = md5(code);\n" + strings.Repeat("work();\n", 90) + "if (h !== member.doorCodeHash) {}\n", nil},
+		{"cyclic constants", "c.ts", "const a = b;\nconst b = a;\nconst h = bcrypt.hashSync(password, a);\n", nil},
+		{"java helper definition", "Util.java", "private static String md5(String password) {\n", nil},
+		{"java helper definition throws", "Util.java", "static String sha256Hex(String password) throws Exception {\n", nil},
+		{"bcrypt env default strong", "crypto.ts", "const rounds = parseInt(process.env.BCRYPT_ROUNDS || '12', 10);\nreturn bcrypt.hash(plain, rounds);\n", nil},
+		{"bcrypt ternary strong", "p.ts", "const tier = x ? y : 12\nconst h = await bcrypt.hash(passcode, tier)\n", nil},
+		{"a later statement is not a chain", "A.java", "byte[] d = MessageDigest.getInstance(\"MD5\").digest(chunk);\nfoo.setPassword(p);\n", nil},
 	} {
 		if got := pwHashLines(c.path, c.src); !slices.Equal(got, c.want) {
 			t.Errorf("%s: lines %v, want %v", c.name, got, c.want)

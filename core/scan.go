@@ -301,7 +301,7 @@ func authzLeads(a *authz.Analyzer) (leads []Lead, checks []string) {
 // signature verification is a finding, never a lead, so it carries no mode.
 func authzChecks(a *authz.Analyzer) []string {
 	const webhooks = " and webhook signatures (Stripe, GitHub and Slack receivers in those routes)"
-	objectLevel := "object-level checks: " + authz.ObjectLevelCoverage + " only"
+	objectLevel := "object-level checks: " + authz.ObjectLevelCoverage + " only, " + authz.ObjectLevelLeadCoverage + " as leads"
 	if !a.Enabled() && !a.AuthnEnabled() {
 		return []string{"authorization and authentication (" + authz.Coverage + "; " + objectLevel + "; leads only)" + webhooks}
 	}
@@ -2065,6 +2065,12 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	// a taint flow already reports the same parse as CWE-611.
 	withheld("XML parser already reported as a taint flow on this line", func() {
 		allFindings.SuppressCoveredCWE(xmlentity.RuleID)
+	})
+
+	// XSS-002 (HTML built in code from a value) yields where a taint flow
+	// already reports the same sink as CWE-79 (TAINT-003).
+	withheld("built HTML already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(templates.RuleCodeHTML)
 	})
 
 	// SQLI-001 (SQL text built from a non-constant value) yields where a

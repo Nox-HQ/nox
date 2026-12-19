@@ -4657,10 +4657,16 @@ var generatedFileIgnorePatterns = []string{
 	".goreleaser.yml",
 	"goreleaser.yaml",
 	"goreleaser.yml",
-	// Common minified / bundled output.
+	// Common minified / bundled output, under each bundler's spelling
+	// (swagger-ui-bundle.js, raphael-min.js, redoc.standalone.js,
+	// browser.umd.js).
 	"*.min.js",
 	"*.min.css",
 	"*.bundle.js",
+	"*-bundle.js",
+	"*-min.js",
+	"*.standalone.js",
+	"*.umd.js",
 	"*.map",
 	// Test fixtures and snapshots that frequently contain seeded values.
 	"*.snap",

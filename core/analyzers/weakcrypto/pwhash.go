@@ -15,12 +15,20 @@
 //     Hashing, a bare md5()/sha256() helper), or update/digest on a variable
 //     assigned one, where a password-named identifier appears in the
 //     statement: the argument, or the target the digest is stored in
-//     (passwordHash = …, setPinHash(…));
+//     (passwordHash = …, setPinHash(…)). A password here is also a code a
+//     person types to get in (deskCode, portal_code, accessCode), and a
+//     chained call continues on a line that starts with '.';
+//   - the same digest held in a local whose next use names a credential's
+//     digest (getPortalCodeDigest(), door_code_hash, or a local read from a
+//     setting so named): a presented code checked against, or stored as, a
+//     fast digest;
 //   - PBKDF2 (Java PBEKeySpec, Python pbkdf2_hmac, node pbkdf2/pbkdf2Sync)
 //     with fewer than 10,000 iterations, and bcrypt with a cost below 10 —
 //     both are password KDFs, so no name is needed. The count is read from a
-//     literal, a `x || N` / `x ?? N` fallback, or a constant assigned a
-//     literal in the same file; anything else is not reported.
+//     literal, a `x || N` / `x ?? N` fallback, an environment default
+//     (parseInt(process.env.X || '4'), int(os.environ.get('X', '4'))), a
+//     ternary's literal branch, or a constant assigned one of those in the
+//     same file; anything else is not reported.
 //
 // Not reported: a digest of a token, nonce or reset token (a random value
 // needs no work factor), names about a password rather than its value
@@ -81,6 +89,7 @@ var fastDigest = map[pwFamily][]*regexp.Regexp{
 		regexp.MustCompile(`\bDigestUtils\s*\.\s*(?:md2|md5|sha1|sha|sha256|sha384|sha512)(?:Hex|DigestAsHex|Digest)?\s*\(`),
 		regexp.MustCompile(`\bMessageDigest\s*\.\s*getInstance\s*\(\s*"(?i:MD2|MD5|SHA-?1|SHA|SHA-?224|SHA-?256|SHA-?384|SHA-?512)"\s*\)\s*\.\s*digest\s*\(`),
 		regexp.MustCompile(`\bHashing\s*\.\s*(?:md5|sha1|sha256|sha384|sha512)\s*\(\s*\)`),
+		regexp.MustCompile(`(?:^|[^.\w$])(?:md5|sha1|sha256|sha512)(?:Hex|Digest|Hash)?\s*\(`),
 	},
 }
 
@@ -193,7 +202,7 @@ func scanPasswordHash(path string, content []byte) []findings.Finding {
 	if !pwned {
 		starts := digestStarts(fam, code)
 		for _, at := range starts {
-			if inCode(at) && statementNamesPassword(code, at) {
+			if inCode(at) && (statementNamesPassword(code, at) || flowsToCredentialDigest(code, at)) {
 				add(at, "A password is hashed with a fast digest; use a password KDF (Argon2id, scrypt, bcrypt, PBKDF2 with a high iteration count)")
 			}
 		}
@@ -226,7 +235,7 @@ func digestStarts(fam pwFamily, code string) []int {
 				at++ // the leading non-identifier byte of a bare-call match
 			}
 			lineStart := strings.LastIndexByte(code[:at], '\n') + 1
-			if definitionBefore.MatchString(code[lineStart:at]) {
+			if definitionBefore.MatchString(code[lineStart:at]) || definesMethod(code, loc[1]-1) {
 				continue
 			}
 			starts = append(starts, at)
@@ -241,6 +250,25 @@ func digestStarts(fam pwFamily, code string) []int {
 		}
 	}
 	return starts
+}
+
+// definesMethod reports whether the parameter list opening at `open` is a
+// method's declaration (`String md5(String password) {`), not a call.
+func definesMethod(code string, open int) bool {
+	depth := 0
+	for i := open; i < len(code); i++ {
+		switch code[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				rest := strings.TrimLeft(code[i+1:], " \t\r\n")
+				return strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "throws ")
+			}
+		}
+	}
+	return false
 }
 
 func isIdentByte(b byte) bool {
@@ -281,6 +309,70 @@ func statementNamesPassword(code string, at int) bool {
 	return false
 }
 
+// flowsToCredentialDigest reports whether the digest at `at` is held in a
+// local whose next use names a credential's digest (getPortalCodeDigest(),
+// door_code_hash), directly or through a local read just before it
+// (stored = settings.get("…code_hash")): the fast digest is what is stored
+// for a credential, or what a presented one is checked against.
+func flowsToCredentialDigest(code string, at int) bool {
+	start := strings.LastIndexByte(code[:at], '\n') + 1
+	local := assignedName(code[start:at])
+	if local == "" {
+		return false
+	}
+	mention := regexp.MustCompile(`\b` + regexp.QuoteMeta(local) + `\b`)
+	limit := min(len(code), at+600)
+	for pos, depth := statementEnd(code, at), 0; pos < limit; {
+		next := statementEnd(code, pos+1)
+		stmt := code[pos:next]
+		depth += strings.Count(stmt, "{") - strings.Count(stmt, "}")
+		if depth < 0 {
+			return false
+		}
+		if mention.MatchString(stmt) {
+			ids := identRe.FindAllString(stmt, -1)
+			for _, id := range ids {
+				if def := assignmentBefore(code, start, id); def != "" {
+					ids = append(ids, identRe.FindAllString(def, -1)...)
+				}
+			}
+			for _, id := range ids {
+				if isPasswordName(id) && hasDigestWord(id) {
+					return true
+				}
+			}
+			return false
+		}
+		pos = next
+	}
+	return false
+}
+
+// assignedName is the name a statement prefix assigns the digest call to
+// (`String digest = DigestUtils.`, `const h: string = crypto.`, `supplied =
+// hashlib.`), or "".
+func assignedName(prefix string) string {
+	if m := assignedNameRe.FindStringSubmatch(prefix); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+var assignedNameRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>\[\]| ]+)?=\s*[\w$.]*$`)
+
+// assignmentBefore returns the statement within 600 bytes before `before`
+// that assigns name, or "".
+func assignmentBefore(code string, before int, name string) string {
+	from := max(0, before-600)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*=[^=]`)
+	locs := re.FindAllStringIndex(code[from:before], -1)
+	if len(locs) == 0 {
+		return ""
+	}
+	at := from + locs[len(locs)-1][0]
+	return code[at:statementEnd(code, at+1)]
+}
+
 // protocolWords mark a digest defined by an authentication protocol (HTTP
 // Digest HA1 over the realm, a server nonce or challenge), not password storage.
 var protocolWords = map[string]bool{"realm": true, "nonce": true, "challenge": true, "cnonce": true}
@@ -316,7 +408,7 @@ func statementEnd(code string, at int) int {
 				return i
 			}
 		case '\n':
-			if depth == 0 {
+			if depth == 0 && !continuesChain(code, i+1) {
 				return i
 			}
 		}
@@ -324,12 +416,19 @@ func statementEnd(code string, at int) int {
 	return limit
 }
 
+// continuesChain reports whether the line at `from` continues a call chain:
+// its first non-blank byte is '.' (`.digest(…)` under `getInstance("MD5")`).
+func continuesChain(code string, from int) bool {
+	rest := strings.TrimLeft(code[from:], " \t")
+	return strings.HasPrefix(rest, ".")
+}
+
 func isPasswordName(id string) bool {
 	if id == "pass" {
 		return true
 	}
 	ws := splitWords(id)
-	found := false
+	found, code, qualified := false, false, false
 	for _, w := range ws {
 		if notPasswordValue[w] {
 			return false
@@ -337,8 +436,19 @@ func isPasswordName(id string) bool {
 		if passwordWords[w] {
 			found = true
 		}
+		code = code || w == "code" || w == "codes"
+		qualified = qualified || credentialCodeWords[w]
 	}
-	return found
+	return found || code && qualified
+}
+
+// credentialCodeWords turn "code" into a credential a person types to get in: a
+// desk, door, portal or access code. A bare code, an error code or a
+// verification code (a one-time value) is not one.
+var credentialCodeWords = map[string]bool{
+	"access": true, "portal": true, "desk": true, "door": true, "entry": true,
+	"kiosk": true, "terminal": true, "interface": true, "login": true,
+	"unlock": true, "security": true, "secret": true,
 }
 
 // splitWords splits camelCase, PascalCase and snake_case into lower-case words.
@@ -396,8 +506,11 @@ func callArgs(code string, open int) ([]string, bool) {
 }
 
 var (
-	intLitRe    = regexp.MustCompile(`^\d[0-9_]*$`)
-	fallbackRe  = regexp.MustCompile(`(?:\|\||\?\?|\bor)\s*(\d[0-9_]*)\s*$`)
+	intLitRe    = regexp.MustCompile(`^['"]?(\d[0-9_]*)['"]?$`)
+	fallbackRe  = regexp.MustCompile(`(?:\|\||\?\?|\bor)\s*(['"]?\d[0-9_]*['"]?)\s*$`)
+	ternaryRe   = regexp.MustCompile(`(?:\?[^?:]*:|\belse)\s*(\d[0-9_]*)\s*$`)
+	envDefRe    = regexp.MustCompile(`\b(?:getenv|get)\s*\(\s*[^,()]+,\s*(['"]?\d[0-9_]*['"]?)\s*\)$`)
+	parseCallRe = regexp.MustCompile(`^(?:parseInt|Number|int|Integer\s*\.\s*(?:parseInt|valueOf))\s*\(`)
 	identOnlyRe = regexp.MustCompile(`^(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)$`)
 )
 
@@ -421,18 +534,35 @@ func workFactor(code string, args []string, k kdfCall) (int, bool) {
 	return intValue(code, expr)
 }
 
-func intValue(code, expr string) (int, bool) {
-	if intLitRe.MatchString(expr) {
-		n, err := strconv.Atoi(strings.ReplaceAll(expr, "_", ""))
+func intValue(code, expr string) (int, bool) { return intValueDepth(code, expr, 0) }
+
+// intValueDepth reads a work factor written as a literal, a fallback after
+// || ?? or, an environment or map default (getenv("X", "4"), .get(k, 4)),
+// the literal branch of a ternary, the argument of a parse (parseInt, int,
+// Integer.parseInt), or a name assigned one of those in the same file.
+func intValueDepth(code, expr string, depth int) (int, bool) {
+	expr = strings.TrimSpace(expr)
+	if depth > 3 || expr == "" {
+		return 0, false
+	}
+	if m := intLitRe.FindStringSubmatch(expr); m != nil {
+		n, err := strconv.Atoi(strings.ReplaceAll(m[1], "_", ""))
 		return n, err == nil
 	}
-	if m := fallbackRe.FindStringSubmatch(expr); m != nil {
-		return intValue(code, m[1])
+	if loc := parseCallRe.FindStringIndex(expr); loc != nil {
+		if args, ok := callArgs(expr, loc[1]-1); ok && len(args) > 0 {
+			return intValueDepth(code, args[0], depth+1)
+		}
+	}
+	for _, re := range []*regexp.Regexp{fallbackRe, envDefRe, ternaryRe} {
+		if m := re.FindStringSubmatch(expr); m != nil {
+			return intValueDepth(code, m[1], depth+1)
+		}
 	}
 	if m := identOnlyRe.FindStringSubmatch(expr); m != nil {
-		def := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*(?::\s*\w+\s*)?=\s*([0-9][0-9_]*)\s*[;\n]`)
+		def := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*(?::\s*\w+\s*)?=([^=;\n][^;\n]*)`)
 		if d := def.FindStringSubmatch(code); d != nil {
-			return intValue(code, d[1])
+			return intValueDepth(code, d[1], depth+1)
 		}
 	}
 	return 0, false

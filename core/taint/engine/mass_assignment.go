@@ -129,10 +129,51 @@ func wholeExpr(expr string) string {
 		if m := spreadOnly.FindStringSubmatch(e); m != nil {
 			e = m[1]
 		}
+		if m := emptyFallback.FindStringSubmatch(e); m != nil {
+			e = strings.TrimSpace(m[1])
+		}
 		if e == before {
 			return e
 		}
 	}
+}
+
+// emptyFallback is a value defaulted to an empty object -- `req.body || {}`,
+// `body ?? {}`, Python `request.json or {}` -- which keeps every field the
+// client sent.
+var emptyFallback = regexp.MustCompile(`^(.+?)\s*(?:\|\||\?\?|\bor\b)\s*(?:\{\s*\}|dict\(\s*\))$`)
+
+// parsedArg returns the argument of an expression that is one JSON parse and
+// nothing else: JSON.parse(x), json.loads(x).
+func parsedArg(expr string) (string, bool) {
+	e := wholeExpr(expr)
+	for _, fn := range []string{"JSON.parse(", "json.loads("} {
+		if rest, ok := strings.CutPrefix(e, fn); ok && matchParen(e, len(fn)-1) == len(e)-1 {
+			return strings.TrimSpace(rest[:len(rest)-1]), true
+		}
+	}
+	return "", false
+}
+
+// requestRead is an expression read straight off the request: req.body.draft,
+// request.params.x, ctx.request.body.y, request.POST.get("draft").
+var requestRead = regexp.MustCompile(`^(?:req|request|ctx\.request)\.`)
+
+// parsesClientString reports whether a source-bound expression parses a
+// string the client sent: JSON.parse(req.body.draft), json.loads(s) with s
+// tainted by the request. JSON.parse and json.loads are sources themselves
+// (deserialized), so a parse of a constant or a file is bound from a source
+// too, and is not this.
+func parsesClientString(expr string, tainted map[string]taintInfo) bool {
+	arg, ok := parsedArg(expr)
+	if !ok {
+		return false
+	}
+	if requestRead.MatchString(arg) {
+		return true
+	}
+	ti, ok := tainted[arg]
+	return ok && ti.src.Kind != taint.SourceDeserialized
 }
 
 // isWholeSource reports whether a source binding is the whole request object.
@@ -150,6 +191,41 @@ func keepsWhole(expr, v string) bool {
 		return false
 	}
 	return wholeExpr(expr) == v
+}
+
+// javaParse is a Java JSON parse into an object: Jackson's
+// mapper.readValue(text, Type.class) and Gson's gson.fromJson(text, Type.class).
+var javaParse = regexp.MustCompile(`^[\w.]+\.(?:readValue|fromJson)\(`)
+
+// javaDecode is a decoding step that keeps every byte of its first argument:
+// URLDecoder.decode(s, cs), Base64.getUrlDecoder().decode(s), new String(b, cs).
+var javaDecode = regexp.MustCompile(`^(?:URLDecoder\.decode|Base64\.get(?:Url|Mime)?Decoder\(\)\.decode|new\s+String)\(`)
+
+// parsesWhole reports whether a JVM statement parses the tainted string v
+// into an object: every field the client wrote into that string lands on
+// it, so the object is whole however v itself was bound (a cookie, one
+// request parameter). Only v itself, or v decoded, is parsed text; a value
+// computed from v is the application choosing what to parse.
+func parsesWhole(expr, v string) bool {
+	arg, ok := firstCallArg(wholeExpr(expr), javaParse)
+	for ok && arg != v {
+		arg, ok = firstCallArg(arg, javaDecode)
+	}
+	return ok
+}
+
+// firstCallArg returns the first argument of expr when expr is exactly one
+// call matched by call.
+func firstCallArg(expr string, call *regexp.Regexp) (string, bool) {
+	loc := call.FindStringIndex(expr)
+	if len(loc) < 2 || matchParen(expr, loc[1]-1) != len(expr)-1 {
+		return "", false
+	}
+	args := splitTopLevelArgs(expr[loc[1] : len(expr)-1])
+	if len(args) == 0 {
+		return "", false
+	}
+	return strings.TrimSpace(args[0]), true
 }
 
 // javaCopySlot is the argument a bean-copy call reads from: Spring's
@@ -194,6 +270,10 @@ func massAssignmentReaches(lang string, sink *taint.Sink, rawCall string, info t
 	switch {
 	case sink.Call == "Object.assign":
 		first = 1 // Object.assign(target, ...sources)
+	case lang == "javascript" && (key == "set" || key == "values"):
+		if !builderWrite(rawCall) {
+			return false // Map.set, res.set, Object.values: not a write
+		}
 	case lang == "javascript" && !writesRecords(rawCall):
 		return false // the application's own service or another object
 	case massAssignSlots[key] || massAssignSlots[sink.Call]:
@@ -233,7 +313,56 @@ func usedWhole(arg, v string) bool {
 		if strings.HasPrefix(next, ":") && (strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, ",")) {
 			continue // an object key named like the variable
 		}
+		if insideCall(arg[:at]) {
+			continue // handed to a call, which may narrow it: pick(dto, ['name'])
+		}
+		if v != "data" && innermostOpen(arg[:at]) == '{' && (strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, ",")) {
+			continue // a shorthand property: one column, { userId, details } (Prisma's { data } is the row)
+		}
 		return true
+	}
+	return false
+}
+
+// innermostOpen returns the innermost bracket the text leaves open, or 0.
+func innermostOpen(before string) byte {
+	var open []byte
+	for i := 0; i < len(before); i++ {
+		switch c := before[i]; c {
+		case '(', '[', '{':
+			open = append(open, c)
+		case ')', ']', '}':
+			if len(open) > 0 {
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	if len(open) == 0 {
+		return 0
+	}
+	return open[len(open)-1]
+}
+
+// insideCall reports whether the text that ends where a name begins leaves a
+// call's argument list open: `pick(` or `f(a, ` -- not a grouping parenthesis
+// `(dto as X)`.
+func insideCall(before string) bool {
+	var open []int
+	for i := 0; i < len(before); i++ {
+		switch before[i] {
+		case '(':
+			open = append(open, i)
+		case ')':
+			if len(open) > 0 {
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	for _, i := range open {
+		head := strings.TrimRight(before[:i], " \t")
+		if head != "" && (isIdentPart(head[len(head)-1]) || head[len(head)-1] == ')' || head[len(head)-1] == ']') {
+			return true
+		}
 	}
 	return false
 }
@@ -265,12 +394,32 @@ func writesRecords(rawCall string) bool {
 	return dataLayerReceiver.MatchString(recv)
 }
 
+// builderWriteStep is the query-builder step whose argument is the row
+// written: update(table).set(row), insert(table).values(row).
+var builderWriteStep = map[string][]string{"set": {"update", "updateTable"}, "values": {"insert", "insertInto"}}
+
+// builderWrite reports whether a set/values call ends a query-builder write
+// chain on the data layer -- db.update(t).set(row), tx.insert(t).values(row)
+// (Drizzle), db.updateTable(t).set(row), db.insertInto(t).values(row)
+// (Kysely) -- rather than Map.set, res.set or an immutable state update.
+func builderWrite(rawCall string) bool {
+	segs := strings.Split(rawCall, ".")
+	n := len(segs)
+	if n < 3 || !slices.Contains(builderWriteStep[segs[n-1]], segs[n-2]) {
+		return false
+	}
+	return dataLayerReceiver.MatchString(segs[n-3])
+}
+
 // wholeBinding decides whole-ness for a statement bound from a source: a
 // field binding (destructuring, a loop target) is whole only as the keys of a
 // whole mapping; any other binding when its expression is the whole object.
 func wholeBinding(lang string, st *taint.Statement, src taint.Source, tainted map[string]taintInfo) bool {
 	if st.FieldBinding {
 		return itemsOfWhole(lang, st.Expr, tainted)
+	}
+	if parsesClientString(st.Expr, tainted) {
+		return true
 	}
 	return isWholeSource(lang, src, st.Expr)
 }
@@ -315,4 +464,29 @@ func applyJavaBeanCopies(drafts []unitDraft, content []byte) {
 			}
 		}
 	}
+}
+
+// nullTernary is the arms of `cond ? null : value` or `cond ? value : null`,
+// the guard around a parse that may have nothing to parse. The Java
+// extractor records a ternary binding without its condition.
+var nullTernary = regexp.MustCompile(`^(?:null\s*:\s*(.+)|(.+?)\s*:\s*null)$`)
+
+// receiverChain is what may precede a call whose result is the value: no
+// receiver, `this.`, or a dotted name.
+var receiverChain = regexp.MustCompile(`^(?:\w+\.)*$`)
+
+// resultOf reports whether expr's value is the result of the call rawCall
+// itself -- `readDraft(raw)`, `c ? null : readDraft(raw)` -- and not
+// something read from it (`readDraft(raw).getAddress()`).
+func resultOf(expr, rawCall string) bool {
+	e := wholeExpr(expr)
+	if m := nullTernary.FindStringSubmatch(e); m != nil {
+		e = wholeExpr(m[1] + m[2])
+	}
+	name := rawCall[strings.LastIndex(rawCall, ".")+1:]
+	at := strings.Index(e, name+"(")
+	if at < 0 || matchParen(e, at+len(name)) != len(e)-1 {
+		return false
+	}
+	return receiverChain.MatchString(e[:at])
 }

@@ -427,6 +427,66 @@ func parseUses(f *jsFile, resolve func(f *jsFile, s span) string) []use {
 	return out
 }
 
+// registrarCallRe is a call whose first argument is a bare identifier:
+// `registerLeaseRoutes(app)`, `mountOrders(app, deps)`.
+var registrarCallRe = regexp.MustCompile(`\b([A-Za-z_$][\w$]*)\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]`)
+
+// registrarUses reads `registerLeaseRoutes(app)`: a function imported by name
+// from another file that registers its routes on the app it is handed. Those
+// routes run behind every hook and `use` on that app registered before the
+// call, exactly as a router mounted at that point would, so the call is a
+// mount of the function's file. It counts only when the function's first
+// parameter is the receiver its file registers routes on; any other call with
+// the app as an argument says nothing about routes.
+func registrarUses(f *jsFile, files map[string]*jsFile, registers func(file, fn string) bool) []use {
+	var out []use
+	for _, m := range registrarCallRe.FindAllStringSubmatchIndex(f.code, -1) {
+		fn, recv := f.code[m[2]:m[3]], f.code[m[4]:m[5]]
+		n, ok := f.named[fn]
+		if !ok || n.file == f.path || files[n.file] == nil || !registers(n.file, n.name) {
+			continue
+		}
+		out = append(out, use{file: f, offset: m[2], receiver: recv, mounts: []string{n.file}})
+	}
+	return out
+}
+
+// routeRegistrar reports, memoized, whether the function a file defines under
+// fn takes as its first parameter the receiver the file registers routes on.
+func routeRegistrar(files map[string]*jsFile) func(file, fn string) bool {
+	receivers := map[string]map[string]bool{}
+	memo := map[string]bool{}
+	return func(file, fn string) bool {
+		key := file + "\x00" + fn
+		if v, ok := memo[key]; ok {
+			return v
+		}
+		tf := files[file]
+		r, ok := receivers[file]
+		if !ok {
+			r = map[string]bool{}
+			for _, rt := range parseRoutes(tf) {
+				r[rt.receiver] = true
+			}
+			receivers[file] = r
+		}
+		name := regexp.QuoteMeta(fn)
+		re := regexp.MustCompile(`\bfunction\s+` + name + `\s*\(\s*([A-Za-z_$][\w$]*)` +
+			`|\b` + name + `\s*(?::[^=]+)?=\s*(?:async\s*)?\(\s*([A-Za-z_$][\w$]*)` +
+			`|\b` + name + `\s*(?::[^=]+)?=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>`)
+		v := false
+		for _, sm := range re.FindAllStringSubmatch(tf.code, -1) {
+			for _, p := range sm[1:] {
+				if p != "" && r[p] {
+					v = true
+				}
+			}
+		}
+		memo[key] = v
+		return v
+	}
+}
+
 // parseParamLoaders returns the route parameters a `router.param('id', fn)`
 // call loads: Express runs fn for every route on that parameter, which is
 // where an ownership check commonly lives.
@@ -535,7 +595,37 @@ func resolveSpecifier(files map[string]*jsFile) func(from, spec string) string {
 
 // mountTarget resolves a `use` argument to the router file it mounts: an
 // inline `require('./routes/x')`, or a binding imported from a file.
-func mountTarget(spec func(from, spec string) string) func(f *jsFile, s span) string {
+//
+// The file has to hold a router under that binding. `router.use(requireAuth)`
+// with `import { requireAuth } from '../middleware/auth'` resolves to a file
+// as well, and reading it as a mount took the authentication out of every
+// route's chain: on a pinned Express app every object lookup behind it stopped
+// being a candidate, silently. So a named import mounts only a router its file
+// declares or registers routes on under that name, and a module binding or an
+// inline require only a file that has a router at all. Anything else is
+// middleware.
+func mountTarget(spec func(from, spec string) string, files map[string]*jsFile) func(f *jsFile, s span) string {
+	routers := map[string]map[string]bool{}
+	routersOf := func(path string) map[string]bool {
+		if r, ok := routers[path]; ok {
+			return r
+		}
+		r := map[string]bool{}
+		if tf := files[path]; tf != nil {
+			r = declaredRouters(tf)
+			for _, rt := range parseRoutes(tf) {
+				r[rt.receiver] = true
+			}
+		}
+		routers[path] = r
+		return r
+	}
+	ifRouterFile := func(path string) string {
+		if path != "" && len(routersOf(path)) > 0 {
+			return path
+		}
+		return ""
+	}
 	return func(f *jsFile, s span) string {
 		text := f.code[s.start:s.end]
 		if m := inlineRequireRe.FindStringSubmatchIndex(text); m != nil {
@@ -544,15 +634,15 @@ func mountTarget(spec func(from, spec string) string) func(f *jsFile, s span) st
 			if end < 0 {
 				return ""
 			}
-			return spec(f.path, string(f.raw[q+1:q+1+end]))
+			return ifRouterFile(spec(f.path, string(f.raw[q+1:q+1+end])))
 		}
 		if !isPlainIdent(text) {
 			return ""
 		}
 		if t, ok := f.modules[text]; ok {
-			return t
+			return ifRouterFile(t)
 		}
-		if n, ok := f.named[text]; ok {
+		if n, ok := f.named[text]; ok && routersOf(n.file)[n.name] {
 			return n.file
 		}
 		return ""
