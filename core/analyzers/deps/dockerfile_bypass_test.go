@@ -74,3 +74,61 @@ func TestShellErrexitDoesNotCrossIntoTheNextStage(t *testing.T) {
 		t.Error("the second stage has no errexit: its `pin; true` must not clear deb12u5")
 	}
 }
+
+// Review of #1325, over-reach: a subshell's exit, exec, trap, eval, return
+// or source ends the subshell, not the RUN step, and sourcing a release file
+// only sets variables. These pins hold.
+func TestSubshellsAndReleaseFilesDoNotSkipAPin(t *testing.T) {
+	cases := map[string]string{
+		"exit in a command substitution": "RUN echo $(exit 0); " + expatPin + "\n",
+		"exit in backticks":              "RUN echo `exit 0`; " + expatPin + "\n",
+		"exit in a subshell":             "RUN (exit 0); " + expatPin + "\n",
+		"apt-sources idiom": "RUN echo \"deb http://deb.debian.org/debian $(. /etc/os-release && echo \"$VERSION_CODENAME\")-backports main\" > /etc/apt/sources.list.d/bp.list \\\n" +
+			" && apt-get update && " + expatPin + "\n",
+		"source os-release":     "RUN . /etc/os-release && " + expatPin + "\n",
+		"source lsb-release":    "RUN source /etc/lsb-release; " + expatPin + "\n",
+		"assignment from subst": "RUN CODENAME=$(. /etc/os-release; echo $VERSION_CODENAME); " + expatPin + "\n",
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("nothing can skip the pin; still reported: %s", f.Message)
+			}
+		})
+	}
+}
+
+// Review of #1325, still clearing: a function body that exits, a command
+// whose name is computed, a kill of the shell from a substitution, and a
+// function or alias that shadows the package manager.
+func TestUnknownOrShadowedCommandsSkipAPin(t *testing.T) {
+	cases := map[string]string{
+		"function keyword body exits":   "SHELL [\"/bin/bash\", \"-c\"]\nRUN function f { exit 0; }; f; " + expatPin + "\n",
+		"variable command name":         "RUN x=exit; $x 0; " + expatPin + "\n",
+		"substituted command name":      "RUN $(echo exit) 0; " + expatPin + "\n",
+		"braced variable name":          "RUN ${CMD} 0; " + expatPin + "\n",
+		"quoted variable name":          "RUN \"$CMD\" 0; " + expatPin + "\n",
+		"kill from a substitution":      "RUN echo $(kill $$); " + expatPin + "\n",
+		"kill in a subshell":            "RUN (kill -9 $$); " + expatPin + "\n",
+		"kill in a quoted substitution": "RUN echo \"$(kill $$)\"; " + expatPin + "\n",
+		"kill in quoted backticks":      "RUN echo \"`kill $$`\"; " + expatPin + "\n",
+		"apt-get function":              "RUN apt-get() { :; }; " + expatPin + "\n",
+		"apt-get function keyword":      "SHELL [\"/bin/bash\", \"-c\"]\nRUN function apt-get { :; }; " + expatPin + "\n",
+		"apt-get alias":                 "RUN alias apt-get=true; " + expatPin + "\n",
+		"dpkg function":                 "RUN dpkg() { :; }; " + expatPin + "\n",
+		"source another file":           "RUN . /tmp/skip.sh; " + expatPin + "\n",
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+}
