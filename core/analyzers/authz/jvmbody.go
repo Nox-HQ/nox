@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/findings"
 )
 
 // AUTHZ-001 over Spring MVC/WebFlux controllers and JAX-RS resources, in Java
@@ -204,8 +206,9 @@ func jvmAuthorizes(f *jvmFile, decos []nestDecorator) string {
 // behind a service whose scoping this reader cannot follow, and as findings
 // the claim measured +10 TP against +404 FP on RealVuln dev (F3 44.2 -> 44.0).
 type jvmOwnershipResult struct {
-	leads   []Lead
-	refuted []pyRefutation
+	leads    []Lead
+	refuted  []pyRefutation
+	findings []findings.Finding
 }
 
 // ownership judges every Spring and JAX-RS handler.
@@ -240,6 +243,13 @@ func (ix *jvmIndex) ownership() jvmOwnershipResult {
 					continue
 				}
 				reported[key] = true
+				if h.parent != "" {
+					res.findings = append(res.findings, buildFinding(findingData{
+						framework: h.framework, method: h.method, path: h.path, authn: h.authn, sink: h.sink,
+						routeFile: f.path, routeLine: h.routeLine, handlerFile: f.path, line: h.line,
+						function: h.function, parent: h.parent,
+					}))
+				}
 				res.leads = append(res.leads, Lead{Method: h.method, Path: h.path, FilePath: f.path, Line: h.line, IDSource: idSources(h.sink.idFrom)})
 			}
 		}
@@ -252,6 +262,9 @@ type jvmOwnershipHit struct {
 	routeLine, line                          int
 	sink                                     sinkHit
 	refutedBy                                string
+	// parent is the parent id a nested child lookup is never tied to (see
+	// jvmnested.go); such a hit is a finding, not only a lead.
+	parent string
 }
 
 func jvmOwnershipClass(f *jvmFile, c nestMember, scope *jvmScope) []jvmOwnershipHit {
@@ -368,6 +381,10 @@ func jvmOwnershipMethod(f *jvmFile, m nestMember, reader string, scope *jvmScope
 	if authn == "" {
 		authn = inlineAuthLabel
 	}
+	paramIDs := make(map[string]label, len(ids))
+	for k, v := range ids {
+		paramIDs[k] = v
+	}
 	// A local assigned from an expression naming an id carries it.
 	for _, a := range jvmAssignRe.FindAllStringSubmatch(body, -1) {
 		for id, l := range ids {
@@ -411,6 +428,14 @@ func jvmOwnershipMethod(f *jvmFile, m nestMember, reader string, scope *jvmScope
 	if !found {
 		return jvmOwnershipHit{}, false
 	}
+	if n, ok := jvmNestedChild(f, m.body, body, params, paramIDs); ok {
+		h.sink, h.parent = n.sink, n.parent
+		h.line = lineAt(f.lineStarts, n.sink.off)
+		// The general sink's counterexamples were about another lookup; only
+		// a request-scoped object handed to this one can scope it.
+		h.refutedBy = jvmScopedLookup(f.code, n.sink.off, scopes)
+		return h, true
+	}
 	switch {
 	case h.refutedBy != "":
 	case callerParam:
@@ -421,6 +446,25 @@ func jvmOwnershipMethod(f *jvmFile, m nestMember, reader string, scope *jvmScope
 		h.refutedBy = "the handler checks access, ownership, a role or a permission"
 	}
 	return h, true
+}
+
+// jvmScopedLookup names the request-scoped object handed to the call whose
+// name starts at off, or "".
+func jvmScopedLookup(code string, off int, scopes []string) string {
+	open := strings.IndexByte(code[off:], '(')
+	if open < 0 {
+		return ""
+	}
+	closeAt := matchClose(code, off+open)
+	if closeAt < 0 {
+		return ""
+	}
+	for _, s := range scopes {
+		if hasWord(code[off+open+1:closeAt], s) {
+			return "a request-scoped object (" + s + ") is handed to the lookup, which may scope it"
+		}
+	}
+	return ""
 }
 
 // jvmMethodName is the last identifier before a signature's parenthesis.

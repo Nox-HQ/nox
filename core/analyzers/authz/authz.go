@@ -618,6 +618,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		views = append(views, jvmViews...)
 		sortRoutes(a.routeList)
 		own := jix.ownership()
+		reported = append(reported, own.findings...)
 		jvmLeads = own.leads
 		leads = append(leads, own.leads...)
 		sortLeads(leads)
@@ -1388,12 +1389,20 @@ type findingData struct {
 	handlerFile                    string
 	line                           int
 	function                       string
+	// parent, when set, is the parent id the handler authorized and never
+	// tied the looked-up record to.
+	parent string
 }
 
 func buildFinding(d findingData) findings.Finding {
 	msg := fmt.Sprintf(
 		"%s %s requires an authenticated caller (%s) but looks up a record by an id the caller supplies in the %s, via %s(), with no visible check that it belongs to the caller: possible broken object-level authorization (IDOR). Verify by requesting another user's record.",
 		d.method, d.path, d.authn, idSourcePhrase(d.sink.idFrom), d.sink.method)
+	if d.parent != "" {
+		msg = fmt.Sprintf(
+			"%s %s checks the caller's access to the record named by %s, then looks up another record by an id the caller supplies in the %s, via %s(), and never ties it to that parent or to the caller: access to one %s opens every such record (broken object-level authorization, IDOR). Verify by requesting a record that belongs to another %s under a %s you can access.",
+			d.method, d.path, d.parent, idSourcePhrase(d.sink.idFrom), d.sink.method, d.parent, d.parent, d.parent)
+	}
 	md := map[string]string{
 		"cwe":        "CWE-639",
 		"owasp_api":  "API1:2023",
