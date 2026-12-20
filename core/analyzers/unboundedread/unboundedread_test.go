@@ -401,6 +401,73 @@ end`, nil},
     @users = User.all.order(:name)
   end
 end`, nil},
+		// ---- #1351 ----
+		{"axios client calls are not routes", "src/services/catalog.js", `const api = axios.create({ baseURL: '/x' })
+export async function load() {
+  const remote = await api.get('/remote')
+  return Item.find()
+}`, nil},
+		{"api router with a callback is a route", "src/routes/items.js", `api.get('/items', async (ctx) => {
+  ctx.body = await Item.find()
+})`, []int{2}},
+		{"go struct destination is one row", "internal/http/users.go", `package http
+func show(w http.ResponseWriter, r *http.Request) {
+	var user User
+	db.Where("id = ?", r.URL.Query().Get("id")).Find(&user)
+	u := User{}
+	db.Find(&u)
+	p := &Profile{}
+	db.Find(&p)
+}`, nil},
+		{"go slice destination is every row", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Find(&users)
+	all := make([]Order, 0)
+	db.Find(&all)
+	rows := []Item{}
+	db.Find(&rows)
+}`, []int{4, 6, 8}},
+		{"go: the last declaration decides", "internal/http/items.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var item Item
+	db.First(&item)
+	{
+		item := []Item{}
+		db.Find(&item)
+	}
+}`, []int{7}},
+		{"go undeclared destination is still reported", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	db.Find(&users)
+}`, []int{3}},
+		{"go struct in another function does not clear", "internal/http/users.go", `package http
+func one(w http.ResponseWriter, r *http.Request) {
+	var users User
+	db.First(&users)
+}
+func list(w http.ResponseWriter, r *http.Request) {
+	db.Find(&users)
+}`, []int{7}},
+		{"mongoose cursor streams", "routes/items.js", `app.get('/items', async (req, res) => {
+  const c = Item.find().cursor()
+  await Item.find({}).eachAsync(async (d) => res.write(d))
+  Item.find().stream().pipe(res)
+})`, nil},
+		{"a LIMIT in a comment is not a limit", "app/api.py", `@router.get("/logs")
+def logs(db: Session = Depends(get_db)):
+    return db.query(AuditLog).all()  # TODO: LIMIT 50
+`, []int{3}},
+		{"a LIMIT in a Go comment is not a limit", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Find(&users) // TODO: LIMIT 50
+}`, []int{4}},
+		{"a LIMIT in a query string still is", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() { return em.createQuery("select u from User u limit 50").getResultList(); // later: none
+  }
+}`, nil},
 		{"comment mentions findAll", "src/main/java/a/A.java", `class A {
   @GetMapping("/a")
   // repo.findAll() would load everything
@@ -482,6 +549,38 @@ func TestScanArtifactsSkipsGeneratedFiles(t *testing.T) {
 	got := fs.Findings()
 	if len(got) != 1 || got[0].Location.FilePath != "src/main/java/A.java" {
 		t.Fatalf("findings = %+v, want one, in A.java", got)
+	}
+}
+
+func TestScanArtifactsSkipsDjangoAndCypressTests(t *testing.T) {
+	dir := t.TempDir()
+	py := "def departments(request):\n    return render(request, \"d.html\", {\"d\": Department.objects.all()})\n"
+	js := "app.get('/items', async (req, res) => { res.json(await Item.find()) })\n"
+	files := map[string]string{
+		"portal/views.py":            py,
+		"portal/tests.py":            py,
+		"conftest.py":                py,
+		"cypress/support/server.js":  js,
+		"e2e/cypress/plugins/api.js": js,
+	}
+	var arts []discovery.Artifact
+	for rel, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arts = append(arts, discovery.Artifact{Path: rel, AbsPath: p})
+	}
+	fs, err := NewAnalyzer().ScanArtifacts(context.Background(), arts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fs.Findings()
+	if len(got) != 1 || got[0].Location.FilePath != "portal/views.py" {
+		t.Fatalf("findings = %+v, want one, in portal/views.py", got)
 	}
 }
 

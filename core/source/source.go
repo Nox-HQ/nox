@@ -11,7 +11,10 @@
 // fixture noise. One tested implementation, here, is the fix.
 package source
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // testSuffixes are filename endings that identify test code across the languages
 // nox analyses.
@@ -35,7 +38,11 @@ var testSuffixes = []string{
 // it would silently drop findings rather than merely quieten fixtures.
 // src/testfixtures/ is Gradle's java-test-fixtures source set: code shared
 // between test suites, never shipped (Kafka's SmokeTestDriver lives there).
-var testDirs = []string{"testdata/", "__tests__/", "src/test/", "src/tests/", "src/testfixtures/"}
+var testDirs = []string{"testdata/", "__tests__/", "src/test/", "src/tests/", "src/testfixtures/", "cypress/"}
+
+// testBases are whole file names that are test code: Django's per-app
+// tests.py and pytest's conftest.py (#1351).
+var testBases = []string{"tests.py", "conftest.py"}
 
 // IsTestPath reports whether a path is test code — a test file by name, or a
 // file under a recognised test tree. Path separators are normalised to forward
@@ -55,7 +62,7 @@ func IsTestPath(p string) bool {
 			return true
 		}
 	}
-	if strings.HasPrefix(base, "test_") {
+	if strings.HasPrefix(base, "test_") || slices.Contains(testBases, base) {
 		return true
 	}
 	for _, d := range testDirs {
