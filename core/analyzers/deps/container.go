@@ -1,7 +1,6 @@
 package deps
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -44,51 +43,11 @@ var reFromInstruction = regexp.MustCompile(
 // CONT-002 "uses latest tag" against it.
 func ParseDockerfile(content []byte) ([]Package, error) {
 	var pkgs []Package
-	stages := map[string]bool{}
-
-	scanner := newLineScanner(bytes.NewReader(content))
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Skip blank lines and comments.
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	for _, f := range dockerFroms(dockerInstructions(content)) {
+		if f.image {
+			pkgs = append(pkgs, Package{Name: f.name, Version: f.version, Ecosystem: "docker"})
 		}
-
-		matches := reFromInstruction.FindStringSubmatch(trimmed)
-		if matches == nil {
-			continue
-		}
-
-		imageRef := matches[1]
-		// Record the stage this FROM declares before deciding about the image,
-		// so a later FROM can recognise a reference to it. Stage names are
-		// case-insensitive to Docker.
-		if alias := matches[2]; alias != "" {
-			stages[strings.ToLower(alias)] = true
-		}
-
-		if skipImageRef(imageRef, stages) {
-			continue
-		}
-
-		name, version := parseImageRef(imageRef)
-		if name == "" {
-			continue
-		}
-
-		pkgs = append(pkgs, Package{
-			Name:      name,
-			Version:   version,
-			Ecosystem: "docker",
-		})
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
 	return pkgs, nil
 }
 
@@ -178,43 +137,17 @@ func imageUsesLatestTag(version string) bool {
 // in the given Dockerfile content that would produce packages (i.e., excluding
 // scratch and variable references). The returned slice aligns with the output
 // of ParseDockerfile so fromLines[i] is the line for packages[i].
+//
+// Both read dockerFroms over dockerInstructions, not a copy of each other's
+// skips: a skip in one and not the other silently attaches every later
+// finding to the wrong line.
 func dockerfileFromLines(content []byte) []int {
 	var lines []int
-	lineNum := 0
-	stages := map[string]bool{}
-
-	scanner := newLineScanner(bytes.NewReader(content))
-	for scanner.Scan() {
-		lineNum++
-		line := scanner.Text()
-
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	for _, f := range dockerFroms(dockerInstructions(content)) {
+		if f.image {
+			lines = append(lines, f.line)
 		}
-
-		matches := reFromInstruction.FindStringSubmatch(trimmed)
-		if matches == nil {
-			continue
-		}
-
-		imageRef := matches[1]
-		if alias := matches[2]; alias != "" {
-			stages[strings.ToLower(alias)] = true
-		}
-
-		// The SAME skip logic as ParseDockerfile, not a copy of it. These two
-		// walks are index-aligned — fromLines[i] is the line of packages[i] —
-		// so a skip in one and not the other silently attaches every later
-		// finding to the wrong line. The build-stage skip was added to
-		// ParseDockerfile first, and this is where that would have shown up.
-		if skipImageRef(imageRef, stages) {
-			continue
-		}
-
-		lines = append(lines, lineNum)
 	}
-
 	return lines
 }
 

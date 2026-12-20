@@ -1,7 +1,6 @@
 package deps
 
 import (
-	"bytes"
 	"encoding/json"
 	"path"
 	"strconv"
@@ -47,17 +46,11 @@ func buildOnlyStages(content []byte) []string {
 	unresolved := false
 	images := 0
 
-	scanner := newLineScanner(bytes.NewReader(content))
-	var pending strings.Builder
-	instruction := func(line string) {
-		if len(stages) == 0 {
+	instruction := func(ins dockerInstruction) {
+		if len(stages) == 0 || ins.keyword != "COPY" {
 			return
 		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 || !strings.EqualFold(fields[0], "COPY") {
-			return
-		}
-		from, srcs, ok := parseCopyFrom(line)
+		from, srcs, ok := parseCopyFrom(ins.text)
 		if !ok {
 			return
 		}
@@ -68,43 +61,28 @@ func buildOnlyStages(content []byte) []string {
 		cur := &stages[len(stages)-1]
 		cur.copies = append(cur.copies, copyFrom{from: from, srcs: srcs})
 	}
-	for scanner.Scan() {
-		raw := scanner.Text()
-		trimmed := strings.TrimSpace(raw)
-		if pending.Len() > 0 {
-			pending.WriteByte(' ')
-			pending.WriteString(strings.TrimSuffix(trimmed, `\`))
-			if !strings.HasSuffix(trimmed, `\`) {
-				instruction(pending.String())
-				pending.Reset()
-			}
-			continue
-		}
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if m := reFromInstruction.FindStringSubmatch(trimmed); m != nil {
-			ref, alias := m[1], strings.ToLower(m[2])
+	froms := dockerFroms(dockerInstructions(content))
+	fi := 0
+	for _, ins := range dockerInstructions(content) {
+		if fi < len(froms) && froms[fi].line == ins.line {
+			f := froms[fi]
+			fi++
 			cur := len(stages)
 			s := stage{name: strconv.Itoa(cur), base: -1, imageIdx: -1}
-			// Registered before the reference is judged, as ParseDockerfile
-			// does: the two must skip exactly the same FROMs, or every later
-			// finding is attributed to the wrong image.
-			if alias != "" {
-				s.name = alias
-				aliases[alias] = cur
+			// Registered before the reference is judged, as dockerFroms does.
+			if f.alias != "" {
+				s.name = f.alias
+				aliases[f.alias] = cur
 			}
 			switch {
-			case skipImageRef(ref, aliasSet(aliases)):
-				if idx, ok := aliases[strings.ToLower(ref)]; ok && idx != cur {
+			case f.image:
+				s.imageIdx = images
+				images++
+			case skipImageRef(f.ref, aliasSet(aliases)):
+				if idx, ok := aliases[strings.ToLower(f.ref)]; ok && idx != cur {
 					s.base = idx
-				} else if strings.Contains(ref, "$") {
+				} else if strings.Contains(f.ref, "$") {
 					unresolved = true
-				}
-			default:
-				if name, _ := parseImageRef(ref); name != "" {
-					s.imageIdx = images
-					images++
 				}
 			}
 			byName[s.name] = cur
@@ -112,15 +90,11 @@ func buildOnlyStages(content []byte) []string {
 			stages = append(stages, s)
 			continue
 		}
-		if strings.HasSuffix(trimmed, `\`) {
-			pending.WriteString(strings.TrimSuffix(trimmed, `\`))
-			continue
-		}
-		instruction(trimmed)
+		instruction(ins)
 	}
 
 	out := make([]string, images)
-	if len(stages) == 0 || unresolved || scanner.Err() != nil {
+	if len(stages) == 0 || unresolved {
 		return out
 	}
 

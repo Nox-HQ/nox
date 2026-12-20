@@ -3,6 +3,7 @@ package deps
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -80,60 +81,35 @@ type stageSteps struct {
 // another stage is not followed: its steps change a copy of the image, and
 // the stage it is built on may ship as it was.
 //
-// The alignment is by the FROM's line (dockerfileFromLines), not by counting:
-// this walk skips heredoc bodies and ParseDockerfile does not, so a SQL
-// heredoc's "FROM users" line would otherwise move every later stage's steps
-// onto the wrong image.
+// The alignment is by the FROM's line (dockerfileFromLines). Both walks read
+// the same instructions (dockerInstructions) and the same FROMs
+// (dockerFroms), so a heredoc's "FROM users" line is neither's (#1326).
 func packageSteps(content []byte) []stageSteps {
 	byLine := map[int]*stageSteps{}
-	stages := map[string]bool{}
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
 	seq := 0
 	// writes: the base image's working directory is not known.
 	writes := stageWrites{}
 
-	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if m := reFromInstruction.FindStringSubmatch(trimmed); m != nil {
-			// The same skips as ParseDockerfile, so the two stay aligned.
-			if alias := m[2]; alias != "" {
-				stages[strings.ToLower(alias)] = true
-			}
+	instrs := dockerInstructions(content)
+	fromAt := map[int]dockerFrom{}
+	for _, f := range dockerFroms(instrs) {
+		fromAt[f.line] = f
+	}
+	for _, ins := range instrs {
+		if f, ok := fromAt[ins.line]; ok {
 			cur, shellErrexit = nil, false
 			writes = stageWrites{}
-			if !skipImageRef(m[1], stages) {
-				if name, _ := parseImageRef(m[1]); name != "" {
-					cur = &stageSteps{}
-					byLine[i+1] = cur
-				}
+			if f.image {
+				cur = &stageSteps{}
+				byLine[ins.line] = cur
 			}
 			continue
 		}
-		fields := strings.Fields(trimmed)
-		instr := strings.ToUpper(fields[0])
+		instr := ins.keyword
 		isRun := instr == "RUN"
-		// Gather the instruction: continuation lines, and the bodies of any
-		// heredocs it opens.
-		var segs []shellSeg
-		first := strings.TrimSpace(trimmed[len(fields[0]):])
-		cont := strings.HasSuffix(first, `\`)
-		segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, `\`)})
-		for cont && i+1 < len(lines) {
-			i++
-			next := strings.TrimSpace(lines[i])
-			if next == "" || strings.HasPrefix(next, "#") {
-				// Docker drops comment and empty lines inside a continued
-				// instruction, and the continuation goes on past them.
-				continue
-			}
-			cont = strings.HasSuffix(next, `\`)
-			segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(next, `\`)})
-		}
+		segs := slices.Clone(ins.segs)
 		switch instr {
 		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
@@ -173,16 +149,9 @@ func packageSteps(content []byte) []stageSteps {
 		} else if isRun {
 			errexit = shellErrexit
 		}
-		for _, hd := range heredocs(segs) {
-			for i+1 < len(lines) {
-				i++
-				body := lines[i]
-				if strings.TrimSpace(body) == hd {
-					break
-				}
-				if bodyIsShell {
-					segs = append(segs, shellSeg{line: i + 1, text: body, newCommand: true})
-				}
+		if bodyIsShell {
+			for _, body := range ins.bodies {
+				segs = append(segs, body...)
 			}
 		}
 		if !isRun || cur == nil {
@@ -216,7 +185,6 @@ var (
 	// reShellHeredoc matches RUN <<EOF and RUN [ba|da]sh [flags] <<EOF, and
 	// captures the shell's flags.
 	reShellHeredoc = regexp.MustCompile(`^(?:(?:/bin/|/usr/bin/)?(?:ba|da)?sh((?:\s+-\S+)*)\s+)?<<`)
-	reHeredoc      = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
 )
 
 func joinSegs(segs []shellSeg) string {
@@ -269,17 +237,6 @@ func setFlag(on bool, args []string, j *int) bool {
 }
 
 var reShortFlags = regexp.MustCompile(`^[-+][A-Za-z]+$`)
-
-// heredocs lists the delimiters of the heredocs an instruction opens, in order.
-func heredocs(segs []shellSeg) []string {
-	var out []string
-	for _, s := range segs {
-		for _, m := range reHeredoc.FindAllStringSubmatch(s.text, -1) {
-			out = append(out, m[1])
-		}
-	}
-	return out
-}
 
 // shellSeg is one physical line of an instruction.
 type shellSeg struct {
@@ -381,6 +338,10 @@ type stageWrites struct {
 	bash bool
 	// shell is a SHELL instruction's argv, or nil for /bin/sh -c.
 	shell []string
+	// links are system binaries an ln made a link to another system
+	// binary, by link path: ln -sf /bin/bash /bin/sh leaves /bin/sh the
+	// image's own as long as /bin/bash is (#1349).
+	links map[string]string
 }
 
 // clone is an independent copy, for reading a script that runs inside a
@@ -394,6 +355,7 @@ func (sw *stageWrites) clone() *stageWrites {
 	c.pathDirs = slices.Clone(sw.pathDirs)
 	c.runPathDirs = slices.Clone(sw.runPathDirs)
 	c.shell = slices.Clone(sw.shell)
+	c.links = maps.Clone(sw.links)
 	return &c
 }
 
@@ -588,13 +550,92 @@ type pathRef struct{ p, cwd string }
 // mayHaveWritten reports whether something earlier in the stage could have
 // replaced target.
 func (sw *stageWrites) mayHaveWritten(target string) bool {
+	return sw.mayHaveWrittenVia(target, 0)
+}
+
+// maxLinkDepth bounds following links, which may form a cycle.
+const maxLinkDepth = 8
+
+func (sw *stageWrites) mayHaveWrittenVia(target string, depth int) bool {
 	targets := usrMergeAliases(target)
 	for _, r := range sw.written {
 		if coversPath(r.p, r.cwd, targets) {
 			return true
 		}
 	}
+	// A link is replaced when what it points at is, before or after the
+	// link was made.
+	for _, t := range targets {
+		if src, ok := sw.links[t]; ok {
+			if depth >= maxLinkDepth || sw.mayHaveWrittenVia(src, depth+1) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// lnFlags are the ln options that take no value and leave the last operand
+// the link's own path: -s, -f, -n, -T, -v, -r, -L, -P, -b, -i.
+var (
+	lnShortFlags = regexp.MustCompile(`^-[sfnTvrLPbi]+$`)
+	lnLongFlags  = map[string]bool{
+		"--symbolic": true, "--force": true, "--no-dereference": true,
+		"--no-target-directory": true, "--verbose": true, "--relative": true,
+		"--logical": true, "--physical": true, "--backup": true, "--interactive": true,
+	}
+)
+
+// systemLink reads ws as `ln [options] SOURCE LINK` where both are system
+// binaries, and returns them, or ok=false for any other ln (a target
+// directory, a computed or quoted name, a source outside the system
+// directories), which is then read as a write of every argument. A
+// relative symbolic source resolves against the link's directory; a
+// relative hard-link source against cwd.
+func systemLink(ws []shellWord, cwd string) (link, src string, ok bool) {
+	cmd, viaXargs := unwrapAll(ws)
+	if viaXargs || len(cmd) == 0 || path.Base(cmd[0].text) != "ln" {
+		return "", "", false
+	}
+	var operands []string
+	symbolic, opts := false, true
+	for _, w := range cmd[1:] {
+		t := w.text
+		switch {
+		case opts && t == "--":
+			opts = false
+		case opts && lnShortFlags.MatchString(t):
+			symbolic = symbolic || strings.Contains(t, "s")
+		case opts && lnLongFlags[t]:
+			symbolic = symbolic || t == "--symbolic"
+		case opts && strings.HasPrefix(t, "-"):
+			return "", "", false
+		default:
+			if strings.ContainsAny(t, "$`~*?[\"'") {
+				return "", "", false
+			}
+			operands = append(operands, t)
+		}
+	}
+	if len(operands) != 2 {
+		return "", "", false
+	}
+	src, link = operands[0], path.Clean(operands[1])
+	if !strings.HasPrefix(src, "/") {
+		switch {
+		case symbolic:
+			src = path.Join(path.Dir(link), src)
+		case cwd != "":
+			src = path.Join(cwd, src)
+		default:
+			return "", "", false
+		}
+	}
+	src = path.Clean(src)
+	if !systemBinary.MatchString(src) || !systemBinary.MatchString(link) {
+		return "", "", false
+	}
+	return link, src, true
 }
 
 // usrMergeAliases are the names a path has on a merged-/usr image (Debian
@@ -619,6 +660,18 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 	// apt-get install curl names a package, not a file; the distribution's
 	// own binaries are the image's as much as the base image's are.
 	if cmd, _ := unwrapAll(ws); len(cmd) > 0 && pkgManagers[path.Base(cmd[0].text)] {
+		return
+	}
+	// ln -sf /bin/bash /bin/sh links one of the image's binaries to
+	// another: the link is replaced only when its source is (#1349).
+	if link, src, ok := systemLink(ws, cwd); ok {
+		if sw.links == nil {
+			sw.links = map[string]string{}
+		}
+		for _, a := range usrMergeAliases(link) {
+			delete(sw.links, a)
+		}
+		sw.links[link] = src
 		return
 	}
 	// The programs a command runs (nohup /usr/bin/true) are run, not
