@@ -2,6 +2,7 @@ package oci
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -19,6 +20,8 @@ const (
 	FormatRawBinary ArtifactFormat = iota
 	// FormatTarGz is a gzip-compressed tar archive.
 	FormatTarGz
+	// FormatZip is a zip archive: GoReleaser's Windows packaging (#1333).
+	FormatZip
 )
 
 // ErrPathTraversal indicates a tar entry attempted to escape the destination directory.
@@ -51,13 +54,18 @@ func DetectFormat(path string) (ArtifactFormat, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	header := make([]byte, 2)
+	header := make([]byte, 4)
 	n, err := f.Read(header)
 	if err != nil {
 		return 0, fmt.Errorf("reading file header: %w", err)
 	}
 	if n >= 2 && header[0] == gzipMagic[0] && header[1] == gzipMagic[1] {
 		return FormatTarGz, nil
+	}
+	for _, m := range zipMagic {
+		if n >= len(m) && bytes.Equal(header[:len(m)], m) {
+			return FormatZip, nil
+		}
 	}
 	return FormatRawBinary, nil
 }
@@ -160,15 +168,8 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 			extracted = append(extracted, filepath.Clean(hdr.Name))
 
 		case tar.TypeSymlink:
-			// Validate symlink target doesn't escape.
-			linkTarget := hdr.Linkname
-			if !filepath.IsAbs(linkTarget) {
-				linkTarget = filepath.Join(filepath.Dir(target), linkTarget)
-			}
-			linkTarget = filepath.Clean(linkTarget)
-			relToTmp, err := filepath.Rel(tmpDir, linkTarget)
-			if err != nil || strings.HasPrefix(relToTmp, "..") {
-				return nil, fmt.Errorf("%w: symlink %s -> %s escapes destination", ErrPathTraversal, hdr.Name, hdr.Linkname)
+			if err := confinedLink(tmpDir, target, hdr.Linkname, hdr.Name); err != nil {
+				return nil, err
 			}
 			if err := os.Symlink(hdr.Linkname, target); err != nil {
 				return nil, fmt.Errorf("creating symlink %s: %w", hdr.Name, err)
@@ -198,25 +199,45 @@ func SetExecutable(path string) error {
 
 // validateTarEntry checks that a tar header does not contain path traversal.
 func validateTarEntry(hdr *tar.Header, dstDir string) error {
-	clean := filepath.Clean(hdr.Name)
+	return validateEntryName(hdr.Name, dstDir)
+}
+
+// validateEntryName checks that an archive entry name stays inside dstDir:
+// not absolute, no parent reference, and resolving under dstDir.
+func validateEntryName(name, dstDir string) error {
+	clean := filepath.Clean(name)
 
 	// Reject absolute paths (check both OS-native and Unix-style for cross-platform safety).
-	if filepath.IsAbs(clean) || strings.HasPrefix(hdr.Name, "/") {
-		return fmt.Errorf("%w: absolute path %q", ErrPathTraversal, hdr.Name)
+	if filepath.IsAbs(clean) || strings.HasPrefix(name, "/") {
+		return fmt.Errorf("%w: absolute path %q", ErrPathTraversal, name)
 	}
 
 	// Reject entries that start with ".." or contain "..".
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%w: %q escapes destination", ErrPathTraversal, hdr.Name)
+		return fmt.Errorf("%w: %q escapes destination", ErrPathTraversal, name)
 	}
 
 	// Double-check the resolved path is within dstDir.
 	resolved := filepath.Join(dstDir, clean)
 	rel, err := filepath.Rel(dstDir, resolved)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		return fmt.Errorf("%w: %q resolves outside destination", ErrPathTraversal, hdr.Name)
+		return fmt.Errorf("%w: %q resolves outside destination", ErrPathTraversal, name)
 	}
 
+	return nil
+}
+
+// confinedLink checks that a symlink at target pointing at link stays inside
+// root.
+func confinedLink(root, target, link, name string) error {
+	resolved := link
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(filepath.Dir(target), resolved)
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(resolved))
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("%w: symlink %s -> %s escapes destination", ErrPathTraversal, name, link)
+	}
 	return nil
 }
 

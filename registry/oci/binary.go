@@ -36,9 +36,13 @@ func metadataFile(name string) bool {
 // isExecutableFile reports whether path is a regular file the system will run:
 // one with an executable permission bit set, or on Windows, which reports no
 // execute bits (os.Stat gives 0444 or 0666), one named as a program (#1333).
+//
+// A symbolic link is never one: the extension rule would read the link's
+// name while the system runs its target, so nox-plugin-x.exe pointing at
+// install.bat would run a script (#1367 review).
 func isExecutableFile(path string) bool {
-	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
 	if goos == "windows" {
@@ -56,6 +60,32 @@ func windowsProgram(name string) bool {
 		return true
 	}
 	return false
+}
+
+// bestNamed is the program among execs whose name holds short: one whose
+// stem is the repository's name (nox-plugin-<short>) or short itself, else the
+// shortest, so a helper such as nox-plugin-x-updater.exe that sorts first is
+// not taken for the plugin (#1367 review). Ties keep directory order.
+func bestNamed(execs []string, short string) string {
+	best := ""
+	for _, p := range execs {
+		base := filepath.Base(p)
+		if !nameHolds(base, short) {
+			continue
+		}
+		stem := base
+		if goos == "windows" {
+			stem = strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+			short = strings.ToLower(short)
+		}
+		if stem == short || stem == "nox-plugin-"+short {
+			return p
+		}
+		if best == "" || len(base) < len(filepath.Base(best)) {
+			best = p
+		}
+	}
+	return best
 }
 
 // programNames are the file names a program called short can have here.
@@ -84,7 +114,8 @@ func nameHolds(base, short string) bool {
 //
 //  1. a file matching the plugin's short name (the simple case; on Windows
 //     with .exe or .com),
-//  2. an executable whose name contains the short name,
+//  2. an executable whose name contains the short name: one named for the
+//     repository or the plugin, else the shortest,
 //  3. the sole executable in the directory.
 //
 // Falls back to the short-name path (which then fails loudly at registration)
@@ -113,10 +144,8 @@ func findPluginBinary(extractDir, name string) string {
 			execs = append(execs, p)
 		}
 	}
-	for _, p := range execs {
-		if nameHolds(filepath.Base(p), short) {
-			return p
-		}
+	if p := bestNamed(execs, short); p != "" {
+		return p
 	}
 	if len(execs) == 1 {
 		return execs[0]
