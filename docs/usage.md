@@ -1369,6 +1369,17 @@ programs unless a `SHELL ["/bin/bash", …]` instruction makes bash the RUN
 shell. Packages installed by name (`apt-get install
 curl`) are the distribution's and don't count as replacing a binary.
 
+A command is read through the wrappers that run it (`sudo`, `nice`,
+`nohup`, `timeout`, `stdbuf`, `xargs`, `exec`, `time`, `setsid`,
+`ionice`, `env`, `command`), and the script a shell or `su` is given with
+`-c` is read like the RUN step itself; `su` without `-c` runs a shell nox
+doesn't read. The RUN shell runs the whole step, so the exemption also ends
+when it may not be the image's own: a `SHELL` outside the system
+directories, or `/bin/sh` (and the dash it links to), a `SHELL`'s program
+or the `bash` an `env` finds, written earlier in the stage. Paths under
+`/bin`, `/sbin` and `/lib` are the same files as under `/usr` on a
+merged-`/usr` image, and are read that way.
+
 Limits of this rule. It errs toward ending the exemption, which only makes
 a pin whose own step sources os-release a step nox can't see; it never
 clears a finding. So `pip install` (which can run a source distribution's

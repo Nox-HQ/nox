@@ -331,3 +331,69 @@ func TestOsReleaseExemptionAndBareNames(t *testing.T) {
 		})
 	}
 }
+
+// #1345: a command run through a wrapper, a shell's -c string, or a RUN
+// shell the stage could have replaced is read like any other.
+func TestOsReleaseExemptionAndWrappers(t *testing.T) {
+	drops := map[string]string{
+		"nohup":                              "RUN nohup sh /tmp/w.sh && . /etc/os-release && " + expatPin + "\n",
+		"nice -n":                            "RUN nice -n 5 /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"timeout":                            "RUN timeout 30 /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"timeout with options":               "RUN timeout -s KILL --kill-after=5 30s /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"stdbuf attached":                    "RUN stdbuf -oL /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"stdbuf separate":                    "RUN stdbuf -o L /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"xargs":                              "RUN echo a | xargs -n1 /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"sudo -u":                            "RUN sudo -u nobody /tmp/w && . /etc/os-release && " + expatPin + "\n",
+		"su user -c":                         "RUN su nobody -c '/tmp/w' && . /etc/os-release && " + expatPin + "\n",
+		"su -c user":                         "RUN su -c '/tmp/w' nobody && . /etc/os-release && " + expatPin + "\n",
+		"sh -c":                              "RUN sh -c '/tmp/w' && . /etc/os-release && " + expatPin + "\n",
+		"su without -c":                      "RUN su nobody < /tmp/script && . /etc/os-release && " + expatPin + "\n",
+		"bash -c through a wrapper":          "RUN bash -c 'nohup /tmp/w' && . /etc/os-release && " + expatPin + "\n",
+		"sh -c running an interpreter":       "RUN sh -c 'python3 /tmp/w.py' && . /etc/os-release && " + expatPin + "\n",
+		"(exec ...)":                         "RUN (exec /tmp/w) && . /etc/os-release && " + expatPin + "\n",
+		"replaced program by bare name":      "COPY evil /usr/local/bin/foo\nRUN nohup foo && . /etc/os-release && " + expatPin + "\n",
+		"replaced wrapper":                   "COPY evil /usr/local/bin/nohup\nRUN nohup true && . /etc/os-release && " + expatPin + "\n",
+		"sh -c of a replaced program":        "COPY evil /usr/local/bin/foo\nRUN sh -c 'foo' && . /etc/os-release && " + expatPin + "\n",
+		"computed command name":              "RUN \"$INSTALLER\" --quiet && . /etc/os-release && " + expatPin + "\n",
+		"sh -c of a variable":                "RUN sh -c \"$CMD\" && . /etc/os-release && " + expatPin + "\n",
+		"COPY over /bin/sh":                  "COPY evil /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"COPY over /usr/bin/sh, merged /usr": "COPY evil /usr/bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"COPY over /bin/dash":                "COPY evil /bin/dash\nRUN . /etc/os-release && " + expatPin + "\n",
+		"COPY into /bin/":                    "COPY bin/ /bin/\nRUN . /etc/os-release && " + expatPin + "\n",
+		"SHELL a written file":               "COPY evil /tmp/sh\nSHELL [\"/tmp/sh\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"SHELL outside the system dirs":      "SHELL [\"/tmp/bash\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"SHELL env bash, bash replaced":      "COPY evil /usr/local/bin/bash\nSHELL [\"/usr/bin/env\", \"bash\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"SHELL bash, /usr/bin/bash replaced": "COPY evil /usr/bin/bash\nSHELL [\"/bin/bash\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+	keeps := map[string]string{
+		"wrapped system binaries":                       "RUN nohup /usr/bin/true && nice -n 5 apt-get update && timeout 30 /usr/bin/env && stdbuf -oL /bin/true && . /etc/os-release && " + expatPin + "\n",
+		"sh -c of a system command":                     "RUN sh -c 'apt-get update && echo ok' && . /etc/os-release && " + expatPin + "\n",
+		"sudo of a package manager":                     "RUN sudo apt-get update && . /etc/os-release && " + expatPin + "\n",
+		"sudo apt-get install of a tool, then the tool": "RUN sudo apt-get install -y curl && curl -fsSL https://x.example/k -o /tmp/k && . /etc/os-release && " + expatPin + "\n",
+		"xargs of a builtin's default":                  "RUN echo a | xargs -n1 && . /etc/os-release && " + expatPin + "\n",
+		"(exec of a system binary)":                     "RUN (exec /usr/bin/true) && . /etc/os-release && " + expatPin + "\n",
+		"SHELL bash pipefail":                           "SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"SHELL env bash earns bash builtins":            "SHELL [\"/usr/bin/env\", \"bash\", \"-c\"]\nCOPY evil /usr/local/bin/declare\nRUN declare x=1; . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere leaves the shell":               "WORKDIR /app\nCOPY . .\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+}

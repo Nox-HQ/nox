@@ -138,6 +138,7 @@ func packageSteps(content []byte) []stageSteps {
 		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
 			writes.bash = shellIsBash(joinSegs(segs))
+			writes.shell = shellArgv(joinSegs(segs))
 			continue
 		case "ENV":
 			if v, ok := envPathValue(joinSegs(segs)); ok {
@@ -189,6 +190,11 @@ func packageSteps(content []byte) []stageSteps {
 		}
 		if bodyIsShell {
 			segs[0].text = ""
+		}
+		// The RUN shell runs the whole step. (An exec-form step does not
+		// use it, but cannot source os-release either.)
+		if writes.releaseWriter == "" {
+			writes.releaseWriter = writes.runShellUnread(segs[0].line)
 		}
 		for _, cmd := range shellScript(segs, errexit, &writes) {
 			seq++
@@ -373,6 +379,76 @@ type stageWrites struct {
 	runPathUnknown bool
 	// bash is whether a SHELL instruction made bash the RUN shell.
 	bash bool
+	// shell is a SHELL instruction's argv, or nil for /bin/sh -c.
+	shell []string
+}
+
+// clone is an independent copy, for reading a script that runs inside a
+// command (sh -c '…') without its PATH changes leaking out.
+func (sw *stageWrites) clone() *stageWrites {
+	if sw == nil {
+		return &stageWrites{}
+	}
+	c := *sw
+	c.written = slices.Clone(sw.written)
+	c.pathDirs = slices.Clone(sw.pathDirs)
+	c.runPathDirs = slices.Clone(sw.runPathDirs)
+	c.shell = slices.Clone(sw.shell)
+	return &c
+}
+
+// defaultShell is the RUN shell without a SHELL instruction, and dash, which
+// it links to on Debian and Ubuntu.
+var defaultShell = []string{"/bin/sh", "-c"}
+
+// runShellUnread says why the shell that runs a shell-form RUN step at line
+// may not be the image's own, or "": it is outside the system directories,
+// or something earlier in the stage could have replaced it. The shell runs
+// the whole step, the pin's own included (#1345 review).
+func (sw *stageWrites) runShellUnread(line int) string {
+	argv := sw.shell
+	if len(argv) == 0 {
+		argv = defaultShell
+	}
+	ws := make([]shellWord, len(argv))
+	for i, a := range argv {
+		ws[i] = shellWord{text: a, line: line}
+	}
+	prog := argv[0]
+	if path.Base(prog) == "env" {
+		rest := envCommand(ws, prog)
+		if len(rest) == 0 {
+			return ""
+		}
+		if !strings.Contains(rest[0].text, "/") {
+			dirs, unknown, _ := commandPath(ws)
+			if why := sw.replacedOnPath(rest[0].text, dirs, unknown); why != "" {
+				return fmt.Sprintf("the RUN shell %#q (%s)", rest[0].text, why)
+			}
+			return ""
+		}
+		prog = rest[0].text
+	}
+	if !strings.Contains(prog, "/") {
+		if why := sw.replacedOnPath(prog, nil, false); why != "" {
+			return fmt.Sprintf("the RUN shell %#q (%s)", prog, why)
+		}
+		return ""
+	}
+	prog = path.Clean(prog)
+	if !systemBinary.MatchString(prog) {
+		return fmt.Sprintf("the RUN shell %#q (a program nox does not read)", prog)
+	}
+	candidates := []string{prog}
+	if prog == "/bin/sh" || prog == "/usr/bin/sh" {
+		candidates = append(candidates, "/bin/dash")
+	}
+	for _, c := range candidates {
+		if sw.mayHaveWritten(c) {
+			return fmt.Sprintf("the RUN shell %#q (the stage may have replaced %s)", argv[0], c)
+		}
+	}
+	return ""
 }
 
 // defaultPathDirs are the directories on a Debian image's default PATH.
@@ -440,7 +516,28 @@ func shellIsBash(argvJSON string) bool {
 	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
 		return false
 	}
-	return path.Base(argv[0]) == "bash"
+	prog := argv[0]
+	if path.Base(prog) == "env" {
+		ws := make([]shellWord, len(argv))
+		for i, a := range argv {
+			ws[i] = shellWord{text: a}
+		}
+		rest := envCommand(ws, prog)
+		if len(rest) == 0 {
+			return false
+		}
+		prog = rest[0].text
+	}
+	return path.Base(prog) == "bash"
+}
+
+// shellArgv is a SHELL instruction's JSON argv, or nil.
+func shellArgv(argvJSON string) []string {
+	var argv []string
+	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
+		return nil
+	}
+	return argv
 }
 
 // replacedOnPath says why a command run by its bare name may not be the
@@ -491,12 +588,29 @@ type pathRef struct{ p, cwd string }
 // mayHaveWritten reports whether something earlier in the stage could have
 // replaced target.
 func (sw *stageWrites) mayHaveWritten(target string) bool {
+	targets := usrMergeAliases(target)
 	for _, r := range sw.written {
-		if coversPath(r.p, r.cwd, []string{target}) {
+		if coversPath(r.p, r.cwd, targets) {
 			return true
 		}
 	}
 	return false
+}
+
+// usrMergeAliases are the names a path has on a merged-/usr image (Debian
+// since bookworm, Ubuntu since 23.04), where /bin, /sbin and /lib link into
+// /usr: a COPY to /usr/bin/sh replaces /bin/sh. On an image that is not
+// merged, the alias only ends the exemption, never clears a pin (#1345).
+func usrMergeAliases(p string) []string {
+	out := []string{p}
+	for _, d := range []string{"bin", "sbin", "lib"} {
+		if rest, ok := strings.CutPrefix(p, "/"+d+"/"); ok {
+			out = append(out, "/usr/"+d+"/"+rest)
+		} else if rest, ok := strings.CutPrefix(p, "/usr/"+d+"/"); ok {
+			out = append(out, "/"+d+"/"+rest)
+		}
+	}
+	return out
 }
 
 // recordWrites notes every path ws could write: redirection targets and
@@ -504,10 +618,16 @@ func (sw *stageWrites) mayHaveWritten(target string) bool {
 func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 	// apt-get install curl names a package, not a file; the distribution's
 	// own binaries are the image's as much as the base image's are.
-	if name, _ := commandName(ws); pkgManagers[path.Base(name)] {
+	if cmd, _ := unwrapAll(ws); len(cmd) > 0 && pkgManagers[path.Base(cmd[0].text)] {
 		return
 	}
+	// The programs a command runs (nohup /usr/bin/true) are run, not
+	// written.
+	runs := commandPositions(ws)
 	for i, w := range ws {
+		if runs[i] {
+			continue
+		}
 		if m := reRedirection.FindStringSubmatch(w.text); m != nil {
 			t := m[1]
 			if t == "" && i+1 < len(ws) {
@@ -721,6 +841,16 @@ func runsUnreadCode(ws []shellWord, sw *stageWrites) string {
 			return runsUnreadCode(rest, sw)
 		}
 	}
+	if assigns, w, rest, ok := unwrapOne(ws); ok {
+		// The wrapper is a program too, and may have been replaced.
+		if why := programUnread(assigns, w, sw); why != "" {
+			return why
+		}
+		if len(rest) == 0 {
+			return ""
+		}
+		return runsUnreadCode(append(slices.Clone(assigns), rest...), sw)
+	}
 	// commandName reads through `builtin`, which only bash has: under dash
 	// the word is itself a program looked up on PATH (#1339 review).
 	if first := firstCommandWord(ws); first == "builtin" && !sw.isBuiltin(first) {
@@ -736,6 +866,18 @@ func runsUnreadCode(ws []shellWord, sw *stageWrites) string {
 	}
 	if why := buildToolRuns(base, wordsAfter(ws, name)); why != "" {
 		return fmt.Sprintf("%#q at line %d (%s)", name, line, why)
+	}
+	// A shell's or su's -c script is read like a RUN step (#1345).
+	if base == "su" || interpreter.MatchString(base) && interpreterFamily(base) == "sh" {
+		if script, ok := shellCScript(ws, name); ok {
+			if why := readsCScript(script, sw); why != "" {
+				return fmt.Sprintf("%#q at line %d (its -c script runs %s)", name, line, why)
+			}
+			return ""
+		}
+		if base == "su" {
+			return fmt.Sprintf("%#q at line %d (a shell nox does not read)", name, line)
+		}
 	}
 	switch {
 	case interpreter.MatchString(base):
@@ -775,6 +917,130 @@ func envCommand(ws []shellWord, name string) []shellWord {
 		}
 	}
 	return nil
+}
+
+// wrapper is a command that runs the rest of its words as a command.
+type wrapper struct {
+	// valueOpts take the next word as their value unless it is attached
+	// (-n5, --signal=KILL).
+	valueOpts map[string]bool
+	// operands are the words after the options before the command:
+	// timeout's duration.
+	operands int
+}
+
+func optSet(opts ...string) map[string]bool {
+	m := make(map[string]bool, len(opts))
+	for _, o := range opts {
+		m[o] = true
+	}
+	return m
+}
+
+// wrappers run the command they are given (#1345): read through them for a
+// package manager's pin and for code nox does not read. env, command and
+// builtin are read by envCommand and commandName.
+var wrappers = map[string]wrapper{
+	"sudo": {valueOpts: optSet("-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+		"--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type", "--other-user", "--chdir", "--chroot", "--command-timeout")},
+	"nice":    {valueOpts: optSet("-n", "--adjustment")},
+	"nohup":   {},
+	"timeout": {valueOpts: optSet("-s", "-k", "--signal", "--kill-after"), operands: 1},
+	"stdbuf":  {valueOpts: optSet("-i", "-o", "-e", "--input", "--output", "--error")},
+	"xargs": {valueOpts: optSet("-n", "-L", "-l", "-s", "-P", "-I", "-d", "-E", "-a",
+		"--max-args", "--max-lines", "--max-chars", "--max-procs", "--replace", "--delimiter", "--eof", "--arg-file", "--process-slot-var")},
+	"exec":   {valueOpts: optSet("-a")},
+	"time":   {},
+	"setsid": {},
+	"ionice": {valueOpts: optSet("-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid")},
+}
+
+// unwrapOne splits a command run through a wrapper into its leading VAR=value
+// assignments, the wrapper's word, and the command it runs (nil when it runs
+// none: xargs alone runs echo). ok is false when ws is not a wrapper.
+func unwrapOne(ws []shellWord) (assigns []shellWord, wrapperWord shellWord, rest []shellWord, ok bool) {
+	i := 0
+	for i < len(ws) && reEnvAssignment.MatchString(ws[i].text) {
+		i++
+	}
+	if i == len(ws) {
+		return nil, shellWord{}, nil, false
+	}
+	wr, isWrapper := wrappers[path.Base(ws[i].text)]
+	if !isWrapper {
+		return nil, shellWord{}, nil, false
+	}
+	j := i + 1
+	for j < len(ws) && strings.HasPrefix(ws[j].text, "-") {
+		t := ws[j].text
+		j++
+		if t == "--" {
+			break
+		}
+		if wr.valueOpts[t] {
+			j++
+		}
+	}
+	j += wr.operands
+	if j < len(ws) {
+		rest = ws[j:]
+	}
+	return ws[:i], ws[i], rest, true
+}
+
+// programUnread says why the program w, run after the assignments assigns,
+// may not be the image's own, or "": a bare name found where the stage
+// wrote, or a path outside the system directories or replaced.
+func programUnread(assigns []shellWord, w shellWord, sw *stageWrites) string {
+	name := w.text
+	if !strings.Contains(name, "/") {
+		if sw != nil && sw.isBuiltin(name) {
+			return ""
+		}
+		dirs, unknown, _ := commandPath(assigns)
+		if why := sw.replacedOnPath(name, dirs, unknown); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", name, w.line, why)
+		}
+		return ""
+	}
+	p := path.Clean(name)
+	if systemBinary.MatchString(p) && (sw == nil || !sw.mayHaveWritten(p)) {
+		return ""
+	}
+	return fmt.Sprintf("%#q at line %d (a program nox does not read)", name, w.line)
+}
+
+// shellCScript is the script a shell or su runs from -c, if it is given one.
+func shellCScript(ws []shellWord, name string) (shellWord, bool) {
+	args := wordsAfter(ws, name)
+	at := 0
+	for at < len(ws) && ws[at].text != name {
+		at++
+	}
+	base := path.Base(name)
+	for k, a := range args {
+		idx := at + 1 + k
+		switch {
+		case base == "su" && strings.HasPrefix(a, "--command="):
+			return shellWord{text: strings.TrimPrefix(a, "--command="), line: ws[idx].line}, true
+		case base == "su" && (a == "-c" || a == "--command"),
+			base != "su" && inlineCode["sh"].MatchString(a):
+			if idx+1 < len(ws) {
+				return ws[idx+1], true
+			}
+			return shellWord{}, false
+		}
+	}
+	return shellWord{}, false
+}
+
+// readsCScript says what in a -c script could end the os-release exemption,
+// reading it as a RUN step is read, or "".
+func readsCScript(script shellWord, sw *stageWrites) string {
+	inner := sw.clone()
+	inner.releaseWriter = ""
+	shellScript([]shellSeg{{line: script.line, text: script.text}}, false, inner)
+	return inner.releaseWriter
 }
 
 // buildToolRuns says what project code a build tool runs, or "".
@@ -1368,18 +1634,77 @@ func stripRedirections(ws []shellWord) []shellWord {
 
 var reEnvAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
+// packageManagerOf is the package database each package manager changes.
+var packageManagerOf = map[string]string{
+	"apt-get": "dpkg", "apt": "dpkg", "dpkg": "dpkg", "aptitude": "dpkg", "apk": "apk",
+	"dnf": "rpm", "yum": "rpm", "microdnf": "rpm", "zypper": "rpm", "tdnf": "rpm", "rpm": "rpm",
+}
+
+// unwrapAll reads through leading VAR=value assignments, env, command,
+// builtin and the wrappers, to the command that runs, and says whether xargs
+// was among them.
+func unwrapAll(ws []shellWord) (cmd []shellWord, viaXargs bool) {
+	cmd = ws
+	for len(cmd) > 0 {
+		switch t := cmd[0].text; {
+		case reEnvAssignment.MatchString(t) || t == "command" || t == "builtin":
+			cmd = cmd[1:]
+		case path.Base(t) == "env":
+			cmd = envCommand(cmd, t)
+		default:
+			_, w, rest, ok := unwrapOne(cmd)
+			if !ok {
+				return cmd, viaXargs
+			}
+			viaXargs = viaXargs || path.Base(w.text) == "xargs"
+			cmd = rest
+		}
+	}
+	return cmd, viaXargs
+}
+
+// commandPositions are the indices in ws of the programs it runs: each
+// wrapper (and env) and the command they run.
+func commandPositions(ws []shellWord) map[int]bool {
+	at := map[int]bool{}
+	cur := ws
+	for len(cur) > 0 {
+		i := len(ws) - len(cur)
+		switch t := cur[0].text; {
+		case reEnvAssignment.MatchString(t) || t == "command" || t == "builtin":
+			cur = cur[1:]
+		case path.Base(t) == "env":
+			at[i] = true
+			cur = envCommand(cur, t)
+		default:
+			at[i] = true
+			_, _, rest, ok := unwrapOne(cur)
+			if !ok {
+				return at
+			}
+			cur = rest
+		}
+	}
+	return at
+}
+
 // addPackageStep records cmd in st if it changes installed packages.
 func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
-	cmd := sc.words
-	// Leading VAR=value assignments and wrappers that run the rest.
-	for len(cmd) > 0 && (reEnvAssignment.MatchString(cmd[0].text) ||
-		cmd[0].text == "sudo" || cmd[0].text == "env" || cmd[0].text == "command" || cmd[0].text == "nice") {
-		cmd = cmd[1:]
-	}
+	cmd, viaXargs := unwrapAll(sc.words)
 	if len(cmd) == 0 {
 		return
 	}
 	line := cmd[0].line
+	// xargs adds arguments from its input: the packages and versions are
+	// not in the Dockerfile.
+	if viaXargs {
+		if manager, ok := packageManagerOf[path.Base(cmd[0].text)]; ok {
+			if args := nonOptions(cmd[1:], nil); len(args) > 0 && args[0].text != "update" {
+				st.blind = append(st.blind, aptBlind{line: line, what: "xargs " + path.Base(cmd[0].text) + " " + args[0].text, manager: manager, all: true, seq: seq})
+			}
+		}
+		return
+	}
 	switch tool := path.Base(cmd[0].text); tool {
 	case "apt-get", "apt":
 		addApt(st, tool, cmd[1:], line, seq, sc)
