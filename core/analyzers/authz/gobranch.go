@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -72,8 +73,13 @@ func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
 			next = append(next, state...)
 		}
 		for _, bl := range blocks {
-			st := slices.Clone(state)
 			closeAt := blockClose(sans, bl)
+			// A branch that exits never reaches the serve, so the value it
+			// leaves does not count (#1365 review): else { log.Fatal(...) }.
+			if branchExits.MatchString(sans[bl:closeAt]) {
+				continue
+			}
+			st := slices.Clone(state)
 			for _, ev := range evs[i:j] {
 				switch {
 				case ev.at < bl || ev.at > closeAt:
@@ -106,6 +112,9 @@ func (e *goExec) serveWrapped(name string, pos int) {
 		e.serve(w.router, w.label)
 	}
 }
+
+// branchExits is a statement that leaves the function or the program.
+var branchExits = regexp.MustCompile(`\breturn\b|\blog\.(?:Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\(|\bos\.Exit\s*\(|\bpanic\s*\(`)
 
 // enclosingBrace is the offset of the `{` of the innermost block holding pos,
 // or -1 at the top level.
@@ -149,6 +158,13 @@ func blockHolds(sans string, open, pos int) bool {
 
 // blockHeader is the text on the line before the block opened at open.
 func blockHeader(sans string, open int) string {
+	h, _ := blockHeaderAt(sans, open)
+	return h
+}
+
+// blockHeaderAt is blockHeader and the offset of the character that ends the
+// scan backwards (a newline or a brace), or -1.
+func blockHeaderAt(sans string, open int) (string, int) {
 	depth := 0
 	for i := open - 1; i >= 0; i-- {
 		switch c := sans[i]; c {
@@ -158,11 +174,28 @@ func blockHeader(sans string, open int) string {
 			depth--
 		case '\n', '{', '}':
 			if depth <= 0 {
-				return strings.TrimSpace(sans[i+1 : open])
+				return strings.TrimSpace(sans[i+1 : open]), i
 			}
 		}
 	}
-	return strings.TrimSpace(sans[:open])
+	return strings.TrimSpace(sans[:open]), -1
+}
+
+// blockOpenOf is the { matching the } at close, or -1.
+func blockOpenOf(sans string, close int) int {
+	depth := 0
+	for i := close; i >= 0; i-- {
+		switch sans[i] {
+		case '}':
+			depth++
+		case '{':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // ifChain returns the blocks of the if/else-if/else chain the block opened at
@@ -170,15 +203,24 @@ func blockHeader(sans string, open int) string {
 // that exactly one of its blocks runs. A block of any other statement is a
 // chain of its own that need not run.
 func ifChain(sans string, open int) ([]int, bool) {
-	// The first assignment the reader meets is in the earliest block that
-	// assigns, so a block whose header is not an `if` (an else, a loop, a
-	// switch) is read on its own: with no else the earlier value survives,
-	// which is what an else reached here alone would give.
-	if !isKeyword(blockHeader(sans, open), "if") {
-		return []int{open}, false
+	// An else's chain starts at its if: the earlier blocks count too, as a
+	// branch that exits reaches nothing (#1365 review).
+	first := open
+	for {
+		h, stop := blockHeaderAt(sans, first)
+		if stop >= 0 && sans[stop] == '}' && isKeyword(h, "else") {
+			if first = blockOpenOf(sans, stop); first < 0 {
+				return []int{open}, false
+			}
+			continue
+		}
+		if !isKeyword(h, "if") {
+			return []int{open}, false
+		}
+		break
 	}
-	blocks := []int{open}
-	for cur := open; ; {
+	blocks := []int{first}
+	for cur := first; ; {
 		j := blockClose(sans, cur) + 1
 		for j < len(sans) && (sans[j] == ' ' || sans[j] == '\t') {
 			j++
