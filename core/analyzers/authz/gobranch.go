@@ -156,15 +156,10 @@ func blockHolds(sans string, open, pos int) bool {
 	return open < 0 || (open < pos && pos < blockClose(sans, open))
 }
 
-// blockHeader is the text on the line before the block opened at open.
-func blockHeader(sans string, open int) string {
-	h, _ := blockHeaderAt(sans, open)
-	return h
-}
-
-// blockHeaderAt is blockHeader and the offset of the character that ends the
+// blockHeaderAt is the text on the line before the block opened at open,
+// and the offset of the character that ends the
 // scan backwards (a newline or a brace), or -1.
-func blockHeaderAt(sans string, open int) (string, int) {
+func blockHeaderAt(sans string, open int) (header string, stop int) {
 	depth := 0
 	for i := open - 1; i >= 0; i-- {
 		switch c := sans[i]; c {
@@ -181,10 +176,10 @@ func blockHeaderAt(sans string, open int) (string, int) {
 	return strings.TrimSpace(sans[:open]), -1
 }
 
-// blockOpenOf is the { matching the } at close, or -1.
-func blockOpenOf(sans string, close int) int {
+// blockOpenOf is the { matching the } at end, or -1.
+func blockOpenOf(sans string, end int) int {
 	depth := 0
-	for i := close; i >= 0; i-- {
+	for i := end; i >= 0; i-- {
 		switch sans[i] {
 		case '}':
 			depth++
