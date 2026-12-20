@@ -1,7 +1,9 @@
 package threatmodel
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/ai"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/infra"
+	"github.com/nox-hq/nox/core/report"
 )
 
 // Artifact names used in evidence. They are the base names a scan writes, and
@@ -38,9 +41,13 @@ type span struct {
 // uses to attach findings to it.
 type elem struct {
 	Element
-	files map[string]bool
-	spans []span
-	obs   []obs
+	// bareRegs of totalRegs registrations of a route show no authentication
+	// (#1261): what its question and request flow say, read from the
+	// registrations rather than from the attribute's wording.
+	bareRegs, totalRegs int
+	files               map[string]bool
+	spans               []span
+	obs                 []obs
 	// exposedBy holds the findings that say the element is reachable from
 	// outside, which become an exposure flow from the internet.
 	exposedBy []Evidence
@@ -238,6 +245,15 @@ func (b *builder) collect() {
 
 func (b *builder) collectRoutes() {
 	rep := b.in.Report
+	// One method and path can be registered on several routers (rollops
+	// registers ALL / on three). They are one element, so its attributes
+	// must account for every registration, not the last one read (#1261).
+	type regKey struct {
+		file string
+		line int
+	}
+	regs := map[string]map[regKey]report.Route{}
+	var order []string
 	for _, r := range rep.Routes {
 		name := r.Method + " " + r.Path
 		e := b.add(Element{
@@ -252,9 +268,19 @@ func (b *builder) collectRoutes() {
 			}},
 		}, r.FilePath)
 		e.spans = append(e.spans, span{r.FilePath, r.Line})
+		if regs[e.ID] == nil {
+			regs[e.ID] = map[regKey]report.Route{}
+			order = append(order, e.ID)
+		}
+		k := regKey{r.FilePath, r.Line}
+		if old, seen := regs[e.ID][k]; seen {
+			r = mergeRegistration(old, r)
+		}
+		regs[e.ID][k] = r
+		// The attribute is set below from every registration (#1261);
+		// each one adds its own observation here.
 		switch {
 		case r.Authn != "":
-			e.Attributes["authentication_middleware"] = r.Authn
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authentication middleware `" + r.Authn + "` is on the route's chain; nox reads middleware by name and does not evaluate that it works",
@@ -263,24 +289,35 @@ func (b *builder) collectRoutes() {
 			// The reader could not trace the router to where it is served
 			// (#1250): nothing is visible either way, so this is a limit of
 			// what nox read, not a lead.
-			e.Attributes["authentication_middleware"] = "not visible to nox"
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "the route's router is built in one place and served in another that nox did not trace, so whether authentication is in front of it is not visible either way",
 			}})
 		default:
-			e.Attributes["authentication_middleware"] = "none visible"
 			e.obs = append(e.obs, obs{Spoofing, LeadsToVerify, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "no authentication middleware is visible on the route's chain; this is a route that is either public on purpose or checks the caller somewhere nox does not read",
 			}})
 		}
 		if r.Authz != "" {
-			e.Attributes["authorization_middleware"] = r.Authz
 			e.obs = append(e.obs, obs{ElevationOfPrivilege, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authorization or record-loading middleware `" + r.Authz + "` is on the route's chain; nox does not evaluate what it checks",
 			}})
+		}
+	}
+	for _, id := range order {
+		authn, authz := registrationAttributes(regs[id])
+		e := b.elems[id]
+		e.totalRegs = len(regs[id])
+		for _, r := range regs[id] {
+			if r.Authn == "" && !r.AuthnUnseen {
+				e.bareRegs++
+			}
+		}
+		b.elems[id].Attributes["authentication_middleware"] = authn
+		if authz != "" {
+			b.elems[id].Attributes["authorization_middleware"] = authz
 		}
 	}
 	for _, l := range rep.Leads {
@@ -791,4 +828,120 @@ func routeStatement(reader, file string) string {
 		return "route registration read by the authorization reader (Python)"
 	}
 	return "route registration read by the authorization reader (JavaScript or TypeScript)"
+}
+
+// registrationAttributes summarizes the middleware of every registration of a
+// route, so the attribute says what the Spoofing cell (the most pressing
+// registration) says (#1261):
+//
+//	none visible                                          one, or all, bare
+//	requireAuth                                           all checked alike
+//	2 of 3 registrations: none visible; 1 of 3: requireAuth
+//	2 of 2 registrations checked: requireAuth; mtls
+//
+// "none visible" appears exactly when some registration has no visible
+// authentication, which is when the cell carries a lead: its status is
+// leads_to_verify, or open_issues when findings on the route outrank it.
+//
+// authorization_middleware is summarized the same way, and is empty when no
+// registration shows any.
+func registrationAttributes[K comparable](regs map[K]report.Route) (authn, authz string) {
+	var ns, zs []string
+	for _, r := range regs {
+		n := r.Authn
+		if n == "" && r.AuthnUnseen {
+			n = notVisibleToNox
+		}
+		ns = append(ns, n)
+		zs = append(zs, r.Authz)
+	}
+	authn = summarizeRegistrations(ns)
+	if authz = summarizeRegistrations(zs); authz == "none visible" {
+		authz = ""
+	}
+	return authn, authz
+}
+
+// summarizeRegistrations says what the middleware of n registrations is,
+// "" meaning none on that registration.
+func summarizeRegistrations(values []string) string {
+	n := len(values)
+	bare := 0
+	count := map[string]int{}
+	var names []string
+	for _, v := range values {
+		if v == "" {
+			bare++
+			continue
+		}
+		if count[v] == 0 {
+			names = append(names, v)
+		}
+		count[v]++
+	}
+	sort.Strings(names)
+	switch {
+	case bare == n:
+		return "none visible"
+	case bare == 0 && len(names) == 1:
+		return names[0]
+	case bare == 0 && !slices.Contains(names, notVisibleToNox):
+		return fmt.Sprintf("%d of %d registrations checked: %s", n, n, strings.Join(names, "; "))
+	case bare == 0:
+		// One registration nox could not trace is not "checked".
+		var parts []string
+		for _, name := range names {
+			parts = append(parts, fmt.Sprintf("%d of %d: %s", count[name], n, name))
+		}
+		return strings.Join(parts, "; ")
+	}
+	parts := []string{fmt.Sprintf("%d of %d registrations: none visible", bare, n)}
+	for _, name := range names {
+		parts = append(parts, fmt.Sprintf("%d of %d: %s", count[name], n, name))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// notVisibleToNox is a registration whose router nox could not trace to
+// where it is served (#1250): a limit, neither bare nor checked.
+const notVisibleToNox = "not visible to nox"
+
+// mergeRegistration combines two readings of one registration (one file and
+// line) so the result does not depend on their order: a bare reading wins,
+// as it does in the Spoofing cell, then an untraced one, and two names keep
+// the first in order.
+func mergeRegistration(a, b report.Route) report.Route {
+	rank := func(r report.Route) int {
+		switch {
+		case r.Authn == "" && !r.AuthnUnseen:
+			return 0
+		case r.Authn == "":
+			return 1
+		}
+		return 2
+	}
+	ra, rb := rank(a), rank(b)
+	switch {
+	case rb < ra:
+		a.Authn, a.AuthnUnseen = b.Authn, b.AuthnUnseen
+	case ra == 2 && rb == 2: // two names: keep the first in order
+		a.Authn = min(a.Authn, b.Authn)
+	}
+	weaker := func(x, y string) string {
+		if x == "" || y == "" {
+			return ""
+		}
+		return min(x, y)
+	}
+	a.Authz = weaker(a.Authz, b.Authz)
+	return a
+}
+
+// bareQualifier is "" when every registration of a route is bare, else which
+// of them are: " on 1 of 2 registrations".
+func (e *elem) bareQualifier() string {
+	if e.bareRegs == e.totalRegs {
+		return ""
+	}
+	return fmt.Sprintf(" on %d of %d registrations", e.bareRegs, e.totalRegs)
 }
