@@ -469,6 +469,19 @@ func TestAReplacedPackageManagerDoesNotPin(t *testing.T) {
 		"run by its path, replaced":          "COPY evil /usr/bin/apt-get\nRUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
 		"run by its path, replaced via /bin": "COPY evil /bin/apt-get\nRUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
 		"same step, earlier":                 "RUN cp /tmp/a /usr/local/bin/apt-get; " + expatPin + "\n",
+		// A link between system binaries is the image's own only while its
+		// source is (#1359 review).
+		"linked to a replaced binary":          "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN " + expatPin + "\n",
+		"linked to a replaced binary, by path": "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
+		"linked in /usr/local/bin":             "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/local/bin/apt-get\nRUN " + expatPin + "\n",
+		"linked through a merged /usr alias":   "COPY evil /bin/x\nRUN ln -sf /usr/bin/x /bin/apt-get\nRUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
+		"a chain of links":                     "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/y && ln -sf /usr/bin/y /usr/bin/apt-get\nRUN " + expatPin + "\n",
+		"source replaced after the link":       "RUN ln -sf /usr/bin/x /usr/bin/apt-get\nCOPY evil /usr/bin/x\nRUN " + expatPin + "\n",
+		"a link cycle":                         "RUN ln -sf /usr/bin/a /usr/bin/b && ln -sf /usr/bin/b /usr/bin/a && ln -sf /usr/bin/a /usr/bin/apt-get\nRUN " + expatPin + "\n",
+		"a replaced env":                       "COPY evil /usr/local/bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"a replaced env, by path":              "COPY evil /usr/bin/env\nRUN /usr/bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"a replaced env under sudo":            "COPY evil /usr/local/bin/env\nRUN sudo env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"env outside the system":               "RUN /tmp/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
 	}
 	for name, run := range drops {
 		t.Run("drops/"+name, func(t *testing.T) {
@@ -480,17 +493,20 @@ func TestAReplacedPackageManagerDoesNotPin(t *testing.T) {
 		})
 	}
 	keeps := map[string]string{
-		"plain":                         "RUN " + expatPin + "\n",
-		"an unrelated binary written":   "COPY tool /usr/local/bin/tool\nRUN " + expatPin + "\n",
-		"apt-get by its path":           "RUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
-		"after installing a package":    "RUN apt-get update && apt-get install -y curl\nRUN " + expatPin + "\n",
-		"under sudo":                    "RUN sudo " + expatPin + "\n",
-		"written after the pin":         "RUN " + expatPin + "\nCOPY evil /usr/local/bin/apt-get\n",
-		"a relative write, no WORKDIR":  "RUN echo x > out.txt\nRUN " + expatPin + "\n",
-		"an unresolvable PATH entry":    "ENV PATH=$TOOLS:$PATH\nRUN " + expatPin + "\n",
-		"apt-get written outside PATH":  "COPY evil /tmp/apt-get\nRUN " + expatPin + "\n",
-		"a computed write":              "RUN echo x > \"$LOG\"\nRUN " + expatPin + "\n",
-		"a PATH directory with nothing": "ENV PATH=/opt/tools:$PATH\nRUN " + expatPin + "\n",
+		"plain":                          "RUN " + expatPin + "\n",
+		"an unrelated binary written":    "COPY tool /usr/local/bin/tool\nRUN " + expatPin + "\n",
+		"apt-get by its path":            "RUN /usr/bin/apt-get install -y --no-install-recommends --only-upgrade libexpat1=2.5.0-1+deb12u6\n",
+		"after installing a package":     "RUN apt-get update && apt-get install -y curl\nRUN " + expatPin + "\n",
+		"under sudo":                     "RUN sudo " + expatPin + "\n",
+		"written after the pin":          "RUN " + expatPin + "\nCOPY evil /usr/local/bin/apt-get\n",
+		"a relative write, no WORKDIR":   "RUN echo x > out.txt\nRUN " + expatPin + "\n",
+		"an unresolvable PATH entry":     "ENV PATH=$TOOLS:$PATH\nRUN " + expatPin + "\n",
+		"apt-get written outside PATH":   "COPY evil /tmp/apt-get\nRUN " + expatPin + "\n",
+		"a computed write":               "RUN echo x > \"$LOG\"\nRUN " + expatPin + "\n",
+		"a PATH directory with nothing":  "ENV PATH=/opt/tools:$PATH\nRUN " + expatPin + "\n",
+		"env, untouched":                 "RUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"a link from an untouched shell": "RUN ln -sf /bin/bash /bin/sh\nRUN " + expatPin + "\n",
+		"a link to an untouched source":  "COPY evil /usr/bin/y\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN " + expatPin + "\n",
 	}
 	for name, run := range keeps {
 		t.Run("keeps/"+name, func(t *testing.T) {

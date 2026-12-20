@@ -711,17 +711,13 @@ func packageManagerUnread(ws []shellWord, sw *stageWrites) string {
 		return ""
 	}
 	dirs, _, _ := commandPath(ws)
-	progs := []shellWord{}
-	for rest := ws; ; {
-		_, w, next, ok := unwrapOne(rest)
-		if !ok {
-			break
+	// Every program on the way runs the next: the wrappers, env (which
+	// unwrapOne steps over) and the package manager itself (#1359 review).
+	runs := commandPositions(ws)
+	for i, w := range ws {
+		if !runs[i] {
+			continue
 		}
-		progs = append(progs, w)
-		rest = next
-	}
-	progs = append(progs, cmd[0])
-	for _, w := range progs {
 		if why := sw.programReplaced(w.text, dirs); why != "" {
 			return fmt.Sprintf("%#q at line %d (%s)", w.text, w.line, why)
 		}
@@ -753,9 +749,15 @@ func (sw *stageWrites) programReplaced(prog string, cmdDirs []string) string {
 }
 
 // resolvedWrite reports whether a write earlier in the stage covers target:
-// target or a directory above it. A computed path ($OUT, a command's
-// output) is not counted: it would distrust every pin after > "$LOG".
+// target or a directory above it, or, for a link between system binaries,
+// what the link points at (ln -sf /usr/bin/x /usr/bin/apt-get after COPY evil
+// /usr/bin/x; #1359 review). A computed path ($OUT, a command's output) is
+// not counted: it would distrust every pin after > "$LOG".
 func (sw *stageWrites) resolvedWrite(target string) bool {
+	return sw.resolvedWriteVia(target, 0)
+}
+
+func (sw *stageWrites) resolvedWriteVia(target string, depth int) bool {
 	targets := usrMergeAliases(target)
 	for _, r := range sw.written {
 		if strings.ContainsAny(r.p, "$`~") {
@@ -763,6 +765,14 @@ func (sw *stageWrites) resolvedWrite(target string) bool {
 		}
 		if coversPath(r.p, r.cwd, targets) {
 			return true
+		}
+	}
+	for _, t := range targets {
+		if src, ok := sw.links[t]; ok {
+			// A cycle runs nothing the image installed.
+			if depth >= maxLinkDepth || sw.resolvedWriteVia(src, depth+1) {
+				return true
+			}
 		}
 	}
 	return false
