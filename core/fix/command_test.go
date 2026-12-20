@@ -68,7 +68,7 @@ func TestShownCommandIsTheOneApplyRuns(t *testing.T) {
 func TestInvocationMovesTheToolchainForStdlib(t *testing.T) {
 	t.Parallel()
 	tool, args, ok := Invocation("go", "stdlib", "1.26.12")
-	if !ok || tool != "go" || strings.Join(args, " ") != "get toolchain@go1.26.12" {
+	if !ok || tool != "go" || strings.Join(args, " ") != "mod edit -toolchain=go1.26.12" {
 		t.Errorf("Invocation(go, stdlib) = %s %v %v", tool, args, ok)
 	}
 }
