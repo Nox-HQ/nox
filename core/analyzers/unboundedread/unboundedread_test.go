@@ -319,6 +319,63 @@ class ArticleResource {
     return repo.findAll()
   }
 }`, []int{5}},
+		{"jpa: setMaxResults on the line before getResultList", "src/main/java/a/UserResource.java", `@Path("/u")
+class UserResource {
+  @GET
+  public List<User> list() {
+    return em.createQuery("select u from User u", User.class)
+        .setMaxResults(20)
+        .getResultList();
+  }
+}`, nil},
+		{"jpa: a comment line between setMaxResults and getResultList", "src/main/java/a/UserResource.java", `@Path("/u")
+class UserResource {
+  @GET
+  public List<User> list() {
+    return em.createQuery("select u from User u", User.class)
+        .setMaxResults(20)
+        // one page
+
+        .getResultList();
+  }
+}`, nil},
+		{"js: a blank line inside the chain", "src/routes/users.js", `router.get('/users', async (req, res) => {
+  const users = await User.find()
+
+    .limit(20)
+  res.json(users)
+})`, nil},
+		{"java: a comment line inside the chain", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() {
+    return repo.findAll()
+        // only the first page
+        .stream().limit(20).toList();
+  }
+}`, nil},
+		{"java: a comment line before the read leaves the statement alone", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() {
+    int limit = 20;
+    // everything
+    return repo.findAll();
+  }
+}`, []int{6}},
+		{"laravel: a model named like a facade", "app/Http/Controllers/EventController.php", `<?php
+use App\Models\Event;
+class EventController extends Controller {
+  public function index() { return Event::all(); }
+}`, []int{4}},
+		{"laravel: the Event facade without a model import", "app/Http/Controllers/HookController.php", `<?php
+use Illuminate\Support\Facades\Event;
+class HookController extends Controller {
+  public function index() { $l = Event::get(); return $l; }
+}`, nil},
+		{"laravel: an aliased model import", "app/Http/Controllers/LogController.php", `<?php
+use App\Models\AuditLog as Log;
+class LogController extends Controller {
+  public function index() { return Log::all(); }
+}`, []int{4}},
 		{"rails ivar reassigned through a chain", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
   def index
     @users = User.all

@@ -38,6 +38,7 @@ import (
 	"context"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -204,6 +205,8 @@ var (
 	// and get() read the request, the session, the cache or a config, not a
 	// table (#1350 review).
 	laravelFacades = regexp.MustCompile(`^(?:App|Arr|Artisan|Auth|Blade|Broadcast|Bus|Cache|Collection|Config|Context|Cookie|Crypt|Date|DB|Event|File|Gate|Hash|Http|Input|Lang|Log|Mail|Notification|Number|Password|Process|Queue|RateLimiter|Redirect|Redis|Request|Response|Route|Schedule|Schema|Session|Storage|Str|URL|Validator|View|Vite)::`)
+	// phpUseRe is a PHP use statement: the class imported, and its alias.
+	phpUseRe = regexp.MustCompile(`(?m)^\s*use\s+\\?((?:\w+\\)*\w+)(?:\s+as\s+(\w+))?\s*;`)
 	// limitedRe: the statement limits or pages the rows.
 	limitedRe = regexp.MustCompile(`(?i)\b(?:limit|take|top|skip|offset|first|setMaxResults|setFirstResult|pag(?:e|ed|es|ing|eable|eRequest|eSize)|paginat\w*|count|exists|any)\b|\[\s*-?\d*\s*:\s*-?\w+\s*\]`)
 	// sqlLimitRe: the query text itself limits the rows.
@@ -228,7 +231,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	seen := map[int]bool{}
 	for _, rd := range spec.reads {
 		for _, m := range rd.re.FindAllStringIndex(code, -1) {
-			if rd.notRecv != nil && rd.notRecv.MatchString(code[m[0]:m[1]]) {
+			if rd.notRecv != nil && rd.notRecv.MatchString(code[m[0]:m[1]]) && !importsModel(code, code[m[0]:m[1]]) {
 				continue
 			}
 			from, to := statement(code, m[0], m[1], spec.lineStmt)
@@ -322,37 +325,58 @@ func chainStep(line string) bool {
 	return line != "" && strings.ContainsRune(".)|&?:+", rune(line[0]))
 }
 
-// chainStart is the start of the first line of the statement around at.
+// lineAround returns the bounds of the line holding pos, within [lo, hi).
+func lineAround(code string, lo, hi, pos int) (start, end int) {
+	start = strings.LastIndexByte(code[lo:pos], '\n') + lo + 1
+	end = hi
+	if nl := strings.IndexByte(code[pos:hi], '\n'); nl >= 0 {
+		end = pos + nl
+	}
+	return start, end
+}
+
+// chainStart is the start of the first line of the statement around at. A
+// line is judged whole: .getResultList() starting its line is a chain step
+// even though the read begins the line. Lines blank once comments are
+// masked are stepped over (#1350 review).
 func chainStart(code string, lo, at int) int {
-	start := strings.LastIndexByte(code[lo:at], '\n') + lo + 1
+	start, end := lineAround(code, lo, len(code), at)
 	for start > lo {
+		this := strings.TrimSpace(code[start:end])
 		prevEnd := start - 1
-		prevStart := strings.LastIndexByte(code[lo:prevEnd], '\n') + lo + 1
-		this := strings.TrimLeft(code[start:at], " \t")
-		prev := strings.TrimRight(code[prevStart:prevEnd], " \t\r")
-		if !chainStep(this) && !continues(prev) {
+		prevStart, _ := lineAround(code, lo, prevEnd, prevEnd)
+		for prevStart > lo && strings.TrimSpace(code[prevStart:prevEnd]) == "" {
+			prevEnd = prevStart - 1
+			prevStart, _ = lineAround(code, lo, prevEnd, prevEnd)
+		}
+		prev := strings.TrimSpace(code[prevStart:prevEnd])
+		if prev == "" || (!chainStep(this) && !continues(prev)) {
 			return start
 		}
-		start = prevStart
+		start, end = prevStart, prevEnd
 	}
 	return start
 }
 
-// chainEnd is the end of the last line of the statement from end.
+// chainEnd is the end of the last line of the statement from end, stepping
+// over lines blank once comments are masked.
 func chainEnd(code string, end, hi int) int {
-	pos := end
-	for {
-		nl := strings.IndexByte(code[pos:hi], '\n')
-		if nl < 0 {
-			return hi
+	lineStart, lineEnd := lineAround(code, 0, hi, end)
+	for lineEnd < hi {
+		this := strings.TrimSpace(code[lineStart:lineEnd])
+		nextStart := lineEnd + 1
+		_, nextEnd := lineAround(code, 0, hi, nextStart)
+		for nextEnd < hi && strings.TrimSpace(code[nextStart:nextEnd]) == "" {
+			nextStart = nextEnd + 1
+			_, nextEnd = lineAround(code, 0, hi, nextStart)
 		}
-		this := strings.TrimRight(code[pos:pos+nl], " \t\r")
-		next := strings.TrimLeft(code[pos+nl+1:hi], " \t")
-		if !chainStep(next) && !continues(this) {
-			return pos + nl
+		next := strings.TrimSpace(code[nextStart:nextEnd])
+		if next == "" || (!chainStep(next) && !continues(this)) {
+			return lineEnd
 		}
-		pos += nl + 1
+		lineStart, lineEnd = nextStart, nextEnd
 	}
+	return hi
 }
 
 // localRecvRe is a local receiver right before the call: q in
@@ -410,4 +434,22 @@ func ivarRelationChained(code string, from, at, to int) bool {
 	}
 	v := regexp.QuoteMeta(m[1])
 	return regexp.MustCompile(`(?m)^\s*` + v + `\s*=\s*` + v + `\s*\.`).MatchString(rest)
+}
+
+// importsModel reports whether the class a PHP call is made on (Event in
+// Event::all()) is imported from a Models namespace: Event, Log, File and
+// Notification are facade names and common model names (#1350 review).
+func importsModel(code, call string) bool {
+	name, _, _ := strings.Cut(call, "::")
+	for _, m := range phpUseRe.FindAllStringSubmatch(code, -1) {
+		parts := strings.Split(m[1], `\`)
+		local := parts[len(parts)-1]
+		if m[2] != "" {
+			local = m[2]
+		}
+		if local == name && slices.Contains(parts[:len(parts)-1], "Models") {
+			return true
+		}
+	}
+	return false
 }
