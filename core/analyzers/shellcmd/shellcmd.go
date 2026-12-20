@@ -605,26 +605,91 @@ var wholeValue = regexp.MustCompile(`^[$@]?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*|->[A
 // expression that hands a value on unchanged and, where it was bound in the
 // lines above, bound to such an expression and never appended to. A
 // command assembled by putting a value into a constant program, at the call
-// or where the local is bound, is not: that is where the hazard is.
+// or where the local is bound, is not: that is where the hazard is. Neither
+// is a value the framework binds from the request (#1369 review).
 func passedWhole(cmd, above string) bool {
-	if !wholeValue.MatchString(cmd) || requestValue.MatchString(cmd) {
+	if !wholeValue.MatchString(cmd) || requestValue.MatchString(cmd) || requestBound(cmd, above) {
 		return false
 	}
 	name := regexp.QuoteMeta(cmd)
-	binds := regexp.MustCompile(`(?m)(?:^|[^\w$.])`+name+`\s*(?::\s*[\w.\[\]]+\s*)?(:=|\+=|\.=|=)([^=\n][^\n]*)$`).FindAllStringSubmatch(above, -1)
+	bindRe := regexp.MustCompile(`(?m)(?:^|[^\w$.])` + name + `\s*(?::\s*[\w.\[\]<>?]+\s*)?(:=|\+=|\.=|=)(?:([^=\n][^\n]*))?$`)
+	binds := bindRe.FindAllStringSubmatchIndex(above, -1)
+	if len(binds) == 0 {
+		// String command; then pieces bound where nox cannot read them is
+		// not a parameter.
+		return !regexp.MustCompile(`(?m)\b(?:var|let|const|val)\s+` + name + `\b|^\s*(?:final\s+)?[A-Z][\w.]*(?:<[^>\n]*>)?(?:\[\])?\s+` + name + `\s*(?:;|=|$)`).MatchString(above)
+	}
 	for _, b := range binds {
-		if b[1] != ":=" && b[1] != "=" {
+		if op := above[b[2]:b[3]]; op != ":=" && op != "=" {
 			return false // appended to after it was bound
 		}
 	}
-	if len(binds) == 0 {
-		return true // a parameter: whatever the caller passed
+	last := binds[len(binds)-1]
+	rhs := ""
+	if last[4] >= 0 {
+		rhs = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(above[last[4]:last[5]]), ";"))
 	}
-	rhs := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(binds[len(binds)-1][2]), ";"))
+	if rhs == "" || continuesOnNextLine(above[last[1]:]) {
+		return false // String command =\n  "convert " + size ...
+	}
 	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs)
+}
+
+// continuesOnNextLine reports whether the expression goes on to the next
+// line: the next line starts with an operator. One ending in an operator is
+// already not a whole value.
+func continuesOnNextLine(rest string) bool {
+	next := strings.TrimLeft(rest, " \t\r\n")
+	return next != "" && strings.ContainsAny(next[:1], "+.?:")
+}
+
+// requestAnnotation is a parameter annotation that binds a request value:
+// Spring's @RequestParam and kin, JAX-RS's @QueryParam and kin.
+var requestAnnotation = `@(?:RequestParam|RequestHeader|PathVariable|RequestBody|RequestPart|CookieValue|MatrixVariable|ModelAttribute|` +
+	`QueryParam|PathParam|HeaderParam|FormParam|CookieParam|MatrixParam|BeanParam)\b(?:\s*\([^)]*\))?\s*`
+
+// pyRoute is a Python route decorator: Flask's @app.route, FastAPI's
+// @app.get / @router.post, and the like.
+var pyRoute = regexp.MustCompile(`@\w+(?:\.\w+)*\.(?:route|get|post|put|patch|delete|api_route|websocket)\s*\(`)
+
+// requestBound reports whether name, read at the end of above, is a value the
+// framework binds from the request: an annotated parameter (Spring, JAX-RS,
+// in Java or Kotlin), a parameter of a Python route handler, or a name
+// destructured from req.query, req.body and the like (#1369 review).
+func requestBound(name, above string) bool {
+	q := regexp.QuoteMeta(name)
+	if regexp.MustCompile(requestAnnotation + `(?:final\s+)?(?:[\w.<>\[\]?]+\s+)?` + q + `\b`).MatchString(above) {
+		return true
+	}
+	if m := regexp.MustCompile(`\{[^{}]*\b`+q+`\b[^{}]*\}\s*=\s*([^;\n]+)`).FindAllStringSubmatch(above, -1); len(m) > 0 &&
+		requestValue.MatchString(m[len(m)-1][1]) {
+		return true
+	}
+	defs := regexp.MustCompile(`(?m)^[ \t]*(?:async\s+)?def\s+\w+\s*\(([^)]*)\)`).FindAllStringSubmatchIndex(above, -1)
+	if len(defs) == 0 {
+		return false
+	}
+	d := defs[len(defs)-1]
+	if !regexp.MustCompile(`\b` + q + `\b`).MatchString(above[d[2]:d[3]]) {
+		return false
+	}
+	// The decorators directly above the def.
+	head := above[:d[0]]
+	lines := strings.Split(strings.TrimRight(head, " \t\n"), "\n")
+	for k := len(lines) - 1; k >= 0 && k >= len(lines)-6; k-- {
+		l := strings.TrimSpace(lines[k])
+		if !strings.HasPrefix(l, "@") && l != "" && !strings.HasPrefix(l, ")") && !strings.HasPrefix(l, "\"") && !strings.HasPrefix(l, "'") {
+			break
+		}
+		if pyRoute.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
 
 // requestValue is a value read from the request: passed whole to a shell, it
 // is the injection itself, not a configured command.
 var requestValue = regexp.MustCompile(`\b(?:request|req|params|query|body|form|args|headers|cookies|path|argv)\b|` +
+	`\b(?:get_argument|get_arguments|get_query_argument|get_query_arguments|get_body_argument|get_body_arguments)\s*\(|\bparameters\s*\[|` +
 	`\.\s*(?:Query|DefaultQuery|PostForm|Param|FormValue|PostFormValue|URL|Header|Cookie|GetString)\b|\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b`)
