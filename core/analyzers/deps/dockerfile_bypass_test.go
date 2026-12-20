@@ -523,6 +523,13 @@ func TestAReplacedPackageManagerDoesNotPin(t *testing.T) {
 // images without a merged /usr), and one file copied into a directory
 // (COPY docker-entrypoint.sh /usr/local/bin/, as the official postgres and
 // redis images do), which wrote that file, not the directory.
+// pinCtx is the build context of TestPinOverTriggers: the scripts are
+// regular files, the .d and .v2 names directories, and x/apt-get.sh is a
+// regular file under x/. out/ holds files with the paths the --from cases
+// copy, so only --from keeps them conservative.
+var pinCtx = []string{"docker-entrypoint.sh", "docker-ensure-initdb.sh", "entrypoint.sh", "foo.sh", "apt-get", "run.sh", "a.sh",
+	"tools.d/", "overlay.d/", "rootfs.v2/", "x/apt-get.sh", "x/run.sh", "tools/", "conf.d/", ".tools", "evil", "tools.tar.gz", "linked.sh@", "../outside.sh", "out/server.bin", "out/tools.d"}
+
 func TestPinOverTriggers(t *testing.T) {
 	keeps := map[string]string{
 		"self-alias link":                   "RUN ln -s /usr/bin/env /bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
@@ -533,12 +540,11 @@ func TestPinOverTriggers(t *testing.T) {
 		"two scripts, two COPYs":            "COPY docker-entrypoint.sh /usr/local/bin/\nCOPY docker-ensure-initdb.sh /usr/local/bin/\nRUN . /etc/os-release && " + expatPin + "\n",
 		"exec form":                         "COPY [\"docker-entrypoint.sh\", \"/usr/local/bin/\"]\nRUN " + expatPin + "\n",
 		"with --chmod":                      "COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/\nRUN " + expatPin + "\n",
-		"from another stage":                "COPY --from=build /out/server.bin /usr/local/bin/\nRUN " + expatPin + "\n",
 		"a script, then a bare system tool": "COPY entrypoint.sh /usr/local/bin/\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
 	}
 	for name, run := range keeps {
 		t.Run("keeps/"+name, func(t *testing.T) {
-			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			r := scanPinnedCtx(t, []byte(golangFrom+run), golangBookwormStatus, pinCtx)
 			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
 				t.Errorf("the pin should hold; still reported: %s", f.Message)
 			}
@@ -561,10 +567,21 @@ func TestPinOverTriggers(t *testing.T) {
 		"COPY --parents keeps the path":                 "COPY --parents x/run.sh /usr/local/bin/\nRUN " + expatPin + "\n",
 		"a link to a replaced binary":                   "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN " + expatPin + "\n",
 		"a self-alias link of a replaced env":           "COPY evil /usr/bin/env\nRUN ln -sf /usr/bin/env /bin/env\nRUN /bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		// #1375 review: a dot in a name does not make it a file. The context
+		// holds these as directories; Docker copies their contents.
+		"a context directory named tools.d":   "COPY tools.d /usr/bin/\nRUN " + expatPin + "\n",
+		"a context directory named overlay.d": "COPY overlay.d /usr/\nRUN " + expatPin + "\n",
+		"a context directory named rootfs.v2": "COPY rootfs.v2 /\nRUN " + expatPin + "\n",
+		"a source missing from the context":   "COPY absent.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a context link":                      "COPY linked.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a source outside the context":        "COPY ../outside.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"from another stage, a directory":     "COPY --from=b /out/tools.d /usr/bin/\nRUN " + expatPin + "\n",
+		"from another stage, a file name":     "COPY --from=build /out/server.bin /usr/local/bin/\nRUN " + expatPin + "\n",
+		"COPY --parents with a regular file":  "COPY --parents x/apt-get.sh /usr/bin/\nRUN " + expatPin + "\n",
 	}
 	for name, run := range drops {
 		t.Run("drops/"+name, func(t *testing.T) {
-			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			r := scanPinnedCtx(t, []byte(golangFrom+run), golangBookwormStatus, pinCtx)
 			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
 			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
 				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
@@ -613,5 +630,16 @@ func TestOsReleaseExemptionAndRemoveThenLink(t *testing.T) {
 				t.Fatalf("the pin was trusted")
 			}
 		})
+	}
+}
+
+// Without a known build context no source counts as a file: an empty
+// directory would read names against the working directory.
+func TestCopyWritesWithoutAContext(t *testing.T) {
+	if got := copyWrites("COPY", "dockerfile_apt.go /usr/bin/", ""); got != "/usr/bin/" {
+		t.Fatalf("copyWrites = %q, want the directory", got)
+	}
+	if got := copyWrites("COPY", "dockerfile_apt.go /usr/bin/", "."); got != "/usr/bin/dockerfile_apt.go" {
+		t.Fatalf("copyWrites = %q, want the file", got)
 	}
 }
