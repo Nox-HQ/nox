@@ -184,7 +184,6 @@ var (
 	// reShellHeredoc matches RUN <<EOF and RUN [ba|da]sh [flags] <<EOF, and
 	// captures the shell's flags.
 	reShellHeredoc = regexp.MustCompile(`^(?:(?:/bin/|/usr/bin/)?(?:ba|da)?sh((?:\s+-\S+)*)\s+)?<<`)
-	reHeredoc      = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
 )
 
 func joinSegs(segs []shellSeg) string {
@@ -237,17 +236,6 @@ func setFlag(on bool, args []string, j *int) bool {
 }
 
 var reShortFlags = regexp.MustCompile(`^[-+][A-Za-z]+$`)
-
-// heredocs lists the delimiters of the heredocs an instruction opens, in order.
-func heredocs(segs []shellSeg) []string {
-	var out []string
-	for _, s := range segs {
-		for _, m := range reHeredoc.FindAllStringSubmatch(s.text, -1) {
-			out = append(out, m[1])
-		}
-	}
-	return out
-}
 
 // shellSeg is one physical line of an instruction.
 type shellSeg struct {

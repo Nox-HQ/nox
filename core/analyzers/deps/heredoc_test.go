@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox-core/degrade"
 	"github.com/nox-hq/nox/core/discovery"
 )
 
@@ -92,7 +93,7 @@ func TestDockerfileWalksAgreeWithHeredocs(t *testing.T) {
 	for name, df := range map[string]string{
 		"heredoc stages":    heredocStages,
 		"issue example":     heredocIssueExample,
-		"unclosed heredoc":  "FROM " + alpinePinned + "\nRUN <<EOF\nFROM x\n",
+		"unclosed heredoc":  "FROM " + alpinePinned + "\nRUN <<EOF\nFROM redis:7\n",
 		"two heredocs":      "FROM " + alpinePinned + "\nRUN <<A <<B\nFROM a\nA\nFROM b\nB\nFROM redis:7\n",
 		"multi-stage plain": multiStageDockerfile,
 	} {
@@ -134,5 +135,115 @@ func TestANamelessReferenceIsNotAnImage(t *testing.T) {
 	}
 	if got := dockerfileFromLines(df); len(got) != 1 || got[0] != 3 {
 		t.Errorf("FROM lines = %v, want [3]", got)
+	}
+}
+
+func imageNames(t *testing.T, df string) []string {
+	t.Helper()
+	pkgs, err := ParseDockerfile([]byte(df))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range pkgs {
+		names = append(names, p.Name)
+	}
+	if lines := dockerfileFromLines([]byte(df)); len(lines) != len(pkgs) {
+		t.Fatalf("FROM lines %v for images %v", lines, names)
+	}
+	if b := buildOnlyStages([]byte(df)); len(b) != len(pkgs) {
+		t.Fatalf("build-only %q for images %v", b, names)
+	}
+	return names
+}
+
+// What is not a heredoc must not swallow the rest of the file: a later FROM
+// is still read (#1355 review).
+func TestWhatIsNotAHeredocKeepsTheRestOfTheFile(t *testing.T) {
+	head := "FROM " + alpinePinned + "\n"
+	for name, df := range map[string]string{
+		"here-string":                  head + "RUN cat <<< \"x\"\nFROM redis:7\n",
+		"here-string checksum":         head + "RUN echo ok && sha256sum -c <<< \"abc  /f\"\nFROM redis:7\n",
+		"shift in a quoted script":     head + "RUN python3 -c \"print(1<<x)\"\nFROM redis:7\n",
+		"shift in arithmetic":          head + "RUN echo $((1<<x))\nFROM redis:7\n",
+		"shift in single quotes":       head + "RUN python3 -c 'print(1 <<EOF)'\nFROM redis:7\n",
+		"unterminated heredoc":         head + "RUN <<EOF\necho one\nFROM redis:7\n",
+		"heredoc text inside quotes":   head + "RUN bash -c \"cat <<EOF > /x\"\nFROM redis:7\nEOF\n",
+		"here-string of a word":        head + "RUN cat <<<EOF\nFROM redis:7\n<EOF\n",
+		"heredoc with no delimiter":    head + "RUN cat <<\nFROM redis:7\n",
+		"three angle brackets, quoted": head + "RUN cat <<<'EOF'\nFROM redis:7\nEOF\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := imageNames(t, df); len(got) != 2 || got[1] != "redis" {
+				t.Fatalf("images = %v, want alpine and redis", got)
+			}
+		})
+	}
+}
+
+// Docker's documented form names files with dots: COPY <<a.txt <<b.txt /d/.
+func TestDottedHeredocDelimiters(t *testing.T) {
+	df := "FROM " + alpinePinned + "\nCOPY <<a.txt <<\"b.txt\" /d/\nhello\nFROM x\na.txt\nFROM y\nb.txt\nFROM redis:7\n"
+	if got := imageNames(t, df); len(got) != 2 || got[1] != "redis" {
+		t.Fatalf("images = %v, want alpine and redis", got)
+	}
+	dotted := "FROM " + alpinePinned + "\nCOPY <<a.txt /d/a.txt\nFROM x\na.txt\nFROM redis:7\n"
+	if got := imageNames(t, dotted); len(got) != 2 || got[1] != "redis" {
+		t.Fatalf("images = %v, want alpine and redis (<<a.txt is a heredoc)", got)
+	}
+	fd := "FROM " + alpinePinned + "\nRUN cat 0<<EOF\nFROM x\nEOF\nFROM redis:7\n"
+	if got := imageNames(t, fd); len(got) != 2 || got[1] != "redis" {
+		t.Fatalf("images = %v, want alpine and redis (0<<EOF is a heredoc)", got)
+	}
+}
+
+// An unterminated heredoc consumes nothing, and the scan says it could not
+// tell where the heredoc ends.
+func TestAnUnterminatedHeredocIsADegradation(t *testing.T) {
+	df := "FROM " + alpinePinned + "\nRUN <<EOF\necho one\nFROM redis:7\n"
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Dockerfile")
+	if err := os.WriteFile(p, []byte(df), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deg := &degrade.Degradations{}
+	if _, _, err := NewAnalyzer(WithOSVDisabled(), WithDegradations(deg)).ScanArtifacts(context.Background(), []discovery.Artifact{
+		{Path: "Dockerfile", AbsPath: p, Type: discovery.Container, Size: int64(len(df))},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !degradationMentions(deg, "Dockerfile", "heredoc", "EOF", "line 2") {
+		t.Errorf("no degradation for the unterminated heredoc: %+v", deg.Items())
+	}
+	ok := &degrade.Degradations{}
+	q := filepath.Join(dir, "Dockerfile.ok")
+	if err := os.WriteFile(q, []byte(heredocIssueExample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewAnalyzer(WithOSVDisabled(), WithDegradations(ok)).ScanArtifacts(context.Background(), []discovery.Artifact{
+		{Path: "Dockerfile.ok", AbsPath: q, Type: discovery.Container, Size: int64(len(heredocIssueExample))},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if degradationMentions(ok, "heredoc") {
+		t.Errorf("a terminated heredoc was reported: %+v", ok.Items())
+	}
+}
+
+// The escape parser directive changes the continuation character: with
+// escape=` a Windows path ending in a backslash does not continue, and a
+// backtick does.
+func TestEscapeDirective(t *testing.T) {
+	df := "# escape=`\nFROM mcr.microsoft.com/windows/servercore:ltsc2022\nWORKDIR C:\\app\\\nFROM redis:7\nRUN echo a `\n    FROM folded\n"
+	if got := imageNames(t, df); len(got) != 2 || got[1] != "redis" {
+		t.Fatalf("images = %v, want servercore and redis", got)
+	}
+	if got := dockerfileFromLines([]byte(df)); len(got) != 2 || got[0] != 2 || got[1] != 4 {
+		t.Errorf("FROM lines = %v, want [2 4]", got)
+	}
+	// Not a directive once an instruction, a comment or a blank line came first.
+	late := "FROM redis:7\n# escape=`\nWORKDIR C:\\app\\\nFROM folded\n"
+	if got := imageNames(t, late); len(got) != 1 {
+		t.Errorf("images = %v, want redis only: a late escape= is a comment", got)
 	}
 }

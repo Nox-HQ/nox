@@ -755,6 +755,15 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			continue
 		}
 
+		// A heredoc that never ends is read as instructions, not swallowed:
+		// what the Dockerfile builds after it is a guess either way.
+		if _, open := readDockerfileInstructions(content); len(open) > 0 {
+			h := open[0]
+			a.degradations.Add(degrade.Lockfile,
+				fmt.Sprintf("%s: the heredoc opened at line %d (<<%s) has no %s line", art.Path, h.line, h.delimiter, h.delimiter),
+				"the lines after it were read as instructions; if they are its body, its images and RUN steps may be misread")
+		}
+
 		// Determine line numbers for each FROM instruction for precise locations.
 		fromLines := dockerfileFromLines(content)
 		buildOnly := buildOnlyStages(content)
