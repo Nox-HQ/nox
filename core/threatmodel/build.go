@@ -45,9 +45,13 @@ type elem struct {
 	// (#1261): what its question and request flow say, read from the
 	// registrations rather than from the attribute's wording.
 	bareRegs, totalRegs int
-	files               map[string]bool
-	spans               []span
-	obs                 []obs
+	// bareAt is where the bare registrations are, in file and line order,
+	// with the evidence of the first: what the route-auth question cites.
+	bareAt    []string
+	bareBasis Evidence
+	files     map[string]bool
+	spans     []span
+	obs       []obs
 	// exposedBy holds the findings that say the element is reachable from
 	// outside, which become an exposure flow from the internet.
 	exposedBy []Evidence
@@ -310,9 +314,26 @@ func (b *builder) collectRoutes() {
 		authn, authz := registrationAttributes(regs[id])
 		e := b.elems[id]
 		e.totalRegs = len(regs[id])
+		var bare []report.Route
 		for _, r := range regs[id] {
 			if r.Authn == "" && !r.AuthnUnseen {
 				e.bareRegs++
+				bare = append(bare, r)
+			}
+		}
+		sort.Slice(bare, func(i, j int) bool {
+			if bare[i].FilePath != bare[j].FilePath {
+				return bare[i].FilePath < bare[j].FilePath
+			}
+			return bare[i].Line < bare[j].Line
+		})
+		for _, r := range bare {
+			e.bareAt = append(e.bareAt, loc(r.FilePath, r.Line))
+		}
+		if len(bare) > 0 {
+			e.bareBasis = Evidence{
+				Artifact: artFindings, Ref: loc(bare[0].FilePath, bare[0].Line),
+				Statement: routeStatement(bare[0].Reader, bare[0].FilePath),
 			}
 		}
 		b.elems[id].Attributes["authentication_middleware"] = authn
