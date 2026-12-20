@@ -516,6 +516,35 @@ func runPluginInstall(args []string) int {
 	return 0
 }
 
+// prepareRestore readies a same-version restore and reports whether to go on.
+// A restore brings back the bytes that were installed, not whatever the index
+// lists for that version today: an artifact whose digest differs from the
+// recorded one is refused, since accepting changed bytes for a version the
+// operator already trusts is what `plugin install` is for. The cached copy is
+// dropped first, so a changed binary is replaced by a fresh, digest-checked
+// download rather than re-used. An install from before digests were recorded
+// has nothing to pin to: it is fetched fresh, with a warning saying so.
+func prepareRestore(store *oci.Store, name string, ip *InstalledPlugin, ve *registry.VersionEntry) bool {
+	sel, err := oci.SelectArtifact(ve.Artifacts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot restore %s@%s: %v\n", name, ip.Version, err)
+		return false
+	}
+	if !oci.IsDigest(ip.Digest) {
+		fmt.Fprintf(os.Stderr, "warning: %s@%s has no artifact digest recorded (%q), so the restore cannot be pinned to what was installed; fetching the registry's current artifact %s\n",
+			name, ip.Version, ip.Digest, sel.Digest)
+	} else if sel.Digest != ip.Digest {
+		fmt.Fprintf(os.Stderr, "Not restoring %s@%s: the registry changed this version's bytes since it was installed (installed %s, registry now lists %s). Run `nox plugin install %s@%s` to accept them.\n",
+			name, ip.Version, ip.Digest, sel.Digest, name, ip.Version)
+		return false
+	}
+	if err := store.Evict(sel.Digest); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot clear the cached %s@%s: %v\n", name, ip.Version, err)
+		return false
+	}
+	return true
+}
+
 // runPluginUpdate updates installed plugins to their latest versions.
 func runPluginUpdate(args []string) int {
 	statePath := DefaultStatePath()
@@ -570,9 +599,18 @@ func runPluginUpdate(args []string) int {
 			continue
 		}
 
-		if ve.Version == ip.Version {
+		problem := ip.BinaryProblem()
+		if ve.Version == ip.Version && problem == "" {
 			fmt.Printf("%s@%s is up to date.\n", name, ip.Version)
 			continue
+		}
+		if ve.Version == ip.Version {
+			// The version is current but its binary is not usable: fetch it
+			// again (#1271).
+			fmt.Printf("%s@%s: %s; restoring it.\n", name, ip.Version, problem)
+			if !prepareRestore(store, name, ip, ve) {
+				continue
+			}
 		}
 
 		artifact, err := store.Fetch(ctx, name, ve)
@@ -606,7 +644,11 @@ func runPluginUpdate(args []string) int {
 		newIP.RecordBinaryDigest()
 		st.AddPlugin(newIP)
 		updated++
-		fmt.Printf("Updated %s: %s -> %s\n", name, ip.Version, ve.Version)
+		if ve.Version == ip.Version {
+			fmt.Printf("Restored %s@%s\n", name, ve.Version)
+		} else {
+			fmt.Printf("Updated %s: %s -> %s\n", name, ip.Version, ve.Version)
+		}
 	}
 
 	// GC old artifacts.
@@ -650,9 +692,9 @@ func runPluginList(args []string) int {
 	}
 	required := requiredPluginsForDir(cwd)
 
-	var inactive int
+	var inactive, broken int
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tVERSION\tTRUST\tINSTALLED\tACTIVE HERE")
+	_, _ = fmt.Fprintln(w, "NAME\tVERSION\tTRUST\tINSTALLED\tACTIVE HERE\tSTATUS")
 	for i := range st.Plugins {
 		p := &st.Plugins[i]
 		active := "no"
@@ -661,10 +703,20 @@ func runPluginList(args []string) int {
 		} else {
 			inactive++
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			p.Name, p.Version, p.TrustLevel, p.InstalledAt.Format("2006-01-02"), active)
+		status := "ok"
+		if problem := p.BinaryProblem(); problem != "" {
+			status = "broken: " + problem
+			broken++
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			p.Name, p.Version, p.TrustLevel, p.InstalledAt.Format("2006-01-02"), active, status)
 	}
 	_ = w.Flush()
+
+	if broken > 0 {
+		fmt.Printf("\n%d installed plugin(s) cannot run: their binary is missing or changed since install.\n"+
+			"Restore them with: nox plugin update <name>\n", broken)
+	}
 
 	if inactive > 0 {
 		fmt.Printf("\n%d installed plugin(s) will not run in this directory: they are not listed\n"+
