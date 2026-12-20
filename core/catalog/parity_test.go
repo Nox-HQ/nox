@@ -39,6 +39,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/slop"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
 	"github.com/nox-hq/nox/core/analyzers/templates"
+	"github.com/nox-hq/nox/core/analyzers/unboundedread"
 	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/analyzers/variants"
 	"github.com/nox-hq/nox/core/analyzers/weakcrypto"
@@ -91,6 +92,7 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"logleak":        logleak.NewAnalyzer().Rules(),
 		"respleak":       respleak.NewAnalyzer().Rules(),
 		"loopbound":      loopbound.NewAnalyzer().Rules(),
+		"unboundedread":  unboundedread.NewAnalyzer().Rules(),
 		"audittrail":     audittrail.NewAnalyzer().Rules(),
 		"filectl":        filectl.NewAnalyzer().Rules(),
 		"shellcmd":       shellcmd.NewAnalyzer().Rules(),
