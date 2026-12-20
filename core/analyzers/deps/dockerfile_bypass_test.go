@@ -91,7 +91,7 @@ func TestSubshellsAndReleaseFilesDoNotSkipAPin(t *testing.T) {
 		"plain apt-get before it":                "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && . /etc/os-release && " + expatPin + "\n",
 		"apt-get by its full path":               "RUN /usr/bin/apt-get update && . /etc/os-release && " + expatPin + "\n",
 		"inline interpreter code":                "RUN python3 -c 'print(1)' && sh -c 'echo hi' && perl -e 'print 1' && node -e '1' && . /etc/os-release && " + expatPin + "\n",
-		"descriptor duplication is not a write":  "RUN make >/dev/null 2>&1 && . /etc/os-release && " + expatPin + "\n",
+		"descriptor duplication is not a write":  "RUN apt-get update >/dev/null 2>&1 && . /etc/os-release && " + expatPin + "\n",
 		"source os-release from /usr/lib":        "RUN . /usr/lib/os-release && " + expatPin + "\n",
 		"os-release read after unrelated writes": "WORKDIR /app\nCOPY . .\nRUN echo x > /tmp/log && cp a.conf /etc/app.conf && . /etc/os-release && " + expatPin + "\n",
 		"assignment from subst":                  "RUN CODENAME=$(. /etc/os-release; echo $VERSION_CODENAME); " + expatPin + "\n",
@@ -222,5 +222,54 @@ func TestShadowingNoteNamesTheDefinitionLine(t *testing.T) {
 	}
 	if !degradationMentions(r.deg, "a function named `apt-get` at line 3") {
 		t.Errorf("the note should name the definition's line: %v", r.deg.Items())
+	}
+}
+
+// #1337: a system binary run by its path does not end the os-release
+// exemption, unless something earlier in the stage could have replaced it.
+// Build tools that run the project's own code (make, pip install, npm
+// scripts) end it, like an interpreter given a script.
+func TestOsReleaseExemptionAndSystemBinaries(t *testing.T) {
+	keeps := map[string]string{
+		"/usr/bin/env alone":                   "RUN /usr/bin/env && . /etc/os-release && " + expatPin + "\n",
+		"update-ca-certificates":               "RUN /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"/bin/true":                            "RUN /bin/true && . /etc/os-release && " + expatPin + "\n",
+		"go build":                             "WORKDIR /src\nRUN go build -o /out/app . && . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere, then a system bin":    "WORKDIR /app\nCOPY entrypoint.sh /app/\nRUN chmod +x /app/entrypoint.sh && /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"env with a variable and a system bin": "RUN /usr/bin/env LANG=C /usr/bin/locale && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+	drops := map[string]string{
+		"/usr/local/bin":                  "RUN /usr/local/bin/app --version && . /etc/os-release && " + expatPin + "\n",
+		"env running a script":            "RUN /usr/bin/env python3 /tmp/w.py && . /etc/os-release && " + expatPin + "\n",
+		"env -i running a script":         "RUN env -i PATH=/usr/bin sh /tmp/w.sh && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced by COPY":     "COPY helper /usr/bin/helper\nRUN /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"system bin dir replaced by COPY": "COPY bin/ /usr/sbin/\nRUN /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced by cp":       "RUN cp /tmp/x /usr/bin/helper && /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced earlier RUN": "RUN curl -o /usr/bin/helper https://x.example/h\nRUN /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"make install":                    "RUN make install && . /etc/os-release && " + expatPin + "\n",
+		"pip install":                     "RUN pip install -r requirements.txt && . /etc/os-release && " + expatPin + "\n",
+		"npm run":                         "RUN npm ci && npm run build && . /etc/os-release && " + expatPin + "\n",
+		"yarn install":                    "RUN yarn install --frozen-lockfile && . /etc/os-release && " + expatPin + "\n",
+		"npx":                             "RUN npx some-tool && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
 	}
 }

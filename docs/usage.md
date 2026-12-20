@@ -1347,8 +1347,16 @@ it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
 `-C/`) or a path inside a word (an interpreter's `open()`). So does any
 command that runs code nox doesn't read: an interpreter (`sh`, `bash`,
 `python`, `perl`, `ruby`, `node`, `php`) given a script, a module or stdin
-rather than `-c`/`-e` code, or a program named by its path (`./install.sh`,
-`/tmp/x`).
+rather than `-c`/`-e` code; a program named by its path (`./install.sh`,
+`/tmp/x`, `/usr/local/bin/app`); or a build tool that runs the project's
+own code (`make`, `pip install`, `npm`/`pnpm` `install`/`ci`/`run`/`exec`,
+`yarn`, `npx`). `env` is read through to the command it runs. A system
+binary (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`) is the image's own and
+doesn't count, unless something earlier in the stage could have replaced
+it (a `COPY` into `/usr/bin`, `cp … /usr/bin/x`). Other build tools that
+run project code (`cargo build`, `mvn`, `gradle`, `go generate`,
+`bundle install`) are not recognised: a pin after one of them followed by
+`. /etc/os-release` keeps the exemption.
 No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
 `unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
 `WORKDIR` and a literal `cd`; from an unknown directory, a relative word

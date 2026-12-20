@@ -141,9 +141,11 @@ func packageSteps(content []byte) []stageSteps {
 		case "WORKDIR":
 			writes.workdir = resolveDir(writes.workdir, strings.Trim(joinSegs(segs), `" `))
 		case "COPY", "ADD":
-			if writes.releaseWriter == "" && coversRelease(copyDest(segs[0].text), writes.workdir) {
+			dest := copyDest(segs[0].text)
+			if writes.releaseWriter == "" && coversRelease(dest, writes.workdir) {
 				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
 			}
+			writes.written = append(writes.written, pathRef{dest, writes.workdir})
 		}
 		if isRun {
 			// RUN --mount=type=cache,target=/var/cache/apt … and the other
@@ -339,6 +341,42 @@ func isReleasePath(p string) bool {
 type stageWrites struct {
 	workdir       string
 	releaseWriter string
+	// written is every path an earlier instruction or command could have
+	// written, with the directory it was given in: what decides whether a
+	// system binary run later is still the image's own (#1337).
+	written []pathRef
+}
+
+// pathRef is a path as written, and the directory it resolves against.
+type pathRef struct{ p, cwd string }
+
+// mayHaveWritten reports whether something earlier in the stage could have
+// replaced target.
+func (sw *stageWrites) mayHaveWritten(target string) bool {
+	for _, r := range sw.written {
+		if coversPath(r.p, r.cwd, []string{target}) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordWrites notes every path ws could write: redirection targets and
+// every argument's path candidates, as the os-release rule reads them.
+func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
+	for i, w := range ws {
+		if m := reRedirection.FindStringSubmatch(w.text); m != nil {
+			t := m[1]
+			if t == "" && i+1 < len(ws) {
+				t = ws[i+1].text
+			}
+			sw.written = append(sw.written, pathRef{t, cwd})
+			continue
+		}
+		for _, c := range pathCandidates(w.text) {
+			sw.written = append(sw.written, pathRef{c, cwd})
+		}
+	}
 }
 
 // coversRelease reports whether writing to p, resolved against cwd ("" when
@@ -346,7 +384,10 @@ type stageWrites struct {
 // above them, or a path nox cannot resolve (computed, a glob, relative to an
 // unknown directory). /etc/os-release is usually a link to
 // /usr/lib/os-release, so a write to either counts for both.
-func coversRelease(p, cwd string) bool {
+func coversRelease(p, cwd string) bool { return coversPath(p, cwd, releasePaths) }
+
+// coversPath is coversRelease for any set of target paths.
+func coversPath(p, cwd string, targets []string) bool {
 	if p == "" {
 		return false
 	}
@@ -365,12 +406,12 @@ func coversRelease(p, cwd string) bool {
 	}
 	if !strings.HasPrefix(p, "/") {
 		if cwd == "" {
-			return relativeCouldCover(p)
+			return relativeCouldCover(p, targets)
 		}
 		p = path.Join(cwd, p)
 	}
 	p = path.Clean(p)
-	for _, r := range releasePaths {
+	for _, r := range targets {
 		if p == r || p == "/" || strings.HasPrefix(r, p+"/") {
 			return true
 		}
@@ -382,13 +423,13 @@ func coversRelease(p, cwd string) bool {
 // does not know, could name an os-release file or a directory above it:
 // os-release, etc, lib/os-release, ".", or anything climbing with "..".
 // Other words (install, a package name) cannot.
-func relativeCouldCover(p string) bool {
+func relativeCouldCover(p string, targets []string) bool {
 	p = path.Clean(p)
 	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
 		return true
 	}
 	ps := strings.Split(p, "/")
-	for _, r := range releasePaths {
+	for _, r := range targets {
 		rs := strings.Split(strings.TrimPrefix(r, "/"), "/")
 		for i := 0; i+len(ps) <= len(rs); i++ {
 			if slices.Equal(rs[i:i+len(ps)], ps) {
@@ -505,12 +546,27 @@ func interpreterFamily(base string) string {
 // interpreter given a script, a module or stdin instead of -c/-e code, or a
 // program named by its path (./install.sh, /tmp/x). That code can write an
 // os-release file, so it ends the exemption like a write does.
-func runsUnreadCode(ws []shellWord) string {
+//
+// A system binary (/bin, /sbin, /usr/bin, /usr/sbin; not /usr/local) is the
+// image's own unless something earlier in the stage could have replaced it
+// (#1337); env runs what follows it. Build tools that run the project's own
+// code are read like an interpreter given a script: make (Makefile recipes),
+// pip install (a source distribution's setup.py), npm, yarn and pnpm
+// (package scripts), npx (a package's binary).
+func runsUnreadCode(ws []shellWord, sw *stageWrites) string {
 	name, line := commandName(ws)
 	if name == "" {
 		return ""
 	}
 	base := path.Base(name)
+	if base == "env" {
+		if rest := envCommand(ws, name); len(rest) > 0 {
+			return runsUnreadCode(rest, sw)
+		}
+	}
+	if why := buildToolRuns(base, wordsAfter(ws, name)); why != "" {
+		return fmt.Sprintf("%#q at line %d (%s)", name, line, why)
+	}
 	switch {
 	case interpreter.MatchString(base):
 		inline := inlineCode[interpreterFamily(base)]
@@ -521,14 +577,76 @@ func runsUnreadCode(ws []shellWord) string {
 		}
 		return fmt.Sprintf("%#q at line %d (code nox does not read)", name, line)
 	case strings.Contains(name, "/") && !pkgManagers[base]:
+		if systemBinary.MatchString(path.Clean(name)) && (sw == nil || !sw.mayHaveWritten(path.Clean(name))) {
+			return ""
+		}
 		return fmt.Sprintf("%#q at line %d (a program nox does not read)", name, line)
 	}
 	return ""
 }
 
+var systemBinary = regexp.MustCompile(`^/(?:usr/)?s?bin/[^/]+$`)
+
+// envCommand is the command env runs: the words after env's options and
+// VAR=value assignments, or nil when env only prints the environment.
+func envCommand(ws []shellWord, name string) []shellWord {
+	i := 0
+	for i < len(ws) && ws[i].text != name {
+		i++
+	}
+	for i++; i < len(ws); i++ {
+		t := ws[i].text
+		switch {
+		case t == "-u" || t == "--unset" || t == "-C" || t == "--chdir" || t == "-S":
+			i++
+		case strings.HasPrefix(t, "-") || reEnvAssignment.MatchString(t):
+		default:
+			return ws[i:]
+		}
+	}
+	return nil
+}
+
+// buildToolRuns says what project code a build tool runs, or "".
+func buildToolRuns(base string, args []string) string {
+	sub := ""
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			sub = a
+			break
+		}
+	}
+	switch base {
+	case "make", "gmake":
+		return "Makefile recipes nox does not read"
+	case "pip", "pip3", "pipx":
+		if sub == "install" {
+			return "package build code nox does not read"
+		}
+	case "npm", "pnpm":
+		if npmRuns[sub] {
+			return "package scripts nox does not read"
+		}
+	case "yarn":
+		if sub == "" || npmRuns[sub] || sub == "build" || sub == "dev" {
+			return "package scripts nox does not read"
+		}
+	case "npx", "pnpx":
+		return "a package's code nox does not read"
+	}
+	return ""
+}
+
+// npmRuns are npm/pnpm/yarn subcommands that run package scripts or code.
+var npmRuns = map[string]bool{
+	"install": true, "i": true, "ci": true, "add": true, "run": true, "run-script": true,
+	"exec": true, "x": true, "test": true, "t": true, "start": true, "restart": true,
+	"rebuild": true, "dlx": true,
+}
+
 // writesRelease says what in a command could write an os-release file, or
 // "". cwd is the directory it runs in ("" when not known).
-func writesRelease(ws []shellWord, cwd string) string {
+func writesRelease(ws []shellWord, cwd string, sw *stageWrites) string {
 	for i, w := range ws {
 		m := reRedirection.FindStringSubmatch(w.text)
 		if m == nil {
@@ -554,7 +672,7 @@ func writesRelease(ws []shellWord, cwd string) string {
 	// open(). No list of writers is complete, so every argument that could
 	// name an os-release file, or a directory above one, ends the exemption.
 	// Over-reaching costs only the exemption, never a false clear.
-	if why := runsUnreadCode(ws); why != "" {
+	if why := runsUnreadCode(ws, sw); why != "" {
 		return why
 	}
 	name, _ := commandName(ws)
@@ -836,9 +954,10 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
 			}
 			cmd.raw = cmd.words
-			if w := writesRelease(cmd.words, sw.workdir); w != "" && sw.releaseWriter == "" {
+			if w := writesRelease(cmd.words, sw.workdir, sw); w != "" && sw.releaseWriter == "" {
 				sw.releaseWriter = w
 			}
+			sw.recordWrites(cmd.words, sw.workdir)
 			return []shellCmd{cmd}
 		}
 	}
@@ -983,14 +1102,16 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 		if sw.releaseWriter != "" {
 			return
 		}
-		sw.releaseWriter = writesRelease(ws, cwd)
+		sw.releaseWriter = writesRelease(ws, cwd, sw)
 		for _, w := range ws {
 			for _, c := range substCmds(w) {
 				if sw.releaseWriter == "" {
-					sw.releaseWriter = writesRelease(c.raw, cwd)
+					sw.releaseWriter = writesRelease(c.raw, cwd, sw)
 				}
+				sw.recordWrites(c.raw, cwd)
 			}
 		}
+		sw.recordWrites(ws, cwd)
 	}
 	for i, it := range items {
 		last := i == len(items)-1
