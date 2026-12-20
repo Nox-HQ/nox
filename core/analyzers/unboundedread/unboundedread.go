@@ -525,7 +525,7 @@ func goOneRow(code string, at, end int) bool {
 		return nil
 	}
 	o, sl := last(one), last(slice)
-	if o == nil || (sl != nil && sl[0] > o[0]) {
+	if len(o) == 0 || (len(sl) > 0 && sl[0] > o[0]) {
 		return false
 	}
 	for g := 2; g+1 < len(o); g += 2 {
@@ -545,7 +545,8 @@ func inScope(body string, d int) bool {
 		case '{':
 			depth++
 		case '}':
-			if depth--; depth < 0 {
+			depth--
+			if depth < 0 {
 				return false
 			}
 		}
