@@ -1380,6 +1380,13 @@ or the `bash` an `env` finds, written earlier in the stage. Paths under
 `/bin`, `/sbin` and `/lib` are the same files as under `/usr` on a
 merged-`/usr` image, and are read that way.
 
+A link from one system binary to another (`ln -sf /bin/bash /bin/sh`, or
+`ln -sf bash /bin/sh`) doesn't replace the link: the program it leaves is
+still the image's own, unless the stage replaced the link's source, before
+or after the link was made. Any other `ln` (a source outside the system
+directories, a glob or variable, several sources, `-t`) is read as writing
+every path it names.
+
 Limits of this rule. It errs toward ending the exemption, which only makes
 a pin whose own step sources os-release a step nox can't see; it never
 clears a finding. So `pip install` (which can run a source distribution's
