@@ -397,3 +397,58 @@ func TestOsReleaseExemptionAndWrappers(t *testing.T) {
 		})
 	}
 }
+
+// A link of one system binary to another, the common
+// `ln -sf /bin/bash /bin/sh`, does not change the distribution: the shell it
+// leaves is still the image's own. A link from anything else, or a link
+// whose source the stage replaced, still ends the exemption (#1349).
+func TestOsReleaseExemptionAndShellLinks(t *testing.T) {
+	drops := map[string]string{
+		"link from a non-system path":           "RUN ln -sf /tmp/evil /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link from a written file":              "COPY evil /tmp/sh\nRUN ln -sf /tmp/sh /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link from /usr/local/bin":              "RUN ln -sf /usr/local/bin/sh /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"source replaced before the link":       "COPY evil /bin/bash\nRUN ln -sf /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"source replaced after the link":        "RUN ln -sf /bin/bash /bin/sh\nCOPY evil /usr/bin/bash\nRUN . /etc/os-release && " + expatPin + "\n",
+		"chain whose root is replaced":          "RUN ln -sf /bin/bash /bin/sh && ln -sf /bin/zsh /bin/bash\nCOPY evil /bin/zsh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link replaced afterwards":              "RUN ln -sf /bin/bash /bin/sh\nCOPY evil /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"computed source":                       "RUN ln -sf \"$SHELL_BIN\" /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"glob source":                           "RUN ln -sf /usr/bin/python3* /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link into a directory":                 "RUN ln -s /tmp/evil /bin/\nRUN . /etc/os-release && " + expatPin + "\n",
+		"target-directory form":                 "RUN ln -s -t /bin /tmp/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link over os-release":                  "RUN ln -sf /bin/bash /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"relative source, unknown directory":    "RUN ln -f sh2 /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link outside the system dirs, by name": "RUN ln -sf /bin/true /usr/local/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"several sources into a directory":      "RUN ln -s /bin/true /bin/false /tmp/evil /usr/local/bin/\nRUN evil && . /etc/os-release && " + expatPin + "\n",
+		"link over a replaced program by name":  "COPY evil /bin/foo\nRUN ln -sf /bin/foo /bin/bar && bar && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+		})
+	}
+	keeps := map[string]string{
+		"ln -sf /bin/bash /bin/sh":      "RUN ln -sf /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"same step":                     "RUN ln -sf /bin/bash /bin/sh && . /etc/os-release && " + expatPin + "\n",
+		"merged /usr source":            "RUN ln -sf /usr/bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"long options and --":           "RUN ln --symbolic --force --no-dereference -- /bin/bash /usr/bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"-sfn":                          "RUN ln -sfn /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"relative symlink source":       "RUN ln -sf bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"under sudo":                    "RUN sudo ln -sf /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"then bash and sh by name":      "RUN ln -sf /bin/bash /bin/sh\nRUN bash -c 'echo ok' && sh -c 'echo ok' && . /etc/os-release && " + expatPin + "\n",
+		"SHELL bash after the link":     "RUN ln -sf /bin/bash /bin/sh\nSHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"link chain of system binaries": "RUN ln -sf /bin/bash /bin/sh && ln -sf /bin/dash /bin/bash\nRUN . /etc/os-release && " + expatPin + "\n",
+		"unrelated source replaced":     "RUN ln -sf /bin/bash /bin/sh\nCOPY evil /usr/local/bin/tool\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+}
