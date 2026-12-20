@@ -20,6 +20,7 @@
 package outbound
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"regexp"
@@ -175,7 +176,7 @@ var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\
 // says who may call this server, not where it may call.
 var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|permitted)_?(?:[a-z0-9]+_?){0,4}?(?:list|hosts?|domains?)\b|whitelist|is_?private|isPrivate|isLoopback|` +
 	`isSiteLocal|isLinkLocal|isAnyLocal|is_global|ipaddress\.|validate_?(?:url|uri|webhook|callback|destination|target)|` +
-	`assert_?safe|safe_?url|isSafeUrl|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
+	`assert_?safe|safe_?url|isSafeUrl|url_has_allowed_host_and_scheme|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
 
 // checksDestination reports whether the window checks the destination of the
 // URL that is requested. window is masked: a check named in a comment, a log
@@ -203,14 +204,17 @@ var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|
 // must decide something (used): a check computed and then ignored checks
 // nothing.
 //
-// window holds the request at [reqStart, reqEnd) and, when the request is
-// in a loop, the rest of the loop body. A check counts only before the
-// request ends (#1336): one after it, even on the same line, runs too late.
+// window holds the 40 lines above the request through the request's own
+// line, with the request at [reqStart, reqEnd). A check counts only before
+// the request ends (#1336): one after it, even on the same line, runs too
+// late.
 func checksDestination(window, url string, reqStart, reqEnd int) bool {
 	f := flowNames(url, window, reqStart)
 	depth := parenDepths(window)
 	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
-		if (m[0] >= reqEnd && !receiverHolds(window, m[0], reqStart)) || declared.MatchString(window[m[1]:]) {
+		// allowed_hosts= inside a call is a keyword argument of that call,
+		// not a declaration (#1341).
+		if (m[0] >= reqEnd && !receiverHolds(window, m[0], reqStart)) || depth[m[0]] == 0 && declared.MatchString(window[m[1]:]) {
 			continue
 		}
 		names := f.at(m[0])
@@ -228,18 +232,32 @@ func checksDestination(window, url string, reqStart, reqEnd int) bool {
 			}
 		}
 		start, end := m[0], m[1]
+		byKeyword := false
 		ok := consults(window, start, end, names)
 		for !ok {
 			// A check passed whole to a call is that call:
 			// new Set(ALLOWED_HOSTS).has(host), host in set(ALLOWED).
 			ls, le, lifted := liftCall(window, start, end)
 			if !lifted {
+				// A check given as a keyword argument is the call it is
+				// given to: host_ok(url, allowed_hosts=ALLOWED_HOSTS).
+				ls, le, lifted = liftKeyword(window, start, end)
+				byKeyword = lifted
+			}
+			if !lifted {
 				break
 			}
 			start, end = ls, le
 			ok = consults(window, start, end, names)
 		}
-		if ok && used(window, depth, start, end) {
+		// A call lifted to by a keyword argument is a check only when
+		// something decides on its result: called as a statement, it is as
+		// likely log.info(..., allowed_hosts=ALLOWED_HOSTS, url=u) (#1343
+		// review).
+		if byKeyword && bareStatementCall(window, depth, start) {
+			continue
+		}
+		if ok && used(window, depth, start, end, url, reqStart) {
 			return true
 		}
 	}
@@ -353,6 +371,49 @@ func liftCall(w string, start, end int) (from, to int, ok bool) {
 	return i - 1 - len(callee), j + 1, true
 }
 
+// liftKeyword widens a check that is, or is the value of, a keyword argument
+// to the call it is passed to, returning the callee's name: in
+// url_ok(hook.url, allowed_hosts=settings.ALLOWED_HOSTS), url_ok is what
+// consults hook.url.
+func liftKeyword(w string, start, end int) (from, to int, ok bool) {
+	open := openBefore(w, start)
+	if open <= 0 || w[open] != '(' {
+		return 0, 0, false
+	}
+	// The argument holding the check: from the last top-level comma (or the
+	// parenthesis) before it.
+	argStart, d := open+1, 0
+	for j := open + 1; j < start; j++ {
+		switch w[j] {
+		case '(', '[', '{':
+			d++
+		case ')', ']', '}':
+			d--
+		case ',':
+			if d == 0 {
+				argStart = j + 1
+			}
+		}
+	}
+	if !keywordArg.MatchString(w[argStart:]) {
+		return 0, 0, false
+	}
+	callee := exprBefore(w, open)
+	if callee == "" || notCallee[callee] {
+		return 0, 0, false
+	}
+	return open - len(callee), open, true
+}
+
+// bareStatementCall reports whether the call whose callee starts at start is
+// a whole statement, its result unused.
+func bareStatementCall(w string, depth []int, start int) bool {
+	return bareCall.MatchString(strings.TrimSpace(w[stmtStart(w, depth, start):start]))
+}
+
+// keywordArg is an argument written name=value (not name == value).
+var keywordArg = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*=[^=]`)
+
 // notCallee are words before a parenthesis that are not a call.
 var notCallee = map[string]bool{"if": true, "while": true, "for": true, "switch": true, "return": true, "not": true, "and": true, "or": true, "elif": true, "assert": true}
 
@@ -408,14 +469,19 @@ func stmtEnd(w string, depth []int, i int) int {
 }
 
 var (
-	// decides follows a check whose result picks a branch: a ternary, or a
-	// short-circuit into a throw, return or abort.
-	decides = regexp.MustCompile(`^[^;]*?(?:\?[^?.]|(?:&&|\|\||\bor\b|\band\b)\s*(?:throw|return|raise|abort|panic|reject|next\())`)
+	// ternary follows a check whose result picks a ternary's branch.
+	ternary = regexp.MustCompile(`^[^;]*?\?[^?.]`)
+	// shortCircuit follows a check whose result short-circuits into a
+	// throw, return or abort.
+	shortCircuit = regexp.MustCompile(`^[^;]*?(?:&&|\|\||\bor\b|\band\b)\s*(?:throw|return|raise|abort|panic|reject|next\()`)
+	// decides is either.
+	decides = regexp.MustCompile(ternary.String() + `|` + shortCircuit.String())
 	// predicate is a check named for the answer it returns (isPrivate,
-	// is_private, hasHost, allowed): called on its own and ignored, it decides
+	// is_private, hasHost, allowed, Django's url_has_allowed_host_and_scheme):
+	// called on its own and ignored, it decides
 	// nothing. A check named for an action (validateUrl, assert_safe,
 	// checkSsrfHttpUrl) is called for the exception it throws.
-	predicate = regexp.MustCompile(`^(?:is|has|can|should|allowed|allows|contains|includes|matches)(?:[A-Z_0-9]|$)`)
+	predicate = regexp.MustCompile(`^(?:is|has|can|should|allowed|allows|contains|includes|matches)(?:[A-Z_0-9]|$)|^url_has_`)
 	bareCall  = regexp.MustCompile(`^(?:await\b\s*)?(?:[\w$]+\.)*$`)
 	// assignedTo is a statement that stores the check's result.
 	assignedTo = regexp.MustCompile(`^(?:(?:const|let|var|final|val|auto|bool|boolean)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]*)?:?=(?:[^=]|$)`)
@@ -513,11 +579,24 @@ func colonAtTopLevel(s string) bool {
 	return false
 }
 
-func used(w string, depth []int, start, end int) bool {
+func used(w string, depth []int, start, end int, requested string, reqStart int) bool {
 	raw := w[stmtStart(w, depth, start):start]
 	head := strings.TrimSpace(raw)
-	if guardOperand(raw) || !inOtherCall(raw) && decides.MatchString(w[end:stmtEnd(w, depth, end)]) {
+	tail := w[end:stmtEnd(w, depth, end)]
+	if guardOperand(raw) || !inOtherCall(raw) && shortCircuit.MatchString(tail) {
 		return true
+	}
+	if !inOtherCall(raw) && ternary.MatchString(tail) {
+		// A ternary stored in a local decides that local's value: it checks
+		// the request only if the local is what is requested, or a later
+		// guard tests it (#1341). const target = ok(u) ? u : FALLBACK;
+		// fetch(u) requests u unchecked.
+		// A request in one of the ternary's own branches is decided by it:
+		// const r = ok(u) ? await fetch(u) : null (#1343 review).
+		m := assignedTo.FindStringSubmatch(head)
+		if len(m) < 2 || mentionsPath(requested, map[string]bool{m[1]: true}) || reqStart > end && reqStart < stmtEnd(w, depth, end) {
+			return true
+		}
 	}
 	// A statement that is only the call: the check's whole name is the
 	// callee, and it is not a predicate.
@@ -814,6 +893,12 @@ func addPaths(names map[string]bool, expr string) {
 		if !strings.Contains(p, ".") && strings.HasPrefix(rest, "(") {
 			continue // fn( -- a function, not a value
 		}
+		if strings.HasPrefix(rest, "(") && p[0] >= 'A' && p[0] <= 'Z' {
+			// URI.create( -- a static call; its arguments are the values.
+			// As a path it would match every URI.create(...) in the window,
+			// so a check of another URL would count (#1341).
+			continue
+		}
 		p = strings.TrimSuffix(strings.TrimSuffix(p, "()"), ".toString")
 		if flowStop[p] || p == "" {
 			continue
@@ -873,6 +958,10 @@ type callSpec struct {
 	re *regexp.Regexp // matched on the masked code; ends at the opening parenthesis
 	// arg is the index of the URL argument.
 	arg int
+	// parse marks a call that builds a URL rather than requesting it
+	// (URI.create, new URL). Stored in a local that a later request uses,
+	// it is judged there, after any check of the local (#1341).
+	parse bool
 }
 
 var calls = map[lexctx.Lang][]callSpec{
@@ -891,12 +980,55 @@ var calls = map[lexctx.Lang][]callSpec{
 
 var javaCalls = []callSpec{
 	{re: regexp.MustCompile(`\.uri\s*\(`)},
-	{re: regexp.MustCompile(`\bURI\.create\s*\(`)},
-	{re: regexp.MustCompile(`\bnew\s+URL\s*\(`)},
+	{re: regexp.MustCompile(`\bURI\.create\s*\(`), parse: true},
+	{re: regexp.MustCompile(`\bnew\s+URL\s*\(`), parse: true},
 	{re: regexp.MustCompile(`\b(?:restTemplate|RT|rest|template)\.(?:getForObject|getForEntity|postForObject|postForEntity|exchange|put|delete)\s*\(`)},
 	{re: regexp.MustCompile(`\.target\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.(?:GET|POST|PUT|DELETE)\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.newBuilder\s*\(`)},
+}
+
+// parsedInto is the local a URL built at at is stored in: the name in
+// `URI uri = URI.create(url)` or `u = new URL(url)`.
+var parsedInto = regexp.MustCompile(`(?:^|[\s;{}(])(?:final\s+)?(?:[\w.<>\[\]]+\s+)?([A-Za-z_$][\w$]*)\s*=\s*$`)
+
+// requestedLater reports whether the URL built by the parse call at
+// [at, end] is stored in a local that a later request in its block is given:
+// that request is the one judged, with any check of the local before it.
+func requestedLater(mask []byte, text string, specs []callSpec, at, end int) bool {
+	ls := bytes.LastIndexAny(mask[:at], ";{}\n") + 1
+	m := parsedInto.FindStringSubmatch(string(mask[ls:at]))
+	if m == nil {
+		return false
+	}
+	local := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	// Only the block the parse is in: a local declared there is scoped to
+	// it, and the same name in another method is another variable (#1343
+	// review). A reassignment of a local declared further out errs toward
+	// keeping the parse as the finding.
+	limit := len(mask)
+	if o := enclosingBrace(string(mask), at); o >= 0 {
+		if c := matchBrace(string(mask), o); c > end {
+			limit = c
+		}
+	}
+	for _, sp := range specs {
+		if sp.parse {
+			continue
+		}
+		for _, r := range sp.re.FindAllIndex(mask[end:limit], -1) {
+			open := end + r[1] - 1
+			shut := matchClose(mask, open)
+			if shut < 0 {
+				continue
+			}
+			args := splitTop(mask, text, open+1, shut)
+			if len(args) > sp.arg && local.MatchString(args[sp.arg]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // skipped is code this rule does not read: tests, operator and vendored
@@ -941,6 +1073,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
+			if sp.parse && requestedLater(mask, text, specs, m[0], end) {
+				continue
+			}
 			window := windowAbove(text, m[0], 40)
 			if !userURL(url, window, 0) {
 				continue

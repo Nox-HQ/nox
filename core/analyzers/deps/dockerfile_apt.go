@@ -137,13 +137,22 @@ func packageSteps(content []byte) []stageSteps {
 		switch instr {
 		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
+			writes.bash = shellIsBash(joinSegs(segs))
 			continue
+		case "ENV":
+			if v, ok := envPathValue(joinSegs(segs)); ok {
+				dirs, unknown := pathValue(v)
+				writes.pathDirs = append(dirs, writes.pathDirs...)
+				writes.pathUnknown = writes.pathUnknown || unknown
+			}
 		case "WORKDIR":
 			writes.workdir = resolveDir(writes.workdir, strings.Trim(joinSegs(segs), `" `))
 		case "COPY", "ADD":
-			if writes.releaseWriter == "" && coversRelease(copyDest(segs[0].text), writes.workdir) {
+			dest := copyDest(segs[0].text)
+			if writes.releaseWriter == "" && coversRelease(dest, writes.workdir) {
 				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
 			}
+			writes.written = append(writes.written, pathRef{dest, writes.workdir})
 		}
 		if isRun {
 			// RUN --mount=type=cache,target=/var/cache/apt … and the other
@@ -318,6 +327,17 @@ func commandName(ws []shellWord) (name string, line int) {
 	return "", 0
 }
 
+// firstCommandWord is the first word of a command after its VAR=value
+// assignments, without reading through builtin or command.
+func firstCommandWord(ws []shellWord) string {
+	for _, w := range ws {
+		if !reEnvAssignment.MatchString(w.text) {
+			return w.text
+		}
+	}
+	return ""
+}
+
 // pkgManagers are the commands a pin is read from. A function or an alias by
 // one of these names runs instead of it.
 var pkgManagers = map[string]bool{"apt-get": true, "apt": true, "dpkg": true}
@@ -339,6 +359,167 @@ func isReleasePath(p string) bool {
 type stageWrites struct {
 	workdir       string
 	releaseWriter string
+	// written is every path an earlier instruction or command could have
+	// written, with the directory it was given in: what decides whether a
+	// system binary run later is still the image's own (#1337).
+	written []pathRef
+	// pathDirs are directories an ENV PATH= in the stage puts on PATH;
+	// pathUnknown, that an ENV PATH= named one nox cannot resolve.
+	pathDirs    []string
+	pathUnknown bool
+	// runPathDirs and runPathUnknown are the same for the RUN step being
+	// read: export PATH=... or a bare PATH=... assignment.
+	runPathDirs    []string
+	runPathUnknown bool
+	// bash is whether a SHELL instruction made bash the RUN shell.
+	bash bool
+}
+
+// defaultPathDirs are the directories on a Debian image's default PATH.
+var defaultPathDirs = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// pathValue reads a PATH value: its literal directories, and whether any
+// entry is one nox cannot resolve (another variable, a relative or empty
+// entry). $PATH and ${PATH} keep the directories already on it.
+func pathValue(v string) (dirs []string, unknown bool) {
+	v = strings.Trim(v, `"'`)
+	for _, e := range strings.Split(v, ":") {
+		switch {
+		case e == "$PATH" || e == "${PATH}":
+		case e == "" || strings.ContainsAny(e, "$`~") || !strings.HasPrefix(e, "/"):
+			unknown = true
+		default:
+			dirs = append(dirs, path.Clean(e))
+		}
+	}
+	return dirs, unknown
+}
+
+// envPathValue is the PATH an ENV instruction sets, if it sets one: ENV
+// PATH=/x:$PATH (among other KEY=value pairs) or the legacy ENV PATH /x.
+func envPathValue(args string) (string, bool) {
+	args = strings.TrimSpace(args)
+	if v, ok := strings.CutPrefix(args, "PATH "); ok {
+		return strings.TrimSpace(v), true
+	}
+	for _, f := range strings.Fields(args) {
+		if v, ok := strings.CutPrefix(f, "PATH="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// shellBuiltins run in the shell and are not looked up on PATH: the ones
+// dash, Debian's /bin/sh and the default RUN shell, has.
+var shellBuiltins = map[string]bool{
+	"echo": true, "printf": true, "cd": true, "test": true, "[": true, "true": true, "false": true,
+	"set": true, "unset": true, "export": true, "read": true, "shift": true, "exit": true, "return": true,
+	"eval": true, "exec": true, "trap": true, ".": true, ":": true, "alias": true,
+	"unalias": true, "local": true, "readonly": true, "wait": true,
+	"command": true, "type": true, "hash": true, "umask": true, "ulimit": true, "getopts": true,
+	"pwd": true, "times": true, "kill": true,
+}
+
+// bashBuiltins are builtins only bash has. Under dash they are looked up on
+// PATH like any program (#1339 review), so they count as builtins only when
+// a SHELL instruction names bash.
+var bashBuiltins = map[string]bool{
+	"declare": true, "typeset": true, "let": true, "source": true, "builtin": true,
+}
+
+// isBuiltin reports whether name runs inside the stage's shell.
+func (sw *stageWrites) isBuiltin(name string) bool {
+	return shellBuiltins[name] || sw != nil && sw.bash && bashBuiltins[name]
+}
+
+// shellIsBash reads a SHELL instruction's JSON argv and reports whether it
+// names bash.
+func shellIsBash(argvJSON string) bool {
+	var argv []string
+	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
+		return false
+	}
+	return path.Base(argv[0]) == "bash"
+}
+
+// replacedOnPath says why a command run by its bare name may not be the
+// image's own program, or "": PATH was set to something nox cannot
+// resolve, or the stage wrote a file of that name, or wrote into a
+// directory on PATH where that name would be found (#1339 review).
+func (sw *stageWrites) replacedOnPath(name string, cmdDirs []string, cmdUnknown bool) string {
+	if sw == nil || sw.isBuiltin(name) {
+		return ""
+	}
+	if cmdUnknown || sw.pathUnknown || sw.runPathUnknown {
+		return "PATH is set to something nox cannot resolve"
+	}
+	for _, r := range sw.written {
+		if r.p != "" && path.Base(path.Clean(r.p)) == name {
+			return "a file of that name was written earlier in the stage"
+		}
+	}
+	dirs := slices.Concat(cmdDirs, sw.runPathDirs, sw.pathDirs, defaultPathDirs)
+	for _, d := range dirs {
+		if sw.mayHaveWritten(path.Join(d, name)) {
+			return "the stage may have replaced " + path.Join(d, name)
+		}
+	}
+	return ""
+}
+
+// commandPath is the PATH a command's own assignments set: PATH=/x cmd, or
+// env PATH=/x cmd.
+func commandPath(ws []shellWord) (dirs []string, unknown, set bool) {
+	for _, w := range ws {
+		v, ok := strings.CutPrefix(w.text, "PATH=")
+		switch {
+		case ok:
+			d, u := pathValue(v)
+			dirs, unknown, set = append(dirs, d...), unknown || u, true
+		case reEnvAssignment.MatchString(w.text) || w.text == "env" || strings.HasSuffix(w.text, "/env") || strings.HasPrefix(w.text, "-"):
+		default:
+			return dirs, unknown, set
+		}
+	}
+	return dirs, unknown, set
+}
+
+// pathRef is a path as written, and the directory it resolves against.
+type pathRef struct{ p, cwd string }
+
+// mayHaveWritten reports whether something earlier in the stage could have
+// replaced target.
+func (sw *stageWrites) mayHaveWritten(target string) bool {
+	for _, r := range sw.written {
+		if coversPath(r.p, r.cwd, []string{target}) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordWrites notes every path ws could write: redirection targets and
+// every argument's path candidates, as the os-release rule reads them.
+func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
+	// apt-get install curl names a package, not a file; the distribution's
+	// own binaries are the image's as much as the base image's are.
+	if name, _ := commandName(ws); pkgManagers[path.Base(name)] {
+		return
+	}
+	for i, w := range ws {
+		if m := reRedirection.FindStringSubmatch(w.text); m != nil {
+			t := m[1]
+			if t == "" && i+1 < len(ws) {
+				t = ws[i+1].text
+			}
+			sw.written = append(sw.written, pathRef{t, cwd})
+			continue
+		}
+		for _, c := range pathCandidates(w.text) {
+			sw.written = append(sw.written, pathRef{c, cwd})
+		}
+	}
 }
 
 // coversRelease reports whether writing to p, resolved against cwd ("" when
@@ -346,7 +527,10 @@ type stageWrites struct {
 // above them, or a path nox cannot resolve (computed, a glob, relative to an
 // unknown directory). /etc/os-release is usually a link to
 // /usr/lib/os-release, so a write to either counts for both.
-func coversRelease(p, cwd string) bool {
+func coversRelease(p, cwd string) bool { return coversPath(p, cwd, releasePaths) }
+
+// coversPath is coversRelease for any set of target paths.
+func coversPath(p, cwd string, targets []string) bool {
 	if p == "" {
 		return false
 	}
@@ -365,12 +549,12 @@ func coversRelease(p, cwd string) bool {
 	}
 	if !strings.HasPrefix(p, "/") {
 		if cwd == "" {
-			return relativeCouldCover(p)
+			return relativeCouldCover(p, targets)
 		}
 		p = path.Join(cwd, p)
 	}
 	p = path.Clean(p)
-	for _, r := range releasePaths {
+	for _, r := range targets {
 		if p == r || p == "/" || strings.HasPrefix(r, p+"/") {
 			return true
 		}
@@ -382,13 +566,13 @@ func coversRelease(p, cwd string) bool {
 // does not know, could name an os-release file or a directory above it:
 // os-release, etc, lib/os-release, ".", or anything climbing with "..".
 // Other words (install, a package name) cannot.
-func relativeCouldCover(p string) bool {
+func relativeCouldCover(p string, targets []string) bool {
 	p = path.Clean(p)
 	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
 		return true
 	}
 	ps := strings.Split(p, "/")
-	for _, r := range releasePaths {
+	for _, r := range targets {
 		rs := strings.Split(strings.TrimPrefix(r, "/"), "/")
 		for i := 0; i+len(ps) <= len(rs); i++ {
 			if slices.Equal(rs[i:i+len(ps)], ps) {
@@ -505,12 +689,54 @@ func interpreterFamily(base string) string {
 // interpreter given a script, a module or stdin instead of -c/-e code, or a
 // program named by its path (./install.sh, /tmp/x). That code can write an
 // os-release file, so it ends the exemption like a write does.
-func runsUnreadCode(ws []shellWord) string {
+//
+// A system binary (/bin, /sbin, /usr/bin, /usr/sbin; not /usr/local) is the
+// image's own unless something earlier in the stage could have replaced it
+// (#1337); env runs what follows it. A bare name is checked against what the
+// stage wrote and against PATH (replacedOnPath).
+//
+// Limits: the rule errs toward ending the exemption, which only makes a pin
+// whose own step sources os-release a step nox cannot see, never a false
+// clear. pip install and npm/pnpm/yarn end it although many packages run
+// nothing; cargo, mvn, gradle, go generate and bundle are not recognised;
+// writes made outside the stage, other than COPY --from into it, are not
+// seen. Build tools that run the project's own
+// code are read like an interpreter given a script: make (Makefile recipes),
+// pip install (a source distribution's setup.py), npm, yarn and pnpm
+// (package scripts), npx (a package's binary).
+func runsUnreadCode(ws []shellWord, sw *stageWrites) string {
 	name, line := commandName(ws)
 	if name == "" {
 		return ""
 	}
 	base := path.Base(name)
+	if base == "env" {
+		if rest := envCommand(ws, name); len(rest) > 0 {
+			dirs, unknown, set := commandPath(ws)
+			if set && !strings.Contains(rest[0].text, "/") {
+				if why := sw.replacedOnPath(rest[0].text, dirs, unknown); why != "" {
+					return fmt.Sprintf("%#q at line %d (%s)", rest[0].text, rest[0].line, why)
+				}
+			}
+			return runsUnreadCode(rest, sw)
+		}
+	}
+	// commandName reads through `builtin`, which only bash has: under dash
+	// the word is itself a program looked up on PATH (#1339 review).
+	if first := firstCommandWord(ws); first == "builtin" && !sw.isBuiltin(first) {
+		if why := sw.replacedOnPath(first, nil, false); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", first, line, why)
+		}
+	}
+	if !strings.Contains(name, "/") {
+		dirs, unknown, _ := commandPath(ws)
+		if why := sw.replacedOnPath(name, dirs, unknown); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", name, line, why)
+		}
+	}
+	if why := buildToolRuns(base, wordsAfter(ws, name)); why != "" {
+		return fmt.Sprintf("%#q at line %d (%s)", name, line, why)
+	}
 	switch {
 	case interpreter.MatchString(base):
 		inline := inlineCode[interpreterFamily(base)]
@@ -521,14 +747,76 @@ func runsUnreadCode(ws []shellWord) string {
 		}
 		return fmt.Sprintf("%#q at line %d (code nox does not read)", name, line)
 	case strings.Contains(name, "/") && !pkgManagers[base]:
+		if systemBinary.MatchString(path.Clean(name)) && (sw == nil || !sw.mayHaveWritten(path.Clean(name))) {
+			return ""
+		}
 		return fmt.Sprintf("%#q at line %d (a program nox does not read)", name, line)
 	}
 	return ""
 }
 
+var systemBinary = regexp.MustCompile(`^/(?:usr/)?s?bin/[^/]+$`)
+
+// envCommand is the command env runs: the words after env's options and
+// VAR=value assignments, or nil when env only prints the environment.
+func envCommand(ws []shellWord, name string) []shellWord {
+	i := 0
+	for i < len(ws) && ws[i].text != name {
+		i++
+	}
+	for i++; i < len(ws); i++ {
+		t := ws[i].text
+		switch {
+		case t == "-u" || t == "--unset" || t == "-C" || t == "--chdir" || t == "-S":
+			i++
+		case strings.HasPrefix(t, "-") || reEnvAssignment.MatchString(t):
+		default:
+			return ws[i:]
+		}
+	}
+	return nil
+}
+
+// buildToolRuns says what project code a build tool runs, or "".
+func buildToolRuns(base string, args []string) string {
+	sub := ""
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			sub = a
+			break
+		}
+	}
+	switch base {
+	case "make", "gmake":
+		return "Makefile recipes nox does not read"
+	case "pip", "pip3", "pipx":
+		if sub == "install" {
+			return "package build code nox does not read"
+		}
+	case "npm", "pnpm":
+		if npmRuns[sub] {
+			return "package scripts nox does not read"
+		}
+	case "yarn":
+		if sub == "" || npmRuns[sub] || sub == "build" || sub == "dev" {
+			return "package scripts nox does not read"
+		}
+	case "npx", "pnpx":
+		return "a package's code nox does not read"
+	}
+	return ""
+}
+
+// npmRuns are npm/pnpm/yarn subcommands that run package scripts or code.
+var npmRuns = map[string]bool{
+	"install": true, "i": true, "ci": true, "add": true, "run": true, "run-script": true,
+	"exec": true, "x": true, "test": true, "t": true, "start": true, "restart": true,
+	"rebuild": true, "dlx": true,
+}
+
 // writesRelease says what in a command could write an os-release file, or
 // "". cwd is the directory it runs in ("" when not known).
-func writesRelease(ws []shellWord, cwd string) string {
+func writesRelease(ws []shellWord, cwd string, sw *stageWrites) string {
 	for i, w := range ws {
 		m := reRedirection.FindStringSubmatch(w.text)
 		if m == nil {
@@ -554,8 +842,17 @@ func writesRelease(ws []shellWord, cwd string) string {
 	// open(). No list of writers is complete, so every argument that could
 	// name an os-release file, or a directory above one, ends the exemption.
 	// Over-reaching costs only the exemption, never a false clear.
-	if why := runsUnreadCode(ws); why != "" {
+	if why := runsUnreadCode(ws, sw); why != "" {
 		return why
+	}
+	// A package file installed directly can carry any file, /etc/os-release
+	// included: dpkg -i x.deb, apt-get install ./x.deb.
+	if pm, _ := commandName(ws); pkgManagers[path.Base(pm)] {
+		for _, w := range ws {
+			if strings.HasSuffix(w.text, ".deb") {
+				return fmt.Sprintf("%#q at line %d (installs %s, which can hold any file)", pm, w.line, w.text)
+			}
+		}
 	}
 	name, _ := commandName(ws)
 	for _, w := range ws {
@@ -836,9 +1133,10 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
 			}
 			cmd.raw = cmd.words
-			if w := writesRelease(cmd.words, sw.workdir); w != "" && sw.releaseWriter == "" {
+			if w := writesRelease(cmd.words, sw.workdir, sw); w != "" && sw.releaseWriter == "" {
 				sw.releaseWriter = w
 			}
+			sw.recordWrites(cmd.words, sw.workdir)
 			return []shellCmd{cmd}
 		}
 	}
@@ -979,18 +1277,24 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 	var out []shellCmd
 	skipper := "" // the first earlier command that can end the step
 	cwd := sw.workdir
+	// A RUN step is a fresh shell: PATH changes made in it end with it.
+	savedDirs, savedUnknown := sw.runPathDirs, sw.runPathUnknown
+	sw.runPathDirs, sw.runPathUnknown = nil, false
+	defer func() { sw.runPathDirs, sw.runPathUnknown = savedDirs, savedUnknown }()
 	wrote := func(ws []shellWord) {
 		if sw.releaseWriter != "" {
 			return
 		}
-		sw.releaseWriter = writesRelease(ws, cwd)
+		sw.releaseWriter = writesRelease(ws, cwd, sw)
 		for _, w := range ws {
 			for _, c := range substCmds(w) {
 				if sw.releaseWriter == "" {
-					sw.releaseWriter = writesRelease(c.raw, cwd)
+					sw.releaseWriter = writesRelease(c.raw, cwd, sw)
 				}
+				sw.recordWrites(c.raw, cwd)
 			}
 		}
+		sw.recordWrites(ws, cwd)
 	}
 	for i, it := range items {
 		last := i == len(items)-1
@@ -1009,6 +1313,17 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 					skipper = ender(c.words, c.subshell, c.defines, c.defLine, sw.releaseWriter)
 				}
 				wrote(c.words)
+				// export PATH=... or a bare PATH=... changes PATH for the
+				// rest of the step.
+				if name, _ := commandName(c.words); name == "export" || name == "" {
+					for _, w := range c.words {
+						if v, ok := strings.CutPrefix(w.text, "PATH="); ok {
+							d, u := pathValue(v)
+							sw.runPathDirs = append(d, sw.runPathDirs...)
+							sw.runPathUnknown = sw.runPathUnknown || u
+						}
+					}
+				}
 				if name, _ := commandName(c.words); name == "cd" {
 					// A cd in a subshell or a branch leaves the directory
 					// of what follows unknown.

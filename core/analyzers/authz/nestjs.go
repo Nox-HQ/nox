@@ -19,7 +19,9 @@ import (
 //     `@UseGuards(...)` on its class or method, or by an authenticating guard
 //     registered application-wide (`app.useGlobalGuards(...)`, a provider
 //     `{ provide: APP_GUARD, useClass: ... }`);
-//   - a guard named like a role or permission check sets Authz, not Authn;
+//   - a guard named like a role or permission check sets Authz, not Authn,
+//     and so does a role, permission or policy decorator (@Roles,
+//     @Permissions, @CheckPolicies) that such a guard reads;
 //   - `@Public()` and its lookalikes mark the route public on purpose, which is
 //     intent and never a missing-authentication lead;
 //   - a guard this reader cannot name as access control (not a rate limiter, not
@@ -35,6 +37,13 @@ import (
 // and inherited controller routes are not followed; GraphQL resolvers, gateways
 // and microservice patterns are not HTTP routes here; and AUTHZ-001's body
 // analysis does not run over these handlers.
+
+// nestRoleMetaRe: a decorator that declares the role, permission or policy a
+// route needs (`@Roles('admin')`, `@Permissions('unit:write')`,
+// `@CheckPolicies(...)`). It is metadata a guard reads, usually one
+// registered application-wide; the developer has stated the route is
+// restricted, so it sets Authz.
+var nestRoleMetaRe = regexp.MustCompile(`^(?:Roles|HasRoles|RequireRoles?|Permissions|HasPermissions?|RequirePermissions?|Policies|CheckPolicies|Abilities|CheckAbilit(?:y|ies)|Authorize|Scopes|RequireScopes?)$`)
 
 var (
 	nestImportRe  = regexp.MustCompile(`from\s+['"]@nestjs/|require\(\s*['"]@nestjs/`)
@@ -685,6 +694,10 @@ func nestApplyDecorator(f *jsFile, d nestDecorator, authn, authz *string, unseen
 	switch {
 	case nestPublicRe.MatchString(d.name):
 		*public = true
+	case nestRoleMetaRe.MatchString(d.name):
+		if *authz == "" {
+			*authz = "@" + d.name
+		}
 	case d.name == "UseGuards":
 		for _, name := range nestGuardNames(f, d) {
 			label := "@UseGuards(" + name + ")"

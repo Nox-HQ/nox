@@ -105,7 +105,7 @@ func TestSSRFCheckIsUsedAndCurrent(t *testing.T) {
 		{"Set built from the allowlist", "server/a.ts", "const host = new URL(webhook.url).host;\nif (!new Set(ALLOWED_HOSTS).has(host)) throw err;\nawait fetch(webhook.url);\n"},
 		{"python set() of the allowlist", "app/hooks.py", "host = urlparse(hook.url).hostname\nif host not in set(ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"result assigned, then tested", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host);\nif (!ok) return res.status(400).end();\nawait fetch(webhook.url);\n"},
-		{"ternary", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(webhook.url);\n"},
+		{"ternary", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(target);\n"},
 		{"returned", "server/a.ts", "if (x) {\n  return isPrivate(webhook.url);\n}\nawait fetch(webhook.url);\n"},
 		{"assert", "app/hooks.py", "assert not is_private(hook.url)\nrequests.post(hook.url)\n"},
 		{"require", "server/a.ts", "require(ALLOWED_HOSTS.includes(new URL(webhook.url).host));\nawait fetch(webhook.url);\n"},
@@ -178,11 +178,53 @@ func TestSSRFResidualsAfter1327(t *testing.T) {
 	neg := []struct{ name, path, src string }{
 		{"each hop checked before its request", "server/a.ts", "let target = req.body.callbackUrl;\nfor (let i = 0; i < 5; i++) {\n  if (!isAllowedHost(target)) throw err;\n  const r = await fetch(target);\n  target = r.headers.get('location');\n}\n"},
 		{"guard under an outer if", "server/a.ts", "if (webhook) {\n  if (!isAllowedHost(webhook.url)) throw err;\n}\nawait fetch(webhook.url);\n"},
-		{"ternary picking the url", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(webhook.url);\n"},
+		{"ternary picking the url", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(target);\n"},
 		{"else-if guard", "server/a.ts", "if (!webhook) return;\nelse if (isPrivate(webhook.url)) throw err;\nawait fetch(webhook.url);\n"},
 		{"python guard on one line", "app/hooks.py", "if is_private(hook.url): raise ValueError()\nrequests.post(hook.url)\n"},
 		{"any() of the allowlist", "app/hooks.py", "host = urlparse(hook.url).hostname\nif not any(host.endswith(d) for d in ALLOWED_DOMAINS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"guard and request on one line", "server/a.ts", "if (!isAllowedHost(webhook.url)) throw err; await fetch(webhook.url);\n"},
+	}
+	for _, c := range neg {
+		if got := count(c.path, c.src); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
+	}
+}
+
+// #1341: a ternary decides the value it assigns, not a request of another
+// value; a Java URL parsed into a local is requested where the local is; a
+// Django host check is a check.
+func TestSSRFAfter1338Review(t *testing.T) {
+	pos := []struct{ name, path, src string }{
+		{"ternary picks target, the request uses the raw url", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(webhook.url);\n"},
+		{"java parse, request, no check", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  return rest.getForObject(uri, String.class);\n"},
+		{"java parse, check of another value, request", "Ctl.java", "String probe(@RequestParam String url, @RequestParam String other){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(URI.create(other).getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n"},
+		{"java parse stored, a later request of something else", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  audit(uri);\n  return rest.getForObject(HEALTH_URL, String.class);\n"},
+		{"java parse opened in one method, same local requested in another", "Ctl.java", "String a(@RequestParam String url) throws Exception {\n  URL u = new URL(url);\n  return read(u.openStream());\n}\nString b() throws Exception {\n  URL u = new URL(\"https://api.example.com\");\n  return rest.getForObject(u.toString(), String.class);\n}\n"},
+		{"allowlist inside another argument of a guarded call", "app/hooks.py", "if not record(len(ALLOWED_HOSTS), hook.url):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"allowlist passed to a log call as a keyword", "app/hooks.py", "log.info('x', allowed_hosts=ALLOWED_HOSTS, url=hook.url)\nrequests.post(hook.url)\n"},
+		{"java new URL opened, never passed to a request", "Ctl.java", "String probe(@RequestParam String url){\n  URL u = new URL(url);\n  return read(u.openStream());\n"},
+		{"django check of another field", "app/hooks.py", "if not url_has_allowed_host_and_scheme(hook.next, allowed_hosts=settings.ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"django check result ignored", "app/hooks.py", "url_has_allowed_host_and_scheme(hook.url, allowed_hosts=settings.ALLOWED_HOSTS)\nrequests.post(hook.url)\n"},
+	}
+	for _, c := range pos {
+		if got := count(c.path, c.src); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+	neg := []struct{ name, path, src string }{
+		{"assigned ternary whose branch is the request", "server/a.ts", "const r = isAllowedHost(webhook.url) ? await fetch(webhook.url) : null;\n"},
+		{"assigned ternary whose false branch is the request", "server/a.ts", "const r = isPrivate(webhook.url) ? null : await fetch(webhook.url);\n"},
+		{"java parse and request in one method, another method after", "Ctl.java", "String a(@RequestParam String url){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n}\nString b(){ return \"\"; }\n"},
+		{"ternary result tested by a guard", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? true : false;\nif (!ok) throw err;\nawait fetch(webhook.url);\n"},
+		{"java URI.create, check, request", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n"},
+		{"java new URL, check, request", "Ctl.java", "String probe(@RequestParam String url){\n  URL u = new URL(url);\n  if (!ALLOWED_HOSTS.contains(u.getHost())) throw new X();\n  return rest.getForObject(u.toURI(), String.class);\n"},
+		{"java final URI, check, uri()", "Ctl.java", "String probe(@RequestParam String url){\n  final URI target = URI.create(url.trim());\n  if (!ALLOWED_HOSTS.contains(target.getHost())) throw new X();\n  return client.get().uri(target).retrieve();\n"},
+		{"django url_has_allowed_host_and_scheme", "app/hooks.py", "if not url_has_allowed_host_and_scheme(hook.url, allowed_hosts=settings.ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"django is_safe_url", "app/hooks.py", "if not is_safe_url(hook.url, allowed_hosts={request.get_host()}):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"keyword allowlist whose value is not named as one", "app/hooks.py", "if not host_ok(hook.url, allowed_hosts=HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"django positional allowlist", "app/hooks.py", "if not url_has_allowed_host_and_scheme(hook.url, {request.get_host()}):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"own validator given allowed_hosts=", "app/hooks.py", "if not host_ok(hook.url, allowed_hosts=ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 	}
 	for _, c := range neg {
 		if got := count(c.path, c.src); got != 0 {
