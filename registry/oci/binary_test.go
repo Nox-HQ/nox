@@ -68,3 +68,59 @@ func TestFindPluginBinary(t *testing.T) {
 		}
 	})
 }
+
+// Windows reports no execute bits (os.Stat gives 0444 or 0666), so there a
+// regular file is a program by its extension, and the short name is matched
+// without it. GoReleaser's Windows archive of an official plugin holds
+// nox-plugin-taint-analysis.exe next to LICENSE, README.md and plugin.yaml
+// (#1333).
+func TestFindPluginBinaryOnWindows(t *testing.T) {
+	defer func(g string) { goos = g }(goos)
+	goos = "windows"
+
+	cases := []struct {
+		name  string
+		files []string
+		want  string // "" = the short-name fallback
+	}{
+		{"repo-named .exe (the release archive)", []string{"LICENSE", "README.md", "plugin.yaml", "nox-plugin-taint-analysis.exe"}, "nox-plugin-taint-analysis.exe"},
+		{"short name with .exe wins", []string{"nox-plugin-taint-analysis.exe", "taint-analysis.exe"}, "taint-analysis.exe"},
+		{"case does not matter", []string{"README.md", "Nox-Plugin-Taint-Analysis.EXE", "updater.exe"}, "Nox-Plugin-Taint-Analysis.EXE"},
+		{"sole .exe, unrelated name", []string{"CHANGELOG.md", "scanner.exe"}, "scanner.exe"},
+		{"a .com program", []string{"LICENSE", "taint-analysis.com"}, "taint-analysis.com"},
+		{"a library is not a program", []string{"helper.dll", "nox-plugin-taint-analysis.exe"}, "nox-plugin-taint-analysis.exe"},
+		{"scripts are not run directly", []string{"install.bat", "setup.ps1", "run.cmd"}, ""},
+		{"no extension is not a program", []string{"taint-analysis-data"}, ""},
+		{"two unrelated programs are ambiguous", []string{"a.exe", "b.exe"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range c.files {
+				writeMode(t, dir, f, 0o644)
+			}
+			want := filepath.Join(dir, "taint-analysis")
+			if c.want != "" {
+				want = filepath.Join(dir, c.want)
+			}
+			if got := findPluginBinary(dir, "nox/taint-analysis"); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Off Windows an .exe without execute bits is not a program: the extension
+// rule is Windows's alone.
+func TestFindPluginBinaryExtensionIsWindowsOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("execute bits are POSIX-specific")
+	}
+	defer func(g string) { goos = g }(goos)
+	goos = "linux"
+	dir := t.TempDir()
+	writeMode(t, dir, "nox-plugin-taint-analysis.exe", 0o644)
+	if got, want := findPluginBinary(dir, "nox/taint-analysis"), filepath.Join(dir, "taint-analysis"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
