@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `nox model`'s "what nox cannot see" contradicted the scan on which frameworks' routes are read ([#1263](https://github.com/Nox-HQ/nox/issues/1263)). It said gorilla/mux was not enumerated and left out actix-web, while the same scan's `lead_checks` named both. Both now come from one list, `authz.RouteReaders`, and a test keeps `lead_checks` and the model in step. `docs/threat-model.md` names every reader too.
 - The Go route reader did not see authentication applied where a router is
   mounted (#1250). A router a function builds and returns (`return mux`, or
   `return securityHeaders(mux)`) is now linked where a caller mounts it with
