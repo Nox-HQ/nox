@@ -695,6 +695,79 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 	}
 }
 
+// packageManagerUnread says why the package manager a command runs, or a
+// wrapper that runs it, may not be the image's own, or "": a write earlier
+// in the stage named it, or a directory on PATH ahead of the image's own
+// copy, or it runs from outside the system directories. A pin is only as
+// good as the program that installs it (#1352).
+//
+// Unlike the os-release exemption, which ends on any write nox cannot place,
+// this asks for evidence: a write that names the program or a directory
+// above it. A computed path or a PATH nox cannot resolve would otherwise
+// distrust every pin that follows.
+func packageManagerUnread(ws []shellWord, sw *stageWrites) string {
+	cmd, _ := unwrapAll(ws)
+	if sw == nil || len(cmd) == 0 || !pkgManagers[path.Base(cmd[0].text)] {
+		return ""
+	}
+	dirs, _, _ := commandPath(ws)
+	progs := []shellWord{}
+	for rest := ws; ; {
+		_, w, next, ok := unwrapOne(rest)
+		if !ok {
+			break
+		}
+		progs = append(progs, w)
+		rest = next
+	}
+	progs = append(progs, cmd[0])
+	for _, w := range progs {
+		if why := sw.programReplaced(w.text, dirs); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", w.text, w.line, why)
+		}
+	}
+	return ""
+}
+
+// programReplaced says how the stage replaced the program prog, named by
+// its path or found on PATH, or "". Only writes nox can resolve count.
+func (sw *stageWrites) programReplaced(prog string, cmdDirs []string) string {
+	if strings.Contains(prog, "/") {
+		prog = path.Clean(prog)
+		switch {
+		case !systemBinary.MatchString(prog):
+			return "a program nox does not read"
+		case sw.resolvedWrite(prog):
+			return "the stage may have replaced it"
+		}
+		return ""
+	}
+	// Any directory on PATH that the stage wrote the name into may be
+	// searched first.
+	for _, d := range slices.Concat(cmdDirs, sw.runPathDirs, sw.pathDirs, defaultPathDirs) {
+		if sw.resolvedWrite(path.Join(d, prog)) {
+			return "the stage may have replaced " + path.Join(d, prog)
+		}
+	}
+	return ""
+}
+
+// resolvedWrite reports whether a write earlier in the stage covers target:
+// target or a directory above it. A computed path ($OUT, a command's
+// output) is not counted: it would distrust every pin after > "$LOG".
+func (sw *stageWrites) resolvedWrite(target string) bool {
+	targets := usrMergeAliases(target)
+	for _, r := range sw.written {
+		if strings.ContainsAny(r.p, "$`~") {
+			continue
+		}
+		if coversPath(r.p, r.cwd, targets) {
+			return true
+		}
+	}
+	return false
+}
+
 // coversRelease reports whether writing to p, resolved against cwd ("" when
 // not known), could change an os-release file: one of them, a directory
 // above them, or a path nox cannot resolve (computed, a glob, relative to an
@@ -1624,6 +1697,8 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 				why := whyNotFailing
 				if skipper != "" {
 					trusted, why = false, "after "+skipper+", which can end the step before it runs"
+				} else if pm := packageManagerUnread(c.words, sw); pm != "" {
+					trusted, why = false, "run by "+pm+", which need not install what it names"
 				}
 				if c.defines == "" {
 					out = append(out, shellCmd{words: stripRedirections(c.words), raw: c.words, trusted: trusted, why: why})
