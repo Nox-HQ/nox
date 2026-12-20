@@ -173,6 +173,9 @@ func TestFindPluginBinaryPrefersTheExactStem(t *testing.T) {
 		{"windows", 0o644, []string{"a-taint-analysis-helper.exe", "x-taint-analysis.exe"}, "x-taint-analysis.exe"},
 		{"linux", 0o755, []string{"a-taint-analysis-updater", "nox-plugin-taint-analysis"}, "nox-plugin-taint-analysis"},
 		{"linux", 0o755, []string{"a-taint-analysis-helper", "x-taint-analysis"}, "x-taint-analysis"},
+		// A shorter name that is not the stem does not beat the stem.
+		{"windows", 0o644, []string{"nox-plugin-taint-analysis.exe", "taint-analysis-cli.exe"}, "nox-plugin-taint-analysis.exe"},
+		{"linux", 0o755, []string{"nox-plugin-taint-analysis", "taint-analysis-cli"}, "nox-plugin-taint-analysis"},
 	}
 	for _, c := range cases {
 		t.Run(c.goos+"/"+c.want, func(t *testing.T) {

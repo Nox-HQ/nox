@@ -103,6 +103,13 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 			_ = os.RemoveAll(tmpDir)
 		}
 	}()
+	// Every write goes through root, so no link an earlier entry created can
+	// take a later one outside tmpDir (#1367 review).
+	root, err := os.OpenRoot(tmpDir)
+	if err != nil {
+		return nil, fmt.Errorf("opening temp dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
 
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -142,22 +149,23 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 			return nil, err
 		}
 
-		target := filepath.Join(tmpDir, filepath.Clean(hdr.Name))
+		rel := filepath.Clean(hdr.Name)
+		target := filepath.Join(tmpDir, rel)
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o777|0o755); err != nil {
+			if err := root.MkdirAll(rel, os.FileMode(hdr.Mode)&0o777|0o755); err != nil {
 				return nil, fmt.Errorf("creating directory %s: %w", hdr.Name, err)
 			}
 
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 				return nil, fmt.Errorf("creating parent for %s: %w", hdr.Name, err)
 			}
 			// Bound this entry to the remaining budget. extractFile reads at most
 			// remaining+1 bytes so we can distinguish "exactly at the limit"
 			// (allowed) from "over the limit" (rejected) exactly.
-			n, err := extractFile(target, tr, hdr.FileInfo().Mode(), remaining)
+			n, err := extractFile(root, rel, tr, hdr.FileInfo().Mode(), remaining)
 			if err != nil {
 				return nil, fmt.Errorf("extracting %s: %w", hdr.Name, err)
 			}
@@ -171,7 +179,10 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 			if err := confinedLink(tmpDir, target, hdr.Linkname, hdr.Name); err != nil {
 				return nil, err
 			}
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return nil, fmt.Errorf("creating parent for %s: %w", hdr.Name, err)
+			}
+			if err := root.Symlink(hdr.Linkname, rel); err != nil {
 				return nil, fmt.Errorf("creating symlink %s: %w", hdr.Name, err)
 			}
 			extracted = append(extracted, filepath.Clean(hdr.Name))
@@ -179,6 +190,7 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 	}
 
 	// Atomic rename: remove destination if it exists, then rename temp.
+	_ = root.Close()
 	_ = os.RemoveAll(dstDir)
 	if err := os.Rename(tmpDir, dstDir); err != nil {
 		return nil, fmt.Errorf("renaming extracted dir: %w", err)
@@ -241,15 +253,19 @@ func confinedLink(root, target, link, name string) error {
 	return nil
 }
 
-// extractFile writes a tar entry to disk atomically, reading at most limit+1
-// bytes from r. It returns the number of bytes written. Reading one byte past
-// the limit lets the caller detect an over-budget entry exactly (n > limit)
-// while an entry sized exactly at the limit still succeeds. Because at most
-// limit+1 bytes are ever written before the caller aborts and removes the temp
-// dir, a decompression bomb cannot write unbounded output to disk.
-func extractFile(target string, r io.Reader, mode os.FileMode, limit int64) (int64, error) {
-	tmp := target + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode&0o777|0o644)
+// extractFile writes an archive entry to rel under root, reading at most
+// limit+1 bytes from r, and returns the number of bytes written. Reading one
+// byte past the limit lets the caller detect an over-budget entry exactly
+// (n > limit) while an entry sized exactly at the limit still succeeds.
+// Because at most limit+1 bytes are ever written before the caller aborts and
+// removes the temp dir, a decompression bomb cannot write unbounded output.
+//
+// The entry is written to a new temporary name (O_EXCL: never an existing
+// file or link) and renamed into place, all through root, so nothing an
+// earlier entry created can redirect the write (#1367 review).
+func extractFile(root *os.Root, rel string, r io.Reader, mode os.FileMode, limit int64) (int64, error) {
+	tmp := rel + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o777|0o644)
 	if err != nil {
 		return 0, err
 	}
@@ -257,13 +273,13 @@ func extractFile(target string, r io.Reader, mode os.FileMode, limit int64) (int
 	n, err := io.Copy(f, io.LimitReader(r, limit+1))
 	if err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
+		_ = root.Remove(tmp)
 		return n, err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
+		_ = root.Remove(tmp)
 		return n, err
 	}
 
-	return n, os.Rename(tmp, target)
+	return n, root.Rename(tmp, rel)
 }

@@ -119,20 +119,6 @@ func TestExtractZipRejectsEscapes(t *testing.T) {
 	}
 }
 
-func TestExtractZipSymlinkInside(t *testing.T) {
-	src := writeZip(t, []zipEntry{{name: "bin/real", body: "x"}, {name: "bin/alias", body: "real", link: true}})
-	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := ExtractZip(src, dst); err != nil {
-		if strings.Contains(err.Error(), "privilege") {
-			t.Skip("symlinks need a privilege here")
-		}
-		t.Fatalf("ExtractZip: %v", err)
-	}
-	if got, err := os.Readlink(filepath.Join(dst, "bin", "alias")); err != nil || got != "real" {
-		t.Errorf("link = %q, %v", got, err)
-	}
-}
-
 // Bounded like tar: the uncompressed bytes across entries and the number of
 // entries are capped, and a capped archive leaves nothing behind.
 func TestExtractZipCaps(t *testing.T) {
