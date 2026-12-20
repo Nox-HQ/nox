@@ -200,6 +200,9 @@ func TestSSRFAfter1338Review(t *testing.T) {
 		{"java parse, request, no check", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  return rest.getForObject(uri, String.class);\n"},
 		{"java parse, check of another value, request", "Ctl.java", "String probe(@RequestParam String url, @RequestParam String other){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(URI.create(other).getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n"},
 		{"java parse stored, a later request of something else", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  audit(uri);\n  return rest.getForObject(HEALTH_URL, String.class);\n"},
+		{"java parse opened in one method, same local requested in another", "Ctl.java", "String a(@RequestParam String url) throws Exception {\n  URL u = new URL(url);\n  return read(u.openStream());\n}\nString b() throws Exception {\n  URL u = new URL(\"https://api.example.com\");\n  return rest.getForObject(u.toString(), String.class);\n}\n"},
+		{"allowlist inside another argument of a guarded call", "app/hooks.py", "if not record(len(ALLOWED_HOSTS), hook.url):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"allowlist passed to a log call as a keyword", "app/hooks.py", "log.info('x', allowed_hosts=ALLOWED_HOSTS, url=hook.url)\nrequests.post(hook.url)\n"},
 		{"java new URL opened, never passed to a request", "Ctl.java", "String probe(@RequestParam String url){\n  URL u = new URL(url);\n  return read(u.openStream());\n"},
 		{"django check of another field", "app/hooks.py", "if not url_has_allowed_host_and_scheme(hook.next, allowed_hosts=settings.ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"django check result ignored", "app/hooks.py", "url_has_allowed_host_and_scheme(hook.url, allowed_hosts=settings.ALLOWED_HOSTS)\nrequests.post(hook.url)\n"},
@@ -210,6 +213,9 @@ func TestSSRFAfter1338Review(t *testing.T) {
 		}
 	}
 	neg := []struct{ name, path, src string }{
+		{"assigned ternary whose branch is the request", "server/a.ts", "const r = isAllowedHost(webhook.url) ? await fetch(webhook.url) : null;\n"},
+		{"assigned ternary whose false branch is the request", "server/a.ts", "const r = isPrivate(webhook.url) ? null : await fetch(webhook.url);\n"},
+		{"java parse and request in one method, another method after", "Ctl.java", "String a(@RequestParam String url){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n}\nString b(){ return \"\"; }\n"},
 		{"ternary result tested by a guard", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? true : false;\nif (!ok) throw err;\nawait fetch(webhook.url);\n"},
 		{"java URI.create, check, request", "Ctl.java", "String probe(@RequestParam String url){\n  URI uri = URI.create(url);\n  if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new X();\n  return rest.getForObject(uri, String.class);\n"},
 		{"java new URL, check, request", "Ctl.java", "String probe(@RequestParam String url){\n  URL u = new URL(url);\n  if (!ALLOWED_HOSTS.contains(u.getHost())) throw new X();\n  return rest.getForObject(u.toURI(), String.class);\n"},

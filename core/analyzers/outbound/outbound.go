@@ -232,6 +232,7 @@ func checksDestination(window, url string, reqStart, reqEnd int) bool {
 			}
 		}
 		start, end := m[0], m[1]
+		byKeyword := false
 		ok := consults(window, start, end, names)
 		for !ok {
 			// A check passed whole to a call is that call:
@@ -241,6 +242,7 @@ func checksDestination(window, url string, reqStart, reqEnd int) bool {
 				// A check given as a keyword argument is the call it is
 				// given to: host_ok(url, allowed_hosts=ALLOWED_HOSTS).
 				ls, le, lifted = liftKeyword(window, start, end)
+				byKeyword = lifted
 			}
 			if !lifted {
 				break
@@ -248,7 +250,14 @@ func checksDestination(window, url string, reqStart, reqEnd int) bool {
 			start, end = ls, le
 			ok = consults(window, start, end, names)
 		}
-		if ok && used(window, depth, start, end, url) {
+		// A call lifted to by a keyword argument is a check only when
+		// something decides on its result: called as a statement, it is as
+		// likely log.info(..., allowed_hosts=ALLOWED_HOSTS, url=u) (#1343
+		// review).
+		if byKeyword && bareStatementCall(window, depth, start) {
+			continue
+		}
+		if ok && used(window, depth, start, end, url, reqStart) {
 			return true
 		}
 	}
@@ -394,6 +403,12 @@ func liftKeyword(w string, start, end int) (from, to int, ok bool) {
 		return 0, 0, false
 	}
 	return open - len(callee), open, true
+}
+
+// bareStatementCall reports whether the call whose callee starts at start is
+// a whole statement, its result unused.
+func bareStatementCall(w string, depth []int, start int) bool {
+	return bareCall.MatchString(strings.TrimSpace(w[stmtStart(w, depth, start):start]))
 }
 
 // keywordArg is an argument written name=value (not name == value).
@@ -564,7 +579,7 @@ func colonAtTopLevel(s string) bool {
 	return false
 }
 
-func used(w string, depth []int, start, end int, requested string) bool {
+func used(w string, depth []int, start, end int, requested string, reqStart int) bool {
 	raw := w[stmtStart(w, depth, start):start]
 	head := strings.TrimSpace(raw)
 	tail := w[end:stmtEnd(w, depth, end)]
@@ -576,8 +591,10 @@ func used(w string, depth []int, start, end int, requested string) bool {
 		// the request only if the local is what is requested, or a later
 		// guard tests it (#1341). const target = ok(u) ? u : FALLBACK;
 		// fetch(u) requests u unchecked.
+		// A request in one of the ternary's own branches is decided by it:
+		// const r = ok(u) ? await fetch(u) : null (#1343 review).
 		m := assignedTo.FindStringSubmatch(head)
-		if len(m) < 2 || mentionsPath(requested, map[string]bool{m[1]: true}) {
+		if len(m) < 2 || mentionsPath(requested, map[string]bool{m[1]: true}) || reqStart > end && reqStart < stmtEnd(w, depth, end) {
 			return true
 		}
 	}
@@ -976,7 +993,7 @@ var javaCalls = []callSpec{
 var parsedInto = regexp.MustCompile(`(?:^|[\s;{}(])(?:final\s+)?(?:[\w.<>\[\]]+\s+)?([A-Za-z_$][\w$]*)\s*=\s*$`)
 
 // requestedLater reports whether the URL built by the parse call at
-// [at, end] is stored in a local that a later request in the file is given:
+// [at, end] is stored in a local that a later request in its block is given:
 // that request is the one judged, with any check of the local before it.
 func requestedLater(mask []byte, text string, specs []callSpec, at, end int) bool {
 	ls := bytes.LastIndexAny(mask[:at], ";{}\n") + 1
@@ -985,11 +1002,21 @@ func requestedLater(mask []byte, text string, specs []callSpec, at, end int) boo
 		return false
 	}
 	local := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	// Only the block the parse is in: a local declared there is scoped to
+	// it, and the same name in another method is another variable (#1343
+	// review). A reassignment of a local declared further out errs toward
+	// keeping the parse as the finding.
+	limit := len(mask)
+	if o := enclosingBrace(string(mask), at); o >= 0 {
+		if c := matchBrace(string(mask), o); c > end {
+			limit = c
+		}
+	}
 	for _, sp := range specs {
 		if sp.parse {
 			continue
 		}
-		for _, r := range sp.re.FindAllIndex(mask[end:], -1) {
+		for _, r := range sp.re.FindAllIndex(mask[end:limit], -1) {
 			open := end + r[1] - 1
 			shut := matchClose(mask, open)
 			if shut < 0 {
