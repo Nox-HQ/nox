@@ -1,0 +1,275 @@
+package unboundedread
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/lexctx"
+)
+
+func TestScanFile(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		src  string
+		want []int // reported lines
+	}{
+		// ---- reported: a request handler's file reads a whole table ----
+		{"spring findAll", "src/main/java/a/UserController.java", `@RestController
+class UserController {
+  @GetMapping("/users")
+  public List<User> all() {
+    return userRepository.findAll();
+  }
+}`, []int{5}},
+		{"spring findAll then stream filter", "src/main/java/a/MatterController.java", `class MatterController {
+  @GetMapping("/m")
+  public String m(Model model) {
+    model.addAttribute("attorneys", userRepository.findAll().stream()
+        .filter(u -> u.isAttorney()).toList());
+    return "m";
+  }
+}`, []int{4}},
+		{"jpa getResultList", "src/main/java/a/MessageResource.java", `@Path("/messages")
+class MessageResource {
+  @GET
+  public List<Message> list(@QueryParam("t") long t) {
+    return em.createNamedQuery("Message.byThread", Message.class)
+        .setParameter("threadId", t)
+        .getResultList();
+  }
+}`, []int{7}},
+		{"mybatis-plus service list", "src/main/java/a/RoleController.java", `class RoleController {
+  @GetMapping("/all")
+  public R all() { return R.ok(roleService.list()); }
+}`, []int{3}},
+		{"kotlin findAll", "src/main/kotlin/a/TagController.kt", `@RestController
+class TagController(private val tags: TagRepository) {
+  @GetMapping("/tags")
+  fun all() = tags.findAll()
+}`, []int{4}},
+		{"servlet", "src/main/java/a/ListServlet.java", `public class ListServlet extends HttpServlet {
+  protected void doGet(HttpServletRequest req, HttpServletResponse res) {
+    List<Order> all = orderDao.findAll();
+  }
+}`, []int{3}},
+		{"express prisma findMany", "src/routes/users.ts", `router.get('/users', async (req, res) => {
+  const users = await prisma.user.findMany();
+  res.json(users);
+});`, []int{2}},
+		{"nest typeorm find", "src/audit/audit.controller.ts", `@Controller('audit')
+export class AuditController {
+  @Get()
+  list() { return this.auditRepository.find(); }
+}`, []int{4}},
+		{"mongoose find empty filter", "routes/items.js", `app.get('/items', async (req, res) => {
+  res.json(await Item.find({}));
+});`, []int{2}},
+		{"flask sqlalchemy all", "app/views.py", `@app.route("/users")
+def users():
+    return jsonify([u.to_dict() for u in User.query.all()])
+`, []int{3}},
+		{"sqlalchemy session query all", "app/api.py", `@router.get("/keys")
+def keys(db: Session = Depends(get_db)):
+    return db.query(ApiKey).all()
+`, []int{3}},
+		{"django objects all consumed", "portal/views.py", `def departments(request):
+    return render(request, "d.html", {"departments": Department.objects.all()})
+`, []int{2}},
+		{"go gorm find", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Find(&users)
+	json.NewEncoder(w).Encode(users)
+}`, []int{4}},
+		{"aspnet ef tolist", "Controllers/UsersController.cs", `public class UsersController : ControllerBase {
+  [HttpGet]
+  public async Task<IActionResult> Get() => Ok(await _context.Users.ToListAsync());
+}`, []int{3}},
+		{"laravel eloquent all", "app/Http/Controllers/UserController.php", `<?php
+class UserController extends Controller {
+  public function index() { return User::all(); }
+}`, []int{3}},
+		{"rails ivar all", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all
+  end
+end`, []int{3}},
+		{"actix diesel load", "src/handlers.rs", `#[get("/users")]
+async fn users(pool: web::Data<Pool>) -> HttpResponse {
+    let all = users::table.load::<User>(&mut conn).unwrap();
+    HttpResponse::Ok().json(all)
+}`, []int{3}},
+
+		{"two reads on one line are one finding", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  Object a() { return List.of(users.findAll(), roles.findAll()); }
+}`, []int{3}},
+		{"a limit in the statements around is not this statement's", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a") List<User> a() { int limit = 5; return repo.findAll(); }
+  @GetMapping("/b") List<User> b() { return repo.findAll(PageRequest.of(0, 5)).getContent(); }
+}`, []int{2}},
+		{"django lazy queryset assigned and chained", "portal/views.py", `def visits(request):
+    qs = VisitSummary.objects.all().order_by("-id")
+    return render(request, "v.html", {"visits": qs.filter(owner=request.user)})
+`, nil},
+		// ---- not reported ----
+		{"paged spring", "src/main/java/a/UserController.java", `class UserController {
+  @GetMapping("/users")
+  public Page<User> all(Pageable p) { return userRepository.findAll(p); }
+}`, nil},
+		{"setMaxResults", "src/main/java/a/MessageResource.java", `@Path("/m")
+class MessageResource {
+  @GET
+  public List<Message> list() {
+    return em.createQuery("from Message").setMaxResults(50).getResultList();
+  }
+}`, nil},
+		{"stream limit", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() { return repo.findAll().stream().limit(20).toList(); }
+}`, nil},
+		{"sql limit in the query", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() { return em.createQuery("select u from User u order by u.id limit 20").getResultList(); }
+}`, nil},
+		{"no handler in the file", "src/main/java/a/UserService.java", `@Service
+class UserService {
+  List<User> all() { return userRepository.findAll(); }
+}`, nil},
+		{"prisma take", "src/routes/users.ts", `router.get('/users', async (req, res) => {
+  res.json(await prisma.user.findMany({ take: 50 }));
+});`, nil},
+		{"prisma no-arg in a non-handler file", "src/jobs/sync.ts", `export async function sync() {
+  const users = await prisma.user.findMany();
+}`, nil},
+		{"mongoose find limit", "routes/items.js", `app.get('/items', async (req, res) => {
+  res.json(await Item.find({}).limit(100));
+});`, nil},
+		{"django lazy queryset assigned then filtered", "portal/views.py", `def visits(request):
+    qs = VisitSummary.objects.all()
+    qs = qs.filter(owner=request.user)
+    return render(request, "v.html", {"visits": qs})
+`, nil},
+		{"django sliced", "portal/views.py", `def latest(request):
+    return render(request, "l.html", {"rows": Post.objects.all()[:20]})
+`, nil},
+		{"sqlalchemy limit", "app/api.py", `@router.get("/logs")
+def logs(db: Session = Depends(get_db)):
+    return db.query(AuditLog).limit(300).all()
+`, nil},
+		{"gorm limit", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Limit(50).Find(&users)
+}`, nil},
+		{"ef take", "Controllers/UsersController.cs", `public class UsersController : ControllerBase {
+  [HttpGet]
+  public async Task<IActionResult> Get() => Ok(await _context.Users.Take(50).ToListAsync());
+}`, nil},
+		{"laravel paginate", "app/Http/Controllers/UserController.php", `<?php
+class UserController extends Controller {
+  public function index() { return User::paginate(20); }
+}`, nil},
+		{"rails local relation", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    users = User.all
+    @users = users.where(org: current_org).page(params[:page])
+  end
+end`, nil},
+		{"rails relation limited on the next line", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all
+      .limit(50)
+  end
+end`, nil},
+		{"array find with a callback", "src/routes/users.ts", `router.get('/u/:id', (req, res) => {
+  res.json(list.find((u) => u.id === req.params.id));
+});`, nil},
+		{"comment mentions findAll", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  // repo.findAll() would load everything
+  User a() { return repo.findById(1L).orElseThrow(); }
+}`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := lines(ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src)))
+			if !equal(got, tc.want) {
+				t.Fatalf("lines = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFindingClaimsBothCWEs(t *testing.T) {
+	fs := ScanFile("a/UserController.java", lexctx.LangJava, []byte("class A {\n @GetMapping(\"/u\")\n List<User> u() { return repo.findAll(); }\n}"))
+	if len(fs) != 1 {
+		t.Fatalf("findings = %d, want 1", len(fs))
+	}
+	f := fs[0]
+	if f.RuleID != RuleID || f.Metadata["cwe"] != "CWE-400, CWE-770" {
+		t.Fatalf("rule %s cwe %q", f.RuleID, f.Metadata["cwe"])
+	}
+	if !strings.Contains(f.Message, "findAll") {
+		t.Fatalf("message does not name the call: %s", f.Message)
+	}
+}
+
+func TestScanArtifactsSkipsTestPaths(t *testing.T) {
+	dir := t.TempDir()
+	src := "class A {\n @GetMapping(\"/u\")\n List<User> u() { return repo.findAll(); }\n}"
+	for _, rel := range []string{"src/main/java/A.java", "src/test/java/ATest.java"} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arts := []discovery.Artifact{
+		{Path: "src/main/java/A.java", AbsPath: filepath.Join(dir, "src", "main", "java", "A.java")},
+		{Path: "src/test/java/ATest.java", AbsPath: filepath.Join(dir, "src", "test", "java", "ATest.java")},
+	}
+	fs, err := NewAnalyzer().ScanArtifacts(context.Background(), arts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fs.Findings()
+	if len(got) != 1 || got[0].Location.FilePath != "src/main/java/A.java" {
+		t.Fatalf("findings = %+v, want one in src/main", got)
+	}
+}
+
+func TestRules(t *testing.T) {
+	r, ok := NewAnalyzer().Rules().ByID(RuleID)
+	if !ok || r.Metadata["cwe"] != "CWE-400, CWE-770" {
+		t.Fatalf("rule %v %v", ok, r)
+	}
+}
+
+func lines(fs []findings.Finding) []int {
+	var out []int
+	for _, f := range fs {
+		out = append(out, f.Location.StartLine)
+	}
+	return out
+}
+
+func equal(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

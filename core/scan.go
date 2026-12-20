@@ -53,6 +53,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/sqltext"
 	"github.com/nox-hq/nox/core/analyzers/taintflow"
 	"github.com/nox-hq/nox/core/analyzers/templates"
+	"github.com/nox-hq/nox/core/analyzers/unboundedread"
 	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/analyzers/variants"
 	"github.com/nox-hq/nox/core/analyzers/weakcrypto"
@@ -782,6 +783,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	logleakAnalyzer := logleak.NewAnalyzer()
 	respleakAnalyzer := respleak.NewAnalyzer()
 	loopboundAnalyzer := loopbound.NewAnalyzer()
+	unboundedreadAnalyzer := unboundedread.NewAnalyzer()
 	audittrailAnalyzer := audittrail.NewAnalyzer()
 	filectlAnalyzer := filectl.NewAnalyzer()
 	shellcmdAnalyzer := shellcmd.NewAnalyzer()
@@ -966,6 +968,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		}},
 		{"loopbound", func(c context.Context) error {
 			fs, err := loopboundAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
+		{"unboundedread", func(c context.Context) error {
+			fs, err := unboundedreadAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
 			}
@@ -1206,6 +1216,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"logleak", logleakAnalyzer.Rules()},
 		{"respleak", respleakAnalyzer.Rules()},
 		{"loopbound", loopboundAnalyzer.Rules()},
+		{"unboundedread", unboundedreadAnalyzer.Rules()},
 		{"audittrail", audittrailAnalyzer.Rules()},
 		{"filectl", filectlAnalyzer.Rules()},
 		{"shellcmd", shellcmdAnalyzer.Rules()},

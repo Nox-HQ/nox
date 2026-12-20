@@ -9,7 +9,7 @@ import (
 func TestCatalogContainsAllRules(t *testing.T) {
 	cat := Catalog()
 
-	// We expect 1557 built-in rules across all analyzers (SEC + DATA + AI
+	// We expect 1558 built-in rules across all analyzers (SEC + DATA + AI
 	// + IAC + VULN + SLOP-001/002 slopsquatting + VARIANT-001..006 CVE variants
 	// + PROV-001/002 provenance). AI includes AI-PI-* (LLM01),
 	// AI-EMBED-* (LLM08), MCP-* families: MCP-001..008 (server
@@ -210,8 +210,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// 1554 -> 1555 adds TAINT-015 (NoSQL injection, CWE-943).
 	// 1555 -> 1556 adds CRYPTO-005 (padding oracle, CWE-203).
 	// 1556 -> 1557 adds AUTHZ-003 (a handler missing its siblings' authorization, CWE-862).
-	if got := len(cat); got != 1557 {
-		t.Errorf("Catalog() returned %d rules, want 1557", got)
+	// 1557 -> 1558 adds DOS-002 (an unbounded database read in a request
+	// handler's file, CWE-400/CWE-770).
+	if got := len(cat); got != 1558 {
+		t.Errorf("Catalog() returned %d rules, want 1558", got)
 	}
 }
 
