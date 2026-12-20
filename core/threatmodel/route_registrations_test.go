@@ -178,3 +178,52 @@ func TestRouteRegistrationsAuthorizationAttribute(t *testing.T) {
 		})
 	}
 }
+
+// #1250 (unseen) meets #1261 (per-registration summary): a registration nox
+// could not trace is neither bare nor checked. Alone it reads as main has it;
+// beside others it is counted, it never makes the cell a lead or asks the
+// route-auth question, and a duplicate reading merges in either order.
+func TestRouteRegistrationsWithAnUntracedRouter(t *testing.T) {
+	reg := func(file string, line int, authn string, unseen bool) report.Route {
+		return report.Route{Method: "ALL", Path: "/", FilePath: file, Line: line, Authn: authn, AuthnUnseen: unseen, Reader: "Go (net/http)"}
+	}
+	cases := []struct {
+		name   string
+		routes []report.Route
+		attr   string
+		status Status
+		asked  bool
+	}{
+		{"untraced alone", []report.Route{reg("a.go", 1, "", true)}, "not visible to nox", LimitedEvidence, false},
+		{"untraced and bare", []report.Route{reg("a.go", 1, "", true), reg("b.go", 2, "", false)},
+			"1 of 2 registrations: none visible; 1 of 2: not visible to nox", LeadsToVerify, true},
+		{"untraced and checked", []report.Route{reg("a.go", 1, "requireAuth", false), reg("b.go", 2, "", true)},
+			"1 of 2: not visible to nox; 1 of 2: requireAuth", LimitedEvidence, false},
+		{"the same registration read untraced and checked", []report.Route{reg("a.go", 1, "requireAuth", false), reg("a.go", 1, "", true)},
+			"not visible to nox", LimitedEvidence, false},
+		{"the same registration read checked and untraced", []report.Route{reg("a.go", 1, "", true), reg("a.go", 1, "requireAuth", false)},
+			"not visible to nox", LimitedEvidence, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := routeModel(c.routes...)
+			el, cell, ok := routeElement(m, "route:ALL /")
+			if !ok {
+				t.Fatal("no route:ALL / element")
+			}
+			if got := el.Attributes["authentication_middleware"]; got != c.attr {
+				t.Errorf("authentication_middleware = %q, want %q", got, c.attr)
+			}
+			if cell.Status != c.status {
+				t.Errorf("Spoofing cell %s, want %s", cell.Status, c.status)
+			}
+			asked := false
+			for _, q := range m.Questions {
+				asked = asked || q.Element == "route:ALL /" && strings.Contains(q.Question, "no authentication middleware visible")
+			}
+			if asked != c.asked {
+				t.Errorf("route-auth question asked=%v, want %v", asked, c.asked)
+			}
+		})
+	}
+}

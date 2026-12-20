@@ -191,6 +191,11 @@ type Route struct {
 	// show in app/controllers/users_controller.rb. Empty when the handler is
 	// beside the registration or was not resolved.
 	HandlerFile, HandlerFunc string
+	// AuthnUnseen marks a route whose authentication the reader cannot see
+	// either way: its router was built in one place and served in another the
+	// reader could not trace. An empty Authn on such a route is not evidence
+	// that it is unauthenticated, and it is never a lead (#1250).
+	AuthnUnseen bool
 }
 
 // The framework readers a Route can name.
@@ -236,9 +241,88 @@ func (a *Analyzer) AuthnEnabled() bool { return a.authnEnabled }
 // findings, and a route is never both.
 func (a *Analyzer) Leads() []Lead { return a.leads }
 
+// RouteReader is one framework whose routes this analyzer reads.
+type RouteReader struct {
+	Name string
+	// Detail narrows Name: the routers of Go, the styles of ASP.NET Core.
+	Detail string
+	// Language is what the framework is written in. Go's is its Name.
+	Language string
+}
+
+// RouteReaders lists, in Coverage's order, every framework whose routes this
+// analyzer reads. It is the one list behind both the scan's lead_checks
+// (Coverage) and the threat model's "what nox cannot see" (#1263): add a
+// reader here, and both say so.
+var RouteReaders = []RouteReader{
+	{Name: "Express", Language: "JavaScript and TypeScript"},
+	{Name: "Fastify", Language: "JavaScript and TypeScript"},
+	{Name: "Flask", Language: "Python"},
+	{Name: "FastAPI", Language: "Python"},
+	{Name: "Next.js", Language: "JavaScript and TypeScript"},
+	{Name: "NestJS", Language: "JavaScript and TypeScript"},
+	{Name: "Django", Language: "Python"},
+	{Name: "Spring", Language: "Java and Kotlin"},
+	{Name: "JAX-RS", Language: "Java and Kotlin"},
+	{Name: "Go", Detail: "net/http, Gin, Echo, Chi and gorilla/mux", Language: "Go"},
+	{Name: "actix-web", Language: "Rust"},
+	{Name: "ASP.NET Core", Detail: "controllers, minimal APIs, Razor Pages", Language: "C#"},
+	{Name: "Rails", Language: "Ruby"},
+	{Name: "Laravel", Language: "PHP"},
+}
+
+// CoverageText builds Coverage from RouteReaders. Coverage is a constant for
+// its callers; a test keeps the two equal.
+func CoverageText() string {
+	names := make([]string, 0, len(RouteReaders))
+	for _, r := range RouteReaders {
+		n := r.Name
+		if r.Detail != "" {
+			n += " (" + r.Detail + ")"
+		}
+		names = append(names, n)
+	}
+	return joinAnd(names) + " routes"
+}
+
+// ReadersByLanguage names the readers grouped by language, in the order the
+// languages first appear: "Express, Fastify, Next.js and NestJS (JavaScript
+// and TypeScript), …, Go (net/http, Gin, Echo, Chi and gorilla/mux), …".
+func ReadersByLanguage() string {
+	var langs []string
+	byLang := map[string][]RouteReader{}
+	for _, r := range RouteReaders {
+		if _, ok := byLang[r.Language]; !ok {
+			langs = append(langs, r.Language)
+		}
+		byLang[r.Language] = append(byLang[r.Language], r)
+	}
+	groups := make([]string, 0, len(langs))
+	for _, l := range langs {
+		rs := byLang[l]
+		if len(rs) == 1 && rs[0].Name == l {
+			groups = append(groups, l+" ("+rs[0].Detail+")")
+			continue
+		}
+		names := make([]string, 0, len(rs))
+		for _, r := range rs {
+			names = append(names, r.Name)
+		}
+		groups = append(groups, joinAnd(names)+" ("+l+")")
+	}
+	return joinAnd(groups)
+}
+
+func joinAnd(xs []string) string {
+	if len(xs) < 2 {
+		return strings.Join(xs, "")
+	}
+	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
+}
+
 // Coverage names, for the scan's "Checks completed", exactly the frameworks
-// whose routes this analyzer reads. Keep it equal to the package
-// documentation's SCOPE.
+// whose routes this analyzer reads: CoverageText of RouteReaders. Keep it
+// equal to the package documentation's SCOPE.
 const Coverage = "Express, Fastify, Flask, FastAPI, Next.js, NestJS, Django, Spring, JAX-RS, Go (net/http, Gin, Echo, Chi and gorilla/mux), actix-web, ASP.NET Core (controllers, minimal APIs, Razor Pages), Rails and Laravel routes"
 
 // ObjectLevelCoverage is the subset of Coverage AUTHZ-001's body analysis

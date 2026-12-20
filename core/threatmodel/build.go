@@ -3,6 +3,7 @@ package threatmodel
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,12 +277,23 @@ func (b *builder) collectRoutes() {
 			r = mergeRegistration(old, r)
 		}
 		regs[e.ID][k] = r
-		if r.Authn != "" {
+		// The attribute is set below from every registration (#1261);
+		// each one adds its own observation here.
+		switch {
+		case r.Authn != "":
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authentication middleware `" + r.Authn + "` is on the route's chain; nox reads middleware by name and does not evaluate that it works",
 			}})
-		} else {
+		case r.AuthnUnseen:
+			// The reader could not trace the router to where it is served
+			// (#1250): nothing is visible either way, so this is a limit of
+			// what nox read, not a lead.
+			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
+				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
+				Statement: "the route's router is built in one place and served in another that nox did not trace, so whether authentication is in front of it is not visible either way",
+			}})
+		default:
 			e.obs = append(e.obs, obs{Spoofing, LeadsToVerify, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "no authentication middleware is visible on the route's chain; this is a route that is either public on purpose or checks the caller somewhere nox does not read",
@@ -299,7 +311,7 @@ func (b *builder) collectRoutes() {
 		e := b.elems[id]
 		e.totalRegs = len(regs[id])
 		for _, r := range regs[id] {
-			if r.Authn == "" {
+			if r.Authn == "" && !r.AuthnUnseen {
 				e.bareRegs++
 			}
 		}
@@ -836,7 +848,11 @@ func routeStatement(reader, file string) string {
 func registrationAttributes[K comparable](regs map[K]report.Route) (authn, authz string) {
 	var ns, zs []string
 	for _, r := range regs {
-		ns = append(ns, r.Authn)
+		n := r.Authn
+		if n == "" && r.AuthnUnseen {
+			n = notVisibleToNox
+		}
+		ns = append(ns, n)
 		zs = append(zs, r.Authz)
 	}
 	authn = summarizeRegistrations(ns)
@@ -869,8 +885,15 @@ func summarizeRegistrations(values []string) string {
 		return "none visible"
 	case bare == 0 && len(names) == 1:
 		return names[0]
-	case bare == 0:
+	case bare == 0 && !slices.Contains(names, notVisibleToNox):
 		return fmt.Sprintf("%d of %d registrations checked: %s", n, n, strings.Join(names, "; "))
+	case bare == 0:
+		// One registration nox could not trace is not "checked".
+		var parts []string
+		for _, name := range names {
+			parts = append(parts, fmt.Sprintf("%d of %d: %s", count[name], n, name))
+		}
+		return strings.Join(parts, "; ")
 	}
 	parts := []string{fmt.Sprintf("%d of %d registrations: none visible", bare, n)}
 	for _, name := range names {
@@ -879,17 +902,37 @@ func summarizeRegistrations(values []string) string {
 	return strings.Join(parts, "; ")
 }
 
+// notVisibleToNox is a registration whose router nox could not trace to
+// where it is served (#1250): a limit, neither bare nor checked.
+const notVisibleToNox = "not visible to nox"
+
 // mergeRegistration combines two readings of one registration (one file and
 // line) so the result does not depend on their order: a bare reading wins,
-// as it does in the Spoofing cell, and two names keep the first in order.
+// as it does in the Spoofing cell, then an untraced one, and two names keep
+// the first in order.
 func mergeRegistration(a, b report.Route) report.Route {
+	rank := func(r report.Route) int {
+		switch {
+		case r.Authn == "" && !r.AuthnUnseen:
+			return 0
+		case r.Authn == "":
+			return 1
+		}
+		return 2
+	}
+	ra, rb := rank(a), rank(b)
+	switch {
+	case rb < ra:
+		a.Authn, a.AuthnUnseen = b.Authn, b.AuthnUnseen
+	case ra == 2 && rb == 2: // two names: keep the first in order
+		a.Authn = min(a.Authn, b.Authn)
+	}
 	weaker := func(x, y string) string {
 		if x == "" || y == "" {
 			return ""
 		}
 		return min(x, y)
 	}
-	a.Authn = weaker(a.Authn, b.Authn)
 	a.Authz = weaker(a.Authz, b.Authz)
 	return a
 }
