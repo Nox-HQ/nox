@@ -11,6 +11,7 @@ import (
 
 	osvsource "github.com/nox-hq/nox-core/vulnsource/osv"
 	nox "github.com/nox-hq/nox/core"
+	depsanalyzer "github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/attack"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/plugincap"
@@ -518,5 +519,29 @@ func TestAdvisoryDetailDegradationHasAHeadline(t *testing.T) {
 	}
 	if !got.Blocking || strings.Contains(got.Summary, "advisory_detail") {
 		t.Errorf("headline = %+v; want a blocking, plain-language line", *got)
+	}
+}
+
+// A container image's unchecked software is its own "Not checked" line. Under
+// the manifests' headline the build's unpinned apt-get upgrade read as a
+// missing lockfile (nox-hq/nox#1305).
+func TestImageDegradationsAreNotReportedAsManifests(t *testing.T) {
+	got := degradationLimits([]nox.Degradation{
+		{Kind: "lockfile_parse", Advisory: true,
+			Detail: "Dockerfile" + depsanalyzer.ImageDegradationMarker + "golang@sha256:abc: the build changes its packages without naming their versions (line 10: apt-get upgrade)",
+			Impact: "the packages those steps install or upgrade were NOT checked"},
+		{Kind: "lockfile_parse", Advisory: true,
+			Detail: "requirements.txt: no lockfile", Impact: "versions were read as declared ranges"},
+	})
+	var lines []string
+	for _, l := range got {
+		lines = append(lines, l.Summary)
+	}
+	want := []string{
+		"Some software in container images was not checked, or only as the base image has it: the packages those steps install or upgrade were NOT checked.",
+		"Some dependency manifests were read without a lockfile or could not be read: versions were read as declared ranges.",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("limits\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }

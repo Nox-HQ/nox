@@ -1,0 +1,1283 @@
+package deps
+
+import (
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// A digest-pinned base image is read for what it has installed (image.go), but
+// what ships is the image the Dockerfile BUILDS, and its RUN steps can change
+// those packages (nox-hq/nox#1305). warden's linux-test image is built
+//
+//	FROM golang:1.26.12-bookworm@sha256:…
+//	RUN apt-get update && apt-get upgrade -y \
+//	    && apt-get install -y --only-upgrade libexpat1=2.5.0-1+deb12u6 \
+//	    && apt-get install -y python3 nodejs jq libnss-wrapper
+//
+// and nox reported the deb12u5 expat advisories of the base image against it.
+//
+// A pinned install names the version the built image has, but only when the
+// install cannot fail without failing the build: apt installs exactly that
+// version or exits non-zero, and a RUN step whose shell exits non-zero stops
+// the build. Whether apt's exit decides the shell's is a question about the
+// shell around it. `apt-get install x=v || true`, `…; rm -rf …` under a plain
+// `sh -c`, `(…; exit 0)`, `… &` and a heredoc that ends in `echo done` all
+// build an image that may have the old version, and reading their pins as
+// installs is a silent all-clear. So a pin is trusted only where its failure
+// fails the RUN (shellScript says where), and anywhere else it is a step nox
+// cannot see, like an unpinned upgrade. An apt-get that installs nothing
+// (--simulate, --download-only, --print-uris, --assume-no) is not a step at all.
+//
+// Nothing else in a RUN step names a version. What `apt-get upgrade` or an
+// unpinned `apt-get install` leaves depends on the archive on the day of the
+// build: the same Dockerfile built a week apart holds different packages, and
+// nox answers the same for the same inputs. Resolving it against today's
+// archive would make the answer depend on when the scan ran, and assuming it
+// fixed what it could would be a silent all-clear for whatever the archive did
+// not have yet. Those steps are reported as what they are: changes nox cannot
+// see. Each finding they may affect says so, and the scan records an advisory
+// degradation naming them.
+
+// aptPin is one `name=version` a package-manager install names, in a command
+// whose failure fails the build.
+type aptPin struct {
+	binary, version string
+	line            int
+	// onlyUpgrade is apt's --only-upgrade: a package that is not installed
+	// stays not installed.
+	onlyUpgrade bool
+	seq         int // order among the stage's package steps
+}
+
+// aptBlind is a step that changes packages without nox knowing to what.
+type aptBlind struct {
+	line int
+	what string // the command, shortened: "apt-get upgrade"
+	// manager is the package database it changes: "dpkg", "apk" or "rpm".
+	// It can change only the packages read from that database: an apt-get
+	// upgrade does not touch the Go toolchain in /usr/local/go.
+	manager string
+	// all: it can change any installed package (an upgrade of everything, a
+	// .deb from a file). Otherwise binaries names the ones it can change; what
+	// it also installs or upgrades as their dependencies is not known.
+	all      bool
+	binaries []string
+	seq      int
+}
+
+// stageSteps is what one build stage's RUN steps do to its packages.
+type stageSteps struct {
+	pins  []aptPin
+	blind []aptBlind
+}
+
+// packageSteps returns, index-aligned with ParseDockerfile's packages, the
+// package-manager steps of the stage each image starts. A stage built FROM
+// another stage is not followed: its steps change a copy of the image, and
+// the stage it is built on may ship as it was.
+//
+// The alignment is by the FROM's line (dockerfileFromLines), not by counting:
+// this walk skips heredoc bodies and ParseDockerfile does not, so a SQL
+// heredoc's "FROM users" line would otherwise move every later stage's steps
+// onto the wrong image.
+func packageSteps(content []byte) []stageSteps {
+	byLine := map[int]*stageSteps{}
+	stages := map[string]bool{}
+	var cur *stageSteps // the stage being read, or nil
+	shellErrexit := false
+	seq := 0
+	// writes: the base image's working directory is not known.
+	writes := stageWrites{}
+
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if m := reFromInstruction.FindStringSubmatch(trimmed); m != nil {
+			// The same skips as ParseDockerfile, so the two stay aligned.
+			if alias := m[2]; alias != "" {
+				stages[strings.ToLower(alias)] = true
+			}
+			cur, shellErrexit = nil, false
+			writes = stageWrites{}
+			if !skipImageRef(m[1], stages) {
+				if name, _ := parseImageRef(m[1]); name != "" {
+					cur = &stageSteps{}
+					byLine[i+1] = cur
+				}
+			}
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		instr := strings.ToUpper(fields[0])
+		isRun := instr == "RUN"
+		// Gather the instruction: continuation lines, and the bodies of any
+		// heredocs it opens.
+		var segs []shellSeg
+		first := strings.TrimSpace(trimmed[len(fields[0]):])
+		cont := strings.HasSuffix(first, `\`)
+		segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, `\`)})
+		for cont && i+1 < len(lines) {
+			i++
+			next := strings.TrimSpace(lines[i])
+			if next == "" || strings.HasPrefix(next, "#") {
+				// Docker drops comment and empty lines inside a continued
+				// instruction, and the continuation goes on past them.
+				continue
+			}
+			cont = strings.HasSuffix(next, `\`)
+			segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(next, `\`)})
+		}
+		switch instr {
+		case "SHELL":
+			shellErrexit = shellFlagsErrexit(joinSegs(segs))
+			continue
+		case "WORKDIR":
+			writes.workdir = resolveDir(writes.workdir, strings.Trim(joinSegs(segs), `" `))
+		case "COPY", "ADD":
+			if writes.releaseWriter == "" && coversRelease(copyDest(segs[0].text), writes.workdir) {
+				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
+			}
+		}
+		if isRun {
+			// RUN --mount=type=cache,target=/var/cache/apt … and the other
+			// RUN flags come before the command.
+			segs[0].text = reRunFlags.ReplaceAllString(segs[0].text, "")
+		}
+		// A heredoc body is shell script when the shell is what reads it:
+		// RUN <<EOF, or RUN bash <<EOF. RUN python3 <<EOF is not. The line
+		// that opens it is then not a command of its own.
+		hm := reShellHeredoc.FindStringSubmatch(segs[0].text)
+		bodyIsShell := isRun && hm != nil
+		errexit := false
+		if bodyIsShell {
+			// A heredoc's script runs under the flags its shell is given
+			// (bash -e <<EOF) and its own `set -e`, nothing else.
+			errexit = shellFlagsErrexit(`["sh"` + quoteWords(strings.Fields(hm[1])) + `]`)
+		} else if isRun {
+			errexit = shellErrexit
+		}
+		for _, hd := range heredocs(segs) {
+			for i+1 < len(lines) {
+				i++
+				body := lines[i]
+				if strings.TrimSpace(body) == hd {
+					break
+				}
+				if bodyIsShell {
+					segs = append(segs, shellSeg{line: i + 1, text: body, newCommand: true})
+				}
+			}
+		}
+		if !isRun || cur == nil {
+			continue
+		}
+		if bodyIsShell {
+			segs[0].text = ""
+		}
+		for _, cmd := range shellScript(segs, errexit, &writes) {
+			seq++
+			addPackageStep(cur, cmd, seq)
+		}
+	}
+	fromLines := dockerfileFromLines(content)
+	out := make([]stageSteps, len(fromLines))
+	for k, l := range fromLines {
+		if st := byLine[l]; st != nil {
+			out[k] = *st
+		}
+	}
+	return out
+}
+
+var (
+	reRunFlags = regexp.MustCompile(`^(?:--[A-Za-z][A-Za-z-]*(?:=\S*)?\s+)+`)
+	// reShellHeredoc matches RUN <<EOF and RUN [ba|da]sh [flags] <<EOF, and
+	// captures the shell's flags.
+	reShellHeredoc = regexp.MustCompile(`^(?:(?:/bin/|/usr/bin/)?(?:ba|da)?sh((?:\s+-\S+)*)\s+)?<<`)
+	reHeredoc      = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?`)
+)
+
+func joinSegs(segs []shellSeg) string {
+	var b strings.Builder
+	for _, s := range segs {
+		b.WriteString(s.text)
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
+func quoteWords(ws []string) string {
+	var b strings.Builder
+	for _, w := range ws {
+		q, _ := json.Marshal(w)
+		b.WriteByte(',')
+		b.Write(q)
+	}
+	return b.String()
+}
+
+// shellFlagsErrexit reads a SHELL instruction's JSON argv and reports whether
+// the shell it names runs with errexit (-e, -ec, -o errexit).
+func shellFlagsErrexit(argvJSON string) bool {
+	var argv []string
+	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
+		return false
+	}
+	on := false
+	for j := 1; j < len(argv); j++ {
+		on = setFlag(on, argv, &j)
+	}
+	return on
+}
+
+// setFlag applies one argument of `set` (or of a shell's command line) to
+// errexit, advancing j past an -o/+o value.
+func setFlag(on bool, args []string, j *int) bool {
+	a := args[*j]
+	switch {
+	case (a == "-o" || a == "+o") && *j+1 < len(args):
+		*j++
+		if args[*j] == "errexit" {
+			return a == "-o"
+		}
+	case reShortFlags.MatchString(a) && strings.Contains(a[1:], "e"):
+		return a[0] == '-'
+	}
+	return on
+}
+
+var reShortFlags = regexp.MustCompile(`^[-+][A-Za-z]+$`)
+
+// heredocs lists the delimiters of the heredocs an instruction opens, in order.
+func heredocs(segs []shellSeg) []string {
+	var out []string
+	for _, s := range segs {
+		for _, m := range reHeredoc.FindAllStringSubmatch(s.text, -1) {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// shellSeg is one physical line of an instruction.
+type shellSeg struct {
+	line int
+	text string
+	// newCommand: the line starts a new command (a heredoc body line), where
+	// a continuation line carries the one before it on.
+	newCommand bool
+}
+
+type shellWord struct {
+	text string
+	line int
+	// subst are the bodies of the command substitutions in the word
+	// ($(…) and `…`): they run in a subshell, so they cannot end the step,
+	// but a kill there still can.
+	subst []string
+}
+
+// shellCmd is one simple command of a RUN step.
+type shellCmd struct {
+	words []shellWord
+	// raw: the words with their redirections, for what the command writes.
+	raw []shellWord
+	// trusted: the command runs, and its failing fails the RUN step, so the
+	// build. why says otherwise why not, for a pin's note.
+	trusted bool
+	why     string
+}
+
+// stepEnders can end a RUN step before a later command runs, or hand the
+// step to something else: `exit 0; apt-get install x=v` builds without the
+// install (nox-hq/nox#1324). eval and source run code nox does not read; trap
+// sets a handler that runs at exit and can choose the status; exec replaces
+// the shell. Counted wherever they appear, in a branch or a function too:
+// `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi` skips the pin on arm64.
+var stepEnders = map[string]bool{
+	"exit": true, "exec": true, "eval": true, "trap": true, "return": true,
+	"source": true, ".": true, "kill": true, "logout": true,
+}
+
+// commandName is what a command runs, past VAR=value assignments and the
+// builtin/command wrappers.
+func commandName(ws []shellWord) (name string, line int) {
+	for _, w := range ws {
+		if reEnvAssignment.MatchString(w.text) || w.text == "builtin" || w.text == "command" {
+			continue
+		}
+		return w.text, w.line
+	}
+	return "", 0
+}
+
+// pkgManagers are the commands a pin is read from. A function or an alias by
+// one of these names runs instead of it.
+var pkgManagers = map[string]bool{"apt-get": true, "apt": true, "dpkg": true}
+
+// releasePaths are the os-release files, which hold VAR=value lines:
+// sourcing one (`. /etc/os-release`, the usual way to read VERSION_CODENAME)
+// sets variables and ends nothing, as long as it is the image's own. Other
+// *-release files are not exempt: nothing says what they hold.
+var releasePaths = []string{"/etc/os-release", "/usr/lib/os-release"}
+
+func isReleasePath(p string) bool {
+	p = path.Clean(p)
+	return p == releasePaths[0] || p == releasePaths[1]
+}
+
+// stageWrites is what the stage read so far could have written: its working
+// directory ("" when not known), and the first instruction or command that
+// could write an os-release file, which then stops being exempt.
+type stageWrites struct {
+	workdir       string
+	releaseWriter string
+}
+
+// coversRelease reports whether writing to p, resolved against cwd ("" when
+// not known), could change an os-release file: one of them, a directory
+// above them, or a path nox cannot resolve (computed, a glob, relative to an
+// unknown directory). /etc/os-release is usually a link to
+// /usr/lib/os-release, so a write to either counts for both.
+func coversRelease(p, cwd string) bool {
+	if p == "" {
+		return false
+	}
+	if strings.ContainsAny(p, "$`~") {
+		return true
+	}
+	if i := strings.IndexAny(p, "*?["); i >= 0 {
+		// A glob covers what its fixed directory holds: /etc/* does,
+		// /var/lib/apt/lists/* does not.
+		p = p[:i]
+		if j := strings.LastIndexByte(p, '/'); j >= 0 {
+			p = p[:j+1]
+		} else {
+			p = "."
+		}
+	}
+	if !strings.HasPrefix(p, "/") {
+		if cwd == "" {
+			return relativeCouldCover(p)
+		}
+		p = path.Join(cwd, p)
+	}
+	p = path.Clean(p)
+	for _, r := range releasePaths {
+		if p == r || p == "/" || strings.HasPrefix(r, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// relativeCouldCover reports whether a relative path, from a directory nox
+// does not know, could name an os-release file or a directory above it:
+// os-release, etc, lib/os-release, ".", or anything climbing with "..".
+// Other words (install, a package name) cannot.
+func relativeCouldCover(p string) bool {
+	p = path.Clean(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return true
+	}
+	ps := strings.Split(p, "/")
+	for _, r := range releasePaths {
+		rs := strings.Split(strings.TrimPrefix(r, "/"), "/")
+		for i := 0; i+len(ps) <= len(rs); i++ {
+			if slices.Equal(rs[i:i+len(ps)], ps) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveDir is cwd after changing to dir, or "" when it cannot be told.
+func resolveDir(cwd, dir string) string {
+	switch {
+	case dir == "" || strings.ContainsAny(dir, "$`*?[~"):
+		return ""
+	case strings.HasPrefix(dir, "/"):
+		return path.Clean(dir)
+	case cwd == "":
+		return ""
+	}
+	return path.Join(cwd, dir)
+}
+
+// copyDest is the destination of a COPY or ADD: the last argument, in the
+// exec (JSON) form or past the --flags.
+func copyDest(args string) string {
+	args = strings.TrimSpace(args)
+	if strings.HasPrefix(args, "[") {
+		var argv []string
+		if json.Unmarshal([]byte(args), &argv) == nil && len(argv) > 0 {
+			return argv[len(argv)-1]
+		}
+		return ""
+	}
+	fs := strings.Fields(args)
+	for len(fs) > 0 && strings.HasPrefix(fs[0], "--") {
+		fs = fs[1:]
+	}
+	if len(fs) < 2 {
+		return ""
+	}
+	return fs[len(fs)-1]
+}
+
+// absPath is an absolute path anywhere in a word: of=/etc/os-release,
+// --output=/etc/os-release, -o/etc/os-release, or inside an interpreter's
+// code, open('/etc/os-release','w').
+var absPath = regexp.MustCompile(`(?:^|[^\w.~/-])(/[\w.@+%,:/*?\[\]-]*)`)
+
+// pathCandidates are the paths a word could name: every absolute path in it,
+// the word itself, and the value of a key=value word (of=x, --output=x).
+func pathCandidates(word string) []string {
+	var out []string
+	for _, m := range absPath.FindAllStringSubmatch(word, -1) {
+		out = append(out, m[1])
+	}
+	if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "-") && !strings.Contains(word, "=") {
+		out = append(out, word)
+	}
+	if _, v, ok := strings.Cut(word, "="); ok && v != "" && !strings.HasPrefix(v, "/") {
+		out = append(out, v)
+	}
+	// A short option with its value attached: -O/etc/os-release, -C/,
+	// -t/etc. The value is what follows the option letters, and anything
+	// from the first slash on.
+	if m := attachedOpt.FindStringSubmatch(word); m != nil {
+		if m[1] != "" {
+			out = append(out, m[1])
+		}
+		if i := strings.IndexByte(word, '/'); i >= 0 {
+			out = append(out, word[i:])
+		}
+	}
+	return out
+}
+
+var attachedOpt = regexp.MustCompile(`^-[A-Za-z]+(.*)$`)
+
+// interpreters run code from a file, a module or stdin that nox does not
+// read; inlineCode is the flag that hands them the code on the command line
+// instead, where nox reads it as a word.
+var (
+	interpreter = regexp.MustCompile(`^(?:sh|bash|dash|ash|zsh|ksh|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|nodejs|php[0-9.]*)$`)
+	// inlineCode is each interpreter's flag for code on the command line:
+	// sh -c (or -ec), python -c, perl -e/-ne, ruby -e, node -e/-p, php -r.
+	inlineCode = map[string]*regexp.Regexp{
+		"sh":     regexp.MustCompile(`^-[a-z]*c[a-z]*$`),
+		"python": regexp.MustCompile(`^-[a-zA-Z]*c$`),
+		"perl":   regexp.MustCompile(`^-[a-zA-Z]*[eE]$`),
+		"ruby":   regexp.MustCompile(`^-[a-zA-Z]*e$`),
+		"node":   regexp.MustCompile(`^(?:-[ep]|--eval|--print)$`),
+		"php":    regexp.MustCompile(`^-r$`),
+	}
+)
+
+// interpreterFamily is the inlineCode key for an interpreter's name.
+func interpreterFamily(base string) string {
+	switch {
+	case strings.HasPrefix(base, "python"):
+		return "python"
+	case strings.HasPrefix(base, "perl"):
+		return "perl"
+	case strings.HasPrefix(base, "ruby"):
+		return "ruby"
+	case strings.HasPrefix(base, "node"):
+		return "node"
+	case strings.HasPrefix(base, "php"):
+		return "php"
+	}
+	return "sh"
+}
+
+// runsUnreadCode says why a command runs code nox cannot read, or "": an
+// interpreter given a script, a module or stdin instead of -c/-e code, or a
+// program named by its path (./install.sh, /tmp/x). That code can write an
+// os-release file, so it ends the exemption like a write does.
+func runsUnreadCode(ws []shellWord) string {
+	name, line := commandName(ws)
+	if name == "" {
+		return ""
+	}
+	base := path.Base(name)
+	switch {
+	case interpreter.MatchString(base):
+		inline := inlineCode[interpreterFamily(base)]
+		for _, a := range wordsAfter(ws, name) {
+			if inline.MatchString(a) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("%#q at line %d (code nox does not read)", name, line)
+	case strings.Contains(name, "/") && !pkgManagers[base]:
+		return fmt.Sprintf("%#q at line %d (a program nox does not read)", name, line)
+	}
+	return ""
+}
+
+// writesRelease says what in a command could write an os-release file, or
+// "". cwd is the directory it runs in ("" when not known).
+func writesRelease(ws []shellWord, cwd string) string {
+	for i, w := range ws {
+		m := reRedirection.FindStringSubmatch(w.text)
+		if m == nil {
+			continue
+		}
+		op := w.text[:len(w.text)-len(m[1])]
+		if !strings.Contains(op, ">") {
+			continue
+		}
+		target := m[1]
+		if target == "" && i+1 < len(ws) {
+			target = ws[i+1].text
+		}
+		if strings.HasSuffix(op, ">&") && (target == "-" || strings.Trim(target, "0123456789") == "") {
+			continue // 2>&1: a descriptor, not a file
+		}
+		if coversRelease(target, cwd) {
+			return fmt.Sprintf("a redirection to %s at line %d", target, w.line)
+		}
+	}
+	// Any command can write a file it is given, under any option: cp, dd
+	// of=, curl -o, wget -O, tar -C /, unzip -d /, rsync, an interpreter's
+	// open(). No list of writers is complete, so every argument that could
+	// name an os-release file, or a directory above one, ends the exemption.
+	// Over-reaching costs only the exemption, never a false clear.
+	if why := runsUnreadCode(ws); why != "" {
+		return why
+	}
+	name, _ := commandName(ws)
+	for _, w := range ws {
+		if reRedirection.MatchString(w.text) {
+			continue
+		}
+		for _, c := range pathCandidates(w.text) {
+			if coversRelease(c, cwd) {
+				return fmt.Sprintf("%#q at line %d (%s)", name, w.line, w.text)
+			}
+		}
+	}
+	return ""
+}
+
+// substCmds are the commands of a word's command substitutions.
+func substCmds(w shellWord) []shellCmd {
+	var out []shellCmd
+	for _, sub := range w.subst {
+		out = append(out, shellScript([]shellSeg{{line: w.line, text: sub}}, false, &stageWrites{})...)
+	}
+	return out
+}
+
+var reKill = regexp.MustCompile(`(?:^|[^\w-])kill(?:\s|$)`)
+
+// ender says why a command can keep a later command in the same RUN step
+// from running, or from being what nox reads, or "" when it cannot. The
+// rules (nox-hq/nox#1324, review of #1325):
+//
+//   - exit, exec, trap, return and logout end the step unless they run in a
+//     subshell (( … ), $( … ), `…`), whose end is its own.
+//   - eval and source/. run code nox does not read, which can kill the
+//     step's shell from a subshell too, so they count everywhere, and so
+//     does kill: kill $$ ends the step from any subshell.
+//   - source/. of /etc/os-release or /usr/lib/os-release only sets
+//     variables, unless something earlier in the stage could have written
+//     it (writer): a COPY or ADD over it, a redirection, cp, mv, tee, ln,
+//     install or sed -i aimed at it. Any other sourced file, a *-release
+//     file included, is code nox does not read.
+//   - a command whose name is computed ($x, ${CMD}, $(echo exit)) could be
+//     any of these.
+//   - a function or alias named apt-get, apt or dpkg replaces the package
+//     manager: what a later pin runs is not apt.
+func ender(words []shellWord, subshell bool, defines string, defLine int, writer string) string {
+	at := func(what string, line int) string { return fmt.Sprintf("%s at line %d", what, line) }
+	for _, w := range words {
+		for _, sub := range w.subst {
+			if reKill.MatchString(sub) {
+				return at("`kill` in a command substitution", w.line)
+			}
+		}
+		for _, c := range substCmds(w) {
+			if why := ender(c.words, true, "", 0, writer); why != "" {
+				return why + " (in a command substitution)"
+			}
+		}
+	}
+	if defines != "" {
+		if pkgManagers[defines] {
+			return at(fmt.Sprintf("a function named %#q", defines), defLine)
+		}
+		return ""
+	}
+	name, nline := commandName(words)
+	switch {
+	case name == "":
+		return ""
+	case strings.HasPrefix(name, "$") || strings.Contains(name, "`"):
+		return at(fmt.Sprintf("a command whose name is computed (%s)", name), nline)
+	case name == "alias":
+		for _, w := range words {
+			if a, _, ok := strings.Cut(w.text, "="); ok && pkgManagers[a] {
+				return at(fmt.Sprintf("an alias for %#q", a), w.line)
+			}
+		}
+		return ""
+	case name == "kill" || name == "eval":
+		return at(fmt.Sprintf("%#q", name), nline)
+	case name == "." || name == "source":
+		if args := wordsAfter(words, name); len(args) > 0 && isReleasePath(args[0]) {
+			if writer == "" {
+				return ""
+			}
+			return at(fmt.Sprintf("%#q of %s, which %s could have written,", name, args[0], writer), nline)
+		}
+	case !stepEnders[name] || subshell:
+		return ""
+	}
+	return at(fmt.Sprintf("%#q", name), nline)
+}
+
+// wordsAfter is the words following the command name.
+func wordsAfter(words []shellWord, name string) []string {
+	for i, w := range words {
+		if w.text == name {
+			return wordTexts(words[i+1:])
+		}
+	}
+	return nil
+}
+
+const whyNotFailing = "in a command whose failure does not fail the build"
+
+// shellTok is a word or an operator (&&, ||, |, ;, &, (, )).
+type shellTok struct {
+	word shellWord
+	op   string
+}
+
+// shellTokens splits an instruction into words and operators. It reads the
+// shell well enough to find package-manager commands and what joins them:
+// quotes, backslashes, comments, and redirections (2>&1, &>, >|) kept as words.
+// A heredoc body line ends a command, as a newline does.
+func shellTokens(segs []shellSeg) []shellTok {
+	var toks []shellTok
+	var word strings.Builder
+	inWord, wordLine := false, 0
+	var substs []string
+	endWord := func() {
+		if inWord {
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs}})
+		}
+		word.Reset()
+		inWord = false
+		substs = nil
+	}
+	add := func(c byte, line int) {
+		if !inWord {
+			inWord, wordLine = true, line
+		}
+		word.WriteByte(c)
+	}
+	// substitution consumes $(…), $((…)), ${…} or `…` starting at text[j]
+	// into the word, and returns the index of its last byte.
+	substitution := func(text string, j, line int) int {
+		end := substEnd(text, j)
+		for k := j; k < end; k++ {
+			add(text[k], line)
+		}
+		switch {
+		case strings.HasPrefix(text[j:], "$(") && end-1 > j+2:
+			substs = append(substs, text[j+2:end-1])
+		case text[j] == '`' && end-1 > j+1:
+			substs = append(substs, text[j+1:end-1])
+		}
+		return end - 1
+	}
+	op := func(o string) {
+		endWord()
+		toks = append(toks, shellTok{op: o})
+	}
+	for _, s := range segs {
+		if s.newCommand {
+			op(";")
+		}
+		text := s.text
+		var quote byte
+		for j := 0; j < len(text); j++ {
+			c := text[j]
+			var next byte
+			if j+1 < len(text) {
+				next = text[j+1]
+			}
+			prevRedir := inWord && word.Len() > 0 && strings.ContainsRune("<>", rune(word.String()[word.Len()-1]))
+			opensSubst := c == '`' || c == '$' && (next == '(' || next == '{')
+			switch {
+			case quote == '"' && opensSubst:
+				j = substitution(text, j, s.line)
+			case quote != 0:
+				if c == quote {
+					quote = 0
+				} else {
+					word.WriteByte(c)
+				}
+			case opensSubst:
+				j = substitution(text, j, s.line)
+			case c == '\'' || c == '"':
+				if !inWord {
+					inWord, wordLine = true, s.line
+				}
+				quote = c
+			case c == '\\' && j+1 < len(text):
+				j++
+				add(text[j], s.line)
+			case c == '#' && !inWord:
+				j = len(text) // a shell comment runs to the end of the line
+			case c == '&' && (next == '>' || prevRedir):
+				add(c, s.line) // &>file, 2>&1
+			case c == '|' && prevRedir:
+				add(c, s.line) // >|file
+			case c == '&' && next == '&':
+				j++
+				op("&&")
+			case c == '|' && next == '|':
+				j++
+				op("||")
+			case c == '&' || c == '|' || c == ';' || c == '(' || c == ')':
+				op(string(c))
+			case c == ' ' || c == '\t':
+				endWord()
+			default:
+				add(c, s.line)
+			}
+		}
+		endWord()
+	}
+	return toks
+}
+
+// substEnd is the index just past the substitution starting at text[j]: $(…)
+// and $((…)) to their balanced ), ${…} to its }, `…` to the next `. One that
+// does not close on the line runs to its end.
+func substEnd(text string, j int) int {
+	if text[j] == '`' {
+		if k := strings.IndexByte(text[j+1:], '`'); k >= 0 {
+			return j + 1 + k + 1
+		}
+		return len(text)
+	}
+	openB, closeB := byte('('), byte(')')
+	if text[j+1] == '{' {
+		openB, closeB = '{', '}'
+	}
+	depth := 0
+	var q byte
+	for i := j + 1; i < len(text); i++ {
+		c := text[i]
+		if q != 0 {
+			switch {
+			case c == '\\' && q == '"':
+				i++
+			case c == q:
+				q = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			q = c
+		case '\\':
+			i++
+		case openB:
+			depth++
+		case closeB:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(text)
+}
+
+// shellScript reads an instruction (shell form, or exec form) as simple
+// commands, each marked trusted when its failure fails the RUN step.
+//
+// The RUN step's status is its last list's: `sh -c` has no errexit. So a
+// command is trusted when it is
+//
+//   - at the top level: not in ( ), { }, an if/while/until/for/case, or
+//     after `!`, any of which can decide what its failure means;
+//   - not in a pipeline (whose status is the last command's) and not
+//     backgrounded with &;
+//   - in an and-or list with no || (which runs something else on failure);
+//   - and either in the RUN step's last list (an && chain carries its
+//     failure out), or, once errexit is on (SHELL with -e, set -e, a heredoc
+//     run by sh -e), the last command of its list: errexit ignores a failure
+//     anywhere else in an && chain.
+func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
+	if len(segs) > 0 && strings.HasPrefix(strings.TrimSpace(segs[0].text), "[") {
+		var argv []string
+		if json.Unmarshal([]byte(joinSegs(segs)), &argv) == nil {
+			// The exec form runs one command, with no shell: its status is
+			// the step's.
+			cmd := shellCmd{trusted: true, why: whyNotFailing}
+			for _, a := range argv {
+				cmd.words = append(cmd.words, shellWord{text: a, line: segs[0].line})
+			}
+			cmd.raw = cmd.words
+			if w := writesRelease(cmd.words, sw.workdir); w != "" && sw.releaseWriter == "" {
+				sw.releaseWriter = w
+			}
+			return []shellCmd{cmd}
+		}
+	}
+
+	type rawCmd struct {
+		words  []shellWord
+		nested bool
+		// subshell: the command runs in ( … ), whose exit ends only it.
+		subshell bool
+		// defines is the function a definition names (f() { … },
+		// function f { … }), at defLine; the definition runs nothing.
+		defines string
+		defLine int
+	}
+	type pipeline struct{ cmds []rawCmd }
+	type andOr struct {
+		pipes      []pipeline
+		hasOr      bool
+		background bool
+	}
+	var items []andOr
+	var item andOr
+	var pipe pipeline
+	var cmd rawCmd
+	paren, brace, compound := 0, 0, 0
+	depth := func() bool { return paren > 0 || brace > 0 || compound > 0 }
+
+	endCmd := func() {
+		if len(cmd.words) > 0 {
+			pipe.cmds = append(pipe.cmds, cmd)
+		}
+		cmd = rawCmd{}
+	}
+	endPipe := func() {
+		endCmd()
+		if len(pipe.cmds) > 0 {
+			item.pipes = append(item.pipes, pipe)
+		}
+		pipe = pipeline{}
+	}
+	endItem := func(background bool) {
+		endPipe()
+		item.background = item.background || background
+		if len(item.pipes) > 0 {
+			items = append(items, item)
+		}
+		item = andOr{}
+	}
+	toks := shellTokens(segs)
+	defineNext := false
+	define := func(name string, line int) {
+		endCmd()
+		cmd = rawCmd{defines: name, defLine: line, nested: depth()}
+		pipe.cmds = append(pipe.cmds, cmd)
+		cmd = rawCmd{}
+		endPipe()
+	}
+	for ti := 0; ti < len(toks); ti++ {
+		t := toks[ti]
+		switch t.op {
+		case "":
+			w := t.word.text
+			if len(cmd.words) == 0 {
+				if defineNext {
+					defineNext = false
+					define(w, t.word.line)
+					continue
+				}
+				switch w {
+				case "function":
+					defineNext = true
+					continue
+				case "if", "while", "until", "for", "case":
+					compound++
+					cmd.nested = true
+					continue
+				case "fi", "done", "esac":
+					if compound > 0 {
+						compound--
+					}
+					continue
+				case "then", "else", "elif", "do":
+					continue
+				case "!":
+					cmd.nested = true
+					continue
+				case "{":
+					brace++
+					continue
+				case "}":
+					if brace > 0 {
+						brace--
+					}
+					continue
+				}
+				cmd.nested = cmd.nested || depth()
+				cmd.subshell = paren > 0
+			}
+			cmd.words = append(cmd.words, t.word)
+		case "|":
+			endCmd()
+		case "&&":
+			endPipe()
+		case "||":
+			endPipe()
+			item.hasOr = true
+		case "(":
+			if len(cmd.words) == 1 && ti+1 < len(toks) && toks[ti+1].op == ")" {
+				// name() { … }: a function definition, not a subshell.
+				name, line := cmd.words[0].text, cmd.words[0].line
+				cmd = rawCmd{}
+				define(name, line)
+				ti++
+				continue
+			}
+			endCmd()
+			if compound == 0 {
+				paren++
+			}
+		case ")":
+			endCmd()
+			if compound == 0 && paren > 0 {
+				paren--
+			}
+		case ";", "&":
+			if depth() {
+				// Inside a group or a compound command: its commands are
+				// untrusted, and the list goes on.
+				endPipe()
+				item.background = item.background || t.op == "&"
+				continue
+			}
+			endItem(t.op == "&")
+		}
+	}
+	endItem(false)
+
+	var out []shellCmd
+	skipper := "" // the first earlier command that can end the step
+	cwd := sw.workdir
+	wrote := func(ws []shellWord) {
+		if sw.releaseWriter != "" {
+			return
+		}
+		sw.releaseWriter = writesRelease(ws, cwd)
+		for _, w := range ws {
+			for _, c := range substCmds(w) {
+				if sw.releaseWriter == "" {
+					sw.releaseWriter = writesRelease(c.raw, cwd)
+				}
+			}
+		}
+	}
+	for i, it := range items {
+		last := i == len(items)-1
+		for k, p := range it.pipes {
+			for _, c := range p.cmds {
+				trusted := !c.nested && len(p.cmds) == 1 && !it.hasOr && !it.background &&
+					(last || (errexit && k == len(it.pipes)-1))
+				why := whyNotFailing
+				if skipper != "" {
+					trusted, why = false, "after "+skipper+", which can end the step before it runs"
+				}
+				if c.defines == "" {
+					out = append(out, shellCmd{words: stripRedirections(c.words), raw: c.words, trusted: trusted, why: why})
+				}
+				if skipper == "" {
+					skipper = ender(c.words, c.subshell, c.defines, c.defLine, sw.releaseWriter)
+				}
+				wrote(c.words)
+				if name, _ := commandName(c.words); name == "cd" {
+					// A cd in a subshell or a branch leaves the directory
+					// of what follows unknown.
+					dir := ""
+					if args := wordsAfter(c.words, "cd"); len(args) > 0 && !c.nested && !c.subshell {
+						dir = resolveDir(cwd, args[0])
+					}
+					cwd = dir
+				}
+			}
+		}
+		// A top-level `set -e` (or +e) changes what fails the step from here.
+		if len(it.pipes) == 1 && len(it.pipes[0].cmds) == 1 && !it.background {
+			if c := it.pipes[0].cmds[0]; !c.nested && len(c.words) > 1 && c.words[0].text == "set" {
+				args := wordTexts(c.words)
+				for j := 1; j < len(args); j++ {
+					errexit = setFlag(errexit, args, &j)
+				}
+			}
+		}
+	}
+	return out
+}
+
+var reRedirection = regexp.MustCompile(`^(?:\d*(?:>>|>&|<&|<<-|<<|<>|>\||>|<)|&>>|&>)(.*)$`)
+
+// stripRedirections drops redirections, and the target of one written apart
+// from its operator: `apt-get install -y x=1 >/dev/null 2>&1` installs x=1.
+func stripRedirections(ws []shellWord) []shellWord {
+	out := ws[:0:0]
+	for i := 0; i < len(ws); i++ {
+		if m := reRedirection.FindStringSubmatch(ws[i].text); m != nil {
+			if m[1] == "" {
+				i++
+			}
+			continue
+		}
+		out = append(out, ws[i])
+	}
+	return out
+}
+
+var reEnvAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// addPackageStep records cmd in st if it changes installed packages.
+func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
+	cmd := sc.words
+	// Leading VAR=value assignments and wrappers that run the rest.
+	for len(cmd) > 0 && (reEnvAssignment.MatchString(cmd[0].text) ||
+		cmd[0].text == "sudo" || cmd[0].text == "env" || cmd[0].text == "command" || cmd[0].text == "nice") {
+		cmd = cmd[1:]
+	}
+	if len(cmd) == 0 {
+		return
+	}
+	line := cmd[0].line
+	switch tool := path.Base(cmd[0].text); tool {
+	case "apt-get", "apt":
+		addApt(st, tool, cmd[1:], line, seq, sc)
+	case "dpkg":
+		for _, w := range cmd[1:] {
+			if w.text == "-i" || w.text == "--install" {
+				st.blind = append(st.blind, aptBlind{line: line, what: "dpkg --install", manager: "dpkg", all: true, seq: seq})
+				return
+			}
+		}
+	case "aptitude", "apk", "dnf", "yum", "microdnf", "zypper", "tdnf":
+		// Not modelled beyond this: an upgrade or install changes packages
+		// whose versions nox does not read from the Dockerfile.
+		manager := "rpm"
+		switch tool {
+		case "apk":
+			manager = "apk"
+		case "aptitude":
+			manager = "dpkg"
+		}
+		args := nonOptions(cmd[1:], nil)
+		if len(args) == 0 {
+			return
+		}
+		switch args[0].text {
+		case "upgrade", "update", "dist-upgrade", "full-upgrade", "safe-upgrade", "add", "install", "up", "dup", "in":
+			if (tool == "apk" || tool == "aptitude") && args[0].text == "update" {
+				return // refreshes the index, changes nothing installed
+			}
+			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + args[0].text, manager: manager, all: true, seq: seq})
+		}
+	}
+}
+
+// aptValueOptions take the next word as their value.
+var aptValueOptions = map[string]bool{
+	"-o": true, "--option": true, "-c": true, "--config-file": true,
+	"-t": true, "--target-release": true, "--default-release": true,
+}
+
+// nonOptions drops options, and the values of those in valued.
+func nonOptions(args []shellWord, valued map[string]bool) []shellWord {
+	var out []shellWord
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		if strings.HasPrefix(a, "-") {
+			if valued[a] {
+				i++
+			}
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+// aptInstallsNothing: options under which apt-get reports, downloads or
+// declines, and changes nothing installed.
+func aptInstallsNothing(args []shellWord) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i].text
+		switch a {
+		case "--simulate", "--dry-run", "--just-print", "--no-act", "--recon",
+			"--download-only", "--print-uris", "--assume-no":
+			return true
+		case "-o", "--option":
+			if i+1 < len(args) && aptConfigInstallsNothing(args[i+1].text) {
+				return true
+			}
+			i++
+			continue
+		case "-c", "--config-file", "-t", "--target-release", "--default-release":
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--option="); ok && aptConfigInstallsNothing(v) {
+			return true
+		}
+		// A cluster of short options: -sy, -qqd. -o, -c and -t carry their
+		// value attached (-oAPT::Get::Simulate=true), so the rest is not flags.
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
+			if strings.ContainsAny(a[1:2], "oct") {
+				if a[1] == 'o' && aptConfigInstallsNothing(a[2:]) {
+					return true
+				}
+				continue
+			}
+			if strings.ContainsAny(a[1:], "sd") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var reAptNoInstallConfig = regexp.MustCompile(`(?i)^APT::Get::(Simulate|Download-Only|Print-URIs|Assume-No)(=|$)`)
+
+// aptConfigInstallsNothing reads an -o setting. Any value but an explicit
+// false counts: a setting nox misreads then costs a pin, never an all-clear.
+func aptConfigInstallsNothing(kv string) bool {
+	if !reAptNoInstallConfig.MatchString(kv) {
+		return false
+	}
+	_, v, _ := strings.Cut(kv, "=")
+	switch strings.ToLower(v) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
+}
+
+func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, sc shellCmd) {
+	if aptInstallsNothing(args) {
+		return
+	}
+	words := nonOptions(args, aptValueOptions)
+	if len(words) == 0 {
+		return
+	}
+	sub, specs := words[0].text, words[1:]
+	switch sub {
+	case "upgrade", "dist-upgrade", "full-upgrade":
+		st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + sub, manager: "dpkg", all: true, seq: seq})
+	case "install", "reinstall":
+		onlyUpgrade := false
+		for _, a := range args {
+			if a.text == "--only-upgrade" {
+				onlyUpgrade = true
+			}
+		}
+		var unpinned, distrusted []string
+		for _, s := range specs {
+			name, version, pinned := strings.Cut(s.text, "=")
+			switch {
+			case strings.HasSuffix(s.text, ".deb") || strings.HasPrefix(s.text, "/") || strings.HasPrefix(s.text, "./"):
+				st.blind = append(st.blind, aptBlind{line: s.line, what: tool + " " + sub + " " + s.text, manager: "dpkg", all: true, seq: seq})
+				continue
+			case pinned && version != "" && !strings.ContainsAny(version, "$*?[`"):
+				name, _, _ = strings.Cut(name, ":") // libexpat1:amd64
+				if sc.trusted {
+					st.pins = append(st.pins, aptPin{binary: name, version: version, line: s.line, onlyUpgrade: onlyUpgrade, seq: seq})
+				} else {
+					distrusted = append(distrusted, name)
+				}
+				continue
+			}
+			// A bare name, a variable or glob version, a /release: the
+			// version installed is the archive's on the day.
+			name, _, _ = strings.Cut(name, "/")
+			name, _, _ = strings.Cut(name, ":")
+			unpinned = append(unpinned, strings.TrimRight(name, "+-"))
+		}
+		if len(unpinned) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + sub + " " + strings.Join(unpinned, " "), manager: "dpkg", binaries: unpinned, seq: seq})
+		}
+		if len(distrusted) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line,
+				what:    tool + " " + sub + " " + strings.Join(distrusted, " ") + " pinned, " + sc.why,
+				manager: "dpkg", binaries: distrusted, seq: seq})
+		}
+	case "remove", "purge", "autoremove":
+		// Removing a package can only make a base-image finding moot, never
+		// hide one; it is noted, not modelled.
+		st.blind = append(st.blind, aptBlind{line: line, what: strings.TrimSpace(tool + " " + sub + " " + joinWords(specs)), manager: "dpkg", all: sub == "autoremove", binaries: wordTexts(specs), seq: seq})
+	}
+}
+
+func wordTexts(ws []shellWord) []string {
+	out := make([]string, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, w.text)
+	}
+	return out
+}
+
+func joinWords(ws []shellWord) string { return strings.Join(wordTexts(ws), " ") }
+
+// lastPins is each pinned binary's last pin: the version it ends at.
+func (st stageSteps) lastPins() map[string]aptPin {
+	if len(st.pins) == 0 {
+		return nil
+	}
+	out := make(map[string]aptPin, len(st.pins))
+	for _, p := range st.pins {
+		out[p.binary] = p
+	}
+	return out
+}
+
+// blindAfter lists the steps after seq that can change a package read from
+// manager's database: any such package, or one of binaries.
+func (st stageSteps) blindAfter(seq int, manager string, binaries []string) []aptBlind {
+	var out []aptBlind
+	names := make(map[string]bool, len(binaries))
+	for _, b := range binaries {
+		names[b] = true
+	}
+	for _, b := range st.blind {
+		if b.seq <= seq || b.manager != manager {
+			continue
+		}
+		if b.all || anyIn(b.binaries, names) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func anyIn(xs []string, set map[string]bool) bool {
+	for _, x := range xs {
+		if set[x] {
+			return true
+		}
+	}
+	return false
+}

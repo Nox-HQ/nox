@@ -25,6 +25,7 @@ import (
 	"github.com/nox-hq/nox-core/degrade"
 	osvsource "github.com/nox-hq/nox-core/vulnsource/osv"
 	nox "github.com/nox-hq/nox/core"
+	"github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/applicability"
 	"github.com/nox-hq/nox/core/attack"
 	"github.com/nox-hq/nox/core/catalog"
@@ -784,6 +785,24 @@ func degradationLimits(ds []nox.Degradation) []Limit {
 		}
 		head := kindHeadlines[k.kind]
 		if k.kind == "lockfile_parse" && !k.blocking {
+			// A container image's software that was not checked, or was
+			// checked only as the base image has it, is its own line: under
+			// the manifests' headline it read as a missing lockfile.
+			var images, rest []nox.Degradation
+			for _, d := range g {
+				if strings.Contains(d.Detail, deps.ImageDegradationMarker) {
+					images = append(images, d)
+				} else {
+					rest = append(rest, d)
+				}
+			}
+			if len(images) > 0 {
+				out = append(out, limitFor("Some software in container images was not checked, or only as the base image has it", images, k.blocking))
+			}
+			if len(rest) == 0 {
+				continue
+			}
+			g = rest
 			// Advisory, not a failure: a dependency manifest was read only as
 			// far as a manifest can be (no lockfile beside it), or could not be
 			// read at all (no reader for its ecosystem). The Impact says which.
@@ -792,17 +811,19 @@ func degradationLimits(ds []nox.Degradation) []Limit {
 		if head == "" {
 			head = "A check did not complete (" + k.kind + ")"
 		}
-		if len(g) > 1 {
-			head += fmt.Sprintf(" (%d entries)", len(g))
-		}
-		// No Action: what fixes a failed lookup or an unreadable lockfile is in
-		// the Detail, which the [degraded] lines print in full.
-		out = append(out, Limit{
-			Summary:  head + ": " + sentence(g[0].Impact) + ".",
-			Blocking: k.blocking,
-		})
+		out = append(out, limitFor(head, g, k.blocking))
 	}
 	return out
+}
+
+// limitFor is one "Not checked" line for a group of degradations. No Action:
+// what fixes a failed lookup or an unreadable lockfile is in the Detail, which
+// the [degraded] lines print in full.
+func limitFor(head string, g []nox.Degradation, blocking bool) Limit {
+	if len(g) > 1 {
+		head += fmt.Sprintf(" (%d entries)", len(g))
+	}
+	return Limit{Summary: head + ": " + sentence(g[0].Impact) + ".", Blocking: blocking}
 }
 
 // optionalChecks says, in capabilities, what installed-but-undeclared plugins

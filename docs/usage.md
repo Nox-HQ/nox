@@ -1304,6 +1304,76 @@ an intermediate stage with `docker build --target`, read that stage's
 findings at `original_severity`: the target is not in the Dockerfile, so nox
 cannot see it. Why: `docs/adr/0004-build-stage-image-advisories-are-info.md`.
 
+What ships is the image the Dockerfile builds, and its `RUN` steps can change
+the base image's packages. A pinned install names the version the built image
+has, because apt installs exactly that version or fails the build. So
+`apt-get install [--only-upgrade] libexpat1=2.5.0-1+deb12u6`, in the stage
+whose `FROM` names the image, replaces the base image's libexpat1. Its source
+package (expat, the name Debian's advisories use) is then checked at that
+version. A finding against it points at the pin's line, carries
+`version_source: dockerfile_pin`, `pinned_package` and `base_image_version`,
+and its remedy is to raise the pin. Only the named binary moves: an installed
+libexpat1-dev keeps expat's old version, and with it the old advisories. The
+shell form, the exec form, heredocs and `RUN --mount=…` are read; a stage built
+`FROM` another stage is not followed.
+
+A pin counts only where apt's failure fails the build. That means the pin is
+in an `&&` chain in the step's last list, or, once errexit is on (`SHELL` with
+`-e`, `set -e`, or `bash -e <<EOF`), last in its list. It must not be in a
+pipeline, a `( )` or `{ }` group, an `if` or a loop, behind `!` or `&`, or in a
+list with `||`. `apt-get install x=v || true`, `apt-get install x=v; rm -rf …`
+under a plain `sh -c`, and a heredoc that ends in `echo done` all build
+successfully whether or not the install did. So is a pin after anything earlier in the same `RUN` that
+can end the step before the pin runs, or hand the step to code nox doesn't
+read:
+
+- `exit`, `exec`, `trap`, `return` or `logout`, including inside an `if`
+  branch or a function body (`f() { … }` or `function f { … }`).
+  `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi; apt-get install …` skips
+  the pin on arm64. These don't count inside a subshell (`( … )`, `$( … )`,
+  backticks), which they end instead of the step.
+- `eval`, `source`/`.` and `kill`, anywhere: the first two run code nox
+  doesn't read, and `kill $$` ends the step even from a subshell.
+- a command whose name is computed (`$x`, `${CMD}`, `$(echo exit)`).
+- a function or alias named `apt-get`, `apt` or `dpkg`, which replaces the
+  package manager.
+
+Sourcing `/etc/os-release` or `/usr/lib/os-release` only sets variables, so
+it doesn't count, unless something earlier in the build stage could have
+written it: a `COPY` or `ADD` whose destination covers it, a redirection to
+it, or any command with an argument that could name it or a directory above
+it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
+(`of=`, `--output=`), a short option's attached value (`-O/etc/os-release`,
+`-C/`) or a path inside a word (an interpreter's `open()`). So does any
+command that runs code nox doesn't read: an interpreter (`sh`, `bash`,
+`python`, `perl`, `ruby`, `node`, `php`) given a script, a module or stdin
+rather than `-c`/`-e` code, or a program named by its path (`./install.sh`,
+`/tmp/x`).
+No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
+`unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
+`WORKDIR` and a literal `cd`; from an unknown directory, a relative word
+counts only if it could be part of the path (`etc`, `os-release`, `..`).
+Over-reaching here only drops the exemption, so the pin is reported as a
+step nox cannot see; it never clears a finding.
+Sourcing any other file, another `/etc/*-release` included, counts. nox treats a pin like
+those as a step it cannot see, described below. An `apt-get` that installs nothing
+(`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
+`--assume-no`, `-o APT::Get::Simulate=true`) is not an install. A Dockerfile
+over 1 MiB is not read.
+
+Steps that change packages without naming versions (`apt-get upgrade`, an
+unpinned `apt-get install`, `dpkg -i`, `apk upgrade`, `dnf upgrade`) are not
+modelled. What they leave depends on the archive on the day of the build, and
+nox gives the same answer for the same inputs. Assuming they fixed whatever
+they could would be a silent all-clear for anything the archive did not have
+yet. The base image's advisories are still reported, and each finding says
+which steps may have changed it (`image_changed_at_lines`). The scan records an
+advisory degradation naming those steps. The fingerprint does not include that
+note, so existing baselines and VEX statements still match them. To have nox check
+the version you ship, pin it. A pin nox cannot apply is recorded the same way:
+a package the base image does not have, whose source package dpkg's status
+does not name, or a binary whose version does not follow from its source's.
+
 For each `FROM name@sha256:…` nox fetches the manifest and layers by digest
 (anonymous pulls only; a registry that wants credentials is reported as not
 read), checks every blob against its digest, applies the layers' whiteouts,

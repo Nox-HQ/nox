@@ -26,3 +26,9 @@ func (t *vulnText) add(note string) {
 	t.shown += note
 	t.identity += note
 }
+
+// show appends a note to what a person reads only, leaving the fingerprint
+// where it was.
+func (t *vulnText) show(note string) {
+	t.shown += note
+}

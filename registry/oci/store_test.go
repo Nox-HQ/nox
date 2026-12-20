@@ -774,3 +774,37 @@ func TestDeriveChecksumsURL(t *testing.T) {
 		})
 	}
 }
+
+// Evict drops a digest's blob and extracted files, so the next Fetch
+// downloads and verifies again (#1271).
+func TestStoreEvict(t *testing.T) {
+	binaryData := []byte("#!/bin/sh\necho hello world")
+	digest := sha256Digest(binaryData)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write(binaryData)
+	}))
+	defer srv.Close()
+	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()))
+	ve := registry.VersionEntry{Version: "1.0.0", APIVersion: "v1", Artifacts: []registry.PlatformArtifact{
+		{OS: "linux", Arch: "amd64", URL: srv.URL + "/plugin", Size: int64(len(binaryData)), Digest: digest}}}
+	if _, err := store.FetchFor(context.Background(), "test/plugin", &ve, "linux", "amd64"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Evict(digest); err != nil {
+		t.Fatal(err)
+	}
+	if store.Has(digest) {
+		t.Fatal("blob still cached after Evict")
+	}
+	if err := store.Evict(digest); err != nil {
+		t.Errorf("evicting an uncached digest: %v", err)
+	}
+	if err := store.Evict("sha256:tbd"); err == nil {
+		t.Error("a placeholder is not a digest")
+	}
+	if _, err := store.FetchFor(context.Background(), "test/plugin", &ve, "linux", "amd64"); err != nil || hits != 2 {
+		t.Errorf("fetch after Evict: err %v, downloads %d, want 2", err, hits)
+	}
+}

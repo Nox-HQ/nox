@@ -133,8 +133,13 @@ func Invocation(ecosystem, pkg, version string) (tool string, args []string, ok 
 	switch ecosystem {
 	case "go":
 		if pkg == "stdlib" {
-			// The standard library moves with the toolchain directive (#1270).
-			return "go", []string{"get", "toolchain@go" + v}, true
+			// The standard library moves with the toolchain directive (#1270),
+			// written by `go mod edit` (#1312). `go get toolchain@goX`
+			// resolves the module's whole requirement graph, so a module whose
+			// requirements do not resolve could not take a one-line fix, and
+			// it lowers a go line above X (go 1.27.0 => 1.26.12). go mod edit
+			// writes the directive, touches nothing else and fetches nothing.
+			return "go", []string{"mod", "edit", "-toolchain=go" + v}, true
 		}
 		return "go", []string{"get", pkg + "@v" + v}, true
 	case "cargo":
