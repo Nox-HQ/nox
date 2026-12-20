@@ -451,7 +451,79 @@ func pathCandidates(word string) []string {
 	if _, v, ok := strings.Cut(word, "="); ok && v != "" && !strings.HasPrefix(v, "/") {
 		out = append(out, v)
 	}
+	// A short option with its value attached: -O/etc/os-release, -C/,
+	// -t/etc. The value is what follows the option letters, and anything
+	// from the first slash on.
+	if m := attachedOpt.FindStringSubmatch(word); m != nil {
+		if m[1] != "" {
+			out = append(out, m[1])
+		}
+		if i := strings.IndexByte(word, '/'); i >= 0 {
+			out = append(out, word[i:])
+		}
+	}
 	return out
+}
+
+var attachedOpt = regexp.MustCompile(`^-[A-Za-z]+(.*)$`)
+
+// interpreters run code from a file, a module or stdin that nox does not
+// read; inlineCode is the flag that hands them the code on the command line
+// instead, where nox reads it as a word.
+var (
+	interpreter = regexp.MustCompile(`^(?:sh|bash|dash|ash|zsh|ksh|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|nodejs|php[0-9.]*)$`)
+	// inlineCode is each interpreter's flag for code on the command line:
+	// sh -c (or -ec), python -c, perl -e/-ne, ruby -e, node -e/-p, php -r.
+	inlineCode = map[string]*regexp.Regexp{
+		"sh":     regexp.MustCompile(`^-[a-z]*c[a-z]*$`),
+		"python": regexp.MustCompile(`^-[a-zA-Z]*c$`),
+		"perl":   regexp.MustCompile(`^-[a-zA-Z]*[eE]$`),
+		"ruby":   regexp.MustCompile(`^-[a-zA-Z]*e$`),
+		"node":   regexp.MustCompile(`^(?:-[ep]|--eval|--print)$`),
+		"php":    regexp.MustCompile(`^-r$`),
+	}
+)
+
+// interpreterFamily is the inlineCode key for an interpreter's name.
+func interpreterFamily(base string) string {
+	switch {
+	case strings.HasPrefix(base, "python"):
+		return "python"
+	case strings.HasPrefix(base, "perl"):
+		return "perl"
+	case strings.HasPrefix(base, "ruby"):
+		return "ruby"
+	case strings.HasPrefix(base, "node"):
+		return "node"
+	case strings.HasPrefix(base, "php"):
+		return "php"
+	}
+	return "sh"
+}
+
+// runsUnreadCode says why a command runs code nox cannot read, or "": an
+// interpreter given a script, a module or stdin instead of -c/-e code, or a
+// program named by its path (./install.sh, /tmp/x). That code can write an
+// os-release file, so it ends the exemption like a write does.
+func runsUnreadCode(ws []shellWord) string {
+	name, line := commandName(ws)
+	if name == "" {
+		return ""
+	}
+	base := path.Base(name)
+	switch {
+	case interpreter.MatchString(base):
+		inline := inlineCode[interpreterFamily(base)]
+		for _, a := range wordsAfter(ws, name) {
+			if inline.MatchString(a) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("%#q at line %d (code nox does not read)", name, line)
+	case strings.Contains(name, "/") && !pkgManagers[base]:
+		return fmt.Sprintf("%#q at line %d (a program nox does not read)", name, line)
+	}
+	return ""
 }
 
 // writesRelease says what in a command could write an os-release file, or
@@ -482,6 +554,9 @@ func writesRelease(ws []shellWord, cwd string) string {
 	// open(). No list of writers is complete, so every argument that could
 	// name an os-release file, or a directory above one, ends the exemption.
 	// Over-reaching costs only the exemption, never a false clear.
+	if why := runsUnreadCode(ws); why != "" {
+		return why
+	}
 	name, _ := commandName(ws)
 	for _, w := range ws {
 		if reRedirection.MatchString(w.text) {

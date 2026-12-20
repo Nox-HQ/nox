@@ -1343,7 +1343,12 @@ it doesn't count, unless something earlier in the build stage could have
 written it: a `COPY` or `ADD` whose destination covers it, a redirection to
 it, or any command with an argument that could name it or a directory above
 it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
-(`of=`, `--output=`) or a path inside a word (an interpreter's `open()`).
+(`of=`, `--output=`), a short option's attached value (`-O/etc/os-release`,
+`-C/`) or a path inside a word (an interpreter's `open()`). So does any
+command that runs code nox doesn't read: an interpreter (`sh`, `bash`,
+`python`, `perl`, `ruby`, `node`, `php`) given a script, a module or stdin
+rather than `-c`/`-e` code, or a program named by its path (`./install.sh`,
+`/tmp/x`).
 No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
 `unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
 `WORKDIR` and a literal `cd`; from an unknown directory, a relative word
