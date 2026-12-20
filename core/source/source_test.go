@@ -22,6 +22,8 @@ func TestIsTestPath(t *testing.T) {
 		// Django's per-app tests.py, pytest's conftest.py, Cypress (#1351).
 		"portal/tests.py", "conftest.py", "app/conftest.py",
 		"cypress/support/server.js", "web/cypress/e2e/login.cy.ts",
+		"cypress/plugins/index.js", "web/cypress/fixtures/user.json", "app/cypress/component/Button.cy.tsx",
+		"cypress/tsconfig.json",
 	}
 	for _, p := range test {
 		if !IsTestPath(p) {
@@ -37,6 +39,8 @@ func TestIsTestPath(t *testing.T) {
 		"src/app/service.ts",
 		// Whole names only: these are not tests.py or conftest.py.
 		"app/requests.py", "app/contests.py", "app/tests_helper.go",
+		// A package named cypress is not a Cypress test tree (#1361).
+		"pkg/cypress/index.go", "packages/cypress/src/server.js", "lib/cypress/support.go",
 	}
 	for _, p := range notTest {
 		if IsTestPath(p) {
