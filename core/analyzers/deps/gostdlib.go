@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/fix"
 )
 
 // The Go standard library is a dependency like any other, and the Go
@@ -102,13 +103,14 @@ func isStdlib(p Package) bool { return p.Ecosystem == "go" && p.Name == "stdlib"
 
 // addStdlibRemediation replaces the module-upgrade advice a stdlib finding
 // would otherwise get. From go.mod the fix is the toolchain directive, which
-// `go get toolchain@goX` moves; from a binary it is a rebuild with that
-// release, which nox cannot do.
+// `go mod edit -toolchain=goX` moves (fix.Invocation, so the advice is what
+// nox fix runs); from a binary it is a rebuild with that release, which nox
+// cannot do.
 func addStdlibRemediation(meta map[string]string, pkg Package, fixVer string) {
 	switch pkg.Origin {
 	case OriginGoToolchain, OriginGoDirective:
 		meta["remediation_action"] = "upgrade"
-		meta["remediation_command"] = "go get toolchain@go" + fixVer
+		meta["remediation_command"] = fix.UpgradeCommand("go", "stdlib", fixVer)
 		meta["remediation_note"] = fmt.Sprintf(
 			"the standard library is fixed in Go %s: move go.mod's toolchain directive to go%s and build with that release", fixVer, fixVer)
 	default:
