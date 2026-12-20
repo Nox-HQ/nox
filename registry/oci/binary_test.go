@@ -58,13 +58,12 @@ func TestFindPluginBinary(t *testing.T) {
 
 	t.Run("metadata not chosen as binary", func(t *testing.T) {
 		dir := t.TempDir()
-		// An executable-bit .sh-less metadata file must never be picked over
-		// nothing; with only metadata present we fall back to the short path.
+		// An executable-bit metadata file is never picked; with only
+		// metadata present there is no binary.
 		writeMode(t, dir, "LICENSE", 0o755)
 		writeMode(t, dir, "README.md", 0o755)
-		got := findPluginBinary(dir, "nox/taint-analysis")
-		if got != filepath.Join(dir, "taint-analysis") {
-			t.Errorf("got %q, want fallback short-name path", got)
+		if got := findPluginBinary(dir, "nox/taint-analysis"); got != "" {
+			t.Errorf("got %q, want none", got)
 		}
 	})
 }
@@ -81,7 +80,7 @@ func TestFindPluginBinaryOnWindows(t *testing.T) {
 	cases := []struct {
 		name  string
 		files []string
-		want  string // "" = the short-name fallback
+		want  string // "" = no binary
 	}{
 		{"repo-named .exe (the release archive)", []string{"LICENSE", "README.md", "plugin.yaml", "nox-plugin-taint-analysis.exe"}, "nox-plugin-taint-analysis.exe"},
 		{"short name with .exe wins", []string{"nox-plugin-taint-analysis.exe", "taint-analysis.exe"}, "taint-analysis.exe"},
@@ -102,7 +101,7 @@ func TestFindPluginBinaryOnWindows(t *testing.T) {
 			for _, f := range c.files {
 				writeMode(t, dir, f, 0o644)
 			}
-			want := filepath.Join(dir, "taint-analysis")
+			want := ""
 			if c.want != "" {
 				want = filepath.Join(dir, c.want)
 			}
@@ -123,7 +122,7 @@ func TestFindPluginBinaryExtensionIsWindowsOnly(t *testing.T) {
 	goos = "linux"
 	dir := t.TempDir()
 	writeMode(t, dir, "nox-plugin-taint-analysis.exe", 0o644)
-	if got, want := findPluginBinary(dir, "nox/taint-analysis"), filepath.Join(dir, "taint-analysis"); got != want {
+	if got, want := findPluginBinary(dir, "nox/taint-analysis"), ""; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -193,4 +192,33 @@ func TestFindPluginBinaryPrefersTheExactStem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The short-name path is the binary only when it is a regular file there: a
+// link of that name, wherever it points, is not (#1367 review).
+func TestFindPluginBinaryFallbackIsARegularFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	writeMode(t, filepath.Dir(outside), "elsewhere", 0o644)
+	for _, g := range []string{"windows", "linux"} {
+		t.Run(g, func(t *testing.T) {
+			defer func(old string) { goos = old }(goos)
+			goos = g
+			dir := t.TempDir()
+			if err := os.Symlink(outside, filepath.Join(dir, "taint-analysis")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if got := findPluginBinary(dir, "nox/taint-analysis"); got != "" {
+				t.Errorf("got %q, want none", got)
+			}
+		})
+	}
+	t.Run("a regular file of that name", func(t *testing.T) {
+		defer func(old string) { goos = old }(goos)
+		goos = "windows"
+		dir := t.TempDir()
+		want := writeMode(t, dir, "taint-analysis", 0o644)
+		if got := findPluginBinary(dir, "nox/taint-analysis"); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
 }

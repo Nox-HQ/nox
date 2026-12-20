@@ -134,3 +134,45 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 	return out
 }
+
+// A link must resolve inside the destination once every entry is in place,
+// not only when read on its own: two links, the first to "." and the second
+// through it to a file beside the destination, are refused, and a plugin
+// archive holding them does not install (#1367 review).
+func TestExtractedLinksResolveInsideTheDestination(t *testing.T) {
+	entries := []tarEntry{
+		{name: "a", link: "."},
+		{name: "taint-analysis", link: "a/../beside.bin"},
+	}
+	t.Run("extraction", func(t *testing.T) {
+		parent := t.TempDir()
+		if err := os.WriteFile(filepath.Join(parent, "beside.bin"), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(parent, "out")
+		if _, err := ExtractTarGz(writeTarGz(t, entries), dst); err == nil {
+			t.Fatal("the archive was accepted")
+		}
+		if names := dirNames(t, parent); len(names) != 1 || names[0] != "beside.bin" {
+			t.Errorf("entries left beside the destination: %v", names)
+		}
+	})
+	t.Run("a link that does not resolve", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "out")
+		if _, err := ExtractTarGz(writeTarGz(t, []tarEntry{{name: "x", link: "missing"}}), dst); err == nil {
+			t.Fatal("a dangling link was accepted")
+		}
+	})
+	t.Run("a link inside still works", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "out")
+		if _, err := ExtractTarGz(writeTarGz(t, []tarEntry{{name: "bin/real", body: "x"}, {name: "bin/alias", link: "real"}}), dst); err != nil {
+			t.Fatalf("ExtractTarGz: %v", err)
+		}
+	})
+	t.Run("a file and its .tmp name", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "out")
+		if _, err := ExtractTarGz(writeTarGz(t, []tarEntry{{name: "p.tmp", body: "a"}, {name: "p", body: "b"}}), dst); err != nil {
+			t.Fatalf("ExtractTarGz: %v", err)
+		}
+	})
+}

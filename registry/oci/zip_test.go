@@ -179,3 +179,18 @@ func TestStoreFetchWindowsZip(t *testing.T) {
 		t.Errorf("BinaryPath does not exist: %v", err)
 	}
 }
+
+// An archive with no program is an install error, not a BinaryPath that
+// names whatever sits at the plugin's short name (#1367 review).
+func TestStoreFetchArchiveWithoutAProgram(t *testing.T) {
+	data := buildTarGz(t, map[string]string{"README.md": "r"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	defer srv.Close()
+	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()), WithVerifier(trust.NewVerifier()))
+	ve := registry.VersionEntry{Version: "1.0.0", APIVersion: "v1", Artifacts: []registry.PlatformArtifact{{
+		OS: "linux", Arch: "amd64", URL: srv.URL + "/p.tar.gz", Size: int64(len(data)), Digest: sha256Digest(data),
+	}}}
+	if got, err := store.FetchFor(context.Background(), "nox/taint-analysis", &ve, "linux", "amd64"); err == nil {
+		t.Fatalf("installed with BinaryPath %q", got.BinaryPath)
+	}
+}

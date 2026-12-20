@@ -118,8 +118,8 @@ func nameHolds(base, short string) bool {
 //     repository or the plugin, else the shortest,
 //  3. the sole executable in the directory.
 //
-// Falls back to the short-name path (which then fails loudly at registration)
-// when the directory is unreadable or the binary is genuinely ambiguous.
+// Otherwise it is the short-name path if that is a regular file (a link of
+// that name is not: #1367 review), or "" when there is no binary.
 func findPluginBinary(extractDir, name string) string {
 	short := filepath.Base(name)
 
@@ -132,7 +132,7 @@ func findPluginBinary(extractDir, name string) string {
 
 	entries, err := os.ReadDir(extractDir)
 	if err != nil {
-		return exact
+		return regularOrNone(exact)
 	}
 	var execs []string
 	for _, e := range entries {
@@ -150,5 +150,13 @@ func findPluginBinary(extractDir, name string) string {
 	if len(execs) == 1 {
 		return execs[0]
 	}
-	return exact
+	return regularOrNone(exact)
+}
+
+// regularOrNone is p when it is a regular file itself, not a link, or "".
+func regularOrNone(p string) string {
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		return p
+	}
+	return ""
 }

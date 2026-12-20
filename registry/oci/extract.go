@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -124,7 +126,7 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
-	var extracted []string
+	var extracted, links []string
 
 	// remaining is the running uncompressed-byte budget shared across all
 	// entries; entryCount enforces the per-archive entry cap.
@@ -185,7 +187,18 @@ func extractTarGz(srcPath, dstDir string, maxBytes int64, maxEntries int) ([]str
 			if err := root.Symlink(hdr.Linkname, rel); err != nil {
 				return nil, fmt.Errorf("creating symlink %s: %w", hdr.Name, err)
 			}
+			links = append(links, rel)
 			extracted = append(extracted, filepath.Clean(hdr.Name))
+		}
+	}
+
+	// Every link must resolve to something inside the root once all entries
+	// are in place: read on its own, a link through another link can look
+	// confined and is not (#1367 review). One that resolves nowhere is
+	// refused too.
+	for _, l := range links {
+		if _, err := root.Stat(l); err != nil {
+			return nil, fmt.Errorf("%w: symlink %s does not resolve inside the destination: %v", ErrPathTraversal, l, err)
 		}
 	}
 
@@ -260,11 +273,16 @@ func confinedLink(root, target, link, name string) error {
 // Because at most limit+1 bytes are ever written before the caller aborts and
 // removes the temp dir, a decompression bomb cannot write unbounded output.
 //
-// The entry is written to a new temporary name (O_EXCL: never an existing
-// file or link) and renamed into place, all through root, so nothing an
+// The entry is written to a new, randomly suffixed temporary name (O_EXCL:
+// never an existing file or link) and renamed into place, all through root, so nothing an
 // earlier entry created can redirect the write (#1367 review).
 func extractFile(root *os.Root, rel string, r io.Reader, mode os.FileMode, limit int64) (int64, error) {
-	tmp := rel + ".tmp"
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return 0, err
+	}
+	// A random suffix, so a regular entry p.tmp next to p does not collide.
+	tmp := rel + ".nox-extract-" + hex.EncodeToString(suffix[:])
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o777|0o644)
 	if err != nil {
 		return 0, err

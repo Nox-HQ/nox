@@ -286,6 +286,9 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 		// plugin's repo (e.g. "nox-plugin-taint-analysis"), not its short
 		// registry name, so a fixed base-name guess misses it.
 		installed.BinaryPath = findPluginBinary(extractDir, name)
+		if installed.BinaryPath == "" {
+			return nil, fmt.Errorf("artifact for %s holds no plugin executable", name)
+		}
 
 	case FormatRawBinary:
 		if err := SetExecutable(blobPath); err != nil {
