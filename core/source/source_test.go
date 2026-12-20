@@ -19,6 +19,9 @@ func TestIsTestPath(t *testing.T) {
 		// Windows separators must classify the same as POSIX — the bug one
 		// copy carried by lower-casing without normalising.
 		`pkg\testdata\sample.go`,
+		// Django's per-app tests.py, pytest's conftest.py, Cypress (#1351).
+		"portal/tests.py", "conftest.py", "app/conftest.py",
+		"cypress/support/server.js", "web/cypress/e2e/login.cy.ts",
 	}
 	for _, p := range test {
 		if !IsTestPath(p) {
@@ -32,6 +35,8 @@ func TestIsTestPath(t *testing.T) {
 		// drop findings, so it must NOT count as test code.
 		"internal/test/helper.go", "lib/tests.go",
 		"src/app/service.ts",
+		// Whole names only: these are not tests.py or conftest.py.
+		"app/requests.py", "app/contests.py", "app/tests_helper.go",
 	}
 	for _, p := range notTest {
 		if IsTestPath(p) {
