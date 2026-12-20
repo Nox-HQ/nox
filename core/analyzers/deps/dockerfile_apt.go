@@ -80,60 +80,35 @@ type stageSteps struct {
 // another stage is not followed: its steps change a copy of the image, and
 // the stage it is built on may ship as it was.
 //
-// The alignment is by the FROM's line (dockerfileFromLines), not by counting:
-// this walk skips heredoc bodies and ParseDockerfile does not, so a SQL
-// heredoc's "FROM users" line would otherwise move every later stage's steps
-// onto the wrong image.
+// The alignment is by the FROM's line (dockerfileFromLines). Both walks read
+// the same instructions (dockerInstructions) and the same FROMs
+// (dockerFroms), so a heredoc's "FROM users" line is neither's (#1326).
 func packageSteps(content []byte) []stageSteps {
 	byLine := map[int]*stageSteps{}
-	stages := map[string]bool{}
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
 	seq := 0
 	// writes: the base image's working directory is not known.
 	writes := stageWrites{}
 
-	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if m := reFromInstruction.FindStringSubmatch(trimmed); m != nil {
-			// The same skips as ParseDockerfile, so the two stay aligned.
-			if alias := m[2]; alias != "" {
-				stages[strings.ToLower(alias)] = true
-			}
+	instrs := dockerInstructions(content)
+	fromAt := map[int]dockerFrom{}
+	for _, f := range dockerFroms(instrs) {
+		fromAt[f.line] = f
+	}
+	for _, ins := range instrs {
+		if f, ok := fromAt[ins.line]; ok {
 			cur, shellErrexit = nil, false
 			writes = stageWrites{}
-			if !skipImageRef(m[1], stages) {
-				if name, _ := parseImageRef(m[1]); name != "" {
-					cur = &stageSteps{}
-					byLine[i+1] = cur
-				}
+			if f.image {
+				cur = &stageSteps{}
+				byLine[ins.line] = cur
 			}
 			continue
 		}
-		fields := strings.Fields(trimmed)
-		instr := strings.ToUpper(fields[0])
+		instr := ins.keyword
 		isRun := instr == "RUN"
-		// Gather the instruction: continuation lines, and the bodies of any
-		// heredocs it opens.
-		var segs []shellSeg
-		first := strings.TrimSpace(trimmed[len(fields[0]):])
-		cont := strings.HasSuffix(first, `\`)
-		segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, `\`)})
-		for cont && i+1 < len(lines) {
-			i++
-			next := strings.TrimSpace(lines[i])
-			if next == "" || strings.HasPrefix(next, "#") {
-				// Docker drops comment and empty lines inside a continued
-				// instruction, and the continuation goes on past them.
-				continue
-			}
-			cont = strings.HasSuffix(next, `\`)
-			segs = append(segs, shellSeg{line: i + 1, text: strings.TrimSuffix(next, `\`)})
-		}
+		segs := slices.Clone(ins.segs)
 		switch instr {
 		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
@@ -173,16 +148,9 @@ func packageSteps(content []byte) []stageSteps {
 		} else if isRun {
 			errexit = shellErrexit
 		}
-		for _, hd := range heredocs(segs) {
-			for i+1 < len(lines) {
-				i++
-				body := lines[i]
-				if strings.TrimSpace(body) == hd {
-					break
-				}
-				if bodyIsShell {
-					segs = append(segs, shellSeg{line: i + 1, text: body, newCommand: true})
-				}
+		if bodyIsShell {
+			for _, body := range ins.bodies {
+				segs = append(segs, body...)
 			}
 		}
 		if !isRun || cur == nil {
