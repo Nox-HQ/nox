@@ -68,6 +68,9 @@ var (
 	// h = uiAuth(ui.New().Handler(), oidc) wraps a router, it does not serve
 	// it, and reading it as served credited a wrapper applied only on one
 	// branch (#1278 review).
+	// goServeCall: a call that serves the handler it is passed.
+	goServeCall = regexp.MustCompile(`(?:^|\.)(?:ListenAndServe|ListenAndServeTLS|Serve|ServeTLS)$`)
+
 	goHandlerCtx = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\s*:[^=]`)
 
 	// goInlineAuthRe: the handler or middleware itself checks the caller.
@@ -466,6 +469,8 @@ func (ix *goIndex) pkgForImport(imp string) *goPkg {
 type goWrap struct {
 	router *goRouter
 	label  string
+	// bare: the router the variable holds unwrapped, when it holds one.
+	bare *goRouter
 }
 
 type goExec struct {
@@ -477,6 +482,13 @@ type goExec struct {
 	// authentication wrapper it holds if any; gobranch.go reads which of them
 	// reach a serve (#1328).
 	wrapEvs map[string][]goWrapEv
+	// useEvs: authentication a router's Use added inside a block, judged
+	// where a route is registered or, for middleware that covers every
+	// route, at the end of the body (#1374).
+	useEvs map[*goRouter][]goWrapEv
+	// callerUse: what the caller's Use inside a block guaranteed for a
+	// router it passed in, at the call.
+	callerUse func(*goRouter) string
 	// handlerVars: every assignment of a local that may hold a handler, in
 	// source order, such as h := requireAuth(x), read where the variable is
 	// registered (#1250). A read takes the assignment completed before it, so
@@ -534,7 +546,7 @@ func (ix *goIndex) run() {
 		p := ix.pkgs[d]
 		for _, fn := range p.all {
 			if !fn.builder {
-				ix.runFunc(p, fn, nil, false, 0)
+				ix.runFunc(p, fn, nil, false, 0, nil)
 			}
 		}
 	}
@@ -542,13 +554,13 @@ func (ix *goIndex) run() {
 		p := ix.pkgs[d]
 		for _, fn := range p.all {
 			if !p.handled[fn] {
-				ix.runFunc(p, fn, nil, true, 0)
+				ix.runFunc(p, fn, nil, true, 0, nil)
 			}
 		}
 	}
 }
 
-func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, depth int) *goRouter {
+func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, depth int, caller func(*goRouter) string) *goRouter {
 	key := fn.file.path + ":" + strconv.Itoa(fn.body.start)
 	for _, a := range args {
 		key += "|" + ptrKey(a)
@@ -561,7 +573,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	if depth > 8 {
 		return nil
 	}
-	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapEvs: map[string][]goWrapEv{}, opaque: opaque, depth: depth}
+	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapEvs: map[string][]goWrapEv{}, useEvs: map[*goRouter][]goWrapEv{}, callerUse: caller, opaque: opaque, depth: depth}
 	for i, name := range fn.params {
 		k := fn.paramKinds[i]
 		if k == 0 || name == "" {
@@ -581,6 +593,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 			e.serveWrapped(name, fn.body.end-1)
 		}
 	}
+	e.judgeLateUses(fn.body.end - 1)
 	p.memo[key] = e.ret
 	return e.ret
 }
@@ -662,7 +675,7 @@ func (e *goExec) statement(s span) {
 func (e *goExec) assign(name string, rhs span, rebind bool) {
 	if r := e.eval(rhs); r != nil {
 		e.vars[name] = r
-		e.recordWrap(name, rhs.end, goWrap{})
+		e.wrapEvs[name] = append(e.wrapEvs[name], goWrapEv{at: rhs.end, w: goWrap{bare: r}, decl: !rebind})
 		return
 	}
 	delete(e.vars, name)
@@ -676,7 +689,10 @@ func (e *goExec) assign(name string, rhs span, rebind bool) {
 	segs, ok := parseChain(e.file.code, rhs)
 	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
 	_, label, r := e.wrapOf(rhs)
-	e.recordWrap(name, rhs.end, goWrap{r, label})
+	// handler = logging(handler) keeps what handler held under another
+	// wrapper (#1374).
+	keep := r == nil && rebind && ok && segs[len(segs)-1].call && wrapsItself(e.file.code, segs[len(segs)-1], name)
+	e.wrapEvs[name] = append(e.wrapEvs[name], goWrapEv{at: rhs.end, w: goWrap{router: r, label: label}, decl: !rebind, keep: keep})
 	// srv.Handler = auth(mux) serves what it holds; inside a branch, whether
 	// that is the wrapper is decided at the end of the body (#1328).
 	e.scanCalls(rhs, strings.HasSuffix(name, ".Handler") && !e.nested)
@@ -810,7 +826,7 @@ func (e *goExec) callFunc(callee string, sg seg) *goRouter {
 	if fn == nil || !fn.builder || e.depth >= 8 {
 		return nil
 	}
-	r := e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1)
+	r := e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1, e.useAtCall(sg.start))
 	if r != nil {
 		// The caller holds the router now: what it does with it is read there.
 		r.root.linked = true
@@ -838,21 +854,23 @@ func (e *goExec) derive(r *goRouter, sg seg) *goRouter {
 	args := splitArgs(e.file.code, sg.args.start, sg.args.end)
 	switch sg.name {
 	case "Group":
-		return e.group(r, args)
+		return e.group(r, args, sg.args.start)
 	case "With":
 		c := *r
 		c.engine = false
+		c.authn = firstNonEmpty(c.authn, e.useOf(r, sg.args.start))
 		e.applyMiddleware(&c, args)
 		return &c
 	case "Use":
-		e.use(r, args)
+		e.use(r, args, sg.args.start)
 		return r
 	}
 	return nil
 }
 
-func (e *goExec) group(r *goRouter, args []span) *goRouter {
-	c := &goRouter{kind: r.kind, root: r.root, parent: r, authn: r.authn, authz: r.authz, opaque: r.opaque}
+func (e *goExec) group(r *goRouter, args []span, at int) *goRouter {
+	// A group carries what every path to it added with Use (#1374).
+	c := &goRouter{kind: r.kind, root: r.root, parent: r, authn: firstNonEmpty(r.authn, e.useOf(r, at)), authz: r.authz, opaque: r.opaque}
 	switch r.kind {
 	case goGin, goEcho:
 		if len(args) == 0 {
@@ -878,7 +896,11 @@ func (e *goExec) literal(s span) (string, bool) {
 	return strictLiteral(e.file.raw, e.file.code, trimSpan(e.file.code, s))
 }
 
-func (e *goExec) use(r *goRouter, args []span) {
+func (e *goExec) use(r *goRouter, args []span, at int) {
+	if e.nested {
+		e.useInBlock(r, args, at)
+		return
+	}
 	if r.kind == goMux {
 		e.noteMiddleware(r, args)
 		for _, a := range args {
@@ -1086,7 +1108,7 @@ func (e *goExec) action(rt *goRouter, sg seg) {
 	args := splitArgs(e.file.code, sg.args.start, sg.args.end)
 	switch name := sg.name; {
 	case name == "Use":
-		e.use(rt, args)
+		e.use(rt, args, sg.args.start)
 	case name == "Group" && rt.kind == goChi && len(args) == 1:
 		e.closure(rt, args[0], nil)
 	case name == "Route" && rt.kind == goChi && len(args) == 2:
@@ -1124,13 +1146,13 @@ func (e *goExec) closure(rt *goRouter, lit span, prefix *span) {
 	if bend < 0 {
 		return
 	}
-	child := &goRouter{kind: rt.kind, root: rt.root, parent: rt, authn: rt.authn, authz: rt.authz, opaque: rt.opaque}
+	child := &goRouter{kind: rt.kind, root: rt.root, parent: rt, authn: firstNonEmpty(rt.authn, e.useOf(rt, lit.start)), authz: rt.authz, opaque: rt.opaque}
 	if prefix != nil {
 		p, ok := e.literal(*prefix)
 		child.prefix, child.opaque = p, child.opaque || !ok
 	}
 	names, _ := splitParams(code, span{lit.start + open + 1, pend}, false)
-	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, opaque: e.opaque, depth: e.depth}
+	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
 	for k, v := range e.vars {
 		sub.vars[k] = v
 	}
@@ -1168,12 +1190,15 @@ func (e *goExec) register(rt *goRouter, sg seg, args []span) {
 			return
 		}
 	}
-	e.record(rt, method, pat, lineAt(e.file.lineStarts, sg.start), handlers)
+	e.record(rt, method, pat, lineAt(e.file.lineStarts, sg.start), sg.start, handlers)
 }
 
 // record files one registration with the evidence of its middleware and handler.
-func (e *goExec) record(rt *goRouter, method, pat string, line int, handlers goHandlers) {
+func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers goHandlers) {
 	rec := goRec{rt: rt, method: method, rel: pat, file: e.file, line: line, snapAuthn: rt.authn, snapAuthz: rt.authz}
+	if rec.snapAuthn == "" && !lateUse(rt) {
+		rec.snapAuthn = e.useOf(rt, at)
+	}
 	for _, h := range handlers.mw {
 		n, z := e.mwEvidence(h)
 		rec.authn, rec.authz = firstNonEmpty(rec.authn, n), firstNonEmpty(rec.authz, z)
@@ -1281,8 +1306,15 @@ func (e *goExec) scanCalls(s span, served bool) {
 			continue
 		}
 		if fn, p := e.ix.resolve(e.pkg, e.file, c.callee); fn != nil && fn.builder && e.depth < 8 {
-			e.ix.runFunc(p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1)
+			e.ix.runFunc(p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
 			continue
+		}
+		if served && goServeCall.MatchString(c.callee) {
+			// http.ListenAndServe(addr, mux): served bare here, the router is
+			// reachable without what wraps it elsewhere (#1374).
+			for _, a := range splitArgs(code, c.args.start, c.args.end) {
+				e.serveBare(strings.TrimSpace(code[a.start:a.end]), c.start)
+			}
 		}
 		if served {
 			if _, label, r := e.wrapOf(span{c.start, c.args.end + 1}); r != nil {
@@ -1820,7 +1852,7 @@ func (e *goExec) runReturning(p *goPkg, fn *goFunc, exact bool) *goRouter {
 	if fn == nil || (fn.ambiguous && !exact) {
 		return nil
 	}
-	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1)
+	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1, nil)
 	if r == nil || !r.root.escaped {
 		return nil
 	}

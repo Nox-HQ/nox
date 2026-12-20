@@ -17,44 +17,58 @@ import (
 //
 //   - an assignment in a block that encloses the serve always ran, so it
 //     replaces what came before;
-//   - an assignment in a branch of an if/else-if/else chain that ends in a
-//     plain else replaces it only where every branch assigns; a branch that
-//     does not keeps the earlier value;
-//   - any other block (an if with no else, a loop, a switch, a closure, an
-//     assignment nested deeper in a branch) adds its value to the earlier ones.
+//   - an if/else-if/else chain that ends in a plain else, a switch with a
+//     default, and a select run exactly one branch: the values they leave are
+//     those of their branches, each run in turn, nested constructs included;
+//     a branch that assigns nothing keeps the earlier value;
+//   - any other construct (an if with no else, a switch with no default, a
+//     loop, a closure) adds its branches' values to the earlier ones;
+//   - a branch that exits (return, log.Fatal, os.Exit, panic) reaches
+//     nothing after it, so its values do not count;
+//   - name := ... in a block that does not hold the serve is another
+//     variable, and handler = logging(handler) keeps what handler held.
 //
 // A wrapper is credited only when every value that can reach the serve is an
 // authentication-named wrapper of a router. A value before any assignment the
 // reader saw (`var handler http.Handler = mux`) is unknown, never a wrapper.
+//
+// The same walk judges a router's Use inside a block (#1374): its
+// authentication covers a route, a group made from the router, or a helper
+// the router is passed to, only when every path there ran one.
 
 // goWrapEv is one assignment of a variable: the wrapper it holds, or a zero
 // goWrap for any other value.
 type goWrapEv struct {
 	at int
 	w  goWrap
-}
-
-// recordWrap notes an assignment of name ending at at.
-func (e *goExec) recordWrap(name string, at int, w goWrap) {
-	e.wrapEvs[name] = append(e.wrapEvs[name], goWrapEv{at, w})
+	// decl: name := ..., a new variable from here to the end of its block.
+	decl bool
+	// keep: name = logging(name), the value it held under another wrapper.
+	keep bool
 }
 
 // wrappersAt is the set of values name can hold at pos, and whether every one
 // of them is an authentication wrapper of a router.
 func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
+	return valuesAt(e.file.sans, e.wrapEvs[name], pos)
+}
+
+// valuesAt is the set of values the events evs leave at pos, and whether
+// every one of them is a wrapper of a router.
+func valuesAt(sans string, all []goWrapEv, pos int) ([]goWrap, bool) {
 	var evs []goWrapEv
-	for _, ev := range e.wrapEvs[name] {
+	for _, ev := range all {
 		if ev.at <= pos {
 			evs = append(evs, ev)
 		}
 	}
 	slices.SortStableFunc(evs, func(a, b goWrapEv) int { return a.at - b.at })
-	sans := e.file.sans
+	evs = dropShadows(sans, evs, pos)
 	state := []goWrap{{}}
 	for i := 0; i < len(evs); {
 		b := enclosingBrace(sans, evs[i].at)
 		if blockHolds(sans, b, pos) {
-			state = []goWrap{evs[i].w}
+			state = applyEv(state, evs[i])
 			i++
 			continue
 		}
@@ -62,36 +76,7 @@ func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
 		for par := enclosingBrace(sans, top); !blockHolds(sans, par, pos); par = enclosingBrace(sans, top) {
 			top = par
 		}
-		blocks, exhaustive := ifChain(sans, top)
-		end := blockClose(sans, blocks[len(blocks)-1])
-		j := i + 1 // the chain holds evs[i]; the bound only gathers the rest
-		for j < len(evs) && evs[j].at < end {
-			j++
-		}
-		var next []goWrap
-		if !exhaustive {
-			next = append(next, state...)
-		}
-		for _, bl := range blocks {
-			closeAt := blockClose(sans, bl)
-			// A branch that exits never reaches the serve, so the value it
-			// leaves does not count (#1365 review): else { log.Fatal(...) }.
-			if branchExits.MatchString(sans[bl:closeAt]) {
-				continue
-			}
-			st := slices.Clone(state)
-			for _, ev := range evs[i:j] {
-				switch {
-				case ev.at < bl || ev.at > closeAt:
-				case enclosingBrace(sans, ev.at) == bl:
-					st = []goWrap{ev.w}
-				default:
-					st = append(st, ev.w)
-				}
-			}
-			next = append(next, st...)
-		}
-		state, i = next, j
+		state, i = evalConstruct(sans, state, top, evs, i)
 	}
 	for _, w := range state {
 		if w.router == nil {
@@ -99,6 +84,142 @@ func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
 		}
 	}
 	return state, true
+}
+
+// dropShadows removes the events of a variable declared with := in a block
+// that does not hold pos: from the declaration to the end of its block, the
+// name is another variable (#1374).
+func dropShadows(sans string, evs []goWrapEv, pos int) []goWrapEv {
+	for _, d := range evs {
+		b := enclosingBrace(sans, d.at)
+		if !d.decl || blockHolds(sans, b, pos) {
+			continue
+		}
+		end := blockClose(sans, b)
+		evs = slices.DeleteFunc(evs, func(ev goWrapEv) bool { return ev.at >= d.at && ev.at < end })
+	}
+	return evs
+}
+
+// wrapsItself reports whether the call's argument is name itself.
+func wrapsItself(code string, call seg, name string) bool {
+	for _, a := range splitArgs(code, call.args.start, call.args.end) {
+		if strings.TrimSpace(code[a.start:a.end]) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func applyEv(state []goWrap, ev goWrapEv) []goWrap {
+	if ev.keep {
+		return state
+	}
+	return []goWrap{ev.w}
+}
+
+// goBranch is one part of a construct that runs as a whole: a block, or one
+// case of a switch. own is the brace whose statements are the branch's own.
+type goBranch struct{ own, lo, hi int }
+
+// construct is the branches of the statement whose block opens at top,
+// whether exactly one of them runs, and where the statement ends.
+func construct(sans string, top int) (brs []goBranch, exhaustive bool, end int) {
+	if h, _ := blockHeaderAt(sans, top); isKeyword(h, "switch") || isKeyword(h, "select") {
+		return switchCases(sans, top, isKeyword(h, "select"))
+	}
+	blocks, exhaustive := ifChain(sans, top)
+	for _, bl := range blocks {
+		brs = append(brs, goBranch{bl, bl, blockClose(sans, bl)})
+	}
+	return brs, exhaustive, blockClose(sans, blocks[len(blocks)-1])
+}
+
+// caseLabel is a case or default label at the start of a line.
+var caseLabel = regexp.MustCompile(`(?m)^[ \t]*(?:case\b|default\s*:)`)
+
+// switchCases splits a switch block into its cases: one runs when there is
+// a default; a select always runs one.
+func switchCases(sans string, top int, isSelect bool) (brs []goBranch, exhaustive bool, end int) {
+	end = blockClose(sans, top)
+	var starts []int
+	for _, m := range caseLabel.FindAllStringIndex(sans[top+1:end], -1) {
+		at := top + 1 + m[0]
+		if enclosingBrace(sans, at+1) != top {
+			continue
+		}
+		starts = append(starts, at)
+		if strings.Contains(sans[at:top+1+m[1]], "default") {
+			exhaustive = true
+		}
+	}
+	for k, lo := range starts {
+		hi := end
+		if k+1 < len(starts) {
+			hi = starts[k+1]
+		}
+		brs = append(brs, goBranch{top, lo, hi})
+	}
+	return brs, exhaustive || isSelect, end
+}
+
+// evalConstruct runs the construct at top over the events from evs[i] on
+// that lie inside it, and returns the values it leaves and the next event.
+func evalConstruct(sans string, state []goWrap, top int, evs []goWrapEv, i int) (next []goWrap, j int) {
+	brs, exhaustive, end := construct(sans, top)
+	j = i + 1 // the construct holds evs[i]; the bound only gathers the rest
+	for j < len(evs) && evs[j].at < end {
+		j++
+	}
+	if !exhaustive {
+		next = append(next, state...)
+	}
+	for _, br := range brs {
+		// A branch that exits never reaches the serve, so the value it
+		// leaves does not count (#1365 review): else { log.Fatal(...) }.
+		if branchLeaves(sans, br) {
+			continue
+		}
+		var in []goWrapEv
+		for _, ev := range evs[i:j] {
+			if ev.at >= br.lo && ev.at < br.hi {
+				in = append(in, ev)
+			}
+		}
+		next = append(next, evalBranch(sans, state, br, in)...)
+	}
+	return next, j
+}
+
+// evalBranch runs one branch: its own assignments replace the value, and a
+// construct nested in it is run in turn (#1374).
+func evalBranch(sans string, state []goWrap, br goBranch, evs []goWrapEv) []goWrap {
+	st := slices.Clone(state)
+	for i := 0; i < len(evs); {
+		b := enclosingBrace(sans, evs[i].at)
+		if b == br.own {
+			st = applyEv(st, evs[i])
+			i++
+			continue
+		}
+		top := b
+		for par := enclosingBrace(sans, top); par != br.own && par >= 0; par = enclosingBrace(sans, top) {
+			top = par
+		}
+		st, i = evalConstruct(sans, st, top, evs, i)
+	}
+	return st
+}
+
+// branchLeaves reports whether a statement of the branch itself, not of a
+// block nested in it, leaves the function or the program.
+func branchLeaves(sans string, br goBranch) bool {
+	for _, m := range branchExits.FindAllStringIndex(sans[br.lo:br.hi], -1) {
+		if enclosingBrace(sans, br.lo+m[0]) == br.own {
+			return true
+		}
+	}
+	return false
 }
 
 // serveWrapped credits the wrappers name holds at pos, if every value that can
@@ -110,6 +231,99 @@ func (e *goExec) serveWrapped(name string, pos int) {
 	}
 	for _, w := range ws {
 		e.serve(w.router, w.label)
+	}
+}
+
+// serveBare marks every router name can hold unwrapped at pos as served
+// bare: reachable without what wraps it on another path (#1374).
+func (e *goExec) serveBare(name string, pos int) {
+	evs, ok := e.wrapEvs[name]
+	if !ok {
+		if r := e.vars[name]; r != nil {
+			r.root.bare = true
+		}
+		return
+	}
+	ws, _ := valuesAt(e.file.sans, evs, pos)
+	for _, w := range ws {
+		if w.bare != nil {
+			w.bare.root.bare = true
+		}
+	}
+}
+
+// useInBlock notes a Use inside a block: its authentication covers a route
+// only when every path to the route ran an authenticating Use (#1374).
+// Authorization evidence is applied as before.
+func (e *goExec) useInBlock(r *goRouter, args []span, at int) {
+	e.noteMiddleware(r, args)
+	label := ""
+	for _, a := range args {
+		authn, authz := e.mwEvidence(a)
+		if label == "" {
+			label = authn
+		}
+		if r.authz == "" && !lateUse(r) {
+			r.authz = authz
+		}
+	}
+	if label != "" {
+		e.useEvs[r] = append(e.useEvs[r], goWrapEv{at: at, w: goWrap{router: r, label: label}})
+	}
+}
+
+// lateUse: the router applies its Use to every route, also those
+// registered before it (gorilla/mux, the echo engine).
+func lateUse(r *goRouter) bool {
+	return r.kind == goMux || r.kind == goEcho && r.engine
+}
+
+// usedAt is the authentication every path to pos added to r by a Use inside
+// a block, or "".
+func (e *goExec) usedAt(r *goRouter, pos int) string {
+	evs := e.useEvs[r]
+	if len(evs) == 0 {
+		return ""
+	}
+	if ws, all := valuesAt(e.file.sans, evs, pos); all && len(ws) > 0 {
+		return ws[0].label
+	}
+	return ""
+}
+
+// useOf is usedAt, or else what the caller guaranteed for r when it called
+// this function (#1374): routes a helper registers on a router the caller
+// gave it inside the block that ran the Use.
+func (e *goExec) useOf(r *goRouter, pos int) string {
+	if l := e.usedAt(r, pos); l != "" {
+		return l
+	}
+	if e.callerUse != nil {
+		return e.callerUse(r)
+	}
+	return ""
+}
+
+// useAtCall is the callerUse a function called at pos receives.
+func (e *goExec) useAtCall(pos int) func(*goRouter) string {
+	return func(r *goRouter) string { return e.useOf(r, pos) }
+}
+
+// judgeLateUses credits a late Use inside a block when every path to the end
+// of the body ran one.
+func (e *goExec) judgeLateUses(end int) {
+	for r := range e.useEvs {
+		if !lateUse(r) {
+			continue
+		}
+		label := e.usedAt(r, end)
+		switch {
+		case label == "":
+		case r.kind == goMux && r.late == "":
+			r.late = label
+		case r.kind == goEcho && r.root.late == "":
+			r.root.late = label
+		}
 	}
 }
 
