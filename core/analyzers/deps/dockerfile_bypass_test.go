@@ -293,6 +293,11 @@ func TestOsReleaseExemptionAndBareNames(t *testing.T) {
 		"COPY a directory onto a PATH= dir":       "COPY tools/ /opt/y/\nRUN PATH=/opt/y:$PATH tool && . /etc/os-release && " + expatPin + "\n",
 		"COPY a directory onto an exported dir":   "COPY tools/ /opt/z/\nRUN export PATH=/opt/z:$PATH && tool && . /etc/os-release && " + expatPin + "\n",
 		"COPY a directory onto an env PATH dir":   "COPY tools/ /opt/w/\nRUN env PATH=/opt/w tool && . /etc/os-release && " + expatPin + "\n",
+		"dash looks up declare on PATH":           "COPY evil /usr/local/bin/declare\nRUN declare x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up let on PATH":               "COPY evil /usr/local/bin/let\nRUN let x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up typeset on PATH":           "COPY evil /usr/local/bin/typeset\nRUN typeset x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up builtin on PATH":           "COPY evil /usr/local/bin/builtin\nRUN builtin x; . /etc/os-release && " + expatPin + "\n",
+		"SHELL sh keeps the dash builtins only":   "SHELL [\"/bin/sh\", \"-c\"]\nCOPY evil /usr/local/bin/declare\nRUN declare x=1; . /etc/os-release && " + expatPin + "\n",
 		"dpkg -i a package file":                  "RUN dpkg -i /tmp/x.deb && . /etc/os-release && " + expatPin + "\n",
 		"apt-get install a package file":          "RUN apt-get install -y ./x.deb && . /etc/os-release && " + expatPin + "\n",
 		"apt install a package file, earlier RUN": "RUN apt install -y /tmp/x.deb\nRUN . /etc/os-release && " + expatPin + "\n",
@@ -310,10 +315,12 @@ func TestOsReleaseExemptionAndBareNames(t *testing.T) {
 		})
 	}
 	keeps := map[string]string{
-		"docker's install recipe":             "RUN apt-get update && apt-get install -y ca-certificates curl && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && . /etc/os-release && " + expatPin + "\n",
-		"venv on PATH, nothing written there": "ENV PATH=/opt/venv/bin:$PATH\nRUN apt-get update && . /etc/os-release && " + expatPin + "\n",
-		"COPY elsewhere, bare system tool":    "WORKDIR /app\nCOPY . .\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
-		"shell builtins after a PATH change":  "ENV PATH=$TOOLS:$PATH\nRUN echo hi && test -d /x && . /etc/os-release && " + expatPin + "\n",
+		"docker's install recipe":              "RUN apt-get update && apt-get install -y ca-certificates curl && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && . /etc/os-release && " + expatPin + "\n",
+		"venv on PATH, nothing written there":  "ENV PATH=/opt/venv/bin:$PATH\nRUN apt-get update && . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere, bare system tool":     "WORKDIR /app\nCOPY . .\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"bash builtins under SHELL bash":       "SHELL [\"/bin/bash\", \"-c\"]\nCOPY evil /usr/local/bin/declare\nCOPY evil /usr/local/bin/let\nRUN declare x=1; let y=2; typeset z=3; . /etc/os-release && " + expatPin + "\n",
+		"dash builtins after a COPY into PATH": "COPY evil /usr/local/bin/local\nCOPY evil /usr/local/bin/umask\nRUN umask 022; . /etc/os-release && " + expatPin + "\n",
+		"shell builtins after a PATH change":   "ENV PATH=$TOOLS:$PATH\nRUN echo hi && test -d /x && . /etc/os-release && " + expatPin + "\n",
 	}
 	for name, run := range keeps {
 		t.Run("keeps/"+name, func(t *testing.T) {

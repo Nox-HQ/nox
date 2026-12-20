@@ -1361,8 +1361,12 @@ wrote into a directory on PATH where it would be found (the default
 `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`,
 `/bin`, plus any an `ENV PATH=`, a `PATH=` prefix, `env PATH=` or
 `export PATH=` adds), or set PATH to something nox can't resolve (another
-variable, a relative entry). Shell builtins (`echo`, `test`, `cd`, …) are
-never looked up on PATH. Packages installed by name (`apt-get install
+variable, a relative entry). The shell's own builtins (`echo`, `test`,
+`cd`, …) run without a PATH lookup, but which names are builtins depends
+on the shell: Debian's `/bin/sh` is dash, which looks up `declare`,
+`typeset`, `let`, `source` and `builtin` on PATH, so those count as
+programs unless a `SHELL ["/bin/bash", …]` instruction makes bash the RUN
+shell. Packages installed by name (`apt-get install
 curl`) are the distribution's and don't count as replacing a binary.
 
 Limits of this rule. It errs toward ending the exemption, which only makes

@@ -137,6 +137,7 @@ func packageSteps(content []byte) []stageSteps {
 		switch instr {
 		case "SHELL":
 			shellErrexit = shellFlagsErrexit(joinSegs(segs))
+			writes.bash = shellIsBash(joinSegs(segs))
 			continue
 		case "ENV":
 			if v, ok := envPathValue(joinSegs(segs)); ok {
@@ -326,6 +327,17 @@ func commandName(ws []shellWord) (name string, line int) {
 	return "", 0
 }
 
+// firstCommandWord is the first word of a command after its VAR=value
+// assignments, without reading through builtin or command.
+func firstCommandWord(ws []shellWord) string {
+	for _, w := range ws {
+		if !reEnvAssignment.MatchString(w.text) {
+			return w.text
+		}
+	}
+	return ""
+}
+
 // pkgManagers are the commands a pin is read from. A function or an alias by
 // one of these names runs instead of it.
 var pkgManagers = map[string]bool{"apt-get": true, "apt": true, "dpkg": true}
@@ -359,6 +371,8 @@ type stageWrites struct {
 	// read: export PATH=... or a bare PATH=... assignment.
 	runPathDirs    []string
 	runPathUnknown bool
+	// bash is whether a SHELL instruction made bash the RUN shell.
+	bash bool
 }
 
 // defaultPathDirs are the directories on a Debian image's default PATH.
@@ -396,14 +410,37 @@ func envPathValue(args string) (string, bool) {
 	return "", false
 }
 
-// shellBuiltins run in the shell and are not looked up on PATH.
+// shellBuiltins run in the shell and are not looked up on PATH: the ones
+// dash, Debian's /bin/sh and the default RUN shell, has.
 var shellBuiltins = map[string]bool{
 	"echo": true, "printf": true, "cd": true, "test": true, "[": true, "true": true, "false": true,
 	"set": true, "unset": true, "export": true, "read": true, "shift": true, "exit": true, "return": true,
-	"eval": true, "exec": true, "trap": true, "source": true, ".": true, ":": true, "alias": true,
-	"unalias": true, "local": true, "declare": true, "typeset": true, "readonly": true, "wait": true,
+	"eval": true, "exec": true, "trap": true, ".": true, ":": true, "alias": true,
+	"unalias": true, "local": true, "readonly": true, "wait": true,
 	"command": true, "type": true, "hash": true, "umask": true, "ulimit": true, "getopts": true,
-	"let": true, "pwd": true, "times": true, "kill": true, "builtin": true,
+	"pwd": true, "times": true, "kill": true,
+}
+
+// bashBuiltins are builtins only bash has. Under dash they are looked up on
+// PATH like any program (#1339 review), so they count as builtins only when
+// a SHELL instruction names bash.
+var bashBuiltins = map[string]bool{
+	"declare": true, "typeset": true, "let": true, "source": true, "builtin": true,
+}
+
+// isBuiltin reports whether name runs inside the stage's shell.
+func (sw *stageWrites) isBuiltin(name string) bool {
+	return shellBuiltins[name] || sw != nil && sw.bash && bashBuiltins[name]
+}
+
+// shellIsBash reads a SHELL instruction's JSON argv and reports whether it
+// names bash.
+func shellIsBash(argvJSON string) bool {
+	var argv []string
+	if json.Unmarshal([]byte(strings.TrimSpace(argvJSON)), &argv) != nil || len(argv) == 0 {
+		return false
+	}
+	return path.Base(argv[0]) == "bash"
 }
 
 // replacedOnPath says why a command run by its bare name may not be the
@@ -411,7 +448,7 @@ var shellBuiltins = map[string]bool{
 // resolve, or the stage wrote a file of that name, or wrote into a
 // directory on PATH where that name would be found (#1339 review).
 func (sw *stageWrites) replacedOnPath(name string, cmdDirs []string, cmdUnknown bool) string {
-	if sw == nil || shellBuiltins[name] {
+	if sw == nil || sw.isBuiltin(name) {
 		return ""
 	}
 	if cmdUnknown || sw.pathUnknown || sw.runPathUnknown {
@@ -682,6 +719,13 @@ func runsUnreadCode(ws []shellWord, sw *stageWrites) string {
 				}
 			}
 			return runsUnreadCode(rest, sw)
+		}
+	}
+	// commandName reads through `builtin`, which only bash has: under dash
+	// the word is itself a program looked up on PATH (#1339 review).
+	if first := firstCommandWord(ws); first == "builtin" && !sw.isBuiltin(first) {
+		if why := sw.replacedOnPath(first, nil, false); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", first, line, why)
 		}
 	}
 	if !strings.Contains(name, "/") {
