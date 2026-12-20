@@ -469,11 +469,14 @@ type goWrap struct {
 }
 
 type goExec struct {
-	ix       *goIndex
-	pkg      *goPkg
-	file     *goFile
-	vars     map[string]*goRouter
-	wrapVars map[string]goWrap
+	ix   *goIndex
+	pkg  *goPkg
+	file *goFile
+	vars map[string]*goRouter
+	// wrapEvs: every assignment of each local, in source order, with the
+	// authentication wrapper it holds if any; gobranch.go reads which of them
+	// reach a serve (#1328).
+	wrapEvs map[string][]goWrapEv
 	// handlerVars: every assignment of a local that may hold a handler, in
 	// source order, such as h := requireAuth(x), read where the variable is
 	// registered (#1250). A read takes the assignment completed before it, so
@@ -558,7 +561,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	if depth > 8 {
 		return nil
 	}
-	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapVars: map[string]goWrap{}, opaque: opaque, depth: depth}
+	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapEvs: map[string][]goWrapEv{}, opaque: opaque, depth: depth}
 	for i, name := range fn.params {
 		k := fn.paramKinds[i]
 		if k == 0 || name == "" {
@@ -571,6 +574,13 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 		}
 	}
 	e.region(fn.body.start, fn.body.end)
+	// srv.Handler = auth(mux) serves what the field holds when the function
+	// is done with it, so it is judged at the end of the body (#1328).
+	for name := range e.wrapEvs {
+		if strings.HasSuffix(name, ".Handler") {
+			e.serveWrapped(name, fn.body.end-1)
+		}
+	}
 	p.memo[key] = e.ret
 	return e.ret
 }
@@ -652,10 +662,10 @@ func (e *goExec) statement(s span) {
 func (e *goExec) assign(name string, rhs span, rebind bool) {
 	if r := e.eval(rhs); r != nil {
 		e.vars[name] = r
+		e.recordWrap(name, rhs.end, goWrap{})
 		return
 	}
 	delete(e.vars, name)
-	delete(e.wrapVars, name)
 	delete(e.litVars, name)
 	if t, ok := literalType(e.file.code, rhs); ok {
 		if e.litVars == nil {
@@ -666,14 +676,10 @@ func (e *goExec) assign(name string, rhs span, rebind bool) {
 	segs, ok := parseChain(e.file.code, rhs)
 	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
 	_, label, r := e.wrapOf(rhs)
-	switch {
-	case r == nil:
-	case strings.HasSuffix(name, ".Handler"):
-		e.serve(r, label)
-	default:
-		e.wrapVars[name] = goWrap{r, label}
-	}
-	e.scanCalls(rhs, strings.HasSuffix(name, ".Handler"))
+	e.recordWrap(name, rhs.end, goWrap{r, label})
+	// srv.Handler = auth(mux) serves what it holds; inside a branch, whether
+	// that is the wrapper is decided at the end of the body (#1328).
+	e.scanCalls(rhs, strings.HasSuffix(name, ".Handler") && !e.nested)
 }
 
 // wrapOf recognises an authentication-named call whose argument is a router.
@@ -1124,7 +1130,7 @@ func (e *goExec) closure(rt *goRouter, lit span, prefix *span) {
 		child.prefix, child.opaque = p, child.opaque || !ok
 	}
 	names, _ := splitParams(code, span{lit.start + open + 1, pend}, false)
-	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, vars: map[string]*goRouter{}, wrapVars: e.wrapVars, opaque: e.opaque, depth: e.depth}
+	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, opaque: e.opaque, depth: e.depth}
 	for k, v := range e.vars {
 		sub.vars[k] = v
 	}
@@ -1289,9 +1295,9 @@ func (e *goExec) scanCalls(s span, served bool) {
 		}
 	}
 	if served {
-		for name, w := range e.wrapVars {
+		for name := range e.wrapEvs {
 			if hasWord(code[s.start:s.end], name) {
-				e.serve(w.router, w.label)
+				e.serveWrapped(name, s.start)
 			}
 		}
 	}

@@ -1,0 +1,84 @@
+package authz
+
+import "testing"
+
+// A wrapper assigned on a branch that can be skipped covers the router only
+// when every value reaching the serve carries it: an if with no else leaves the
+// bare router served when the flag is off (#1328).
+func TestGoWrapperAssignedOnOneBranch(t *testing.T) {
+	const reg = "mux := http.NewServeMux()\n\tmux.HandleFunc(\"DELETE /users/{id}\", h)\n\tvar handler http.Handler = mux\n\t"
+	const serve = "\n\thttp.ListenAndServe(\":80\", handler)"
+	cases := []struct {
+		name     string
+		body     string
+		credited bool
+	}{
+		{"if without else", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t}", false},
+		{"if with else, both wrap", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\thandler = otherAuth(mux)\n\t}", true},
+		{"if, else if, else, all wrap", "if a {\n\t\thandler = requireAuth(mux)\n\t} else if b {\n\t\thandler = otherAuth(mux)\n\t} else {\n\t\thandler = basicAuth(mux)\n\t}", true},
+		{"if, else if, no else", "if a {\n\t\thandler = requireAuth(mux)\n\t} else if b {\n\t\thandler = otherAuth(mux)\n\t}", false},
+		{"else leaves it bare", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\thandler = logging(mux)\n\t}", false},
+		{"else does not assign", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\tlog.Print(\"open\")\n\t}", false},
+		{"if with an init statement", "if ok := cfg.Auth; ok {\n\t\thandler = requireAuth(mux)\n\t}", false},
+		{"if with an init statement and an else", "if ok := cfg.Auth; ok {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\thandler = otherAuth(mux)\n\t}", true},
+		{"else if with a closure in its condition", "if a {\n\t\thandler = requireAuth(mux)\n\t} else if slices.ContainsFunc(xs, func(x string) bool { return x == \"y\" }) {\n\t\thandler = otherAuth(mux)\n\t}", false},
+		{"inside a loop", "for _, a := range auths {\n\t\thandler = requireAuth(mux)\n\t}", false},
+		{"inside a switch case", "switch cfg.Mode {\n\tcase \"auth\":\n\t\thandler = requireAuth(mux)\n\t}", false},
+		{"nested inside a branch of a full if/else", "if a {\n\t\tif b {\n\t\t\thandler = requireAuth(mux)\n\t\t}\n\t} else {\n\t\thandler = otherAuth(mux)\n\t}", false},
+		{"else if with a closure in its condition, then else", "if a {\n\t\thandler = requireAuth(mux)\n\t} else if slices.ContainsFunc(xs, func(x string) bool { return x == \"y\" }) {\n\t\thandler = otherAuth(mux)\n\t} else {\n\t\thandler = basicAuth(mux)\n\t}", true},
+		{"only the else assigns", "handler = requireAuth(mux)\n\tif a {\n\t\tlog.Print(a)\n\t} else {\n\t\thandler = mux\n\t}", false},
+		{"unconditional", "handler = requireAuth(mux)", true},
+		{"unconditional, then a branch unwraps it", "handler = requireAuth(mux)\n\tif debug {\n\t\thandler = mux\n\t}", false},
+		{"unconditional, then a branch rewraps it", "handler = requireAuth(mux)\n\tif strict {\n\t\thandler = otherAuth(mux)\n\t}", true},
+		{"a branch, then an unconditional wrap", "if a {\n\t\thandler = mux\n\t}\n\thandler = requireAuth(mux)", true},
+		{"unconditional, then unwrapped", "handler = requireAuth(mux)\n\thandler = mux", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := scanFiles(t, goMain(httpHead, reg+c.body+serve))
+			var found bool
+			for _, r := range a.Routes() {
+				if r.Method+" "+r.Path != "DELETE /users/{id}" {
+					continue
+				}
+				found = true
+				if got := r.Authn != ""; got != c.credited {
+					t.Fatalf("credited = %v (Authn %q), want %v", got, r.Authn, c.credited)
+				}
+				if !c.credited && !r.AuthnUnseen && len(authnLeads(a)) == 0 {
+					t.Fatalf("neither a lead nor opaque")
+				}
+			}
+			if !found {
+				t.Fatalf("route not read: %v", routeKeys(a))
+			}
+		})
+	}
+}
+
+// The same for the http.Server field: srv.Handler set on one branch serves the
+// bare mux when the branch is skipped.
+func TestGoServerHandlerFieldOnOneBranch(t *testing.T) {
+	const reg = "mux := http.NewServeMux()\n\tmux.HandleFunc(\"DELETE /users/{id}\", h)\n\tsrv := &http.Server{Addr: \":80\", Handler: mux}\n\t"
+	cases := []struct {
+		name     string
+		body     string
+		credited bool
+	}{
+		{"if without else", "if cfg.Auth {\n\t\tsrv.Handler = requireAuth(mux)\n\t}", false},
+		{"if with else, both wrap", "if cfg.Auth {\n\t\tsrv.Handler = requireAuth(mux)\n\t} else {\n\t\tsrv.Handler = otherAuth(mux)\n\t}", true},
+		{"unconditional", "srv.Handler = requireAuth(mux)", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := scanFiles(t, goMain(httpHead, reg+c.body+"\n\tsrv.ListenAndServe()"))
+			rs := a.Routes()
+			if len(rs) == 0 {
+				t.Fatalf("route not read")
+			}
+			if got := rs[0].Authn != ""; got != c.credited {
+				t.Fatalf("credited = %v (Authn %q), want %v", got, rs[0].Authn, c.credited)
+			}
+		})
+	}
+}
