@@ -632,8 +632,12 @@ func passedWhole(cmd, above string) bool {
 	if rhs == "" || continuesOnNextLine(above[last[1]:]) {
 		return false // String command =\n  "convert " + size ...
 	}
-	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs)
+	// c = cmd, where cmd is a route parameter: still the request (#1371).
+	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs) && !requestBound(rhs, above)
 }
+
+// rootName is the name an expression starts from: job in job.command.
+var rootName = regexp.MustCompile(`^[$@]?[A-Za-z_]\w*`)
 
 // continuesOnNextLine reports whether the expression goes on to the next
 // line: the next line starts with an operator. One ending in an operator is
@@ -657,6 +661,11 @@ var pyRoute = regexp.MustCompile(`@\w+(?:\.\w+)*\.(?:route|get|post|put|patch|de
 // in Java or Kotlin), a parameter of a Python route handler, or a name
 // destructured from req.query, req.body and the like (#1369 review).
 func requestBound(name, above string) bool {
+	// job.command, job.getCommand(): a field of a request-bound value is
+	// the request's too (#1371).
+	if root := rootName.FindString(name); root != "" && root != name {
+		return requestBound(root, above)
+	}
 	q := regexp.QuoteMeta(name)
 	if regexp.MustCompile(requestAnnotation + `(?:final\s+)?(?:[\w.<>\[\]?]+\s+)?` + q + `\b`).MatchString(above) {
 		return true
