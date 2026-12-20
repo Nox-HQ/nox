@@ -206,8 +206,8 @@ func (b *builder) routeQuestions(e *elem, add func(string, Question)) {
 	if e.bareRegs > 0 {
 		add("route-auth", Question{
 			ID: e.ID, Element: e.ID,
-			Question: e.Name + " (" + e.Location + ") has no authentication middleware visible" + e.bareQualifier() + ": is it meant to be callable without authentication?",
-			Basis:    e.Evidence[0],
+			Question: e.Name + " (" + strings.Join(e.bareAt, ", ") + ") has no authentication middleware visible" + e.bareQualifier() + ": is it meant to be callable without authentication?",
+			Basis:    e.bareBasis,
 		})
 	}
 	for _, o := range e.obs {

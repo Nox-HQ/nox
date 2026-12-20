@@ -201,6 +201,10 @@ func TestRouteRegistrationsWithAnUntracedRouter(t *testing.T) {
 			"1 of 2: not visible to nox; 1 of 2: requireAuth", LimitedEvidence, false},
 		{"the same registration read untraced and checked", []report.Route{reg("a.go", 1, "requireAuth", false), reg("a.go", 1, "", true)},
 			"not visible to nox", LimitedEvidence, false},
+		{"the same registration read bare and untraced", []report.Route{reg("a.go", 1, "", false), reg("a.go", 1, "", true)},
+			"none visible", LeadsToVerify, true},
+		{"the same registration read untraced and bare", []report.Route{reg("a.go", 1, "", true), reg("a.go", 1, "", false)},
+			"none visible", LeadsToVerify, true},
 		{"the same registration read checked and untraced", []report.Route{reg("a.go", 1, "", true), reg("a.go", 1, "requireAuth", false)},
 			"not visible to nox", LimitedEvidence, false},
 	}
@@ -225,5 +229,50 @@ func TestRouteRegistrationsWithAnUntracedRouter(t *testing.T) {
 				t.Errorf("route-auth question asked=%v, want %v", asked, c.asked)
 			}
 		})
+	}
+}
+
+// The route-auth question cites the bare registration, not whichever
+// registration the element's location happens to name (#1329 review).
+func TestRouteQuestionCitesTheBareRegistration(t *testing.T) {
+	reg := func(file string, line int, authn string) report.Route {
+		return report.Route{Method: "ALL", Path: "/", FilePath: file, Line: line, Authn: authn, Reader: "Go (net/http)"}
+	}
+	for name, routes := range map[string][]report.Route{
+		"checked first": {reg("a.go", 1, "requireAuth"), reg("b.go", 2, "")},
+		"bare first":    {reg("b.go", 2, ""), reg("a.go", 1, "requireAuth")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := routeModel(routes...)
+			found := false
+			for _, q := range m.Questions {
+				if q.Element != "route:ALL /" || !strings.Contains(q.Question, "no authentication middleware visible") {
+					continue
+				}
+				found = true
+				if !strings.Contains(q.Question, "(b.go:2)") || strings.Contains(q.Question, "a.go:1") {
+					t.Errorf("question should cite the bare registration b.go:2 only: %q", q.Question)
+				}
+				if q.Basis.Ref != "b.go:2" {
+					t.Errorf("basis %q, want the bare registration b.go:2", q.Basis.Ref)
+				}
+			}
+			if !found {
+				t.Fatal("no route-auth question")
+			}
+		})
+	}
+	// Several bare registrations, read in reverse order, are cited in file
+	// and line order.
+	m := routeModel(reg("e.go", 5, ""), reg("d.go", 4, ""), reg("a.go", 1, "requireAuth"), reg("c.go", 3, ""), reg("b.go", 2, ""))
+	for _, q := range m.Questions {
+		if q.Element == "route:ALL /" && strings.Contains(q.Question, "no authentication middleware visible") {
+			if !strings.Contains(q.Question, "(b.go:2, c.go:3, d.go:4, e.go:5)") {
+				t.Errorf("bare registrations should be cited in order: %q", q.Question)
+			}
+			if q.Basis.Ref != "b.go:2" {
+				t.Errorf("basis %q, want the first bare registration b.go:2", q.Basis.Ref)
+			}
+		}
 	}
 }
