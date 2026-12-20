@@ -206,7 +206,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) || neutralized(text, m[0], args[cmdIndex(sp, args)]) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) || neutralized(text, m[0], args[cmdIndex(sp, lang, args)]) {
 				continue
 			}
 			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {
@@ -217,14 +217,23 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			seen[line] = true
+			cmd := strings.TrimSpace(args[cmdIndex(sp, lang, args)])
+			severity := findings.SeverityHigh
+			message := "Shell command built from a value that is not a constant: " + clip(cmd, 80) +
+				" is run through a shell, so shell syntax in the value runs as commands (CWE-78)"
+			if passedWhole(cmd, text[aboveStart(text, m[0]):m[0]]) {
+				severity = findings.SeverityMedium
+				message = "Shell command passed in whole: " + clip(cmd, 80) + " is run through a shell. A command the program's user " +
+					"configured (a task runner's step) runs this way by design; if the value can come from a request, shell syntax in it " +
+					"runs as commands (CWE-78)"
+			}
 			out = append(out, findings.Finding{
 				RuleID:     RuleID,
-				Severity:   findings.SeverityHigh,
+				Severity:   severity,
 				Confidence: findings.ConfidenceMedium,
-				Message: "Shell command built from a value that is not a constant: " + strings.TrimSpace(clip(args[cmdIndex(sp, args)], 80)) +
-					" is run through a shell, so shell syntax in the value runs as commands (CWE-78)",
-				Location: findings.Location{FilePath: path, StartLine: line, EndLine: line},
-				Metadata: map[string]string{"cwe": "CWE-78", "language": lang.String()},
+				Message:    message,
+				Location:   findings.Location{FilePath: path, StartLine: line, EndLine: line},
+				Metadata:   map[string]string{"cwe": "CWE-78", "language": lang.String()},
 			})
 		}
 	}
@@ -342,11 +351,16 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 	return false
 }
 
-func cmdIndex(sp callSpec, args []string) int {
-	if sp.kind == shellArgv && !sp.argvArray && len(args) >= 3 {
-		return 2
+// cmdIndex is the argument that holds the command: the third of
+// ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd).
+func cmdIndex(sp callSpec, lang lexctx.Lang, args []string) int {
+	if sp.kind != shellArgv || sp.argvArray || len(args) < 3 {
+		return 0
 	}
-	return 0
+	if lang == lexctx.LangGo && !isStringLit(strings.TrimSpace(args[0])) && len(args) >= 4 {
+		return 3
+	}
+	return 2
 }
 
 var (
@@ -452,14 +466,7 @@ func neutralized(text string, at int, cmd string) bool {
 		}
 		body = strings.Replace(body, cmd, "", 1)
 	}
-	start := at
-	for n := 0; n < 40 && start > 0; n++ {
-		start = strings.LastIndexByte(text[:start], '\n')
-		if start < 0 {
-			start = 0
-		}
-	}
-	above := text[start:at]
+	above := text[aboveStart(text, at):at]
 	var names []string
 	for _, loc := range identRe.FindAllStringIndex(body, -1) {
 		name := body[loc[0]:loc[1]]
@@ -574,3 +581,50 @@ func splitPlain(s string) []string {
 	}
 	return out
 }
+
+// aboveStart is the offset 40 lines above at, where a value read at at is
+// looked for being bound.
+func aboveStart(text string, at int) int {
+	start := at
+	for n := 0; n < 40 && start > 0; n++ {
+		start = strings.LastIndexByte(text[:start], '\n')
+		if start < 0 {
+			start = 0
+		}
+	}
+	return start
+}
+
+// wholeValue is an expression that hands a value on unchanged: a name, a
+// field, an index or a getter with one key, and nothing put around it --
+// step.Command, cfg.Commands[name], config.get("command"), $config['build'].
+var wholeValue = regexp.MustCompile(`^[$@]?[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*|->[A-Za-z_]\w*|\[[^\[\]]*\]|\(\s*(?:"[^"]*"|'[^']*'|[A-Za-z_]\w*)?\s*\))*$`)
+
+// passedWhole reports whether cmd is a command string handed to the shell
+// whole, as a task runner runs the command its user configured (#1310): an
+// expression that hands a value on unchanged and, where it was bound in the
+// lines above, bound to such an expression and never appended to. A
+// command assembled by putting a value into a constant program, at the call
+// or where the local is bound, is not: that is where the hazard is.
+func passedWhole(cmd, above string) bool {
+	if !wholeValue.MatchString(cmd) || requestValue.MatchString(cmd) {
+		return false
+	}
+	name := regexp.QuoteMeta(cmd)
+	binds := regexp.MustCompile(`(?m)(?:^|[^\w$.])`+name+`\s*(?::\s*[\w.\[\]]+\s*)?(:=|\+=|\.=|=)([^=\n][^\n]*)$`).FindAllStringSubmatch(above, -1)
+	for _, b := range binds {
+		if b[1] != ":=" && b[1] != "=" {
+			return false // appended to after it was bound
+		}
+	}
+	if len(binds) == 0 {
+		return true // a parameter: whatever the caller passed
+	}
+	rhs := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(binds[len(binds)-1][2]), ";"))
+	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs)
+}
+
+// requestValue is a value read from the request: passed whole to a shell, it
+// is the injection itself, not a configured command.
+var requestValue = regexp.MustCompile(`\b(?:request|req|params|query|body|form|args|headers|cookies|path|argv)\b|` +
+	`\.\s*(?:Query|DefaultQuery|PostForm|Param|FormValue|PostFormValue|URL|Header|Cookie|GetString)\b|\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b`)
