@@ -1,0 +1,233 @@
+package deps
+
+import (
+	"regexp"
+	"strings"
+)
+
+// A Dockerfile is read as instructions, not lines. Every walk over one —
+// ParseDockerfile's images, dockerfileFromLines' FROM lines, buildOnlyStages'
+// stages, packageSteps' RUN steps — reads it through dockerInstructions, so
+// they skip exactly the same lines and stay index-aligned. Each walk once
+// read lines itself, and only packageSteps skipped heredoc bodies: a SQL
+// heredoc's `FROM users` became a base image called "users" in the SBOM,
+// with a CONT-002 finding, and opened a stage in the build-stage walk
+// (#1326).
+
+// dockerInstruction is one instruction of a Dockerfile, with its
+// continuation lines and the bodies of the heredocs it opens.
+type dockerInstruction struct {
+	// keyword is the instruction, upper-cased: FROM, RUN, COPY, ….
+	keyword string
+	// line is the 1-based line the instruction starts on.
+	line int
+	// text is the whole instruction, keyword included, its continuation
+	// lines joined by a space.
+	text string
+	// segs are its physical lines after the keyword, without the trailing
+	// backslash.
+	segs []shellSeg
+	// bodies are the heredoc bodies it opens, in order, without their
+	// delimiter lines. A body line starts a new command.
+	bodies [][]shellSeg
+}
+
+// dockerInstructions reads content as instructions; see readDockerfileInstructions.
+func dockerInstructions(content []byte) []dockerInstruction {
+	instrs, _ := readDockerfileInstructions(content)
+	return instrs
+}
+
+// unterminatedHeredoc is a heredoc whose delimiter line never comes.
+type unterminatedHeredoc struct {
+	line      int
+	delimiter string
+}
+
+// readDockerfileInstructions reads content as instructions. Blank and comment
+// lines are dropped, inside a continued instruction too, as Docker drops
+// them. A line continues when it ends in the escape character: a backslash,
+// or the one an `# escape=` parser directive names. A heredoc runs from the
+// line after the instruction that opens it to the line that holds only its
+// delimiter; a body line is never an instruction. A heredoc with no
+// delimiter line consumes nothing: its lines are read as instructions
+// again, and it is returned, so the scan can say where it could not tell
+// what the Dockerfile builds (#1355 review).
+func readDockerfileInstructions(content []byte) ([]dockerInstruction, []unterminatedHeredoc) {
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	esc := parserEscape(lines)
+	var out []dockerInstruction
+	var open []unterminatedHeredoc
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		keyword := strings.Fields(trimmed)[0]
+		ins := dockerInstruction{keyword: strings.ToUpper(keyword), line: i + 1}
+		first := strings.TrimSpace(trimmed[len(keyword):])
+		cont := strings.HasSuffix(first, esc)
+		ins.segs = append(ins.segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, esc)})
+		parts := []string{strings.TrimSuffix(trimmed, esc)}
+		for cont && i+1 < len(lines) {
+			i++
+			next := strings.TrimSpace(lines[i])
+			if next == "" || strings.HasPrefix(next, "#") {
+				continue
+			}
+			cont = strings.HasSuffix(next, esc)
+			t := strings.TrimSuffix(next, esc)
+			ins.segs = append(ins.segs, shellSeg{line: i + 1, text: t})
+			parts = append(parts, t)
+		}
+		ins.text = strings.Join(parts, " ")
+		for _, hd := range heredocDelimiters(ins.segs) {
+			end := -1
+			for k := i + 1; k < len(lines); k++ {
+				if strings.TrimSpace(lines[k]) == hd {
+					end = k
+					break
+				}
+			}
+			if end < 0 {
+				open = append(open, unterminatedHeredoc{line: ins.line, delimiter: hd})
+				break
+			}
+			var body []shellSeg
+			for k := i + 1; k < end; k++ {
+				body = append(body, shellSeg{line: k + 1, text: lines[k], newCommand: true})
+			}
+			ins.bodies = append(ins.bodies, body)
+			i = end
+		}
+		out = append(out, ins)
+	}
+	return out, open
+}
+
+// reParserDirective is a parser directive line: # name=value.
+var reParserDirective = regexp.MustCompile(`^#\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*(.*?)\s*$`)
+
+// parserEscape returns the escape character: a backslash, or the backtick an
+// `# escape=` directive names. Directives are read only at the top of the
+// file: the first line that is not one (a blank line, a comment, an
+// instruction) ends them.
+func parserEscape(lines []string) string {
+	for _, l := range lines {
+		m := reParserDirective.FindStringSubmatch(strings.TrimSpace(l))
+		if m == nil {
+			break
+		}
+		if strings.EqualFold(m[1], "escape") && m[2] == "`" {
+			return "`"
+		}
+	}
+	return `\`
+}
+
+// heredocDelimiters lists the delimiters of the heredocs an instruction
+// opens, in order. A heredoc is a shell word that starts with << (after an
+// optional file descriptor), outside quotes, and names a delimiter
+// directly: <<EOF, <<-EOF, <<"EOF", <<'a.txt'. Not a here-string
+// (<<< "x"), not a shift inside a quoted script or $((1<<x)), not a bare <<.
+func heredocDelimiters(segs []shellSeg) []string {
+	var out []string
+	for _, s := range segs {
+		for _, w := range shellWords(s.text) {
+			if d, ok := heredocWord(w); ok {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// reHeredocWord is a heredoc word, its quotes still on.
+var reHeredocWord = regexp.MustCompile(`^\d*<<-?(?:"([^\s<>"']+)"|'([^\s<>"']+)'|([^\s<>"'][^\s<>"']*))$`)
+
+func heredocWord(w string) (string, bool) {
+	m := reHeredocWord.FindStringSubmatch(w)
+	if m == nil {
+		return "", false
+	}
+	for _, d := range m[1:] {
+		if d != "" {
+			return d, true
+		}
+	}
+	return "", false
+}
+
+// shellWords splits a line into words at unquoted blanks, keeping quotes and
+// backslash escapes in the words.
+func shellWords(line string) []string {
+	var words []string
+	var b strings.Builder
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			b.WriteByte(c)
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(line) {
+				i++
+				b.WriteByte(line[i])
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			b.WriteByte(c)
+		case c == '\\' && i+1 < len(line):
+			b.WriteByte(c)
+			i++
+			b.WriteByte(line[i])
+		case c == ' ' || c == '\t':
+			if b.Len() > 0 {
+				words = append(words, b.String())
+				b.Reset()
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() > 0 {
+		words = append(words, b.String())
+	}
+	return words
+}
+
+// dockerFrom is one FROM instruction, as every walk reads it.
+type dockerFrom struct {
+	line  int
+	ref   string
+	alias string // lower-cased, or ""
+	// image: the FROM names a published image, which ParseDockerfile
+	// reports; not scratch, a variable, or an earlier stage.
+	image         bool
+	name, version string
+}
+
+// dockerFroms reads the FROM instructions of a Dockerfile. A stage's alias
+// is registered before its own reference is judged, and stage names are
+// case-insensitive, as Docker reads them.
+func dockerFroms(instrs []dockerInstruction) []dockerFrom {
+	stages := map[string]bool{}
+	var out []dockerFrom
+	for _, ins := range instrs {
+		m := reFromInstruction.FindStringSubmatch(ins.text)
+		if m == nil {
+			continue
+		}
+		f := dockerFrom{line: ins.line, ref: m[1], alias: strings.ToLower(m[2])}
+		if f.alias != "" {
+			stages[f.alias] = true
+		}
+		if !skipImageRef(f.ref, stages) {
+			f.name, f.version = parseImageRef(f.ref)
+			f.image = f.name != ""
+		}
+		out = append(out, f)
+	}
+	return out
+}
