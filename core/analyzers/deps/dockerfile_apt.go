@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -349,12 +350,22 @@ func coversRelease(p, cwd string) bool {
 	if p == "" {
 		return false
 	}
-	if strings.ContainsAny(p, "$`*?[~") {
+	if strings.ContainsAny(p, "$`~") {
 		return true
+	}
+	if i := strings.IndexAny(p, "*?["); i >= 0 {
+		// A glob covers what its fixed directory holds: /etc/* does,
+		// /var/lib/apt/lists/* does not.
+		p = p[:i]
+		if j := strings.LastIndexByte(p, '/'); j >= 0 {
+			p = p[:j+1]
+		} else {
+			p = "."
+		}
 	}
 	if !strings.HasPrefix(p, "/") {
 		if cwd == "" {
-			return true
+			return relativeCouldCover(p)
 		}
 		p = path.Join(cwd, p)
 	}
@@ -362,6 +373,27 @@ func coversRelease(p, cwd string) bool {
 	for _, r := range releasePaths {
 		if p == r || p == "/" || strings.HasPrefix(r, p+"/") {
 			return true
+		}
+	}
+	return false
+}
+
+// relativeCouldCover reports whether a relative path, from a directory nox
+// does not know, could name an os-release file or a directory above it:
+// os-release, etc, lib/os-release, ".", or anything climbing with "..".
+// Other words (install, a package name) cannot.
+func relativeCouldCover(p string) bool {
+	p = path.Clean(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return true
+	}
+	ps := strings.Split(p, "/")
+	for _, r := range releasePaths {
+		rs := strings.Split(strings.TrimPrefix(r, "/"), "/")
+		for i := 0; i+len(ps) <= len(rs); i++ {
+			if slices.Equal(rs[i:i+len(ps)], ps) {
+				return true
+			}
 		}
 	}
 	return false
@@ -401,10 +433,26 @@ func copyDest(args string) string {
 	return fs[len(fs)-1]
 }
 
-// fileWriters write the files they are given: cp, mv, ln and install their
-// last argument, tee every argument. Any argument that covers an os-release
-// file counts, which is the cautious reading of `cp -t DIR`.
-var fileWriters = map[string]bool{"cp": true, "mv": true, "ln": true, "install": true, "tee": true}
+// absPath is an absolute path anywhere in a word: of=/etc/os-release,
+// --output=/etc/os-release, -o/etc/os-release, or inside an interpreter's
+// code, open('/etc/os-release','w').
+var absPath = regexp.MustCompile(`(?:^|[^\w.~/-])(/[\w.@+%,:/*?\[\]-]*)`)
+
+// pathCandidates are the paths a word could name: every absolute path in it,
+// the word itself, and the value of a key=value word (of=x, --output=x).
+func pathCandidates(word string) []string {
+	var out []string
+	for _, m := range absPath.FindAllStringSubmatch(word, -1) {
+		out = append(out, m[1])
+	}
+	if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "-") && !strings.Contains(word, "=") {
+		out = append(out, word)
+	}
+	if _, v, ok := strings.Cut(word, "="); ok && v != "" && !strings.HasPrefix(v, "/") {
+		out = append(out, v)
+	}
+	return out
+}
 
 // writesRelease says what in a command could write an os-release file, or
 // "". cwd is the directory it runs in ("" when not known).
@@ -429,20 +477,20 @@ func writesRelease(ws []shellWord, cwd string) string {
 			return fmt.Sprintf("a redirection to %s at line %d", target, w.line)
 		}
 	}
-	name, line := commandName(ws)
-	args := wordsAfter(ws, name)
-	inPlace := false
-	if name == "sed" || name == "perl" {
-		for _, a := range args {
-			inPlace = inPlace || strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "i"))
+	// Any command can write a file it is given, under any option: cp, dd
+	// of=, curl -o, wget -O, tar -C /, unzip -d /, rsync, an interpreter's
+	// open(). No list of writers is complete, so every argument that could
+	// name an os-release file, or a directory above one, ends the exemption.
+	// Over-reaching costs only the exemption, never a false clear.
+	name, _ := commandName(ws)
+	for _, w := range ws {
+		if reRedirection.MatchString(w.text) {
+			continue
 		}
-	}
-	if !fileWriters[name] && !inPlace {
-		return ""
-	}
-	for _, a := range args {
-		if !strings.HasPrefix(a, "-") && coversRelease(a, cwd) {
-			return fmt.Sprintf("%#q at line %d", name, line)
+		for _, c := range pathCandidates(w.text) {
+			if coversRelease(c, cwd) {
+				return fmt.Sprintf("%#q at line %d (%s)", name, w.line, w.text)
+			}
 		}
 	}
 	return ""

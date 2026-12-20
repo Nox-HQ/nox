@@ -1340,9 +1340,16 @@ read:
 
 Sourcing `/etc/os-release` or `/usr/lib/os-release` only sets variables, so
 it doesn't count, unless something earlier in the build stage could have
-written it: a `COPY` or `ADD` whose destination covers it (`/etc/`, `/`, a
-relative path under `WORKDIR /etc`, or one nox can't resolve), or a
-redirection, `cp`, `mv`, `tee`, `ln`, `install` or `sed -i` aimed at it.
+written it: a `COPY` or `ADD` whose destination covers it, a redirection to
+it, or any command with an argument that could name it or a directory above
+it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
+(`of=`, `--output=`) or a path inside a word (an interpreter's `open()`).
+No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
+`unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
+`WORKDIR` and a literal `cd`; from an unknown directory, a relative word
+counts only if it could be part of the path (`etc`, `os-release`, `..`).
+Over-reaching here only drops the exemption, so the pin is reported as a
+step nox cannot see; it never clears a finding.
 Sourcing any other file, another `/etc/*-release` included, counts. nox treats a pin like
 those as a step it cannot see, described below. An `apt-get` that installs nothing
 (`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
