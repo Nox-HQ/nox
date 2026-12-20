@@ -18,6 +18,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `nox plugin update` said a plugin was up to date when its binary was gone ([#1271](https://github.com/Nox-HQ/nox/issues/1271)). A cache cleanup can remove an installed plugin's extracted artifact while it stays listed. A scan then reported the plugin as unusable, yet `update` changed nothing and only `remove` plus `install` brought it back. `plugin list` now has a STATUS column that flags a binary that is missing or changed since install. `plugin update` restores the installed version: it drops the cached copy and downloads it again under the trust policy, so a changed binary is replaced rather than reused. The restore is pinned to the installed artifact digest: if the registry now lists different bytes for that version, update refuses and says that `nox plugin install name@version` accepts them. An install recorded before artifact digests is fetched fresh, with a warning that the restore can't be pinned.
+- The Go route reader did not see authentication applied where a router is
+  mounted (#1250). A router a function builds and returns (`return mux`, or
+  `return securityHeaders(mux)`) is now linked where a caller mounts it with
+  net/http `Handle` or serves it (`Handler: srv.Handler()`), through locals
+  and wrapper calls, and an authentication-named wrapper on the way covers
+  every route on it. One that no caller is seen to serve or mount is opaque:
+  the route carries `authn_unseen` in findings.json, and `nox model` lists it
+  as a limit, not a Spoofing lead. A wrapped handler held in a local
+  (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
+  constructor's body (a webhook that verifies its HMAC) counts as the route's
+  inline check. A router reached more than once is covered only by what
+  covers every path to it: mounted behind auth and again bare, or under two
+  muxes, it is not credited. A method call links through its receiver:
+  `srv := pkg.New(); srv.Handler()` (or `srv, err := pkg.New()`) finds
+  Handler on the type pkg.New returns, as does a parameter, the method's
+  receiver, a composite literal (`&pkg.Server{}`) or a struct field
+  (`a.m.Handler()`) by its declared type. A value of a type from a package
+  outside the scanned tree, or one whose type is not read, links nothing:
+  the tree's only Handler is no longer a stand-in for it. A handler local
+  reassigned inside an if, else, switch or loop body links as opaque, since
+  the wrapper may not apply (`h := bare; if cfg.Auth { h = auth(h) }`).
+  Straight-line reassignment reads in order, so `h = auth(h)` is the
+  wrapped handler. A `.Handler()` call no longer makes its statement count as
+  serving the router: only `Handler:` in a server literal, `ListenAndServe`
+  and `Serve(` do.
+  rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
+  `/metrics`, public on purpose); kiln unchanged.
 - `nox fix` applies a Go standard-library fix with `go mod edit -toolchain=goX` instead of `go get toolchain@goX` ([#1312](https://github.com/Nox-HQ/nox/issues/1312)). `go get` resolves the module's whole requirement graph, so a module whose requirements don't resolve couldn't take a one-line go.mod change; the planner still counted it as fixable. `go get toolchain@goX` also lowers a `go` line above X (`go 1.27.0` became `go 1.26.12`). `go mod edit` writes the toolchain directive, leaves the `go` line alone, and fetches nothing. Findings show the same command.
 - Findings for a Dockerfile's image no longer ignore a version the Dockerfile pins ([#1305](https://github.com/Nox-HQ/nox/issues/1305)). nox read a digest-pinned base image's packages and checked them as they were. A `RUN apt-get install [--only-upgrade] name=version` in that stage did not count, so warden's linux-test image was still reported with the deb12u5 expat advisories of golang:1.26.12-bookworm after it pinned libexpat1 to deb12u6.
 
