@@ -129,7 +129,7 @@ func packageSteps(content []byte) []stageSteps {
 			if writes.releaseWriter == "" && coversRelease(dest, writes.workdir) {
 				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
 			}
-			writes.written = append(writes.written, pathRef{dest, writes.workdir})
+			writes.written = append(writes.written, pathRef{p: dest, cwd: writes.workdir})
 		}
 		if isRun {
 			// RUN --mount=type=cache,target=/var/cache/apt … and the other
@@ -545,7 +545,12 @@ func commandPath(ws []shellWord) (dirs []string, unknown, set bool) {
 }
 
 // pathRef is a path as written, and the directory it resolves against.
-type pathRef struct{ p, cwd string }
+type pathRef struct {
+	p, cwd string
+	// removed: an rm or unlink of the path, which a later command can
+	// recreate; that command is then judged on its own (#1356).
+	removed bool
+}
 
 // mayHaveWritten reports whether something earlier in the stage could have
 // replaced target.
@@ -671,12 +676,14 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 		for _, a := range usrMergeAliases(link) {
 			delete(sw.links, a)
 		}
+		sw.forgetRemoval(link)
 		sw.links[link] = src
 		return
 	}
 	// The programs a command runs (nohup /usr/bin/true) are run, not
 	// written.
 	runs := commandPositions(ws)
+	removal := isRemoval(ws)
 	for i, w := range ws {
 		if runs[i] {
 			continue
@@ -686,13 +693,49 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 			if t == "" && i+1 < len(ws) {
 				t = ws[i+1].text
 			}
-			sw.written = append(sw.written, pathRef{t, cwd})
+			sw.written = append(sw.written, pathRef{p: t, cwd: cwd})
 			continue
 		}
 		for _, c := range pathCandidates(w.text) {
-			sw.written = append(sw.written, pathRef{c, cwd})
+			sw.written = append(sw.written, pathRef{p: c, cwd: cwd, removed: removal})
 		}
 	}
+}
+
+// isRemoval reports whether ws removes the paths it names: rm or unlink,
+// read through the wrappers that run it.
+func isRemoval(ws []shellWord) bool {
+	cmd, viaXargs := unwrapAll(ws)
+	if viaXargs || len(cmd) == 0 {
+		return false
+	}
+	switch path.Base(cmd[0].text) {
+	case "rm", "unlink":
+		return true
+	}
+	return false
+}
+
+// forgetRemoval drops the removals of link, under any of its merged-/usr
+// names, that a link to a system binary now recreates: rm /bin/sh && ln -s
+// /bin/bash /bin/sh leaves /bin/sh the image's own (#1356). Only a removal
+// of that exact path is forgotten: rm -rf /bin also removed what the link
+// does not recreate.
+func (sw *stageWrites) forgetRemoval(link string) {
+	names := usrMergeAliases(link)
+	sw.written = slices.DeleteFunc(sw.written, func(r pathRef) bool {
+		if !r.removed || strings.ContainsAny(r.p, "$`~*?[") {
+			return false
+		}
+		p := r.p
+		if !strings.HasPrefix(p, "/") {
+			if r.cwd == "" {
+				return false
+			}
+			p = path.Join(r.cwd, p)
+		}
+		return slices.Contains(names, path.Clean(p))
+	})
 }
 
 // coversRelease reports whether writing to p, resolved against cwd ("" when
