@@ -517,3 +517,58 @@ func TestAReplacedPackageManagerDoesNotPin(t *testing.T) {
 		})
 	}
 }
+
+// #1362: two writes that replace nothing distrusted every later pin. A link
+// from a path to its own merged-/usr alias (ln -s /usr/bin/env /bin/env, on
+// images without a merged /usr), and one file copied into a directory
+// (COPY docker-entrypoint.sh /usr/local/bin/, as the official postgres and
+// redis images do), which wrote that file, not the directory.
+func TestPinOverTriggers(t *testing.T) {
+	keeps := map[string]string{
+		"self-alias link":                   "RUN ln -s /usr/bin/env /bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, run by path":      "RUN ln -s /usr/bin/env /bin/env\nRUN /bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, the other way":    "RUN ln -sf /bin/env /usr/bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, then os-release":  "RUN ln -s /usr/bin/env /bin/env\nRUN . /etc/os-release && env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"entrypoint copied into a PATH dir": "COPY docker-entrypoint.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"two scripts, two COPYs":            "COPY docker-entrypoint.sh /usr/local/bin/\nCOPY docker-ensure-initdb.sh /usr/local/bin/\nRUN . /etc/os-release && " + expatPin + "\n",
+		"exec form":                         "COPY [\"docker-entrypoint.sh\", \"/usr/local/bin/\"]\nRUN " + expatPin + "\n",
+		"with --chmod":                      "COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"from another stage":                "COPY --from=build /out/server.bin /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a script, then a bare system tool": "COPY entrypoint.sh /usr/local/bin/\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the pin should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+	// Still distrusted: the copied file is the program, the source may be a
+	// directory or an archive, or a link is a real replacement.
+	drops := map[string]string{
+		"copied file is apt-get":                        "COPY apt-get /usr/local/bin/\nRUN " + expatPin + "\n",
+		"copied file is the bare tool":                  "COPY foo.sh /usr/local/bin/\nRUN foo.sh && . /etc/os-release && " + expatPin + "\n",
+		"a source with no extension may be a directory": "COPY tools /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a directory source with a dot":                 "COPY conf.d/ /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a computed source":                             "COPY ${ENTRY}.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a destination with no slash":                   "COPY run.sh /usr/local/bin\nRUN " + expatPin + "\n",
+		"a hidden source may be a directory":            "COPY .tools /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a directory source":                            "COPY tools/ /usr/local/bin/\nRUN " + expatPin + "\n",
+		"several sources":                               "COPY a.sh apt-get /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a glob source":                                 "COPY *.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"ADD unpacks an archive":                        "ADD tools.tar.gz /usr/local/bin/\nRUN " + expatPin + "\n",
+		"COPY --parents keeps the path":                 "COPY --parents x/run.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a link to a replaced binary":                   "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN " + expatPin + "\n",
+		"a self-alias link of a replaced env":           "COPY evil /usr/bin/env\nRUN ln -sf /usr/bin/env /bin/env\nRUN /bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+		})
+	}
+}
