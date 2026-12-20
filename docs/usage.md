@@ -1347,8 +1347,38 @@ it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
 `-C/`) or a path inside a word (an interpreter's `open()`). So does any
 command that runs code nox doesn't read: an interpreter (`sh`, `bash`,
 `python`, `perl`, `ruby`, `node`, `php`) given a script, a module or stdin
-rather than `-c`/`-e` code, or a program named by its path (`./install.sh`,
-`/tmp/x`).
+rather than `-c`/`-e` code; a program named by its path (`./install.sh`,
+`/tmp/x`, `/usr/local/bin/app`); or a build tool that runs the project's
+own code (`make`, `pip install`, `npm`/`pnpm` `install`/`ci`/`run`/`exec`,
+`yarn`, `npx`). `env` is read through to the command it runs. So does
+installing a package file directly (`dpkg -i x.deb`,
+`apt-get install ./x.deb`), which can carry any file. A system binary
+(`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`) run by its path is the image's
+own and doesn't count, unless something earlier in the stage could have
+replaced it (a `COPY` into `/usr/bin`, `cp … /usr/bin/x`). A program run
+by its bare name (`foo`) counts when the stage wrote a file of that name,
+wrote into a directory on PATH where it would be found (the default
+`/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`,
+`/bin`, plus any an `ENV PATH=`, a `PATH=` prefix, `env PATH=` or
+`export PATH=` adds), or set PATH to something nox can't resolve (another
+variable, a relative entry). The shell's own builtins (`echo`, `test`,
+`cd`, …) run without a PATH lookup, but which names are builtins depends
+on the shell: Debian's `/bin/sh` is dash, which looks up `declare`,
+`typeset`, `let`, `source` and `builtin` on PATH, so those count as
+programs unless a `SHELL ["/bin/bash", …]` instruction makes bash the RUN
+shell. Packages installed by name (`apt-get install
+curl`) are the distribution's and don't count as replacing a binary.
+
+Limits of this rule. It errs toward ending the exemption, which only makes
+a pin whose own step sources os-release a step nox can't see; it never
+clears a finding. So `pip install` (which can run a source distribution's
+setup code) and `npm`/`pnpm`/`yarn` (lifecycle scripts) end it even when
+the packages run nothing. Other build tools that run project code
+(`cargo build`, `mvn`, `gradle`, `go generate`, `bundle install`) are not
+recognised: a pin after one of them followed by `. /etc/os-release` keeps
+the exemption. Writes nox can't see (from the base image or an earlier
+stage, other than through `COPY --from` into this one) are not
+considered.
 No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
 `unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
 `WORKDIR` and a literal `cd`; from an unknown directory, a relative word

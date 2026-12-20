@@ -91,7 +91,7 @@ func TestSubshellsAndReleaseFilesDoNotSkipAPin(t *testing.T) {
 		"plain apt-get before it":                "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && . /etc/os-release && " + expatPin + "\n",
 		"apt-get by its full path":               "RUN /usr/bin/apt-get update && . /etc/os-release && " + expatPin + "\n",
 		"inline interpreter code":                "RUN python3 -c 'print(1)' && sh -c 'echo hi' && perl -e 'print 1' && node -e '1' && . /etc/os-release && " + expatPin + "\n",
-		"descriptor duplication is not a write":  "RUN make >/dev/null 2>&1 && . /etc/os-release && " + expatPin + "\n",
+		"descriptor duplication is not a write":  "RUN apt-get update >/dev/null 2>&1 && . /etc/os-release && " + expatPin + "\n",
 		"source os-release from /usr/lib":        "RUN . /usr/lib/os-release && " + expatPin + "\n",
 		"os-release read after unrelated writes": "WORKDIR /app\nCOPY . .\nRUN echo x > /tmp/log && cp a.conf /etc/app.conf && . /etc/os-release && " + expatPin + "\n",
 		"assignment from subst":                  "RUN CODENAME=$(. /etc/os-release; echo $VERSION_CODENAME); " + expatPin + "\n",
@@ -222,5 +222,112 @@ func TestShadowingNoteNamesTheDefinitionLine(t *testing.T) {
 	}
 	if !degradationMentions(r.deg, "a function named `apt-get` at line 3") {
 		t.Errorf("the note should name the definition's line: %v", r.deg.Items())
+	}
+}
+
+// #1337: a system binary run by its path does not end the os-release
+// exemption, unless something earlier in the stage could have replaced it.
+// Build tools that run the project's own code (make, pip install, npm
+// scripts) end it, like an interpreter given a script.
+func TestOsReleaseExemptionAndSystemBinaries(t *testing.T) {
+	keeps := map[string]string{
+		"/usr/bin/env alone":                   "RUN /usr/bin/env && . /etc/os-release && " + expatPin + "\n",
+		"update-ca-certificates":               "RUN /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"/bin/true":                            "RUN /bin/true && . /etc/os-release && " + expatPin + "\n",
+		"go build":                             "WORKDIR /src\nRUN go build -o /out/app . && . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere, then a system bin":    "WORKDIR /app\nCOPY entrypoint.sh /app/\nRUN chmod +x /app/entrypoint.sh && /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"env with a variable and a system bin": "RUN /usr/bin/env LANG=C /usr/bin/locale && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+	drops := map[string]string{
+		"/usr/local/bin":                  "RUN /usr/local/bin/app --version && . /etc/os-release && " + expatPin + "\n",
+		"env running a script":            "RUN /usr/bin/env python3 /tmp/w.py && . /etc/os-release && " + expatPin + "\n",
+		"env -i running a script":         "RUN env -i PATH=/usr/bin sh /tmp/w.sh && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced by COPY":     "COPY helper /usr/bin/helper\nRUN /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"system bin dir replaced by COPY": "COPY bin/ /usr/sbin/\nRUN /usr/sbin/update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced by cp":       "RUN cp /tmp/x /usr/bin/helper && /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"system bin replaced earlier RUN": "RUN curl -o /usr/bin/helper https://x.example/h\nRUN /usr/bin/helper && . /etc/os-release && " + expatPin + "\n",
+		"make install":                    "RUN make install && . /etc/os-release && " + expatPin + "\n",
+		"pip install":                     "RUN pip install -r requirements.txt && . /etc/os-release && " + expatPin + "\n",
+		"npm run":                         "RUN npm ci && npm run build && . /etc/os-release && " + expatPin + "\n",
+		"yarn install":                    "RUN yarn install --frozen-lockfile && . /etc/os-release && " + expatPin + "\n",
+		"npx":                             "RUN npx some-tool && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+}
+
+// #1339 review: a replaced binary called by its bare name, and a package
+// file installed with dpkg or apt, end the os-release exemption.
+func TestOsReleaseExemptionAndBareNames(t *testing.T) {
+	drops := map[string]string{
+		"COPY over /usr/bin/foo, run foo":         "COPY evil /usr/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY over /usr/local/bin/foo, run foo":   "COPY evil /usr/local/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY into /usr/local/bin/, run foo":      "COPY bin/ /usr/local/bin/\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"ENV PATH prepends /tmp, COPY into it":    "ENV PATH=/tmp:$PATH\nCOPY evil /tmp/update-ca-certificates\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"env PATH=/tmp foo after COPY /tmp/foo":   "COPY evil /tmp/foo\nRUN env PATH=/tmp foo && . /etc/os-release && " + expatPin + "\n",
+		"legacy ENV PATH form":                    "ENV PATH /tmp:$PATH\nCOPY evil /tmp/tool\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"PATH= prefix on the command":             "COPY evil /opt/x/tool\nRUN PATH=/opt/x tool && . /etc/os-release && " + expatPin + "\n",
+		"export PATH in the same RUN":             "COPY evil /opt/x/tool\nRUN export PATH=/opt/x:$PATH && tool && . /etc/os-release && " + expatPin + "\n",
+		"PATH from another variable":              "ENV PATH=$TOOLS:$PATH\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"same basename written elsewhere":         "COPY evil /opt/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"cp over a PATH binary, same RUN":         "RUN cp /tmp/x /usr/local/bin/foo && foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an ENV PATH dir":   "ENV PATH=/opt/x:$PATH\nCOPY tools/ /opt/x/\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto a PATH= dir":       "COPY tools/ /opt/y/\nRUN PATH=/opt/y:$PATH tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an exported dir":   "COPY tools/ /opt/z/\nRUN export PATH=/opt/z:$PATH && tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an env PATH dir":   "COPY tools/ /opt/w/\nRUN env PATH=/opt/w tool && . /etc/os-release && " + expatPin + "\n",
+		"dash looks up declare on PATH":           "COPY evil /usr/local/bin/declare\nRUN declare x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up let on PATH":               "COPY evil /usr/local/bin/let\nRUN let x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up typeset on PATH":           "COPY evil /usr/local/bin/typeset\nRUN typeset x=1; . /etc/os-release && " + expatPin + "\n",
+		"dash looks up builtin on PATH":           "COPY evil /usr/local/bin/builtin\nRUN builtin x; . /etc/os-release && " + expatPin + "\n",
+		"SHELL sh keeps the dash builtins only":   "SHELL [\"/bin/sh\", \"-c\"]\nCOPY evil /usr/local/bin/declare\nRUN declare x=1; . /etc/os-release && " + expatPin + "\n",
+		"dpkg -i a package file":                  "RUN dpkg -i /tmp/x.deb && . /etc/os-release && " + expatPin + "\n",
+		"apt-get install a package file":          "RUN apt-get install -y ./x.deb && . /etc/os-release && " + expatPin + "\n",
+		"apt install a package file, earlier RUN": "RUN apt install -y /tmp/x.deb\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+	keeps := map[string]string{
+		"docker's install recipe":              "RUN apt-get update && apt-get install -y ca-certificates curl && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && . /etc/os-release && " + expatPin + "\n",
+		"venv on PATH, nothing written there":  "ENV PATH=/opt/venv/bin:$PATH\nRUN apt-get update && . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere, bare system tool":     "WORKDIR /app\nCOPY . .\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"bash builtins under SHELL bash":       "SHELL [\"/bin/bash\", \"-c\"]\nCOPY evil /usr/local/bin/declare\nCOPY evil /usr/local/bin/let\nRUN declare x=1; let y=2; typeset z=3; . /etc/os-release && " + expatPin + "\n",
+		"dash builtins after a COPY into PATH": "COPY evil /usr/local/bin/local\nCOPY evil /usr/local/bin/umask\nRUN umask 022; . /etc/os-release && " + expatPin + "\n",
+		"shell builtins after a PATH change":   "ENV PATH=$TOOLS:$PATH\nRUN echo hi && test -d /x && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
 	}
 }
