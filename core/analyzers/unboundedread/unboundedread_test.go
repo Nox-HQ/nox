@@ -468,6 +468,77 @@ func list(w http.ResponseWriter, r *http.Request) {
   List<User> a() { return em.createQuery("select u from User u limit 50").getResultList(); // later: none
   }
 }`, nil},
+		// ---- #1361 ----
+		{"go named slice type is every row", "internal/http/users.go", `package http
+type Users []User
+type Alias = []Order
+func list(w http.ResponseWriter, r *http.Request) {
+	var users Users
+	db.Find(&users)
+	var orders Alias
+	db.Find(&orders)
+	us := Users{}
+	db.Find(&us)
+}`, []int{6, 8, 10}},
+		{"go named struct type is one row", "internal/http/users.go", `package http
+type Account struct{ ID int }
+func show(w http.ResponseWriter, r *http.Request) {
+	var a Account
+	db.Find(&a)
+}`, nil},
+		{"go new of a slice is every row", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	all := new([]User)
+	db.Find(&all)
+	one := new(User)
+	db.Find(&one)
+}`, []int{4}},
+		{"go new of a slice shadows a struct", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var all User
+	db.First(&all)
+	if true {
+		all := new([]User)
+		db.Find(&all)
+	}
+}`, []int{7}},
+		{"go: a closure's declaration does not hide the outer one", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	check := func() {
+		var users User
+		db.First(&users)
+	}
+	check()
+	db.Find(&users)
+}`, []int{9}},
+		{"go: an inner block's slice is still read in the block", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users User
+	if true {
+		var users []User
+		db.Find(&users)
+	}
+	db.Find(&users)
+}`, []int{6}},
+		{"api route with middleware before the callback", "src/routes/users.js", `api.get('/users', auth, async (rq, rs) => {
+  rs.json(await User.find())
+})
+api.post('/orders', requireAuth, limiter.check, function (rq, rs) {
+  return Order.find()
+})`, []int{2, 5}},
+		{"axios with a config object or name is no route", "src/services/catalog.js", `export async function load(config) {
+  await api.get('/remote', config)
+  await api.post('/remote', { a: 1 }, config)
+  return Item.find()
+}`, nil},
+		{"stream on another value does not bound the read", "routes/orders.js", `app.get('/orders', async (req, res) => {
+  toStream(await Order.find()).stream(res)
+})`, []int{2}},
+		{"a cursor further down the chain still bounds it", "routes/items.js", `app.get('/items', async (req, res) => {
+  const c = Item.find().lean().cursor()
+  Item.find({}).sort({ a: 1 }).stream().pipe(res)
+})`, nil},
 		{"comment mentions findAll", "src/main/java/a/A.java", `class A {
   @GetMapping("/a")
   // repo.findAll() would load everything
