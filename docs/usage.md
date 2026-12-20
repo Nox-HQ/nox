@@ -1323,8 +1323,40 @@ in an `&&` chain in the step's last list, or, once errexit is on (`SHELL` with
 pipeline, a `( )` or `{ }` group, an `if` or a loop, behind `!` or `&`, or in a
 list with `||`. `apt-get install x=v || true`, `apt-get install x=v; rm -rf …`
 under a plain `sh -c`, and a heredoc that ends in `echo done` all build
-successfully whether or not the install did. nox treats a pin like those as a
-step it cannot see, described below. An `apt-get` that installs nothing
+successfully whether or not the install did. So is a pin after anything earlier in the same `RUN` that
+can end the step before the pin runs, or hand the step to code nox doesn't
+read:
+
+- `exit`, `exec`, `trap`, `return` or `logout`, including inside an `if`
+  branch or a function body (`f() { … }` or `function f { … }`).
+  `if [ "$TARGETARCH" = arm64 ]; then exit 0; fi; apt-get install …` skips
+  the pin on arm64. These don't count inside a subshell (`( … )`, `$( … )`,
+  backticks), which they end instead of the step.
+- `eval`, `source`/`.` and `kill`, anywhere: the first two run code nox
+  doesn't read, and `kill $$` ends the step even from a subshell.
+- a command whose name is computed (`$x`, `${CMD}`, `$(echo exit)`).
+- a function or alias named `apt-get`, `apt` or `dpkg`, which replaces the
+  package manager.
+
+Sourcing `/etc/os-release` or `/usr/lib/os-release` only sets variables, so
+it doesn't count, unless something earlier in the build stage could have
+written it: a `COPY` or `ADD` whose destination covers it, a redirection to
+it, or any command with an argument that could name it or a directory above
+it (`/`, `/etc`, `/usr`, `/usr/lib`), as a word, a `key=value` value
+(`of=`, `--output=`), a short option's attached value (`-O/etc/os-release`,
+`-C/`) or a path inside a word (an interpreter's `open()`). So does any
+command that runs code nox doesn't read: an interpreter (`sh`, `bash`,
+`python`, `perl`, `ruby`, `node`, `php`) given a script, a module or stdin
+rather than `-c`/`-e` code, or a program named by its path (`./install.sh`,
+`/tmp/x`).
+No list of writing commands is complete (`dd`, `curl -o`, `tar -C /`,
+`unzip -d /`, `rsync`, …), so any argument counts. Paths resolve against
+`WORKDIR` and a literal `cd`; from an unknown directory, a relative word
+counts only if it could be part of the path (`etc`, `os-release`, `..`).
+Over-reaching here only drops the exemption, so the pin is reported as a
+step nox cannot see; it never clears a finding.
+Sourcing any other file, another `/etc/*-release` included, counts. nox treats a pin like
+those as a step it cannot see, described below. An `apt-get` that installs nothing
 (`-s`, `--simulate`, `--dry-run`, `-d`, `--download-only`, `--print-uris`,
 `--assume-no`, `-o APT::Get::Simulate=true`) is not an install. A Dockerfile
 over 1 MiB is not read.
