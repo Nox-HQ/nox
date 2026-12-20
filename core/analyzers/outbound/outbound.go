@@ -202,19 +202,27 @@ var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|
 // holds something the check never saw (#1327 review). And the check's result
 // must decide something (used): a check computed and then ignored checks
 // nothing.
-func checksDestination(window, url string) bool {
-	f := flowNames(url, window)
+//
+// window holds the request at [reqStart, reqEnd) and, when the request is
+// in a loop, the rest of the loop body. A check counts only before the
+// request ends (#1336): one after it, even on the same line, runs too late.
+func checksDestination(window, url string, reqStart, reqEnd int) bool {
+	f := flowNames(url, window, reqStart)
 	depth := parenDepths(window)
 	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
-		if declared.MatchString(window[m[1]:]) {
+		if (m[0] >= reqEnd && !receiverHolds(window, m[0], reqStart)) || declared.MatchString(window[m[1]:]) {
 			continue
 		}
 		names := f.at(m[0])
-		// In a loop, a value assigned later in the body is checked here
-		// on the next pass: a redirect loop checks each hop at its top.
+		// In a loop, a value assigned by the request's own statement
+		// (currentUrl = new URL(response.url(), location)) is checked here
+		// on the next pass: a redirect loop checks each hop at its top. One
+		// assigned before the request in the same pass reaches the request
+		// unchecked (#1336). The window ends at the request's line, so an
+		// assignment completing at or after the request is in its statement.
 		for p, spans := range f {
 			for _, sp := range spans {
-				if !names[p] && sp.from > m[0] && sameLoop(window, m[0], sp.from) {
+				if !names[p] && sp.from > m[0] && sp.done >= reqEnd && sameLoop(window, m[0], sp.from) {
 					names[p] = true
 				}
 			}
@@ -236,6 +244,18 @@ func checksDestination(window, url string) bool {
 		}
 	}
 	return false
+}
+
+// receiverHolds reports whether the check at start is called on an
+// expression that holds position at: in
+// InetAddress.getByName(URI.create(url).getHost()).isSiteLocalAddress(),
+// URI.create(url) feeds the check rather than running before it.
+func receiverHolds(w string, start, at int) bool {
+	if start == 0 || w[start-1] != '.' {
+		return false
+	}
+	recv := exprBefore(w, start-1)
+	return at >= start-1-len(recv) && at < start
 }
 
 // sameLoop reports whether b lies in the body of a for, while or do loop
@@ -388,9 +408,6 @@ func stmtEnd(w string, depth []int, i int) int {
 }
 
 var (
-	// guardHead starts a statement whose condition or value decides what
-	// happens: the check's result is tested, returned, thrown on or asserted.
-	guardHead = regexp.MustCompile(`^(?:\}\s*)?(?:else\s+)?(?:if|elif|elsif|unless|while|until|return|throw|raise|assert|require|guard|abort|panic|invariant)\b`)
 	// decides follows a check whose result picks a branch: a ternary, or a
 	// short-circuit into a throw, return or abort.
 	decides = regexp.MustCompile(`^[^;]*?(?:\?[^?.]|(?:&&|\|\||\bor\b|\band\b)\s*(?:throw|return|raise|abort|panic|reject|next\())`)
@@ -408,9 +425,98 @@ var (
 // something: it heads or is the condition of a guard, picks a ternary's
 // branch, short-circuits into a throw or return, is a validator called for
 // its throw, or is stored in a local that a later guard tests.
+// guardOperand reports whether a check that follows head (its statement up
+// to the check) is what a guard decides on: the condition of an if or while
+// that is still open, or the value of a return, throw, raise, assert or
+// require, and not an argument of some other call. In
+// `if (DEBUG) console.log(isPrivate(u))` the if's condition is DEBUG, and
+// the check only feeds a log line (#1336).
+func guardOperand(head string) bool {
+	m := guardKeyword.FindStringSubmatchIndex(head)
+	if m == nil {
+		return false
+	}
+	rest := head[m[1]:]
+	switch head[m[2]:m[3]] {
+	case "if", "elif", "elsif", "unless", "while", "until":
+		t := strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(t, "(") {
+			if closeParen(t, 0) >= 0 {
+				return false // the condition closed before the check
+			}
+		} else if colonAtTopLevel(t) {
+			return false // python: the check is in the body after "cond:"
+		}
+	}
+	return !inOtherCall(rest)
+}
+
+var guardKeyword = regexp.MustCompile(`^\s*(?:\}\s*)?(?:else\s+)?(if|elif|elsif|unless|while|until|return|throw|raise|assert|require|guard|abort|panic|invariant)\b`)
+
+// inOtherCall reports whether text ends inside an unclosed call's argument
+// list: log(, format(. any( and all( are tests of their own and count as
+// part of the condition, as do bool( and Boolean(.
+func inOtherCall(text string) bool {
+	var open []bool // true for a call's parenthesis
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '(':
+			j := i
+			for j > 0 && (text[j-1] == ' ' || text[j-1] == '\t') {
+				j--
+			}
+			k := j
+			for k > 0 && isIdentByte(text[k-1]) {
+				k--
+			}
+			callee := text[k:j]
+			isCall := j > 0 && (isIdentByte(text[j-1]) || text[j-1] == ')' || text[j-1] == ']') && !conditionCallee[callee]
+			open = append(open, isCall)
+		case ')':
+			if len(open) > 0 {
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	for _, c := range open {
+		if c {
+			return true
+		}
+	}
+	return false
+}
+
+// conditionCallee are words before a parenthesis that keep a check part of
+// the condition: keywords, and boolean combinators.
+var conditionCallee = map[string]bool{
+	"if": true, "elif": true, "while": true, "return": true, "not": true, "and": true, "or": true,
+	"any": true, "all": true, "bool": true, "Boolean": true, "require": true, "assert": true, "invariant": true,
+}
+
+// colonAtTopLevel reports whether s holds a ':' outside any bracket.
+func colonAtTopLevel(s string) bool {
+	d := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			d++
+		case ')', ']', '}':
+			if d > 0 {
+				d--
+			}
+		case ':':
+			if d == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func used(w string, depth []int, start, end int) bool {
-	head := strings.TrimSpace(w[stmtStart(w, depth, start):start])
-	if guardHead.MatchString(head) || decides.MatchString(w[end:stmtEnd(w, depth, end)]) {
+	raw := w[stmtStart(w, depth, start):start]
+	head := strings.TrimSpace(raw)
+	if guardOperand(raw) || !inOtherCall(raw) && decides.MatchString(w[end:stmtEnd(w, depth, end)]) {
 		return true
 	}
 	// A statement that is only the call: the check's whole name is the
@@ -434,8 +540,8 @@ func used(w string, depth []int, start, end int) bool {
 	from := stmtEnd(w, depth, end)
 	for _, loc := range re.FindAllStringIndex(w[from:], -1) {
 		at := from + loc[1] - len(m[1])
-		h := strings.TrimSpace(w[stmtStart(w, depth, at):at])
-		if guardHead.MatchString(h) || decides.MatchString(w[at+len(m[1]):stmtEnd(w, depth, at)]) {
+		h := w[stmtStart(w, depth, at):at]
+		if guardOperand(h) || !inOtherCall(h) && decides.MatchString(w[at+len(m[1]):stmtEnd(w, depth, at)]) {
 			return true
 		}
 	}
@@ -572,17 +678,17 @@ func exprBefore(s string, end int) string {
 // the assignment that gives it that value to the next one, so a check of an
 // alias before it is reassigned does not check what is requested (#1327
 // review). A path no statement assigns holds it throughout.
-func flowNames(url, window string) flow {
+func flowNames(url, window string, reqAt int) flow {
 	type assign struct {
 		lhs, rhs string
-		at       int
+		at, done int
 	}
 	var as []assign
 	for _, a := range flowAssign.FindAllStringSubmatchIndex(window, -1) {
-		as = append(as, assign{window[a[2]:a[3]], window[a[4]:a[5]], a[2]})
+		as = append(as, assign{window[a[2]:a[3]], window[a[4]:a[5]], a[2], a[5]})
 	}
 	// span is the stretch over which lhs keeps the value it is given at from.
-	span := func(name string, from int) flowSpan {
+	span := func(name string, from, done int) flowSpan {
 		to := len(window)
 		for _, a := range as {
 			if a.lhs == name && a.at > from {
@@ -590,7 +696,7 @@ func flowNames(url, window string) flow {
 				break
 			}
 		}
-		return flowSpan{from, to}
+		return flowSpan{from, to, done}
 	}
 	f := flow{}
 	type want struct {
@@ -621,7 +727,7 @@ func flowNames(url, window string) flow {
 			work = append(work, want{p, at})
 		}
 	}
-	push(url, len(window))
+	push(url, reqAt)
 	seen := map[want]bool{}
 	for len(work) > 0 {
 		w := work[0]
@@ -637,10 +743,10 @@ func flowNames(url, window string) flow {
 			}
 		}
 		if last < 0 {
-			f.add(w.path, flowSpan{0, len(window)})
+			f.add(w.path, flowSpan{0, len(window), 0})
 			continue
 		}
-		f.add(w.path, span(w.path, as[last].at))
+		f.add(w.path, span(w.path, as[last].at, as[last].done))
 		push(as[last].rhs, as[last].at)
 	}
 	// Locals derived from a value while it flows: host = new URL(url).host.
@@ -648,7 +754,7 @@ func flowNames(url, window string) flow {
 		grew := false
 		for _, a := range as {
 			if mentionsPath(a.rhs, f.at(a.at)) && !f.has(a.lhs, a.at) {
-				f.add(a.lhs, span(a.lhs, a.at))
+				f.add(a.lhs, span(a.lhs, a.at, a.done))
 				grew = true
 			}
 		}
@@ -660,7 +766,7 @@ func flowNames(url, window string) flow {
 }
 
 // flowSpan is a stretch [from, to) of the window.
-type flowSpan struct{ from, to int }
+type flowSpan struct{ from, to, done int }
 
 // flow holds, for each access path, the spans over which it holds the
 // requested value.
@@ -839,7 +945,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if !userURL(url, window, 0) {
 				continue
 			}
-			if checksDestination(windowAbove(string(mask), m[0], 40), url) {
+			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
+			if checksDestination(w, url, reqStart, reqEnd) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])
@@ -859,6 +966,20 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 		}
 	}
 	return out
+}
+
+// requestWindow is the masked text a check is looked for in, for the request
+// at [at, closeAt]: the 40 lines above it through its own line, with the
+// request's bounds in it.
+func requestWindow(mask []byte, at, closeAt int) (w string, reqStart, reqEnd int) {
+	text := string(mask)
+	w = windowAbove(text, at, 40)
+	lineEnd := at + strings.IndexByte(text[at:], '\n')
+	if lineEnd < at {
+		lineEnd = len(text)
+	}
+	start := lineEnd - len(w)
+	return w, at - start, closeAt + 1 - start
 }
 
 // windowAbove is the n lines before at, and the line at holds.
