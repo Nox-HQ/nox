@@ -303,6 +303,15 @@ class ArticleResource {
     return all;
   }
 }`, nil},
+		{"java: a statement continued by a leading operator is one statement", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() {
+    return repo.findAll().stream()
+        .filter(u -> u.isActive()
+            || u.isAdmin())
+        .limit(20).toList();
+  }
+}`, nil},
 		{"java: a limit on the line before, in another statement, does not", "src/main/java/a/A.java", `class A {
   @GetMapping("/a")
   List<User> a() {

@@ -316,9 +316,10 @@ func continues(line string) bool {
 }
 
 // chainStep reports whether a line, trimmed, goes on with the statement
-// above it: a chain step (.x, ?.x) or a closing bracket.
+// above it: a chain step (.x, ?.x), a closing bracket, or a leading
+// operator (|| x, && x, ? x : y, + x).
 func chainStep(line string) bool {
-	return strings.HasPrefix(line, ".") || strings.HasPrefix(line, "?.") || strings.HasPrefix(line, ")")
+	return line != "" && strings.ContainsRune(".)|&?:+", rune(line[0]))
 }
 
 // chainStart is the start of the first line of the statement around at.
