@@ -517,6 +517,27 @@ func guardOperand(head string) bool {
 	return !inOtherCall(rest)
 }
 
+// guardDecides reports whether the check at at, after head (its statement up
+// to it), is a guard's operand that decides the request at reqStart. The
+// value of return, throw or raise leaves the function, and nothing after it
+// in its block runs: it decides only a request in its own statement
+// (return ok(u) ? fetch(u) : null), never one after it (#1344).
+// if (x) { return isPrivate(u); } fetch(u) requests u unchecked when x is
+// false.
+func guardDecides(w string, depth []int, head string, at, reqStart int) bool {
+	if !guardOperand(head) {
+		return false
+	}
+	m := guardKeyword.FindStringSubmatch(head)
+	if len(m) < 2 || !exitKeywords[m[1]] {
+		return true
+	}
+	return reqStart >= stmtStart(w, depth, at) && reqStart < stmtEnd(w, depth, at)
+}
+
+// exitKeywords leave the function with their operand.
+var exitKeywords = map[string]bool{"return": true, "throw": true, "raise": true}
+
 var guardKeyword = regexp.MustCompile(`^\s*(?:\}\s*)?(?:else\s+)?(if|elif|elsif|unless|while|until|return|throw|raise|assert|require|guard|abort|panic|invariant)\b`)
 
 // inOtherCall reports whether text ends inside an unclosed call's argument
@@ -583,7 +604,7 @@ func used(w string, depth []int, start, end int, requested string, reqStart int)
 	raw := w[stmtStart(w, depth, start):start]
 	head := strings.TrimSpace(raw)
 	tail := w[end:stmtEnd(w, depth, end)]
-	if guardOperand(raw) || !inOtherCall(raw) && shortCircuit.MatchString(tail) {
+	if guardDecides(w, depth, raw, start, reqStart) || !inOtherCall(raw) && shortCircuit.MatchString(tail) {
 		return true
 	}
 	if !inOtherCall(raw) && ternary.MatchString(tail) {
@@ -620,7 +641,7 @@ func used(w string, depth []int, start, end int, requested string, reqStart int)
 	for _, loc := range re.FindAllStringIndex(w[from:], -1) {
 		at := from + loc[1] - len(m[1])
 		h := w[stmtStart(w, depth, at):at]
-		if guardOperand(h) || !inOtherCall(h) && decides.MatchString(w[at+len(m[1]):stmtEnd(w, depth, at)]) {
+		if guardDecides(w, depth, h, at, reqStart) || !inOtherCall(h) && decides.MatchString(w[at+len(m[1]):stmtEnd(w, depth, at)]) {
 			return true
 		}
 	}

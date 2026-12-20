@@ -106,7 +106,7 @@ func TestSSRFCheckIsUsedAndCurrent(t *testing.T) {
 		{"python set() of the allowlist", "app/hooks.py", "host = urlparse(hook.url).hostname\nif host not in set(ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"result assigned, then tested", "server/a.ts", "const ok = ALLOWED_HOSTS.includes(new URL(webhook.url).host);\nif (!ok) return res.status(400).end();\nawait fetch(webhook.url);\n"},
 		{"ternary", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(target);\n"},
-		{"returned", "server/a.ts", "if (x) {\n  return isPrivate(webhook.url);\n}\nawait fetch(webhook.url);\n"},
+		{"returned with the request", "server/a.ts", "return isAllowedHost(webhook.url) ? fetch(webhook.url) : null;\n"},
 		{"assert", "app/hooks.py", "assert not is_private(hook.url)\nrequests.post(hook.url)\n"},
 		{"require", "server/a.ts", "require(ALLOWED_HOSTS.includes(new URL(webhook.url).host));\nawait fetch(webhook.url);\n"},
 		{"multi-line if", "server/a.ts", "if (\n  !ALLOWED_HOSTS.includes(new URL(webhook.url).host)\n) {\n  throw err;\n}\nawait fetch(webhook.url);\n"},
@@ -225,6 +225,36 @@ func TestSSRFAfter1338Review(t *testing.T) {
 		{"keyword allowlist whose value is not named as one", "app/hooks.py", "if not host_ok(hook.url, allowed_hosts=HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"django positional allowlist", "app/hooks.py", "if not url_has_allowed_host_and_scheme(hook.url, {request.get_host()}):\n    raise ValueError()\nrequests.post(hook.url)\n"},
 		{"own validator given allowed_hosts=", "app/hooks.py", "if not host_ok(hook.url, allowed_hosts=ALLOWED_HOSTS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+	}
+	for _, c := range neg {
+		if got := count(c.path, c.src); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
+	}
+}
+
+// #1344: a check that is the value of return, throw or raise leaves the
+// function; it decides a request only in its own statement.
+func TestSSRFReturnedCheck(t *testing.T) {
+	pos := []struct{ name, path, src string }{
+		{"returned from an unrelated branch", "server/a.ts", "if (x) {\n  return isPrivate(webhook.url);\n}\nawait fetch(webhook.url);\n"},
+		{"returned on one line before", "server/a.ts", "if (x) return isPrivate(webhook.url);\nawait fetch(webhook.url);\n"},
+		{"python: returned from an unrelated branch", "app/hooks.py", "if x:\n    return is_private(hook.url)\nrequests.post(hook.url)\n"},
+		{"stored, then returned", "server/a.ts", "const bad = isPrivate(webhook.url);\nif (x) {\n  return bad;\n}\nawait fetch(webhook.url);\n"},
+		{"returned inside a callback in the request's arguments", "server/a.ts", "await fetch(webhook.url, { signal: (() => { return isPrivate(webhook.url); })() });\n"},
+		{"thrown", "server/a.ts", "if (x) {\n  throw isPrivate(webhook.url);\n}\nawait fetch(webhook.url);\n"},
+	}
+	for _, c := range pos {
+		if got := count(c.path, c.src); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+	neg := []struct{ name, path, src string }{
+		{"returned ternary holding the request", "server/a.ts", "return isAllowedHost(webhook.url) ? fetch(webhook.url) : null;\n"},
+		{"returned short-circuit into the request", "server/a.ts", "return isAllowedHost(webhook.url) && fetch(webhook.url);\n"},
+		{"stored, then returned with the request", "server/a.ts", "const ok = isAllowedHost(webhook.url);\nreturn ok ? fetch(webhook.url) : null;\n"},
+		{"assert still guards", "app/hooks.py", "assert not is_private(hook.url)\nrequests.post(hook.url)\n"},
+		{"require still guards", "server/a.ts", "require(ALLOWED_HOSTS.includes(new URL(webhook.url).host));\nawait fetch(webhook.url);\n"},
 	}
 	for _, c := range neg {
 		if got := count(c.path, c.src); got != 0 {
