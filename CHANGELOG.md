@@ -18,6 +18,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - SSRF-001 was suppressed by an allowlist check on a different value ([#1279](https://github.com/Nox-HQ/nox/issues/1279)). A check of `req.query.url` silenced `fetch(req.body.url)`, because the two share the name `url`, and so did a log line that mentioned the allowlist and the URL. A check now counts only where it consults the requested value, compared as a whole access path (`req.body.url`, `webhook.url`, or a local derived from them). The value must be an argument of the check, its receiver, or the left side of a membership test, in code: an allowlist named in a comment or a log message checks nothing. The check must also see the value that is requested, and its result must decide something. A local reassigned after the check (`target = req.body.redirectUrl`) isn't checked by it, though an assignment later in the same loop body is checked on the next pass. A result that is computed and ignored (`const ok = ALLOWED_HOSTS.includes(host);` with `ok` never tested, or a bare `isPrivate(url);`) checks nothing; it counts in an `if`, a ternary, a `throw`/`raise`, a `return`, `require` or `assert`, through a local that one of those tests, or as a bare call to a validator named for an action (`validateUrl(u)`, `checkSsrfHttpUrl(u)`). Membership in an attribute (`host not in self.allowed_hosts`, `settings.ALLOWED_HOSTS`), `any(host.endswith(d) for d in ALLOWED_DOMAINS)` and `new Set(ALLOWED_HOSTS).has(host)` are read as checks of `host`.
+- `nox model`'s "what nox cannot see" contradicted the scan on which frameworks' routes are read ([#1263](https://github.com/Nox-HQ/nox/issues/1263)). It said gorilla/mux was not enumerated and left out actix-web, while the same scan's `lead_checks` named both. Both now come from one list, `authz.RouteReaders`, and a test keeps `lead_checks` and the model in step. `docs/threat-model.md` names every reader too.
+- The Go route reader did not see authentication applied where a router is
+  mounted (#1250). A router a function builds and returns (`return mux`, or
+  `return securityHeaders(mux)`) is now linked where a caller mounts it with
+  net/http `Handle` or serves it (`Handler: srv.Handler()`), through locals
+  and wrapper calls, and an authentication-named wrapper on the way covers
+  every route on it. One that no caller is seen to serve or mount is opaque:
+  the route carries `authn_unseen` in findings.json, and `nox model` lists it
+  as a limit, not a Spoofing lead. A wrapped handler held in a local
+  (`h := auth(x); mux.Handle(p, h)`) reads like the inline call, and a handler
+  constructor's body (a webhook that verifies its HMAC) counts as the route's
+  inline check. A router reached more than once is covered only by what
+  covers every path to it: mounted behind auth and again bare, or under two
+  muxes, it is not credited. A method call links through its receiver:
+  `srv := pkg.New(); srv.Handler()` (or `srv, err := pkg.New()`) finds
+  Handler on the type pkg.New returns, as does a parameter, the method's
+  receiver, a composite literal (`&pkg.Server{}`) or a struct field
+  (`a.m.Handler()`) by its declared type. A value of a type from a package
+  outside the scanned tree, or one whose type is not read, links nothing:
+  the tree's only Handler is no longer a stand-in for it. A handler local
+  reassigned inside an if, else, switch or loop body links as opaque, since
+  the wrapper may not apply (`h := bare; if cfg.Auth { h = auth(h) }`).
+  Straight-line reassignment reads in order, so `h = auth(h)` is the
+  wrapped handler. A `.Handler()` call no longer makes its statement count as
+  serving the router: only `Handler:` in a server literal, `ListenAndServe`
+  and `Serve(` do.
+  rollops: 23 Spoofing leads -> 4 (`/livez`, `/readyz`, `/healthz`,
+  `/metrics`, public on purpose); kiln unchanged.
 - `nox fix` applies a Go standard-library fix with `go mod edit -toolchain=goX` instead of `go get toolchain@goX` ([#1312](https://github.com/Nox-HQ/nox/issues/1312)). `go get` resolves the module's whole requirement graph, so a module whose requirements don't resolve couldn't take a one-line go.mod change; the planner still counted it as fixable. `go get toolchain@goX` also lowers a `go` line above X (`go 1.27.0` became `go 1.26.12`). `go mod edit` writes the toolchain directive, leaves the `go` line alone, and fetches nothing. Findings show the same command.
 - Findings for a Dockerfile's image no longer ignore a version the Dockerfile pins ([#1305](https://github.com/Nox-HQ/nox/issues/1305)). nox read a digest-pinned base image's packages and checked them as they were. A `RUN apt-get install [--only-upgrade] name=version` in that stage did not count, so warden's linux-test image was still reported with the deb12u5 expat advisories of golang:1.26.12-bookworm after it pinned libexpat1 to deb12u6.
 

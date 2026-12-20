@@ -35,6 +35,15 @@ import (
 //     time, so there it covers every route.
 //   - a router whose handler the program wraps (http.ListenAndServe(addr,
 //     auth(mux)), Handler: auth(mux)) is authenticated as a whole;
+//   - a router a function builds and returns (`return mux`, or behind a
+//     wrapper such as `return securityHeaders(mux)`) is linked where a caller
+//     serves it or mounts it with net/http Handle, through locals and wrapper
+//     calls (`h := auth(srv.Handler()); top.Handle("/ui/", h)`); the
+//     authentication-named wrapper on the way covers it. One no caller is seen
+//     to serve or mount is opaque (Route.AuthnUnseen);
+//   - a handler built by a constructor of the scanned tree
+//     (`top.Handle(p, git.WebhookHandler(secret))`) is judged by the
+//     constructor's body, which is where a signature check sits;
 //   - a router the reader could not trace to its construction (a parameter
 //     never bound, a struct field whose middleware is added in another
 //     function) is opaque: its routes are listed, never claimed to be
@@ -47,13 +56,19 @@ import (
 // and the handler's own text.
 
 var (
-	goFuncRe     = regexp.MustCompile(`(?m)^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
-	goVersionRe  = regexp.MustCompile(`^v\d+$`)
-	goAssignRe   = regexp.MustCompile(`^(?:var\s+)?([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(:=|=)([^=]|$)`)
-	goStructRe   = regexp.MustCompile(`(?m)^type\s+\w+\s+struct\s*\{`)
-	goFieldRe    = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s+\*?([A-Za-z_]\w*\.[A-Za-z_]\w*)\s*(?://.*)?$`)
-	goNotCallRe  = regexp.MustCompile(`^(?:if|else|for|switch|select|defer|go|return|case)\b\s*`)
-	goHandlerCtx = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\b`)
+	goFuncRe        = regexp.MustCompile(`(?m)^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
+	goVersionRe     = regexp.MustCompile(`^v\d+$`)
+	goMultiAssignRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*,\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*:?=`)
+	goAssignRe      = regexp.MustCompile(`^(?:var\s+)?([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(:=|=)([^=]|$)`)
+	goStructRe      = regexp.MustCompile(`(?m)^type\s+\w+\s+struct\s*\{`)
+	goFieldRe       = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s+\*?([A-Za-z_]\w*\.[A-Za-z_]\w*)\s*(?://.*)?$`)
+	goNotCallRe     = regexp.MustCompile(`^(?:if|else|for|switch|select|defer|go|return|case)\b\s*`)
+	// goHandlerCtx: a statement that serves what it holds. `Handler` counts as
+	// the http.Server field (Handler: x), not a .Handler() call: an assignment
+	// h = uiAuth(ui.New().Handler(), oidc) wraps a router, it does not serve
+	// it, and reading it as served credited a wrapper applied only on one
+	// branch (#1278 review).
+	goHandlerCtx = regexp.MustCompile(`\bListenAndServe(?:TLS)?\b|\bServe\s*\(|\bHandler\s*:[^=]`)
 
 	// goInlineAuthRe: the handler or middleware itself checks the caller.
 	goInlineAuthRe = regexp.MustCompile(`(?i)\bStatusUnauthorized\b|\bStatusForbidden\b|\bUnauthorized\s*\(|\bForbidden\s*\(` +
@@ -90,6 +105,18 @@ type goRoot struct {
 	// loopback / exposed: where the program serves this router. Loopback-only
 	// means every serve the reader saw names a loopback host; see listener.go.
 	loopback, exposed bool
+	// escaped: the function that built this router returned it, so where it
+	// is served, and behind what, is decided by a caller. linked: a caller
+	// was found. An escaped router that no caller links is opaque (#1250).
+	escaped, linked bool
+	// inner: the authentication-named wrapper the building function returned
+	// the router behind; it covers every caller. bare: some caller serves or
+	// mounts the router with no such wrapper, so a wrapper on another mount
+	// does not cover it. multiParent: callers reach it from more than one
+	// place, so what covers the router it hangs under does not cover it all
+	// (#1278 review).
+	inner                           string
+	bare, multiParent, servedDirect bool
 }
 
 // goRouter is one router, group or sub-router.
@@ -129,13 +156,32 @@ func (r *goRouter) fullPrefix() string {
 	return goJoin(parts...)
 }
 
+// unlinked reports whether r belongs to a router a function returned that no
+// caller was found to serve or mount: where it is served, and behind what, is
+// out of sight, so its routes are opaque rather than unauthenticated.
+func (r *goRouter) unlinked() bool {
+	top := r
+	for top.parent != nil {
+		top = top.parent
+	}
+	root := top.root
+	return root.escaped && !root.linked && root.wrap == "" && !root.exposed && !root.loopback
+}
+
 func (r *goRouter) covered() (authn string, opaque bool) {
 	for c := r; c != nil; c = c.parent {
 		opaque = opaque || c.opaque
-		for _, s := range []string{c.root.wrap, c.root.late, c.inherited, c.late} {
+		wrap := c.root.wrap
+		if c.root.bare {
+			wrap = c.root.inner
+		}
+		for _, s := range []string{wrap, c.root.late, c.inherited, c.late} {
 			if authn == "" {
 				authn = s
 			}
+		}
+		if c.parent != nil && c.parent.root != c.root && c.root.multiParent {
+			break
 		}
 	}
 	return authn, opaque
@@ -158,6 +204,9 @@ type goFunc struct {
 	builder    bool // has a router parameter or returns a router
 	ambiguous  bool
 	paramKinds []goKind
+	// recv is a method's receiver type name and recvName the name it is
+	// bound to; results is the text of the result list.
+	recv, recvName, results string
 }
 
 type goPkg struct {
@@ -343,7 +392,13 @@ func (p *goPkg) readFunc(f *goFile, loc []int) *goFunc {
 	if bodyEnd < 0 {
 		return nil
 	}
-	fn := &goFunc{file: f, name: f.code[loc[4]:loc[5]], body: span{i + 1, bodyEnd}}
+	fn := &goFunc{file: f, name: f.code[loc[4]:loc[5]], body: span{i + 1, bodyEnd}, results: strings.TrimSpace(f.code[end+1 : i])}
+	if loc[2] >= 0 {
+		fn.recv = typeName(f.code[loc[2]:loc[3]])
+		if r := strings.Fields(f.code[loc[2]:loc[3]]); len(r) == 2 {
+			fn.recvName = r[0]
+		}
+	}
 	fn.params, fn.types = splitParams(f.code, span{open + 1, end}, false)
 	for _, t := range fn.types {
 		k := f.typeKind(t)
@@ -419,9 +474,56 @@ type goExec struct {
 	file     *goFile
 	vars     map[string]*goRouter
 	wrapVars map[string]goWrap
-	ret      *goRouter
-	opaque   bool
-	depth    int
+	// handlerVars: every assignment of a local that may hold a handler, in
+	// source order, such as h := requireAuth(x), read where the variable is
+	// registered (#1250). A read takes the assignment completed before it, so
+	// h = uiAuth(h, oidc) reads the earlier h (#1278 review).
+	handlerVars map[string][]goLocal
+	// nested: the statement being run sits inside a block of the function
+	// (an if, else, switch, select or loop body, or a closure).
+	nested bool
+	// litVars: a local holding a composite literal or new(T), by the
+	// literal's type text, so a method called on it has a receiver type.
+	litVars map[string]string
+	// fn: the function being run, whose parameters and receiver have types.
+	fn *goFunc
+	// created: the routers this function constructed.
+	created map[*goRouter]bool
+	ret     *goRouter
+	opaque  bool
+	depth   int
+}
+
+// goLocal is one assignment of a handler local. held is false when the value
+// is not something followHandler can follow (a literal, a parameter's copy);
+// opaque marks a reassignment inside a nested block, after which the reader
+// cannot say which value reaches a later read: the wrapper it carries may or
+// may not apply.
+type goLocal struct {
+	rhs    span
+	end    int
+	held   bool
+	opaque bool
+}
+
+// holdLocal records an assignment of name ending at end.
+func (e *goExec) holdLocal(name string, rhs span, end int, held, rebind bool) {
+	if e.handlerVars == nil {
+		e.handlerVars = map[string][]goLocal{}
+	}
+	e.handlerVars[name] = append(e.handlerVars[name], goLocal{rhs: rhs, end: end, held: held, opaque: rebind && e.nested})
+}
+
+// localAt is the assignment of name a read at pos sees: the last one
+// completed before pos. opaque reports a value the reader cannot pin down.
+func (e *goExec) localAt(name string, pos int) (rhs span, held, opaque bool) {
+	vs := e.handlerVars[name]
+	for i := len(vs) - 1; i >= 0; i-- {
+		if vs[i].end <= pos {
+			return vs[i].rhs, vs[i].held && !vs[i].opaque, vs[i].opaque
+		}
+	}
+	return span{}, false, false
 }
 
 func (ix *goIndex) run() {
@@ -456,7 +558,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	if depth > 8 {
 		return nil
 	}
-	e := &goExec{ix: ix, pkg: p, file: fn.file, vars: map[string]*goRouter{}, wrapVars: map[string]goWrap{}, opaque: opaque, depth: depth}
+	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapVars: map[string]goWrap{}, opaque: opaque, depth: depth}
 	for i, name := range fn.params {
 		k := fn.paramKinds[i]
 		if k == 0 || name == "" {
@@ -476,8 +578,20 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 func ptrKey(r *goRouter) string { return fmt.Sprintf("%p", r) }
 
 func (e *goExec) region(from, to int) {
+	depth, at := 0, from
 	for _, s := range splitStatements(e.file.code, from, to, true) {
+		for ; at < s.start; at++ {
+			switch e.file.sans[at] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		outer := e.nested
+		e.nested = outer || depth > 0
 		e.statement(s)
+		e.nested = outer
 	}
 }
 
@@ -494,9 +608,22 @@ func (e *goExec) statement(s span) {
 		return
 	}
 	if rest, ok := strings.CutPrefix(code[s.start:s.end], "return"); ok && (rest == "" || !isIdentByte(rest[0])) {
-		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 {
-			if r := e.eval(args[0]); r != nil && e.ret == nil {
+		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 && e.ret == nil {
+			r := e.eval(args[0])
+			if r == nil {
+				// return securityHeaders(mux): the router this function
+				// built, behind whatever wraps it (#1250).
+				var label string
+				if r, label = e.builtUnder(args[0]); r != nil && label != "" {
+					e.serve(r, label)
+					r.root.inner = firstNonEmpty(r.root.inner, label)
+				}
+			}
+			if r != nil {
 				e.ret = r
+				if e.created[r] {
+					r.root.escaped = true
+				}
 			}
 		}
 		return
@@ -505,8 +632,13 @@ func (e *goExec) statement(s span) {
 	text := code[s.start:s.end]
 	if m := goAssignRe.FindStringSubmatchIndex(text); m != nil {
 		name := strings.Join(strings.Fields(text[m[2]:m[3]]), "")
-		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}))
+		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}), text[m[4]:m[5]] == "=")
 		return
+	}
+	if m := goMultiAssignRe.FindStringSubmatchIndex(text); m != nil {
+		// srv, err := daemon.New(...): the first result is the value a
+		// later srv.Handler() is called on (#1278).
+		e.holdFirstResult(text[m[2]:m[3]], trimSpan(code, span{s.start + m[1], s.end}), !strings.HasSuffix(text[:m[1]], ":="))
 	}
 	if segs, ok := parseChain(code, s); ok && segs[len(segs)-1].call {
 		if e.chainStatement(segs, s) {
@@ -516,13 +648,23 @@ func (e *goExec) statement(s span) {
 	e.scanCalls(s, false)
 }
 
-func (e *goExec) assign(name string, rhs span) {
+// assign runs name := rhs, or name = rhs when rebind.
+func (e *goExec) assign(name string, rhs span, rebind bool) {
 	if r := e.eval(rhs); r != nil {
 		e.vars[name] = r
 		return
 	}
 	delete(e.vars, name)
 	delete(e.wrapVars, name)
+	delete(e.litVars, name)
+	if t, ok := literalType(e.file.code, rhs); ok {
+		if e.litVars == nil {
+			e.litVars = map[string]string{}
+		}
+		e.litVars[name] = t
+	}
+	segs, ok := parseChain(e.file.code, rhs)
+	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
 	_, label, r := e.wrapOf(rhs)
 	switch {
 	case r == nil:
@@ -637,7 +779,12 @@ func (e *goExec) defaultMux() *goRouter {
 }
 
 func (e *goExec) newRoot(k goKind) *goRouter {
-	return &goRouter{kind: k, root: &goRoot{}, engine: true, opaque: e.opaque}
+	r := &goRouter{kind: k, root: &goRoot{}, engine: true, opaque: e.opaque}
+	if e.created == nil {
+		e.created = map[*goRouter]bool{}
+	}
+	e.created[r] = true
+	return r
 }
 
 // qualified evaluates pkg.Func(...): a router constructor, or a function of a scanned package.
@@ -657,7 +804,12 @@ func (e *goExec) callFunc(callee string, sg seg) *goRouter {
 	if fn == nil || !fn.builder || e.depth >= 8 {
 		return nil
 	}
-	return e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1)
+	r := e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1)
+	if r != nil {
+		// The caller holds the router now: what it does with it is read there.
+		r.root.linked = true
+	}
+	return r
 }
 
 func (e *goExec) argRouters(fn *goFunc, args span) []*goRouter {
@@ -851,6 +1003,16 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyR
 		}
 		callee := strings.Join(names, ".")
 		if !last.call {
+			if len(segs) == 1 {
+				v, held, opaque := e.localAt(callee, a.start)
+				if opaque {
+					return authn, authz, "", ref
+				}
+				if held {
+					a = v
+					continue
+				}
+			}
 			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil {
 				body = fn.file.sans[fn.body.start:fn.body.end]
 				ref = goBodyRef{fn.file, fn.body.start, fn.body.end}
@@ -863,6 +1025,18 @@ func (e *goExec) handlerEvidence(a span) (authn, authz, body string, ref goBodyR
 		n, z := goMiddlewareClass(callee)
 		if n {
 			authn = firstNonEmpty(authn, compact(e.file.sans[a.start:a.end]))
+		}
+		if !n && !z {
+			// A constructor of the scanned tree that returns the handler, such
+			// as git.WebhookHandler(secret, tick): its body is the handler's,
+			// and a check it makes is the route's (#1250).
+			if fn, _ := e.ix.resolve(e.pkg, e.file, callee); fn != nil && !fn.builder {
+				cbody := fn.file.sans[fn.body.start:fn.body.end]
+				if goInlineAuthRe.MatchString(cbody) || genericVerifyRe.MatchString(cbody) {
+					authn = firstNonEmpty(authn, inlineAuthLabel)
+				}
+				return authn, authz, cbody, goBodyRef{fn.file, fn.body.start, fn.body.end}
+			}
 		}
 		if z {
 			authz = firstNonEmpty(authz, compact(e.file.sans[a.start:a.end]))
@@ -913,6 +1087,9 @@ func (e *goExec) action(rt *goRouter, sg seg) {
 		e.closure(rt, args[1], &args[0])
 	case name == "Mount" && rt.kind == goChi && len(args) == 2:
 		e.mount(rt, args)
+	case name == "Handle" && rt.kind == goStd && len(args) == 2:
+		e.linkMount(rt, args[1])
+		e.register(rt, sg, args)
 	default:
 		e.register(rt, sg, args)
 	}
@@ -1104,6 +1281,10 @@ func (e *goExec) scanCalls(s span, served bool) {
 		if served {
 			if _, label, r := e.wrapOf(span{c.start, c.args.end + 1}); r != nil {
 				e.serve(r, label)
+			} else if r, label := e.followHandler(span{c.start, c.args.end + 1}); r != nil {
+				// Handler: srv.Handler(), or auth(srv.Handler()): a router a
+				// function returned, served here (#1250).
+				e.reach(r, label, nil)
 			}
 		}
 	}
@@ -1130,6 +1311,7 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 	seen := map[string]bool{}
 	for _, rec := range ix.recs {
 		cov, opaque := rec.rt.covered()
+		opaque = opaque || rec.rt.unlinked()
 		authn := firstNonEmpty(firstNonEmpty(rec.authn, rec.snapAuthn), cov)
 		authz := firstNonEmpty(rec.authz, rec.snapAuthz)
 		p := goJoin(rec.rt.fullPrefix(), rec.rel)
@@ -1145,7 +1327,8 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		if rec.rt.kind == goMux {
 			reader = ReaderGorillaMux
 		}
-		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader}
+		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader,
+			AuthnUnseen: opaque && authn == ""}
 		routes = append(routes, rt)
 		root := rec.rt.root
 		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go",
@@ -1214,4 +1397,426 @@ func bodyStart(code string, paramsEnd int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// linkMount follows the handler a net/http Handle mounts back to a router a
+// function of the scanned tree built and returned (#1250):
+//
+//	uiHandler := uiAuth(ui.New().Handler(), oidc)
+//	top.Handle("/ui/", uiHandler)
+//
+// Authentication-named calls on the way are the router's wrapper, as if it
+// were served behind them; the router then hangs under rt, so whatever covers
+// rt covers it too. Patterns of a net/http mux are full paths, so no prefix
+// is added. A handler that leads to no such router changes nothing.
+func (e *goExec) linkMount(rt *goRouter, h span) {
+	if r, label := e.followHandler(h); r != nil && r != rt {
+		e.reach(r, label, rt)
+	}
+}
+
+// reach records that a caller serves (parent nil) or mounts under parent a
+// router a function returned, behind label when an authentication-named
+// wrapper is on the way. A router reached more than once is covered only by
+// what covers every path to it (#1278 review): one bare mount voids the
+// wrappers of the others, and a second place it hangs from voids what the
+// first parent contributes.
+func (e *goExec) reach(r *goRouter, label string, parent *goRouter) {
+	root := r.root
+	root.linked = true
+	if label == "" {
+		root.bare = true
+	} else {
+		e.serve(r, label)
+	}
+	switch {
+	case parent == nil:
+		if r.parent != nil {
+			root.multiParent = true
+		}
+		root.servedDirect = true
+	case r.parent == nil && !root.servedDirect:
+		r.parent = parent
+	case r.parent != parent:
+		root.multiParent = true
+	}
+}
+
+// followHandler resolves a handler expression to the router it serves:
+// through locals that hold a call, wrapper calls (the first authentication-
+// named one is returned as label), http.StripPrefix, and a call of a function
+// of the scanned tree that returns a router it built.
+func (e *goExec) followHandler(h span) (r *goRouter, label string) {
+	a := h
+	for depth := 0; depth < 6; depth++ {
+		a = trimSpan(e.file.code, a)
+		segs, ok := parseChain(e.file.code, a)
+		if !ok {
+			return nil, ""
+		}
+		if r := e.eval(a); r != nil {
+			return r, label
+		}
+		last := segs[len(segs)-1]
+		if !last.call {
+			if len(segs) != 1 {
+				return nil, ""
+			}
+			// A local assigned in a branch or a loop body links as opaque:
+			// the wrapper on one assignment may not be the value served.
+			v, held, _ := e.localAt(segs[0].name, a.start)
+			if !held {
+				return nil, ""
+			}
+			a = v
+			continue
+		}
+		if r := e.returnedRouter(segs); r != nil {
+			return r, label
+		}
+		inner := splitArgs(e.file.code, last.args.start, last.args.end)
+		if len(inner) == 0 {
+			return nil, ""
+		}
+		var names []string
+		for _, sg := range segs {
+			names = append(names, sg.name)
+		}
+		if n, _ := goMiddlewareClass(strings.Join(names, ".")); n {
+			label = firstNonEmpty(label, compact(e.file.sans[a.start:a.end]))
+		}
+		a = inner[0]
+		if last.name == "StripPrefix" && len(inner) == 2 {
+			a = inner[1]
+		}
+	}
+	return nil, ""
+}
+
+// builtUnder finds a router this function built inside a returned wrapper
+// call, such as securityHeaders(mux), with the first authentication-named
+// wrapper on the way.
+func (e *goExec) builtUnder(s span) (r *goRouter, label string) {
+	for depth := 0; depth < 4; depth++ {
+		s = trimSpan(e.file.code, s)
+		segs, ok := parseChain(e.file.code, s)
+		if !ok || !segs[len(segs)-1].call {
+			return nil, ""
+		}
+		last := segs[len(segs)-1]
+		var names []string
+		for _, sg := range segs {
+			names = append(names, sg.name)
+		}
+		if n, _ := goMiddlewareClass(strings.Join(names, ".")); n {
+			label = firstNonEmpty(label, compact(e.file.sans[s.start:s.end]))
+		}
+		for _, arg := range splitArgs(e.file.code, last.args.start, last.args.end) {
+			if r := e.eval(arg); r != nil && e.created[r] {
+				return r, label
+			}
+		}
+		inner := splitArgs(e.file.code, last.args.start, last.args.end)
+		if len(inner) == 0 {
+			return nil, ""
+		}
+		s = inner[0]
+	}
+	return nil, ""
+}
+
+// returnedRouter runs the function a call chain ends in, `pkg.New().Handler()`
+// or `srv.Handler()`, when it is a function of the scanned tree that returns a
+// router it built, and returns that router.
+//
+// A method is found through its receiver (#1278 review): `pkg.New().Handler()`
+// and `srv := pkg.New(); srv.Handler()` look up Handler on the type pkg.New
+// returns, in pkg. A receiver that comes from a package outside the scanned
+// tree links nothing: a library's Handler is not the application's. Only a
+// receiver nox cannot trace (a field, a parameter) falls back to a function of
+// that name that is unique in this package, else across the scanned tree.
+func (e *goExec) returnedRouter(segs []seg) *goRouter {
+	if e.depth >= 8 {
+		return nil
+	}
+	name := segs[len(segs)-1].name
+	if imp, ok := e.file.imports[segs[0].name]; ok && len(segs) > 1 {
+		p := e.ix.pkgForImport(imp)
+		if p == nil {
+			return nil
+		}
+		if len(segs) == 3 && segs[1].call {
+			return e.runReturning(p, p.method(resultType(p.funcs[segs[1].name]), name), true)
+		}
+		return e.runReturning(p, p.funcs[name], false)
+	}
+	if len(segs) == 1 {
+		return e.runReturning(e.pkg, e.pkg.funcs[name], false)
+	}
+	// A method on a value: only the receiver's type names the method. A
+	// receiver whose type is not known links nothing; the tree's only
+	// function of that name is not a stand-in for it, since a library
+	// value's Handler would credit the app's own router (#1278).
+	p, typ, known := e.chainType(segs[:len(segs)-1])
+	if !known || p == nil {
+		return nil
+	}
+	return e.runReturning(p, p.method(typ, name), true)
+}
+
+// holdFirstResult records that name holds the first result of rhs when rhs
+// is a call, for typing a method later called on it.
+func (e *goExec) holdFirstResult(name string, rhs span, rebind bool) {
+	delete(e.litVars, name)
+	if _, isRouter := e.vars[name]; isRouter {
+		return
+	}
+	segs, ok := parseChain(e.file.code, rhs)
+	e.holdLocal(name, rhs, rhs.end, ok && segs[len(segs)-1].call, rebind)
+}
+
+// chainType is the package and type name of the value segs denote: a local
+// holding a constructor call or a composite literal, a parameter, the
+// receiver, a call to a function of this package, then any struct fields
+// selected from it. known is false when a step cannot be typed; p is nil
+// when the type is in a package nox did not scan.
+func (e *goExec) chainType(segs []seg) (p *goPkg, typ string, known bool) {
+	head := segs[0]
+	switch {
+	case head.call:
+		fn := e.pkg.funcs[head.name]
+		if fn == nil {
+			return nil, "", false
+		}
+		p, typ, known = e.ix.resolveType(fn.file, e.pkg, firstResult(fn.results))
+	default:
+		p, typ, known = e.localType(head.name)
+	}
+	for _, sg := range segs[1:] {
+		if !known || p == nil {
+			return p, typ, known
+		}
+		if sg.call {
+			return nil, "", false
+		}
+		f, text := p.fieldType(typ, sg.name)
+		if f == nil {
+			return nil, "", false
+		}
+		p, typ, known = e.ix.resolveType(f, p, text)
+	}
+	return p, typ, known
+}
+
+// localType types a name in the running function: a local from a
+// constructor call or a composite literal, a parameter, or the receiver.
+func (e *goExec) localType(name string) (p *goPkg, typ string, known bool) {
+	if vs := e.handlerVars[name]; len(vs) > 0 {
+		switch v := vs[len(vs)-1]; {
+		case v.opaque:
+			return nil, "", false
+		case v.held:
+			return e.receiverType(v.rhs)
+		}
+	}
+	if t, held := e.litVars[name]; held {
+		return e.ix.resolveType(e.file, e.pkg, t)
+	}
+	if _, isVar := e.vars[name]; isVar || e.fn == nil {
+		return nil, "", false
+	}
+	if name == e.fn.recvName && e.fn.recv != "" {
+		return e.pkg, e.fn.recv, true
+	}
+	for i, n := range e.fn.params {
+		if n == name {
+			return e.ix.resolveType(e.fn.file, e.pkg, e.fn.types[i])
+		}
+	}
+	return nil, "", false
+}
+
+// resolveType reads a type as written in file f of package p: "*pkg.T"
+// names an import, "T" a type of p. A builtin, func, map, slice or
+// interface type is not known.
+func (ix *goIndex) resolveType(f *goFile, p *goPkg, text string) (*goPkg, string, bool) {
+	t := strings.TrimLeft(strings.TrimSpace(text), "*")
+	if i := strings.IndexByte(t, '['); i > 0 {
+		t = t[:i]
+	}
+	if t == "" || strings.ContainsAny(t, " ()[]{}") {
+		return nil, "", false
+	}
+	if q, name, ok := strings.Cut(t, "."); ok {
+		imp, isImport := f.imports[q]
+		if !isImport || !isPlainIdent(name) {
+			return nil, "", false
+		}
+		return ix.pkgForImport(imp), name, true
+	}
+	if !isPlainIdent(t) {
+		return nil, "", false
+	}
+	return p, t, true
+}
+
+// fieldType finds field name of struct type typ in p, and the file that
+// declares it; nil when p declares no such struct field.
+func (p *goPkg) fieldType(typ, name string) (f *goFile, text string) {
+	re := regexp.MustCompile(`(?m)^type\s+` + regexp.QuoteMeta(typ) + `\s*(?:\[[^\]]*\])?\s*struct\s*\{`)
+	for _, file := range p.files {
+		loc := re.FindStringIndex(file.code)
+		if loc == nil {
+			continue
+		}
+		end := matchClose(file.code, loc[1]-1)
+		if end < 0 {
+			return nil, ""
+		}
+		for _, line := range strings.Split(file.code[loc[1]:end], "\n") {
+			fs := strings.Fields(line)
+			if len(fs) < 2 {
+				continue
+			}
+			for _, n := range strings.Split(strings.Join(fs[:len(fs)-1], ""), ",") {
+				if n == name {
+					return file, fs[len(fs)-1]
+				}
+			}
+		}
+		return nil, ""
+	}
+	return nil, ""
+}
+
+// literalType is the type of a composite literal or new(T) assigned from
+// rhs: "&pkg.T{...}", "T{...}" and "new(pkg.T)" give "pkg.T" and "T". The
+// statement splitter ends rhs before the literal's braces, so they are
+// looked for in the code after it.
+func literalType(code string, rhs span) (string, bool) {
+	text := strings.TrimSpace(code[rhs.start:rhs.end])
+	if strings.HasPrefix(text, "new(") && strings.HasSuffix(text, ")") {
+		return strings.TrimSpace(text[4 : len(text)-1]), true
+	}
+	t := strings.TrimPrefix(text, "&")
+	if i := strings.IndexByte(t, '{'); i > 0 {
+		t = strings.TrimSpace(t[:i])
+	} else if rest := strings.TrimLeft(code[rhs.end:], " \t"); !strings.HasPrefix(rest, "{") {
+		return "", false
+	}
+	for _, part := range strings.Split(t, ".") {
+		if !isPlainIdent(part) {
+			return "", false
+		}
+	}
+	return t, strings.Count(t, ".") <= 1
+}
+
+// firstResult is the type text of a result list's first result.
+func firstResult(results string) string {
+	r := strings.TrimPrefix(strings.TrimSpace(results), "(")
+	if i := strings.IndexAny(r, ",)"); i >= 0 {
+		r = r[:i]
+	}
+	f := strings.Fields(r)
+	if len(f) == 0 {
+		return ""
+	}
+	return f[len(f)-1]
+}
+
+// receiverType traces a local that holds a constructor call, `pkg.New(...)`
+// or `New(...)`, to the package and the type name the constructor returns.
+// traced is false when the value is not such a call; p is nil when the
+// constructor is in a package nox did not scan.
+func (e *goExec) receiverType(rhs span) (p *goPkg, typ string, traced bool) {
+	segs, ok := parseChain(e.file.code, trimSpan(e.file.code, rhs))
+	if !ok || !segs[len(segs)-1].call {
+		return nil, "", false
+	}
+	switch {
+	case len(segs) == 2:
+		imp, isImport := e.file.imports[segs[0].name]
+		if !isImport {
+			return nil, "", false
+		}
+		p = e.ix.pkgForImport(imp)
+		if p == nil {
+			return nil, "", true
+		}
+	case len(segs) == 1:
+		p = e.pkg
+	default:
+		return nil, "", false
+	}
+	ctor := p.funcs[segs[len(segs)-1].name]
+	if ctor == nil {
+		return nil, "", false
+	}
+	return p, resultType(ctor), true
+}
+
+// method finds the method name of type typ in p; any type when typ is "", if
+// only one has it.
+func (p *goPkg) method(typ, name string) *goFunc {
+	var found *goFunc
+	for _, fn := range p.all {
+		if fn.name != name || fn.recv == "" || (typ != "" && fn.recv != typ) {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = fn
+	}
+	return found
+}
+
+// resultType is the name of the type a function returns first, when it is a
+// type of its own package: "*Server" and "(*Server, error)" give "Server".
+func resultType(fn *goFunc) string {
+	if fn == nil {
+		return ""
+	}
+	r := strings.TrimPrefix(fn.results, "(")
+	if i := strings.IndexAny(r, ",)"); i >= 0 {
+		r = r[:i]
+	}
+	f := strings.Fields(r)
+	if len(f) == 0 {
+		return ""
+	}
+	t := typeName(f[len(f)-1])
+	if strings.Contains(t, ".") {
+		return ""
+	}
+	return t
+}
+
+// typeName strips a receiver or result down to its type name: "s *Server",
+// "*Server[T]" and "Server" give "Server".
+func typeName(s string) string {
+	f := strings.Fields(s)
+	if len(f) == 0 {
+		return ""
+	}
+	t := strings.TrimLeft(f[len(f)-1], "*")
+	if i := strings.IndexByte(t, '['); i >= 0 {
+		t = t[:i]
+	}
+	return t
+}
+
+// runReturning runs fn and returns the router it returns when fn built it.
+// exact: fn was found by its receiver's type, so another function of the
+// same name does not make it ambiguous.
+func (e *goExec) runReturning(p *goPkg, fn *goFunc, exact bool) *goRouter {
+	if fn == nil || (fn.ambiguous && !exact) {
+		return nil
+	}
+	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1)
+	if r == nil || !r.root.escaped {
+		return nil
+	}
+	return r
 }
