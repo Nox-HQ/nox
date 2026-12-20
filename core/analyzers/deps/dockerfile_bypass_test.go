@@ -452,3 +452,46 @@ func TestOsReleaseExemptionAndShellLinks(t *testing.T) {
 		})
 	}
 }
+
+// Removing a system binary and linking it again to another system binary
+// is the same change as ln -sf: the command that recreates the path is
+// judged on its own, not the rm (#1356).
+func TestOsReleaseExemptionAndRemoveThenLink(t *testing.T) {
+	keeps := map[string]string{
+		"rm then ln":                "RUN rm /bin/sh && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm -f then relative ln":    "RUN rm -f /bin/sh; ln -s bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"unlink then ln":            "RUN unlink /bin/sh && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"merged /usr alias":         "RUN rm /usr/bin/sh && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm of an unrelated binary": "RUN rm /usr/bin/wget\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+	drops := map[string]string{
+		"rm, nothing recreates it":       "RUN rm /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm then COPY":                   "RUN rm /bin/sh\nCOPY evil /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm then a non-system link":      "RUN rm /bin/sh && ln -s /tmp/sh /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm then cp":                     "RUN rm /bin/sh && cp /tmp/sh /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"cp then ln without -f":          "RUN cp /tmp/sh /bin/sh; ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm of the link's directory":     "RUN rm -rf /sbin && /bin/ln -s /bin/bash /sbin/sh\nSHELL [\"/sbin/sh\", \"-c\"]\nRUN . /etc/os-release && " + expatPin + "\n",
+		"ln then rm":                     "RUN ln -sf /bin/bash /bin/sh && rm /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm of a directory then ln":      "RUN rm -rf /bin && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"written, rm, then ln":           "COPY evil /bin/sh\nRUN rm /bin/sh && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm then ln of a replaced bash":  "COPY evil /bin/bash\nRUN rm /bin/sh && ln -s /bin/bash /bin/sh\nRUN . /etc/os-release && " + expatPin + "\n",
+		"rm of os-release then ln":       "RUN rm /etc/os-release && ln -s /bin/bash /etc/os-release && . /etc/os-release && " + expatPin + "\n",
+		"rm of a written path, other ln": "RUN rm /bin/sh && ln -s /bin/bash /bin/dash\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if _, ok := r.vulns["DEBIAN-CVE-2026-113351"]; !ok {
+				t.Fatalf("the pin was trusted")
+			}
+		})
+	}
+}

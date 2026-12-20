@@ -1385,7 +1385,10 @@ A link from one system binary to another (`ln -sf /bin/bash /bin/sh`, or
 still the image's own, unless the stage replaced the link's source, before
 or after the link was made. Any other `ln` (a source outside the system
 directories, a glob or variable, several sources, `-t`) is read as writing
-every path it names.
+every path it names. A removal (`rm`, `unlink`) of a path that such a
+link then recreates (`rm /bin/sh && ln -s /bin/bash /bin/sh`) is judged by
+the link; a removal nothing recreates, or of a directory above it, still
+ends the exemption.
 
 Limits of this rule. It errs toward ending the exemption, which only makes
 a pin whose own step sources os-release a step nox can't see; it never
