@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Six narrow DOS-002 misses from #1351 are reported again, and a package named `cypress` is scanned again ([#1361](https://github.com/Nox-HQ/nox/issues/1361)):
+  - a Go `Find` into a named slice type (`type Users []User`, or an alias `= []User`), or into `new([]User)`;
+  - a Go declaration counts only where it is still in scope, so a closure's `var users User` no longer hides the outer `var users []User`;
+  - an `api.get('/users', auth, async (rq, rs) => …)` route with middleware before the callback;
+  - a Mongoose `.cursor()`, `.stream()` or `.eachAsync()` clears a read only on the read's own chain: `toStream(await Order.find()).stream(res)` is reported, while `Item.find().lean().cursor()` stays clear;
+  - `IsTestPath` treats `cypress/` as test code only at the repository root or as Cypress's own folders (`cypress/e2e/`, `integration/`, `support/`, `fixtures/`, `component/`, `plugins/`). Every analyzer uses it, so `pkg/cypress/` and a monorepo's `packages/cypress/` are scanned again.
 - DOS-002 precision follow-ups ([#1351](https://github.com/Nox-HQ/nox/issues/1351)):
   - **HTTP clients aren't handlers.** A file that calls an API through a client (`api.get('/remote')` on an axios instance) no longer counts as declaring handlers. `api.<verb>(...)` counts only with an inline callback.
   - **Go single-row reads.** A Go `Find(&x)` whose destination the function declares as one value (`var user User`, `u := User{}`, `p := &Profile{}`, `new(T)`) is a single-row lookup and is not reported. A slice, or a variable the function doesn't declare, still is.
