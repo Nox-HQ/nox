@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSRF-001: a check that doesn't exit no longer clears the finding ([#1373](https://github.com/Nox-HQ/nox/issues/1373)). An `if` check counts only when the request is inside the branch it allows, or its failing branch leaves (`return`, `raise`, `throw`, `abort`, `redirect`, `exit`, `continue`, `break`) before the request. `if not validate_url(url): log.warning(...)` followed by `requests.get(url)` is reported. The host after a literal scheme, or leading an f-string or a template, is now judged like a whole URL, through locals and destructuring (`new URL("http://" + h + "/")`, `` fetch(`http://${host}/x`) ``). The `Host` and `X-Forwarded-Host` headers count as the user's host.
 - SSRF-001 follow-ups from the #1366 review ([#1368](https://github.com/Nox-HQ/nox/issues/1368)):
   - request keys `link`, `href`, `src`, `source`, `feed`, `image`, `host`, `proxy`, `location` and `next`, in any case (`'URL'` too);
   - a literal scheme before the accessor (`'http://' + request.args.get('host')`, `f"https://{...}"`), and an accessor that starts an f-string (`f"{request.args.get('url')}/health"`);
