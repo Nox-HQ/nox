@@ -28,7 +28,9 @@
 // in a file that declares no handler (a service may be called by a batch job;
 // the handler's own file is where the request meets the read); a lazy query
 // (a Django queryset, a Rails relation) assigned to a local name, which the
-// code goes on to filter or page; a read in a test file. A limit applied by a
+// code goes on to filter or page, or returned to the framework, which may
+// page it (a DRF get_queryset); a JavaScript call on the application's own
+// service (this.usersService.findAll()), whose read is in the service's file; a read in a test file. A limit applied by a
 // caller in another file is not seen by this reader.
 package unboundedread
 
@@ -48,9 +50,9 @@ import (
 // RuleID is DOS-002.
 const RuleID = "DOS-002"
 
-// cwe is the claim: uncontrolled resource consumption, and its child for an
-// allocation with no limit.
-const cwe = "CWE-400, CWE-770"
+// cwe is the claim, as DOS-001 makes it: uncontrolled resource consumption.
+// CWE-770 (allocation without limits) is its child and is in the tags.
+const cwe = "CWE-400"
 
 // Analyzer reports unbounded reads in request handlers' files.
 type Analyzer struct{}
@@ -65,7 +67,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		ID:      RuleID,
 		Version: "1.0",
 		Description: "Unbounded database read in a request handler's file: every row of a table, or every row a query matches, is loaded with no row limit " +
-			"(findAll(), getResultList(), findMany(), .query.all(), Find(&rows), ToListAsync(), ::all(), Model.all), so the cost of a request grows with the table (CWE-400, CWE-770)",
+			"(findAll(), getResultList(), findMany(), .query.all(), Find(&rows), ToListAsync(), ::all(), Model.all), so the cost of a request grows with the table (CWE-400)",
 		Severity: findings.SeverityLow,
 		// Medium: the read and its missing limit are in the source; how large
 		// the table can grow is not.
@@ -119,6 +121,10 @@ type langSpec struct {
 	// lineStmt: a statement ends at the end of its line unless the next line
 	// continues a method chain (Python, Ruby).
 	lineStmt bool
+	// delegate: the call's receiver, read up to it, is the application's own
+	// service (this.usersService.findAll()), whose method may page; the read,
+	// if any, is in that service's file.
+	delegate *regexp.Regexp
 }
 
 func eager(ps ...string) []read {
@@ -152,6 +158,7 @@ var (
 				`\.\s*(?:findMany|findAll)\s*\(\s*\)`,
 				`\.\s*find\s*\(\s*(?:\{\s*\})?\s*\)`,
 			),
+			delegate: regexp.MustCompile(`[Ss]ervice\s*$`),
 		},
 		lexctx.LangPython: {
 			handler: regexp.MustCompile(`@\w+\.(?:route|get|post|put|patch|delete|api_route)\s*\(|\bdef\s+\w+\s*\(\s*request\b|\b(?:APIView|ViewSet|ModelViewSet|GenericAPIView)\b|@api_view\b`),
@@ -191,8 +198,9 @@ var (
 	limitedRe = regexp.MustCompile(`(?i)\b(?:limit|take|top|skip|offset|first|setMaxResults|setFirstResult|pag(?:e|ed|es|ing|inate|inated|eable|eRequest|eSize)|count|exists|any)\b|\[\s*-?\d*\s*:\s*-?\w+\s*\]`)
 	// sqlLimitRe: the query text itself limits the rows.
 	sqlLimitRe = regexp.MustCompile(`(?i)\blimit\s+[\d:?$]|\btop\s*\(?\s*\d|\bfetch\s+(?:first|next)\b|\browNum\b`)
-	// localAssignRe: the statement only stores a lazy query in a local name.
-	localAssignRe = regexp.MustCompile(`^\s*[a-z_]\w*\s*(?::\s*[\w\[\]., ]+)?=\s*$`)
+	// lazyKeptRe: the statement stores a lazy query in a local name, or
+	// returns it to the framework (a DRF get_queryset), which may page it.
+	lazyKeptRe = regexp.MustCompile(`^\s*(?:return\s+|[a-z_]\w*\s*(?::\s*[\w\[\]., ]+)?=\s*)$`)
 )
 
 // ScanFile returns the findings in one source file.
@@ -215,7 +223,10 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if limitedRe.MatchString(stmt) || sqlLimitRe.MatchString(raw[from:to]) {
 				continue
 			}
-			if rd.lazy && localAssignRe.MatchString(code[from:m[0]]) {
+			if rd.lazy && lazyKeptRe.MatchString(code[from:m[0]]) {
+				continue
+			}
+			if spec.delegate != nil && spec.delegate.MatchString(code[from:m[0]]) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])

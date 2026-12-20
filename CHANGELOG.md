@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DOS-002 reports a database read that loads every row of a table, or every row a query matches, with no row limit, in a file that declares request handlers (CWE-400). It reads `findAll()`, `getResultList()` and a service's `list()` in Java and Kotlin; `findMany()`, a no-argument `find()` and `findAll()` in JavaScript and TypeScript; `.query.all()`, `db.query(Model).all()` and a consumed `objects.all()` in Python; `Find(&rows)` in Go; `ToListAsync()` on a DbSet in C#; `::all()` in PHP; `@x = Model.all` in Ruby; and Diesel `load` in Rust. A limit, take, page or slice in the statement, or `LIMIT` in the query, is not reported. Neither is a lazy query kept in a local name or returned to the framework (a DRF `get_queryset`), nor a JavaScript call on the application's own service.
+
+  On RealVuln dev it reports 177 findings, 18 of them labelled weaknesses. Dev F3 goes from 47.0 to 47.2, and Java from 37.5 to 38.0; Python and TypeScript are unchanged. Most of the unlabelled findings are the same shape: a handler loading a whole table to list it, export it or filter it in memory. Some load reference tables that stay small, such as categories or departments.
+
 - AUTHZ-003 reports a Spring or JAX-RS handler, in Java or Kotlin, that is missing the authorization check its siblings carry (CWE-862). It fires when most handlers in a controller carry an authorization annotation (`@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@RequiresPermissions`, `@SaCheckPermission`) and the handler carries none while it calls a data method on a service or repository the controller holds. The usual case is an unguarded `queryById` or `list` beside guarded add, edit and remove handlers.
 
   The rule stays quiet for a handler whose route is public, a sign-in flow or the caller's own record, a handler that reads or checks the caller, one that only fills a view or forwards to another tier's API, and every handler of a controller that is annotated as a whole. It does not read URL rules in a security configuration, so a route restricted there is a false positive.

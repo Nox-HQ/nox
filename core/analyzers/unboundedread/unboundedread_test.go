@@ -188,6 +188,18 @@ end`, nil},
       .limit(50)
   end
 end`, nil},
+		{"drf get_queryset returns the lazy queryset to the framework", "clinic/views.py", `class PatientViewSet(ModelViewSet):
+    def get_queryset(self):
+        return PatientProfile.objects.all()
+`, nil},
+		{"nest controller calls its service", "src/webhooks/webhooks.controller.ts", `@Controller('webhooks')
+export class WebhooksController {
+  @Get()
+  list() { return this.webhooksService.findAll(); }
+}`, nil},
+		{"sequelize model findAll", "src/routes/tasks.ts", `router.get('/tasks', async (req, res) => {
+  res.json(await Task.findAll());
+});`, []int{2}},
 		{"array find with a callback", "src/routes/users.ts", `router.get('/u/:id', (req, res) => {
   res.json(list.find((u) => u.id === req.params.id));
 });`, nil},
@@ -207,13 +219,13 @@ end`, nil},
 	}
 }
 
-func TestFindingClaimsBothCWEs(t *testing.T) {
+func TestFindingClaimsCWE400(t *testing.T) {
 	fs := ScanFile("a/UserController.java", lexctx.LangJava, []byte("class A {\n @GetMapping(\"/u\")\n List<User> u() { return repo.findAll(); }\n}"))
 	if len(fs) != 1 {
 		t.Fatalf("findings = %d, want 1", len(fs))
 	}
 	f := fs[0]
-	if f.RuleID != RuleID || f.Metadata["cwe"] != "CWE-400, CWE-770" {
+	if f.RuleID != RuleID || f.Metadata["cwe"] != "CWE-400" {
 		t.Fatalf("rule %s cwe %q", f.RuleID, f.Metadata["cwe"])
 	}
 	if !strings.Contains(f.Message, "findAll") {
@@ -249,7 +261,7 @@ func TestScanArtifactsSkipsTestPaths(t *testing.T) {
 
 func TestRules(t *testing.T) {
 	r, ok := NewAnalyzer().Rules().ByID(RuleID)
-	if !ok || r.Metadata["cwe"] != "CWE-400, CWE-770" {
+	if !ok || r.Metadata["cwe"] != "CWE-400" {
 		t.Fatalf("rule %v %v", ok, r)
 	}
 }
