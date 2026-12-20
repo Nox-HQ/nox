@@ -112,6 +112,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 type read struct {
 	re   *regexp.Regexp
 	lazy bool
+	// notRecv: the call's receiver, matched at its start, is not a data
+	// source (a Laravel facade: Request::all() reads the request).
+	notRecv *regexp.Regexp
 }
 
 // langSpec is what one language calls a handler and an unbounded read.
@@ -180,7 +183,10 @@ var (
 		},
 		lexctx.LangPHP: {
 			handler: regexp.MustCompile(`\bextends\s+\w*Controller\b|\bRoute::(?:get|post|put|patch|delete|any|match)\s*\(|#\[Route\s*\(`),
-			reads:   eager(`\b[A-Z]\w*::(?:all|get)\s*\(\s*\)`, `->\s*findAll\s*\(\s*\)`),
+			reads: []read{
+				{re: regexp.MustCompile(`\b[A-Z]\w*::(?:all|get)\s*\(\s*\)`), notRecv: laravelFacades},
+				{re: regexp.MustCompile(`->\s*findAll\s*\(\s*\)`)},
+			},
 		},
 		lexctx.LangRuby: {
 			handler: regexp.MustCompile(`<\s*(?:ApplicationController|ActionController::\w+)\b|(?m:^\s*(?:get|post|put|patch|delete)\s+['"]/)`),
@@ -194,8 +200,12 @@ var (
 		},
 	}
 
+	// laravelFacades are Laravel's facades and support classes: their all()
+	// and get() read the request, the session, the cache or a config, not a
+	// table (#1350 review).
+	laravelFacades = regexp.MustCompile(`^(?:App|Arr|Artisan|Auth|Blade|Broadcast|Bus|Cache|Collection|Config|Context|Cookie|Crypt|Date|DB|Event|File|Gate|Hash|Http|Input|Lang|Log|Mail|Notification|Number|Password|Process|Queue|RateLimiter|Redirect|Redis|Request|Response|Route|Schedule|Schema|Session|Storage|Str|URL|Validator|View|Vite)::`)
 	// limitedRe: the statement limits or pages the rows.
-	limitedRe = regexp.MustCompile(`(?i)\b(?:limit|take|top|skip|offset|first|setMaxResults|setFirstResult|pag(?:e|ed|es|ing|inate|inated|eable|eRequest|eSize)|count|exists|any)\b|\[\s*-?\d*\s*:\s*-?\w+\s*\]`)
+	limitedRe = regexp.MustCompile(`(?i)\b(?:limit|take|top|skip|offset|first|setMaxResults|setFirstResult|pag(?:e|ed|es|ing|eable|eRequest|eSize)|paginat\w*|count|exists|any)\b|\[\s*-?\d*\s*:\s*-?\w+\s*\]`)
 	// sqlLimitRe: the query text itself limits the rows.
 	sqlLimitRe = regexp.MustCompile(`(?i)\blimit\s+[\d:?$]|\btop\s*\(?\s*\d|\bfetch\s+(?:first|next)\b|\browNum\b`)
 	// lazyKeptRe: the statement stores a lazy query in a local name, or
@@ -218,12 +228,21 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	seen := map[int]bool{}
 	for _, rd := range spec.reads {
 		for _, m := range rd.re.FindAllStringIndex(code, -1) {
+			if rd.notRecv != nil && rd.notRecv.MatchString(code[m[0]:m[1]]) {
+				continue
+			}
 			from, to := statement(code, m[0], m[1], spec.lineStmt)
 			stmt := code[from:to]
 			if limitedRe.MatchString(stmt) || sqlLimitRe.MatchString(raw[from:to]) {
 				continue
 			}
 			if rd.lazy && lazyKeptRe.MatchString(code[from:m[0]]) {
+				continue
+			}
+			if rd.lazy && ivarRelationChained(code, from, m[0], to) {
+				continue
+			}
+			if pagedEarlier(code, from, m[0]) {
 				continue
 			}
 			if spec.delegate != nil && spec.delegate.MatchString(code[from:m[0]]) {
@@ -274,10 +293,120 @@ func statement(code string, at, end int, lineStmt bool) (from, to int) {
 			to += nl + 1
 		}
 	}
+	// A brace language's statement ends at ; { or }, and in Go, Kotlin and
+	// JavaScript without semicolons also at a line break, unless the line
+	// goes on with a chain or an operator. Both bounds apply: the window
+	// never reaches a statement before or after this one (#1350 review).
 	from = strings.LastIndexAny(code[lo:at], ";{}") + lo + 1
+	from = max(from, chainStart(code, lo, at))
 	to = hi
 	if i := strings.IndexAny(code[end:hi], ";{}"); i >= 0 {
 		to = end + i
 	}
+	to = min(to, chainEnd(code, end, hi))
 	return from, to
+}
+
+// continuesAfter: a line ending in one of these goes on on the next line.
+const continuesAfter = ".([,=+-*/&|?:"
+
+// continues reports whether a line, trimmed, leaves its statement open.
+func continues(line string) bool {
+	return line != "" && strings.ContainsRune(continuesAfter, rune(line[len(line)-1]))
+}
+
+// chainStep reports whether a line, trimmed, goes on with the statement
+// above it: a chain step (.x, ?.x) or a closing bracket.
+func chainStep(line string) bool {
+	return strings.HasPrefix(line, ".") || strings.HasPrefix(line, "?.") || strings.HasPrefix(line, ")")
+}
+
+// chainStart is the start of the first line of the statement around at.
+func chainStart(code string, lo, at int) int {
+	start := strings.LastIndexByte(code[lo:at], '\n') + lo + 1
+	for start > lo {
+		prevEnd := start - 1
+		prevStart := strings.LastIndexByte(code[lo:prevEnd], '\n') + lo + 1
+		this := strings.TrimLeft(code[start:at], " \t")
+		prev := strings.TrimRight(code[prevStart:prevEnd], " \t\r")
+		if !chainStep(this) && !continues(prev) {
+			return start
+		}
+		start = prevStart
+	}
+	return start
+}
+
+// chainEnd is the end of the last line of the statement from end.
+func chainEnd(code string, end, hi int) int {
+	pos := end
+	for {
+		nl := strings.IndexByte(code[pos:hi], '\n')
+		if nl < 0 {
+			return hi
+		}
+		this := strings.TrimRight(code[pos:pos+nl], " \t\r")
+		next := strings.TrimLeft(code[pos+nl+1:hi], " \t")
+		if !chainStep(next) && !continues(this) {
+			return pos + nl
+		}
+		pos += nl + 1
+	}
+}
+
+// localRecvRe is a local receiver right before the call: q in
+// q.getResultList(), not a field (this.q) or a call's result (f().q).
+var localRecvRe = regexp.MustCompile(`(?:^|[^\w.)\]])\s*([a-z_]\w*)\s*$`)
+
+// pagedEarlier reports whether an earlier statement of the block around the
+// call pages its local receiver: q.setFirstResult(..); q.setMaxResults(20);
+// return q.getResultList(); (#1350 review, JPA).
+func pagedEarlier(code string, from, at int) bool {
+	m := localRecvRe.FindStringSubmatch(code[from:at])
+	if m == nil {
+		return false
+	}
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*\.\s*set(?:MaxResults|FirstResult)\s*\(`)
+	return re.MatchString(code[blockStart(code, from):from])
+}
+
+// blockStart is the offset just after the { that opens the block holding
+// from, or 0.
+func blockStart(code string, from int) int {
+	depth := 0
+	for i := from - 1; i >= 0; i-- {
+		switch code[i] {
+		case '}':
+			depth++
+		case '{':
+			if depth == 0 {
+				return i + 1
+			}
+			depth--
+		}
+	}
+	return 0
+}
+
+// ivarAssignRe is a Rails instance variable assigned the relation.
+var ivarAssignRe = regexp.MustCompile(`^\s*(@\w+)\s*=\s*$`)
+
+// nextDefRe is the start of the next method in a Ruby file.
+var nextDefRe = regexp.MustCompile(`(?m)^\s*def\b`)
+
+// ivarRelationChained reports whether the relation assigned to an instance
+// variable is reassigned through a chain later in the same action:
+// @users = User.all; @users = @users.page(params[:page]). As with a local
+// name, the relation is not loaded until something reads it (#1350 review).
+func ivarRelationChained(code string, from, at, to int) bool {
+	m := ivarAssignRe.FindStringSubmatch(code[from:at])
+	if m == nil {
+		return false
+	}
+	rest := code[to:]
+	if i := nextDefRe.FindStringIndex(rest); i != nil {
+		rest = rest[:i[0]]
+	}
+	v := regexp.QuoteMeta(m[1])
+	return regexp.MustCompile(`(?m)^\s*` + v + `\s*=\s*` + v + `\s*\.`).MatchString(rest)
 }

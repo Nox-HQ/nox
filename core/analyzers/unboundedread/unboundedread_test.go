@@ -203,6 +203,138 @@ export class WebhooksController {
 		{"array find with a callback", "src/routes/users.ts", `router.get('/u/:id', (req, res) => {
   res.json(list.find((u) => u.id === req.params.id));
 });`, nil},
+		// ---- #1350 review ----
+		{"B1 django Paginator", "blog/views.py", `def articles(request):
+    paginator = Paginator(Article.objects.all(), 25)
+    return render(request, "a.html", {"page": paginator.get_page(request.GET.get("page"))})
+`, nil},
+		{"B2 jpa paging in earlier statements", "src/main/java/a/ArticleResource.java", `@Path("/a")
+class ArticleResource {
+  @GET
+  public List<Article> list(@QueryParam("p") int p) {
+    TypedQuery<Article> q = em.createQuery("from Article", Article.class);
+    q.setFirstResult(p * 20);
+    q.setMaxResults(20);
+    return q.getResultList();
+  }
+}`, nil},
+		{"B2 paging another query does not clear this one", "src/main/java/a/ArticleResource.java", `@Path("/a")
+class ArticleResource {
+  @GET
+  public List<Article> list() {
+    other.setMaxResults(20);
+    TypedQuery<Article> q = em.createQuery("from Article", Article.class);
+    return q.getResultList();
+  }
+}`, []int{7}},
+		{"B2 paging in another method does not clear this one", "src/main/java/a/ArticleResource.java", `@Path("/a")
+class ArticleResource {
+  @GET
+  public List<Article> one() { q.setMaxResults(1); return q.getSingleResult(); }
+  @GET
+  public List<Article> all() {
+    return q.getResultList();
+  }
+}`, []int{7}},
+		{"B3 laravel facades are not reads", "app/Http/Controllers/FormController.php", `<?php
+class FormController extends Controller {
+  public function store() {
+    $data = Request::all();
+    $name = Input::get();
+    $s = Session::all();
+    $c = Cookie::get();
+    $cfg = Config::all();
+    return Http::get();
+  }
+}`, nil},
+		{"B3 a model next to a facade is still a read", "app/Http/Controllers/UserController.php", `<?php
+class UserController extends Controller {
+  public function index() { $q = Request::all(); return User::all(); }
+}`, []int{3}},
+		{"go: a page read earlier in the handler is not this read's limit", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	page := r.URL.Query().Get("page")
+	var users []User
+	db.Find(&users)
+	render(w, page, users)
+}`, []int{5}},
+		{"go: a limit after the read is not its limit", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Find(&users)
+	if len(users) > limit {
+		return
+	}
+}`, []int{4}},
+		{"go: a limit in the chain across lines still counts", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.
+		Limit(50).
+		Find(&users)
+}`, nil},
+		{"go: a limit two lines up the chain still counts", "internal/http/users.go", `package http
+func list(w http.ResponseWriter, r *http.Request) {
+	var users []User
+	db.Limit(50).
+		Where("active").
+		Find(&users)
+}`, nil},
+		{"jpa: paging a field's query does not clear a local's", "src/main/java/a/ArticleResource.java", `@Path("/a")
+class ArticleResource {
+  @GET
+  public List<Article> list() {
+    this.q.setMaxResults(20);
+    return this.q.getResultList();
+  }
+}`, []int{6}},
+		{"js without semicolons: an earlier take is not this read's", "src/routes/users.ts", `router.get('/users', async (req, res) => {
+  const take = Number(req.query.take)
+  const users = await prisma.user.findMany()
+  res.json(users)
+})`, []int{3}},
+		{"java: a limit on the next line of the chain counts", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() {
+    List<User> all = repo.findAll()
+        .stream()
+        .limit(20)
+        .toList();
+    return all;
+  }
+}`, nil},
+		{"java: a limit on the line before, in another statement, does not", "src/main/java/a/A.java", `class A {
+  @GetMapping("/a")
+  List<User> a() {
+    int limit = 20
+    return repo.findAll()
+  }
+}`, []int{5}},
+		{"rails ivar reassigned through a chain", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all
+    @users = @users.where(org: current_org) if params[:org]
+    @users = @users.page(params[:page])
+  end
+end`, nil},
+		{"rails ivar reassigned in another action does not count", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all
+  end
+  def search
+    @users = @users.page(params[:page])
+  end
+end`, []int{3}},
+		{"rails relation chained with where", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all.where(org: current_org)
+  end
+end`, nil},
+		{"rails relation chained with order", "app/controllers/users_controller.rb", `class UsersController < ApplicationController
+  def index
+    @users = User.all.order(:name)
+  end
+end`, nil},
 		{"comment mentions findAll", "src/main/java/a/A.java", `class A {
   @GetMapping("/a")
   // repo.findAll() would load everything
@@ -256,6 +388,34 @@ func TestScanArtifactsSkipsTestPaths(t *testing.T) {
 	got := fs.Findings()
 	if len(got) != 1 || got[0].Location.FilePath != "src/main/java/A.java" {
 		t.Fatalf("findings = %+v, want one in src/main", got)
+	}
+}
+
+func TestScanArtifactsSkipsGeneratedFiles(t *testing.T) {
+	dir := t.TempDir()
+	body := "class A {\n @GetMapping(\"/u\")\n List<User> u() { return repo.findAll(); }\n}"
+	files := map[string]string{
+		"src/main/java/A.java":   body,
+		"src/main/java/Gen.java": "// Code generated by a tool. DO NOT EDIT.\n" + body,
+	}
+	var arts []discovery.Artifact
+	for _, rel := range []string{"src/main/java/A.java", "src/main/java/Gen.java"} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(files[rel]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arts = append(arts, discovery.Artifact{Path: rel, AbsPath: p})
+	}
+	fs, err := NewAnalyzer().ScanArtifacts(context.Background(), arts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fs.Findings()
+	if len(got) != 1 || got[0].Location.FilePath != "src/main/java/A.java" {
+		t.Fatalf("findings = %+v, want one, in A.java", got)
 	}
 }
 
