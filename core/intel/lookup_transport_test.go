@@ -28,7 +28,17 @@ type fakeIntel struct {
 	batches [][]string // package names per querybatch request, in arrival order
 	details []string   // ids fetched from /v1/vulns
 	batch   func(call int, names []string, w http.ResponseWriter) bool
+	// stall, when it says so for a call, holds that querybatch request
+	// unanswered until the client gives up on it: an answer that never
+	// arrives in time, on any runner (#1342).
+	stall func(call int) bool
+	// overran counts stalls the client never gave up on: a missing
+	// deadline, which would otherwise hang until go test's timeout.
+	overran int
 }
+
+// stallLimit ends a stall the client should long since have given up on.
+const stallLimit = 10 * time.Second
 
 func (f *fakeIntel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
@@ -50,6 +60,17 @@ func (f *fakeIntel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		call := f.calls
 		f.batches = append(f.batches, names)
 		f.mu.Unlock()
+		if f.stall != nil && f.stall(call) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(stallLimit):
+				f.mu.Lock()
+				f.overran++
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return
+		}
 		if f.batch != nil && f.batch(call, names, w) {
 			return
 		}
@@ -69,6 +90,17 @@ func (f *fakeIntel) snapshot() (calls int, batches [][]string, details []string)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls, append([][]string(nil), f.batches...), append([]string(nil), f.details...)
+}
+
+// assertNoOverrun fails a test whose client waited out a stall instead of
+// abandoning it at its deadline.
+func assertNoOverrun(t *testing.T, f *fakeIntel) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.overran > 0 {
+		t.Errorf("the client waited %d stalled answer(s) past %v: no attempt deadline applied", f.overran, stallLimit)
+	}
 }
 
 // vulnID names the one advisory the fake service reports for a package.
@@ -109,11 +141,23 @@ func writeBatch(w http.ResponseWriter, names []string, status map[string]string,
 	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
 }
 
-// testPolicy keeps every bound small and records sleeps instead of sleeping.
+// testPolicy records sleeps instead of sleeping. Its deadlines cannot fire
+// on any runner: a test that counts requests must not see a retry because
+// the machine was slow (#1342). A test of the deadline itself uses
+// deadlinePolicy and a fake that stalls.
 func testPolicy(slept *[]time.Duration, mu *sync.Mutex) lookupPolicy {
+	return deadlinePolicy(slept, mu, time.Minute)
+}
+
+// stallDeadline bounds an attempt in the tests of the deadline. A stalled
+// answer never arrives, so it only has to leave room for a prompt one.
+const stallDeadline = 2 * time.Second
+
+// deadlinePolicy is testPolicy with attempts and requests bounded by d.
+func deadlinePolicy(slept *[]time.Duration, mu *sync.Mutex, d time.Duration) lookupPolicy {
 	p := defaultLookupPolicy()
-	p.attemptTimeout = 300 * time.Millisecond
-	p.requestTimeout = 300 * time.Millisecond
+	p.attemptTimeout = d
+	p.requestTimeout = d
 	p.totalBudget = time.Minute
 	p.jitter = func(d time.Duration) time.Duration { return d }
 	p.sleep = func(ctx context.Context, d time.Duration) error {
@@ -141,6 +185,7 @@ func TestLookupTransport_Retry(t *testing.T) {
 	tests := []struct {
 		name       string
 		fail       func(call int, w http.ResponseWriter) bool
+		stall      func(call int) bool
 		wantCalls  int
 		wantSleeps []time.Duration
 		wantFound  bool
@@ -148,14 +193,9 @@ func TestLookupTransport_Retry(t *testing.T) {
 	}{
 		{
 			name: "slow first answer, retry answers",
-			fail: func(call int, _ http.ResponseWriter) bool {
-				if call == 1 {
-					// Longer than the attempt deadline: the answer arrives
-					// after the client has stopped waiting for it.
-					time.Sleep(500 * time.Millisecond)
-				}
-				return false
-			},
+			// The first answer never comes within the attempt deadline.
+			stall:     func(call int) bool { return call == 1 },
+			fail:      func(int, http.ResponseWriter) bool { return false },
 			wantCalls: 2, wantSleeps: []time.Duration{2 * time.Second}, wantFound: true,
 		},
 		{
@@ -202,7 +242,7 @@ func TestLookupTransport_Retry(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := &fakeIntel{batch: func(call int, names []string, w http.ResponseWriter) bool {
+			f := &fakeIntel{stall: tt.stall, batch: func(call int, names []string, w http.ResponseWriter) bool {
 				return tt.fail(call, w)
 			}}
 			srv := httptest.NewServer(f)
@@ -210,7 +250,11 @@ func TestLookupTransport_Retry(t *testing.T) {
 
 			var slept []time.Duration
 			var mu sync.Mutex
-			client := &http.Client{Transport: newLookupTransport(http.DefaultTransport, testPolicy(&slept, &mu))}
+			policy := testPolicy(&slept, &mu)
+			if tt.stall != nil {
+				policy = deadlinePolicy(&slept, &mu, stallDeadline)
+			}
+			client := &http.Client{Transport: newLookupTransport(http.DefaultTransport, policy)}
 			deg := &degrade.Degradations{}
 			src := osvsource.NewNamed("nox-intelligence", srv.URL, client, deg)
 
@@ -218,6 +262,7 @@ func TestLookupTransport_Retry(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Lookup: %v", err)
 			}
+			assertNoOverrun(t, f)
 			calls, _, _ := f.snapshot()
 			if calls != tt.wantCalls {
 				t.Errorf("querybatch calls = %d, want %d", calls, tt.wantCalls)
@@ -241,12 +286,7 @@ func TestLookupTransport_Retry(t *testing.T) {
 // new one, so the difference is one assertion apart.
 func TestLookupTransport_BeforeAfter(t *testing.T) {
 	newServer := func() (*fakeIntel, *httptest.Server) {
-		f := &fakeIntel{batch: func(call int, _ []string, _ http.ResponseWriter) bool {
-			if call == 1 {
-				time.Sleep(500 * time.Millisecond)
-			}
-			return false
-		}}
+		f := &fakeIntel{stall: func(call int) bool { return call == 1 }}
 		return f, httptest.NewServer(f)
 	}
 
@@ -254,7 +294,7 @@ func TestLookupTransport_BeforeAfter(t *testing.T) {
 		f, srv := newServer()
 		defer srv.Close()
 		deg := &degrade.Degradations{}
-		src := osvsource.NewNamed("nox-intelligence", srv.URL, &http.Client{Timeout: 300 * time.Millisecond}, deg)
+		src := osvsource.NewNamed("nox-intelligence", srv.URL, &http.Client{Timeout: stallDeadline}, deg)
 		out, _ := src.Lookup(context.Background(), debianQueries("openssl"))
 		calls, _, _ := f.snapshot()
 		if calls != 1 || len(out[0]) != 0 {
@@ -268,13 +308,14 @@ func TestLookupTransport_BeforeAfter(t *testing.T) {
 		defer srv.Close()
 		var slept []time.Duration
 		var mu sync.Mutex
-		client := &http.Client{Transport: newLookupTransport(http.DefaultTransport, testPolicy(&slept, &mu))}
+		client := &http.Client{Transport: newLookupTransport(http.DefaultTransport, deadlinePolicy(&slept, &mu, stallDeadline))}
 		deg := &degrade.Degradations{}
 		src := osvsource.NewNamed("nox-intelligence", srv.URL, client, deg)
 		out, err := src.Lookup(context.Background(), debianQueries("openssl"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertNoOverrun(t, f)
 		calls, _, _ := f.snapshot()
 		if calls != 2 || len(out[0]) != 1 {
 			t.Fatalf("calls=%d out=%v; want a second attempt that answers", calls, out)
