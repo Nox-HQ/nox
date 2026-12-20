@@ -129,6 +129,13 @@ type langSpec struct {
 	// service (this.usersService.findAll()), whose method may page; the read,
 	// if any, is in that service's file.
 	delegate *regexp.Regexp
+	// bounded: the statement reads the rows one at a time (a Mongoose
+	// cursor), which no other language's word means: Java's stream() comes
+	// after the rows are loaded.
+	bounded *regexp.Regexp
+	// oneRow: the read's destination holds one row (a Go struct, not a
+	// slice), so the read returns at most one.
+	oneRow func(code string, at, end int) bool
 }
 
 func eager(ps ...string) []read {
@@ -155,7 +162,7 @@ var (
 		lexctx.LangJava:   jvmSpec,
 		lexctx.LangKotlin: jvmSpec,
 		lexctx.LangJavaScript: {
-			handler: regexp.MustCompile(`\b(?:app|router|server|fastify|api|route)\s*\.\s*(?:get|post|put|patch|delete|all|route)\s*\(|@(?:Get|Post|Put|Patch|Delete)\s*\(|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)\b|\bexport\s+(?:const|async\s+function|function)\s+(?:loader|action)\b|\(\s*req\s*(?::\s*\w+)?\s*,\s*res\b`),
+			handler: regexp.MustCompile(`\b(?:app|router|server|fastify|route)\s*\.\s*(?:get|post|put|patch|delete|all|route)\s*\(|\bapi\s*\.\s*(?:get|post|put|patch|delete|all)\s*\(\s*['"\x60][^'"\x60]*['"\x60]\s*,\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|\w+\s*=>)|@(?:Get|Post|Put|Patch|Delete)\s*\(|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)\b|\bexport\s+(?:const|async\s+function|function)\s+(?:loader|action)\b|\(\s*req\s*(?::\s*\w+)?\s*,\s*res\b`),
 			// A no-argument find is never Array.prototype.find, which needs a
 			// callback: it is Mongoose, TypeORM or a driver reading everything.
 			reads: eager(
@@ -163,6 +170,8 @@ var (
 				`\.\s*find\s*\(\s*(?:\{\s*\})?\s*\)`,
 			),
 			delegate: regexp.MustCompile(`[Ss]ervice\s*$`),
+			// A Mongoose cursor or stream reads one document at a time.
+			bounded: regexp.MustCompile(`\.\s*(?:cursor|eachAsync|stream)\s*\(`),
 		},
 		lexctx.LangPython: {
 			handler: regexp.MustCompile(`@\w+\.(?:route|get|post|put|patch|delete|api_route)\s*\(|\bdef\s+\w+\s*\(\s*request\b|\b(?:APIView|ViewSet|ModelViewSet|GenericAPIView)\b|@api_view\b`),
@@ -177,6 +186,7 @@ var (
 		lexctx.LangGo: {
 			handler: regexp.MustCompile(`\bhttp\.ResponseWriter\b|\*gin\.Context\b|\becho\.Context\b|\*fiber\.Ctx\b`),
 			reads:   eager(`\.\s*Find\s*\(\s*&\s*\w+\s*\)`),
+			oneRow:  goOneRow,
 		},
 		lexctx.LangCSharp: {
 			handler: regexp.MustCompile(`\[Http(?:Get|Post|Put|Patch|Delete)\b|:\s*(?:Controller|ControllerBase|PageModel)\b|\.\s*Map(?:Get|Post|Put|Patch|Delete)\s*\(`),
@@ -226,7 +236,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if !spec.handler.MatchString(code) {
 		return nil
 	}
-	raw := string(content)
+	// The query text is read with comments blanked and strings kept: a
+	// "TODO: LIMIT 50" comment limits nothing (#1351).
+	sqlText := string(maskComments(lang, content))
 	var out []findings.Finding
 	seen := map[int]bool{}
 	for _, rd := range spec.reads {
@@ -236,13 +248,19 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			}
 			from, to := statement(code, m[0], m[1], spec.lineStmt)
 			stmt := code[from:to]
-			if limitedRe.MatchString(stmt) || sqlLimitRe.MatchString(raw[from:to]) {
+			if limitedRe.MatchString(stmt) || sqlLimitRe.MatchString(sqlText[from:to]) {
 				continue
 			}
 			if rd.lazy && lazyKeptRe.MatchString(code[from:m[0]]) {
 				continue
 			}
 			if rd.lazy && ivarRelationChained(code, from, m[0], to) {
+				continue
+			}
+			if spec.bounded != nil && spec.bounded.MatchString(stmt) {
+				continue
+			}
+			if spec.oneRow != nil && spec.oneRow(code, m[0], m[1]) {
 				continue
 			}
 			if pagedEarlier(code, from, m[0]) {
@@ -452,4 +470,52 @@ func importsModel(code, call string) bool {
 		}
 	}
 	return false
+}
+
+// maskComments blanks the comments of content and keeps everything else,
+// string literals included, at the same offsets.
+func maskComments(lang lexctx.Lang, content []byte) []byte {
+	out := []byte(string(content))
+	for _, r := range lexctx.Classify(lang, content) {
+		if r.Kind == lexctx.KindCode || r.Kind == lexctx.KindString {
+			continue
+		}
+		for k := r.Start; k < r.End; k++ {
+			if out[k] != '\n' {
+				out[k] = ' '
+			}
+		}
+	}
+	return out
+}
+
+// goFindDest is the variable a GORM Find fills: users in Find(&users).
+var goFindDest = regexp.MustCompile(`&\s*(\w+)\s*\)$`)
+
+// goOneRow reports whether a Go Find fills a variable the function declares
+// as one value, not a slice: var user User, u := User{}, p := &Profile{},
+// new(T). The last declaration before the read decides; a variable the
+// function does not declare stays a read of every row (#1351).
+func goOneRow(code string, at, end int) bool {
+	m := goFindDest.FindStringSubmatch(code[at:end])
+	if m == nil {
+		return false
+	}
+	fn := strings.LastIndex(code[:at], "\nfunc ")
+	if fn < 0 {
+		fn = 0
+	}
+	body := code[fn:at]
+	v := regexp.QuoteMeta(m[1])
+	slice := regexp.MustCompile(`\bvar\s+` + v + `\s+\[\]|\b` + v + `\s*:?=\s*(?:make\s*\(\s*)?\[\]`)
+	one := regexp.MustCompile(`\bvar\s+` + v + `\s+\*?[A-Za-z_][\w.]*\s*(?:\n|;|$)|\b` + v + `\s*:?=\s*(?:&\s*)?[A-Za-z_][\w.]*\s*\{|\b` + v + `\s*:?=\s*new\s*\(`)
+	last := func(re *regexp.Regexp) int {
+		locs := re.FindAllStringIndex(body, -1)
+		if len(locs) == 0 {
+			return -1
+		}
+		return locs[len(locs)-1][0]
+	}
+	o := last(one)
+	return o >= 0 && o > last(slice)
 }

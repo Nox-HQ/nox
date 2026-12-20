@@ -262,3 +262,42 @@ func TestSSRFReturnedCheck(t *testing.T) {
 		}
 	}
 }
+
+// A request accessor read with a key that names a URL is a URL the user
+// supplies; any other key, or a value combined into a URL, is not (#1335).
+func TestSSRFRequestAccessorSources(t *testing.T) {
+	pos := []struct{ name, path, src string }{
+		{"flask args.get", "app/views.py", "requests.get(request.args.get('url'))\n"},
+		{"flask json.get", "app/views.py", "requests.get(request.json.get('url'))\n"},
+		{"flask json subscript", "app/views.py", "requests.get(request.json['url'])\n"},
+		{"flask local from json", "app/views.py", "url = request.json['url']; requests.get(url)\n"},
+		{"flask form callback_url", "app/views.py", "target = request.form.get(\"callback_url\")\nrequests.post(target, json=body)\n"},
+		{"flask get_json webhook", "app/views.py", "requests.post(request.get_json()['webhook'])\n"},
+		{"django GET redirect", "app/views.py", "r = requests.get(request.GET.get('redirect'))\n"},
+		{"drf query_params endpoint", "app/views.py", "requests.get(request.query_params['endpoint'])\n"},
+		{"servlet getParameter", "ProxyServlet.java", "String target = request.getParameter(\"url\");\nclient.get().uri(target).retrieve();\n"},
+		{"servlet imageUrl", "ProxyServlet.java", "restTemplate.getForObject(req.getParameter(\"imageUrl\"), byte[].class);\n"},
+		{"express query subscript", "server/proxy.js", "const r = await fetch(req.query['url']);\n"},
+		{"express body target", "server/proxy.js", "await axios.get(req.body[\"target\"]);\n"},
+		{"a suffix after the user's URL", "app/views.py", "requests.get(request.args.get('url') + \"/status\")\n"},
+	}
+	for _, c := range pos {
+		if got := count(c.path, c.src); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+	neg := []struct{ name, path, src string }{
+		{"a non-URL key", "app/views.py", "requests.get(request.args.get('page'))\n"},
+		{"a path joined to a base", "app/views.py", "requests.get(BASE + request.args.get('page'))\n"},
+		{"a URL key joined to a base", "app/views.py", "requests.get(API_BASE + request.args.get('url'))\n"},
+		{"servlet non-URL key", "ProxyServlet.java", "String id = request.getParameter(\"id\");\nclient.get().uri(id).retrieve();\n"},
+		{"a key that only contains url", "app/views.py", "requests.get(request.args.get('curly'))\n"},
+		{"checked against an allowlist", "app/views.py", "url = request.args.get('url')\nif urlparse(url).hostname not in ALLOWED_HOSTS:\n    abort(400)\nrequests.get(url)\n"},
+		{"a dict that is not the request", "app/views.py", "requests.get(settings.get('url'))\n"},
+	}
+	for _, c := range neg {
+		if got := count(c.path, c.src); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
+	}
+}
