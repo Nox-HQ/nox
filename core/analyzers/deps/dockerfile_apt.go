@@ -702,6 +702,89 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 	}
 }
 
+// packageManagerUnread says why the package manager a command runs, or a
+// wrapper that runs it, may not be the image's own, or "": a write earlier
+// in the stage named it, or a directory on PATH ahead of the image's own
+// copy, or it runs from outside the system directories. A pin is only as
+// good as the program that installs it (#1352).
+//
+// Unlike the os-release exemption, which ends on any write nox cannot place,
+// this asks for evidence: a write that names the program or a directory
+// above it. A computed path or a PATH nox cannot resolve would otherwise
+// distrust every pin that follows.
+func packageManagerUnread(ws []shellWord, sw *stageWrites) string {
+	cmd, _ := unwrapAll(ws)
+	if sw == nil || len(cmd) == 0 || !pkgManagers[path.Base(cmd[0].text)] {
+		return ""
+	}
+	dirs, _, _ := commandPath(ws)
+	// Every program on the way runs the next: the wrappers, env (which
+	// unwrapOne steps over) and the package manager itself (#1359 review).
+	runs := commandPositions(ws)
+	for i, w := range ws {
+		if !runs[i] {
+			continue
+		}
+		if why := sw.programReplaced(w.text, dirs); why != "" {
+			return fmt.Sprintf("%#q at line %d (%s)", w.text, w.line, why)
+		}
+	}
+	return ""
+}
+
+// programReplaced says how the stage replaced the program prog, named by
+// its path or found on PATH, or "". Only writes nox can resolve count.
+func (sw *stageWrites) programReplaced(prog string, cmdDirs []string) string {
+	if strings.Contains(prog, "/") {
+		prog = path.Clean(prog)
+		switch {
+		case !systemBinary.MatchString(prog):
+			return "a program nox does not read"
+		case sw.resolvedWrite(prog):
+			return "the stage may have replaced it"
+		}
+		return ""
+	}
+	// Any directory on PATH that the stage wrote the name into may be
+	// searched first.
+	for _, d := range slices.Concat(cmdDirs, sw.runPathDirs, sw.pathDirs, defaultPathDirs) {
+		if sw.resolvedWrite(path.Join(d, prog)) {
+			return "the stage may have replaced " + path.Join(d, prog)
+		}
+	}
+	return ""
+}
+
+// resolvedWrite reports whether a write earlier in the stage covers target:
+// target or a directory above it, or, for a link between system binaries,
+// what the link points at (ln -sf /usr/bin/x /usr/bin/apt-get after COPY evil
+// /usr/bin/x; #1359 review). A computed path ($OUT, a command's output) is
+// not counted: it would distrust every pin after > "$LOG".
+func (sw *stageWrites) resolvedWrite(target string) bool {
+	return sw.resolvedWriteVia(target, 0)
+}
+
+func (sw *stageWrites) resolvedWriteVia(target string, depth int) bool {
+	targets := usrMergeAliases(target)
+	for _, r := range sw.written {
+		if strings.ContainsAny(r.p, "$`~") {
+			continue
+		}
+		if coversPath(r.p, r.cwd, targets) {
+			return true
+		}
+	}
+	for _, t := range targets {
+		if src, ok := sw.links[t]; ok {
+			// A cycle runs nothing the image installed.
+			if depth >= maxLinkDepth || sw.resolvedWriteVia(src, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isRemoval reports whether ws removes the paths it names: rm or unlink,
 // read through the wrappers that run it.
 func isRemoval(ws []shellWord) bool {
@@ -1667,6 +1750,8 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 				why := whyNotFailing
 				if skipper != "" {
 					trusted, why = false, "after "+skipper+", which can end the step before it runs"
+				} else if pm := packageManagerUnread(c.words, sw); pm != "" {
+					trusted, why = false, "run by "+pm+", which need not install what it names"
 				}
 				if c.defines == "" {
 					out = append(out, shellCmd{words: stripRedirections(c.words), raw: c.words, trusted: trusted, why: why})

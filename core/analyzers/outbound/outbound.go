@@ -24,6 +24,7 @@ import (
 	"context"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/analyzers/upload"
@@ -116,6 +117,63 @@ var urlField = regexp.MustCompile(`^(?:` +
 	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
 	`(?:Url|URL|Uri|_url|_uri)` + `)$`)
 
+// urlKey is a request parameter's name that names a URL or its host: url,
+// uri, callback_url, imageUrl, callback, redirect, target, endpoint, webhook,
+// link, href, src, source, feed, image, host, proxy, location, next, in any
+// case (#1368).
+const urlKey = `(?:(?i:url|uri|callback|redirect|redirect_to|target|endpoint|webhook|link|href|src|source|feed|image|host|proxy|location|next)` +
+	`|[A-Za-z]\w*_(?i:url|uri)|[a-z]\w*(?:Url|URL|Uri))`
+
+// requestAccessor is the whole argument read from the request by a framework
+// accessor, under a literal key that names a URL (#1335): Flask and Django
+// request.args.get('url'), request.json['url'], request.get_json()['url'],
+// a servlet's getParameter("url"), Express req.query['url']. Any other key
+// (page, id) is not a URL. The accessor starts the expression: joined to a
+// base, it only varies the path; followed by a suffix, the host is still
+// the user's.
+var requestAccessor = regexp.MustCompile(`^(?:` +
+	`request\.(?:args|form|values|json|GET|POST|query_params|data|get_json\([^()]*\))` +
+	`(?:\.get\(\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*(?:,[^()]*)?\)|\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\])` +
+	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getParameter\(\s*"` + urlKey + `"\s*\)` +
+	`|req(?:uest)?\.(?:query|body|params)\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\]` +
+	`)`)
+
+// schemePrefix is a literal scheme put before a value, in a concatenation or
+// an f-string: 'http://' + request.args.get('host'), f"https://{...}". What
+// follows is the host, so the user's (#1368).
+var (
+	schemeConcat  = regexp.MustCompile(`^['"]https?://['"]\s*\+\s*`)
+	fstringLead   = regexp.MustCompile(`^[fF]["'](?:https?://)?\{([^{}]*)\}`)
+	accessorByKey = regexp.MustCompile(`^request\.(?:args|form|values|json|GET|POST|query_params|data)\.get\(\s*([A-Z][A-Z0-9_]*)\s*(?:,[^()]*)?\)`)
+)
+
+// requestKeyed reports whether e reads the request under a key that names a
+// URL: by a literal (requestAccessor), or by a constant the window binds to
+// one (request.args.get(KEY) after KEY = 'url'), after any literal scheme.
+func requestKeyed(e, window string) bool {
+	if m := fstringLead.FindStringSubmatch(e); m != nil {
+		e = strings.TrimSpace(m[1])
+	} else if loc := schemeConcat.FindStringIndex(e); loc != nil {
+		e = e[loc[1]:]
+	}
+	if requestAccessor.MatchString(e) {
+		return true
+	}
+	if m := accessorByKey.FindStringSubmatch(e); m != nil {
+		return regexp.MustCompile(`(?m)^\s*` + m[1] + `\s*=\s*['"]` + urlKey + `['"]\s*$`).MatchString(window)
+	}
+	return false
+}
+
+// destructuredFromRequest reports whether the local name was destructured
+// from the request under a key that names a URL: const { url } = req.query.
+func destructuredFromRequest(name, window string) bool {
+	if !regexp.MustCompile(`^` + urlKey + `$`).MatchString(name) {
+		return false
+	}
+	return regexp.MustCompile(`\{[^{}]*\b` + regexp.QuoteMeta(name) + `\b[^{}]*\}\s*=\s*(?:await\s+)?req(?:uest)?\.(?:query|body|params)\b`).MatchString(window)
+}
+
 // wrapped is a URL expression wrapped in a conversion that does not change
 // where it points: URI.create(x), new URL(x), x.trim().
 var (
@@ -148,11 +206,14 @@ func userURL(expr, window string, depth int) bool {
 	if configured.MatchString(e) {
 		return false
 	}
-	if urlField.MatchString(e) {
+	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
 	}
 	if depth >= 3 || !identRe.MatchString(e) {
 		return false
+	}
+	if destructuredFromRequest(e, window) {
+		return true
 	}
 	q := regexp.QuoteMeta(e)
 	if regexp.MustCompile(`@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
@@ -176,7 +237,16 @@ var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\
 // says who may call this server, not where it may call.
 var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|permitted)_?(?:[a-z0-9]+_?){0,4}?(?:list|hosts?|domains?)\b|whitelist|is_?private|isPrivate|isLoopback|` +
 	`isSiteLocal|isLinkLocal|isAnyLocal|is_global|ipaddress\.|validate_?(?:url|uri|webhook|callback|destination|target)|` +
-	`assert_?safe|safe_?url|isSafeUrl|url_has_allowed_host_and_scheme|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)`)
+	`assert_?safe|safe_?url|isSafeUrl|url_has_allowed_host_and_scheme|ssrf|block(?:ed)?_?(?:hosts?|ips?|ranges?)|deny_?list|private_?(?:ip|address|range)|` +
+	// A set named only ALLOWED or TRUSTED (#1368).
+	`\b(?-i:ALLOWED|TRUSTED|PERMITTED)\b`)
+
+// prefixGuard is a prefix check whose literal ends the host with a slash:
+// what follows can only be a path on that host (#1368). Without the slash,
+// https://api.example.com.evil passes. It is read on the unmasked text, as
+// the literal is the check; the match covers only the call's name, which is
+// the same in the masked window.
+var prefixGuard = regexp.MustCompile(`\b(?:startswith|startsWith|hasPrefix|HasPrefix|starts_with)\s*\((?:\s*[\w$.]+\s*,)?\s*['"]https?://[^'"/\s]+/`)
 
 // checksDestination reports whether the window checks the destination of the
 // URL that is requested. window is masked: a check named in a comment, a log
@@ -208,10 +278,16 @@ var destinationCheck = regexp.MustCompile(`(?i)(?:allow(?:ed)?|approved|trusted|
 // line, with the request at [reqStart, reqEnd). A check counts only before
 // the request ends (#1336): one after it, even on the same line, runs too
 // late.
-func checksDestination(window, url string, reqStart, reqEnd int) bool {
+func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
 	f := flowNames(url, window, reqStart)
 	depth := parenDepths(window)
-	for _, m := range destinationCheck.FindAllStringIndex(window, -1) {
+	checks := destinationCheck.FindAllStringIndex(window, -1)
+	for _, m := range prefixGuard.FindAllStringIndex(raw, -1) {
+		name := strings.IndexByte(raw[m[0]:m[1]], '(')
+		checks = append(checks, []int{m[0], m[0] + name})
+	}
+	sort.Slice(checks, func(i, j int) bool { return checks[i][0] < checks[j][0] })
+	for _, m := range checks {
 		// allowed_hosts= inside a call is a keyword argument of that call,
 		// not a declaration (#1341).
 		if (m[0] >= reqEnd && !receiverHolds(window, m[0], reqStart)) || depth[m[0]] == 0 && declared.MatchString(window[m[1]:]) {
@@ -1094,7 +1170,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
-			if sp.parse && requestedLater(mask, text, specs, m[0], end) {
+			if sp.parse && (requestedLater(mask, text, specs, m[0], end) || readForHost(mask, end)) {
 				continue
 			}
 			window := windowAbove(text, m[0], 40)
@@ -1102,7 +1178,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
-			if checksDestination(w, url, reqStart, reqEnd) {
+			raw := text[m[0]-reqStart : m[0]-reqStart+len(w)]
+			if checksDestination(w, raw, url, reqStart, reqEnd) {
 				continue
 			}
 			line := lexctx.LineForOffset(content, m[0])
@@ -1190,4 +1267,14 @@ func splitTop(mask []byte, text string, from, to int) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// hostRead is a parsed URL read only for where it points.
+var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort)\s*\(`)
+
+// readForHost reports whether the parse call closing at end is read only for
+// its host: URI.create(u).getHost() feeds a check, it requests nothing
+// (#1368).
+func readForHost(mask []byte, end int) bool {
+	return hostRead.Match(mask[end+1:])
 }
