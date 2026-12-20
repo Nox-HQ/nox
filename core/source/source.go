@@ -38,7 +38,11 @@ var testSuffixes = []string{
 // it would silently drop findings rather than merely quieten fixtures.
 // src/testfixtures/ is Gradle's java-test-fixtures source set: code shared
 // between test suites, never shipped (Kafka's SmokeTestDriver lives there).
-var testDirs = []string{"testdata/", "__tests__/", "src/test/", "src/tests/", "src/testfixtures/", "cypress/"}
+var testDirs = []string{"testdata/", "__tests__/", "src/test/", "src/tests/", "src/testfixtures/",
+	// Cypress's own folders only: a package named cypress (pkg/cypress/,
+	// a monorepo's packages/cypress/ plugin) is source (#1361).
+	"cypress/e2e/", "cypress/integration/", "cypress/support/", "cypress/fixtures/",
+	"cypress/component/", "cypress/plugins/"}
 
 // testBases are whole file names that are test code: Django's per-app
 // tests.py and pytest's conftest.py (#1351).
@@ -63,6 +67,10 @@ func IsTestPath(p string) bool {
 		}
 	}
 	if strings.HasPrefix(base, "test_") || slices.Contains(testBases, base) {
+		return true
+	}
+	// cypress/ at the repository root is the Cypress project folder.
+	if strings.HasPrefix(lower, "cypress/") {
 		return true
 	}
 	for _, d := range testDirs {

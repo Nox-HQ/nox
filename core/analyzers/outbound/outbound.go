@@ -116,6 +116,24 @@ var urlField = regexp.MustCompile(`^(?:` +
 	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
 	`(?:Url|URL|Uri|_url|_uri)` + `)$`)
 
+// urlKey is a request parameter's name that names a URL: url, uri,
+// callback_url, imageUrl, callback, redirect, target, endpoint, webhook.
+const urlKey = `(?:url|uri|[A-Za-z]\w*_(?:url|uri)|[a-z]\w*(?:Url|URL|Uri)|callback|redirect|redirect_to|target|endpoint|webhook)`
+
+// requestAccessor is the whole argument read from the request by a framework
+// accessor, under a literal key that names a URL (#1335): Flask and Django
+// request.args.get('url'), request.json['url'], request.get_json()['url'],
+// a servlet's getParameter("url"), Express req.query['url']. Any other key
+// (page, id) is not a URL. The accessor starts the expression: joined to a
+// base, it only varies the path; followed by a suffix, the host is still
+// the user's.
+var requestAccessor = regexp.MustCompile(`^(?:` +
+	`request\.(?:args|form|values|json|GET|POST|query_params|data|get_json\(\))` +
+	`(?:\.get\(\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*(?:,[^()]*)?\)|\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\])` +
+	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getParameter\(\s*"` + urlKey + `"\s*\)` +
+	`|req(?:uest)?\.(?:query|body|params)\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\]` +
+	`)`)
+
 // wrapped is a URL expression wrapped in a conversion that does not change
 // where it points: URI.create(x), new URL(x), x.trim().
 var (
@@ -148,7 +166,7 @@ func userURL(expr, window string, depth int) bool {
 	if configured.MatchString(e) {
 		return false
 	}
-	if urlField.MatchString(e) {
+	if urlField.MatchString(e) || requestAccessor.MatchString(e) {
 		return true
 	}
 	if depth >= 3 || !identRe.MatchString(e) {
