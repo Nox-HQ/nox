@@ -273,3 +273,54 @@ func TestOsReleaseExemptionAndSystemBinaries(t *testing.T) {
 		})
 	}
 }
+
+// #1339 review: a replaced binary called by its bare name, and a package
+// file installed with dpkg or apt, end the os-release exemption.
+func TestOsReleaseExemptionAndBareNames(t *testing.T) {
+	drops := map[string]string{
+		"COPY over /usr/bin/foo, run foo":         "COPY evil /usr/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY over /usr/local/bin/foo, run foo":   "COPY evil /usr/local/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY into /usr/local/bin/, run foo":      "COPY bin/ /usr/local/bin/\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"ENV PATH prepends /tmp, COPY into it":    "ENV PATH=/tmp:$PATH\nCOPY evil /tmp/update-ca-certificates\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"env PATH=/tmp foo after COPY /tmp/foo":   "COPY evil /tmp/foo\nRUN env PATH=/tmp foo && . /etc/os-release && " + expatPin + "\n",
+		"legacy ENV PATH form":                    "ENV PATH /tmp:$PATH\nCOPY evil /tmp/tool\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"PATH= prefix on the command":             "COPY evil /opt/x/tool\nRUN PATH=/opt/x tool && . /etc/os-release && " + expatPin + "\n",
+		"export PATH in the same RUN":             "COPY evil /opt/x/tool\nRUN export PATH=/opt/x:$PATH && tool && . /etc/os-release && " + expatPin + "\n",
+		"PATH from another variable":              "ENV PATH=$TOOLS:$PATH\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"same basename written elsewhere":         "COPY evil /opt/bin/foo\nRUN foo && . /etc/os-release && " + expatPin + "\n",
+		"cp over a PATH binary, same RUN":         "RUN cp /tmp/x /usr/local/bin/foo && foo && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an ENV PATH dir":   "ENV PATH=/opt/x:$PATH\nCOPY tools/ /opt/x/\nRUN tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto a PATH= dir":       "COPY tools/ /opt/y/\nRUN PATH=/opt/y:$PATH tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an exported dir":   "COPY tools/ /opt/z/\nRUN export PATH=/opt/z:$PATH && tool && . /etc/os-release && " + expatPin + "\n",
+		"COPY a directory onto an env PATH dir":   "COPY tools/ /opt/w/\nRUN env PATH=/opt/w tool && . /etc/os-release && " + expatPin + "\n",
+		"dpkg -i a package file":                  "RUN dpkg -i /tmp/x.deb && . /etc/os-release && " + expatPin + "\n",
+		"apt-get install a package file":          "RUN apt-get install -y ./x.deb && . /etc/os-release && " + expatPin + "\n",
+		"apt install a package file, earlier RUN": "RUN apt install -y /tmp/x.deb\nRUN . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+			if !degradationMentions(r.deg, "libexpat1 pinned, after") {
+				t.Errorf("the scan should say what may skip the pin: %v", r.deg.Items())
+			}
+		})
+	}
+	keeps := map[string]string{
+		"docker's install recipe":             "RUN apt-get update && apt-get install -y ca-certificates curl && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && . /etc/os-release && " + expatPin + "\n",
+		"venv on PATH, nothing written there": "ENV PATH=/opt/venv/bin:$PATH\nRUN apt-get update && . /etc/os-release && " + expatPin + "\n",
+		"COPY elsewhere, bare system tool":    "WORKDIR /app\nCOPY . .\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+		"shell builtins after a PATH change":  "ENV PATH=$TOOLS:$PATH\nRUN echo hi && test -d /x && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinned(t, []byte(golangFrom+run), golangBookwormStatus)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the exemption should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+}
