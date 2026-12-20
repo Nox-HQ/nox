@@ -146,12 +146,47 @@ func TestSSRFCheckIsUsedAndCurrent(t *testing.T) {
 // result of request.getParameter("url") is not all of request.
 func TestFlowNamesTraceAMethodsReceiver(t *testing.T) {
 	w := "String u = imageUrl.replace(a, b);\nString v = request.getParameter(\"url\");\n"
-	f := flowNames("u", w)
+	f := flowNames("u", w, len(w))
 	if !f.has("imageUrl", 0) {
 		t.Errorf("imageUrl.replace(a, b) should trace to imageUrl: %v", f)
 	}
-	g := flowNames("v", w)
+	g := flowNames("v", w, len(w))
 	if len(g["request"]) > 0 {
 		t.Errorf("request.getParameter(...) must not put request on the flow: %v", g)
+	}
+}
+
+// #1336: residual false negatives after #1327. A check counts only when it
+// decides whether the request runs: on the value requested, before the
+// request, with its own result as the condition.
+func TestSSRFResidualsAfter1327(t *testing.T) {
+	pos := []struct{ name, path, src string }{
+		{"hop reassigned between the check and the request", "server/a.ts", "let target = req.body.callbackUrl;\nfor (let i = 0; i < 5; i++) {\n  if (!isAllowedHost(target)) throw err;\n  target = body.redirectUrl;\n  await fetch(target);\n}\n"},
+		{"check nested under an unrelated if", "server/a.ts", "if (DEBUG) console.log(isPrivate(webhook.url));\nawait fetch(webhook.url);\n"},
+		{"ternary whose result is only logged", "server/a.ts", "console.log(isPrivate(webhook.url) ? 'private' : 'public');\nawait fetch(webhook.url);\n"},
+		{"check after the request on the same line", "server/a.ts", "await fetch(webhook.url); if (!isAllowedHost(webhook.url)) throw err;\n"},
+		{"predicate as the then-statement of an unrelated if", "server/a.ts", "if (DEBUG) isPrivate(webhook.url);\nawait fetch(webhook.url);\n"},
+		{"check returned inside a response body", "server/a.ts", "if (req.query.debug) {\n  return res.send(String(isPrivate(webhook.url)));\n}\nawait fetch(webhook.url);\n"},
+		{"python: check in the body of an unrelated if", "app/hooks.py", "if DEBUG: is_private(hook.url)\nrequests.post(hook.url)\n"},
+		{"alias reassigned before the check", "server/a.ts", "let host = new URL(webhook.url).hostname;\nhost = config.defaultHost;\nif (!ALLOWED_HOSTS.has(host)) throw err;\nawait fetch(webhook.url);\n"},
+	}
+	for _, c := range pos {
+		if got := count(c.path, c.src); got != 1 {
+			t.Errorf("%s: %d findings, want 1", c.name, got)
+		}
+	}
+	neg := []struct{ name, path, src string }{
+		{"each hop checked before its request", "server/a.ts", "let target = req.body.callbackUrl;\nfor (let i = 0; i < 5; i++) {\n  if (!isAllowedHost(target)) throw err;\n  const r = await fetch(target);\n  target = r.headers.get('location');\n}\n"},
+		{"guard under an outer if", "server/a.ts", "if (webhook) {\n  if (!isAllowedHost(webhook.url)) throw err;\n}\nawait fetch(webhook.url);\n"},
+		{"ternary picking the url", "server/a.ts", "const target = ALLOWED_HOSTS.includes(new URL(webhook.url).host) ? webhook.url : FALLBACK;\nawait fetch(webhook.url);\n"},
+		{"else-if guard", "server/a.ts", "if (!webhook) return;\nelse if (isPrivate(webhook.url)) throw err;\nawait fetch(webhook.url);\n"},
+		{"python guard on one line", "app/hooks.py", "if is_private(hook.url): raise ValueError()\nrequests.post(hook.url)\n"},
+		{"any() of the allowlist", "app/hooks.py", "host = urlparse(hook.url).hostname\nif not any(host.endswith(d) for d in ALLOWED_DOMAINS):\n    raise ValueError()\nrequests.post(hook.url)\n"},
+		{"guard and request on one line", "server/a.ts", "if (!isAllowedHost(webhook.url)) throw err; await fetch(webhook.url);\n"},
+	}
+	for _, c := range neg {
+		if got := count(c.path, c.src); got != 0 {
+			t.Errorf("%s: %d findings, want 0", c.name, got)
+		}
 	}
 }
