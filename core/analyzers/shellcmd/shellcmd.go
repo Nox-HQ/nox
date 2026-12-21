@@ -632,8 +632,12 @@ func passedWhole(cmd, above string) bool {
 	if rhs == "" || continuesOnNextLine(above[last[1]:]) {
 		return false // String command =\n  "convert " + size ...
 	}
-	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs)
+	// c = cmd, where cmd is a route parameter: still the request (#1371).
+	return wholeValue.MatchString(rhs) && !requestValue.MatchString(rhs) && !requestBound(rhs, above)
 }
+
+// rootName is the name an expression starts from: job in job.command.
+var rootName = regexp.MustCompile(`^[$@]?[A-Za-z_]\w*`)
 
 // continuesOnNextLine reports whether the expression goes on to the next
 // line: the next line starts with an operator. One ending in an operator is
@@ -657,6 +661,11 @@ var pyRoute = regexp.MustCompile(`@\w+(?:\.\w+)*\.(?:route|get|post|put|patch|de
 // in Java or Kotlin), a parameter of a Python route handler, or a name
 // destructured from req.query, req.body and the like (#1369 review).
 func requestBound(name, above string) bool {
+	// job.command, job.getCommand(): a field of a request-bound value is
+	// the request's too (#1371).
+	if root := rootName.FindString(name); root != "" && root != name {
+		return requestBound(root, above)
+	}
 	q := regexp.QuoteMeta(name)
 	if regexp.MustCompile(requestAnnotation + `(?:final\s+)?(?:[\w.<>\[\]?]+\s+)?` + q + `\b`).MatchString(above) {
 		return true
@@ -670,7 +679,10 @@ func requestBound(name, above string) bool {
 		return false
 	}
 	d := defs[len(defs)-1]
-	if !regexp.MustCompile(`\b` + q + `\b`).MatchString(above[d[2]:d[3]]) {
+	param, ok := pyParam(above, d[2], name)
+	if !ok || pyDependency.MatchString(param) {
+		// A FastAPI dependency (= Depends(...), Security(...), or either in
+		// Annotated[...]) is built by the server, not read from the request.
 		return false
 	}
 	// The decorators directly above the def.
@@ -686,6 +698,49 @@ func requestBound(name, above string) bool {
 		}
 	}
 	return false
+}
+
+// pyDependency marks a FastAPI parameter the server injects.
+var pyDependency = regexp.MustCompile(`\b(?:Depends|Security)\s*\(`)
+
+// pyParam is the text of the parameter called name in the Python signature
+// whose parameter list starts at open (just after its parenthesis), with its
+// annotation and default.
+func pyParam(src string, open int, name string) (string, bool) {
+	depth, start := 0, open
+	for i := open; i < len(src); i++ {
+		switch src[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return matchParam(src[start:i], name)
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				if p, ok := matchParam(src[start:i], name); ok {
+					return p, true
+				}
+				start = i + 1
+			}
+		}
+	}
+	return "", false
+}
+
+// matchParam returns p when it declares name (name, name: T, name=v,
+// *name, **name).
+func matchParam(p, name string) (string, bool) {
+	t := strings.TrimLeft(strings.TrimSpace(p), "*")
+	n := t
+	if i := strings.IndexAny(t, ":="); i >= 0 {
+		n = t[:i]
+	}
+	if strings.TrimSpace(n) == name {
+		return t, true
+	}
+	return "", false
 }
 
 // requestValue is a value read from the request: passed whole to a shell, it
