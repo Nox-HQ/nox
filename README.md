@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1558 built-in rules** across five analyzer suites:
+Nox ships with **1560 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -295,6 +295,8 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | AUDIT-001 | A handler or service that deletes a record, or changes an account's role, status, enabled/active flag, permissions or owner, without the audit call its own file makes for its other changes, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; registration, import, housekeeping deletes (sessions, tokens) and calls into a service that may audit are not reported (CWE-778) |
 | UPLOAD-001 | An uploaded file, bytes read from it or the raw request body written to the server's filesystem in Python, JavaScript/TypeScript or Java, with no extension, content-type, magic-byte or allowlist check in the function (CWE-434) |
 | FILEPATH-001 | A file created, overwritten or appended to under the function's own base directory joined with a name it was handed -- a parameter (or a property of one, such as `dto.memoName` or an upload's `originalname`), a request field or the uploaded file's client-side name -- with no leaf reduction (`basename`, `getFileName`, `secure_filename`) or containment check (`normalize().startsWith`, `path.relative`, `filepath.IsLocal`), in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; identifiers (ids, keys, numeric or UUID parameters), generated names, a whole path handed in, and CLI/example/script code are not reported (CWE-73) |
+| ARCHIVE-001 | An archive entry (tar or zip) written to a path built from its name with no check that the path stays inside the destination (CWE-22). Go: `archive/tar` and `archive/zip` extraction through `os.Create`, `os.OpenFile`, `os.WriteFile`, `os.MkdirAll`, `os.Symlink` and the like, including through a helper in the same file. Extraction through an `*os.Root`, a base name, or `securejoin` is not reported |
+| ARCHIVE-002 | Archive extraction that checks entry paths as text (`filepath.Join` with `strings.HasPrefix`, `filepath.Rel`, `filepath.IsLocal`, a `..` test) while also creating symbolic or hard links from the archive (CWE-59): the check describes the path, not what the file system resolves it to. Not reported when the extraction creates no links or goes through an `*os.Root` |
 | CRYPTO-004 | A credential kept in a database column as it came: a password column (SQLAlchemy, Django, JPA/Hibernate, TypeORM, Mongoose, Sequelize, Prisma, GORM, EF Core, Doctrine, Laravel or Rails migration, or a CREATE TABLE) in a repository that hashes no password anywhere, or a password reset, invite or verification token, API key, client/webhook/TOTP secret or third-party password whose model neither hashes nor encrypts it and that no line in the repository digests on its way in (CWE-256) |
 | CRYPTO-005 | A padding oracle: a catch clause for a padding error (`BadPaddingException`, a `PaddingError` type), or a condition on a caught error that tests it for a padding failure (`bad decrypt`, `wrong final block length`, "Padding is incorrect"), answered on its own by a return, throw or response, so a client can tell a padding failure from any other and decrypt CBC ciphertext byte by byte; all source languages (CWE-203) |
 
