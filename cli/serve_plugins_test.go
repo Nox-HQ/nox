@@ -38,6 +38,7 @@ func TestServePluginHost(t *testing.T) {
 		name        string
 		enabled     bool
 		noxYAML     string // the workspace's .nox.yaml, if any
+		optIn       bool   // the operator sets the project-policy opt-in
 		wantPlugins []string
 		notHosted   []string
 		wantWarn    []string
@@ -53,10 +54,19 @@ func TestServePluginHost(t *testing.T) {
 			wantWarn: []string{"nox/not-a-plugin", "proxy.golang.org"},
 		},
 		{
-			// The workspace's .nox.yaml is the policy, as for a scan of it:
-			// widening the allowlist admits the plugin through MCP too.
-			name:        "the workspace policy widens what is hosted",
+			// The workspace is not the operator: its .nox.yaml does not
+			// widen what an MCP client may start.
+			name:        "the workspace policy does not widen what is hosted",
 			enabled:     true,
+			noxYAML:     "plugin_policy:\n  allowed_network_hosts: [\"proxy.golang.org\"]\n",
+			wantPlugins: []string{"nox/authtest"},
+			notHosted:   []string{"nox/nettest"},
+		},
+		{
+			// With the operator's opt-in it does, as before.
+			name:        "the workspace policy widens with the operator's opt-in",
+			enabled:     true,
+			optIn:       true,
 			noxYAML:     "plugin_policy:\n  allowed_network_hosts: [\"proxy.golang.org\"]\n",
 			wantPlugins: []string{"nox/authtest", "nox/nettest"},
 		},
@@ -69,6 +79,11 @@ func TestServePluginHost(t *testing.T) {
 				InstalledPlugin{Name: "nox/nettest", Version: "1.0.0", BinaryPath: netBin, Track: "core-analysis"},
 			)
 
+			if tc.optIn {
+				t.Setenv(trustProjectPluginPolicyEnv, "1")
+			} else {
+				t.Setenv(trustProjectPluginPolicyEnv, "")
+			}
 			root := t.TempDir()
 			if tc.noxYAML != "" {
 				if err := os.WriteFile(filepath.Join(root, ".nox.yaml"), []byte(tc.noxYAML), 0o644); err != nil {

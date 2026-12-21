@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	nox "github.com/nox-hq/nox/core"
 	"github.com/nox-hq/nox/registry"
+	"github.com/nox-hq/nox/registry/oci"
 )
 
 // runInstall reads .nox.yaml's plugins.required block and installs every
@@ -24,11 +26,13 @@ import (
 func runInstall(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	var (
-		root  string
-		quiet bool
+		root              string
+		quiet             bool
+		projectRegistries bool
 	)
 	fs.StringVar(&root, "root", ".", "project root containing .nox.yaml")
 	fs.BoolVar(&quiet, "quiet", false, "suppress per-plugin progress lines")
+	fs.BoolVar(&projectRegistries, "project-registries", false, "also resolve from the registries .nox.yaml lists (plugins.registries), for this install only")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -50,24 +54,16 @@ func runInstall(args []string) int {
 		return 2
 	}
 
-	// Merge any project-declared registries into state for the duration
-	// of this install. We don't persist them — they live in .nox.yaml.
-	for _, r := range cfg.Plugins.Registries {
-		src := parseRegistryRef(r)
-		if src.URL == "" {
-			continue
-		}
-		alreadyHave := false
-		for _, existing := range st.Sources {
-			if existing.URL == src.URL {
-				alreadyHave = true
-				break
-			}
-		}
-		if !alreadyHave {
-			st.Sources = append(st.Sources, src)
-		}
+	// The registries a project lists are the project's, not the operator's:
+	// they are consulted only when the operator passes --project-registries,
+	// and only for this install. They are never written into the state.
+	operatorSources := st.Sources
+	if projectRegistries {
+		st.Sources = withRegistries(st.Sources, cfg.Plugins.Registries)
+	} else if len(cfg.Plugins.Registries) > 0 {
+		fmt.Fprintf(os.Stderr, "[install] plugins.registries in .nox.yaml was not used; pass --project-registries to use it for this install, or add a registry with `nox registry add`.\n")
 	}
+	noteIgnoredTrustPolicy("[install]", &cfg.Plugins)
 
 	if len(st.Sources) == 0 {
 		fmt.Fprintln(os.Stderr, "no registries configured (default registry should auto-add — try `nox doctor`)")
@@ -86,6 +82,7 @@ func runInstall(args []string) int {
 		}
 	}
 
+	st.Sources = operatorSources
 	if err := SaveState(statePath, st); err != nil {
 		fmt.Fprintf(os.Stderr, "error: saving state: %v\n", err)
 		return 2
@@ -126,22 +123,14 @@ func autoInstallProjectPlugins(root string, pcfg *nox.PluginsConfig, quiet, offl
 		return 1
 	}
 
-	for _, r := range pcfg.Registries {
-		src := parseRegistryRef(r)
-		if src.URL == "" {
-			continue
-		}
-		alreadyHave := false
-		for _, existing := range st.Sources {
-			if existing.URL == src.URL {
-				alreadyHave = true
-				break
-			}
-		}
-		if !alreadyHave {
-			st.Sources = append(st.Sources, src)
-		}
+	// The project being scanned may ask for plugins, but it does not choose
+	// where they come from or how far they are trusted: those are the
+	// operator's (state, flags, environment). A registry or trust policy the
+	// project names is reported and not used.
+	if len(pcfg.Registries) > 0 {
+		fmt.Fprintf(os.Stderr, "[plugins] plugins.registries in the scanned project's .nox.yaml was not used: plugins are installed only from the registries you configured (`nox registry add`).\n")
 	}
+	noteIgnoredTrustPolicy("[plugins]", pcfg)
 
 	if !quiet {
 		fmt.Printf("[plugins] auto-installing %d required plugin(s) from .nox.yaml\n", len(missing))
@@ -163,6 +152,38 @@ func autoInstallProjectPlugins(root string, pcfg *nox.PluginsConfig, quiet, offl
 		return 1
 	}
 	return 0
+}
+
+// withRegistries returns sources plus each registry ref not already among
+// them, as a new slice: the caller's sources are left as they were.
+func withRegistries(sources []registry.Source, refs []string) []registry.Source {
+	out := append([]registry.Source(nil), sources...)
+	for _, r := range refs {
+		src := parseRegistryRef(r)
+		if src.URL == "" {
+			continue
+		}
+		have := false
+		for _, existing := range out {
+			if existing.URL == src.URL {
+				have = true
+				break
+			}
+		}
+		if !have {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+// noteIgnoredTrustPolicy says that plugins.trust_policy in a project's
+// .nox.yaml was not applied, and how the operator chooses one.
+func noteIgnoredTrustPolicy(prefix string, pcfg *nox.PluginsConfig) {
+	if strings.TrimSpace(pcfg.TrustPolicy) == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "%s plugins.trust_policy in .nox.yaml was not applied; the trust policy is the operator's: pass --trust-policy to `nox plugin install`, or set %s.\n", prefix, pluginTrustPolicyEnv)
 }
 
 // unsatisfiedRequired returns the plugins.required specs the installed state
@@ -218,12 +239,16 @@ func installOne(name, constraint string, st *State) error {
 		return nil
 	}
 
-	client := newRegistryClient(st)
 	// Enforce the operator's trust policy here too: this path drives .nox.yaml
-	// plugins.required installs (including scan-time auto-install), so a
-	// fail-open store would auto-install an unverified plugin during a scan.
+	// plugins.required installs (including scan-time auto-install). The
+	// policy is the operator's (NOX_PLUGIN_TRUST_POLICY, else "default"),
+	// never the project's, and the store refuses before it unpacks.
 	policyName := resolveTrustPolicy("", false, false, false)
-	store := newOCIStoreWithPolicy(policyName)
+	store, err := newOCIStoreWithPolicy(policyName)
+	if err != nil {
+		return err
+	}
+	client := newRegistryClient(st)
 	ctx := context.Background()
 
 	ve, err := client.Resolve(ctx, name, constraint, registry.WithNoxVersion(version))
@@ -235,6 +260,10 @@ func installOne(name, constraint string, st *State) error {
 	}
 
 	artifact, err := store.Fetch(ctx, name, ve)
+	var refused *oci.TrustError
+	if errors.As(err, &refused) {
+		return fmt.Errorf("blocked by trust policy %q: %w", policyName, err)
+	}
 	if err != nil {
 		return fmt.Errorf("fetching: %w", err)
 	}

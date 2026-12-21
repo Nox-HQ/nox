@@ -1005,8 +1005,11 @@ allowed root that points outside it is refused.
 default because a plugin call starts the plugin's process on the agent's
 behalf. Each plugin passes the checks a scan applies before running one: its
 binary exists and matches the digest recorded at install, and its track's
-safety profile is enforced under the `plugin_policy` in the first allowed
-root's `.nox.yaml`. A plugin that fails a check is named on stderr and the
+safety profile is enforced, with the `plugin_policy` in the first allowed
+root's `.nox.yaml` applied only when the operator sets
+`NOX_TRUST_PROJECT_PLUGIN_POLICY=1` (without it, that block can only drop
+track profiles). That variable trusts the `plugin_policy` of every root the
+server is pointed at, so set it only when every one of them is your own. A plugin that fails a check is named on stderr and the
 others are still hosted. `plugin.call_tool` runs a plugin against a root under
 the allowed ones (the first allowed root when none is given, and the same root
 in `workspace_root` and `input.workspace_root`) and is rate-limited like

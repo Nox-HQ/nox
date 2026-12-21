@@ -82,9 +82,7 @@ func TestPluginUpdateRestoresAMissingBinary(t *testing.T) {
 	srv := servePluginArtifact(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	if err := os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
@@ -131,7 +129,7 @@ func TestPluginListFlagsAChangedBinary(t *testing.T) {
 	srv := servePluginArtifact(t)
 	setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)
@@ -161,7 +159,7 @@ func TestPluginRestoreRefusesChangedRegistryBytes(t *testing.T) {
 	srv, setArtifact := servePluginArtifactMutable(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)
@@ -200,7 +198,7 @@ func TestPluginRestoreOfALegacyInstallWarnsAndFetches(t *testing.T) {
 	srv := servePluginArtifact(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)
