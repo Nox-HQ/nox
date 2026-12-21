@@ -69,6 +69,14 @@ func TestConfiguredCommandIsRatedBelowHigh(t *testing.T) {
 		// ---- #1371: a field of a request-bound value, a re-bound route parameter ----
 		{"spring @RequestBody field", "src/main/java/a/A.java", "@PostMapping(\"/jobs\")\npublic String run(@RequestBody Job job) {\n    Runtime.getRuntime().exec(job.command);\n    return \"ok\";\n}\n", findings.SeverityHigh},
 		{"spring @RequestBody getter", "src/main/java/a/A.java", "@PostMapping(\"/jobs\")\npublic String run(@RequestBody Job job) {\n    new ProcessBuilder(\"sh\", \"-c\", job.getCommand()).start();\n    return \"ok\";\n}\n", findings.SeverityHigh},
+		// a FastAPI dependency is server-side configuration, not the request
+		{"fastapi Depends parameter field", "app/main.py", "@app.post(\"/build\")\ndef build(settings: Settings = Depends(get_settings)):\n    subprocess.run(settings.build_cmd, shell=True)\n", findings.SeverityMedium},
+		{"fastapi Depends parameter, annotated", "app/main.py", "@app.post(\"/build\")\ndef build(settings: Annotated[Settings, Depends(get_settings)]):\n    subprocess.run(settings.build_cmd, shell=True)\n", findings.SeverityMedium},
+		{"fastapi Security parameter", "app/main.py", "@app.post(\"/build\")\nasync def build(user: User = Security(current_user, scopes=[\"admin\"])):\n    subprocess.run(user.shell, shell=True)\n", findings.SeverityMedium},
+		{"fastapi Depends beside a request parameter", "app/main.py", "@app.post(\"/run\")\ndef run(cmd: str, settings: Settings = Depends(get_settings)):\n    subprocess.run(cmd, shell=True)\n", findings.SeverityHigh},
+		{"fastapi multi-line signature, Depends", "app/main.py", "@app.post(\"/build\")\ndef build(\n    job: Job,\n    settings: Settings = Depends(get_settings),\n):\n    subprocess.run(settings.build_cmd, shell=True)\n", findings.SeverityMedium},
+		{"fastapi multi-line signature, the body field", "app/main.py", "@app.post(\"/build\")\ndef build(\n    job: Job,\n    settings: Settings = Depends(get_settings),\n):\n    subprocess.run(job.command, shell=True)\n", findings.SeverityHigh},
+		{"route star parameter", "app/views.py", "@app.route(\"/run\")\ndef run(*cmds):\n    os.system(cmds)\n", findings.SeverityHigh},
 		{"fastapi body-model field", "app/main.py", "@app.post(\"/jobs\")\ndef run(job: Job):\n    subprocess.run(job.command, shell=True)\n", findings.SeverityHigh},
 		{"flask route parameter re-bound", "app/views.py", "@app.route(\"/run/<cmd>\")\ndef run(cmd):\n    c = cmd\n    os.system(c)\n", findings.SeverityHigh},
 		{"java bound on the next line", "src/main/java/a/A.java", "String command =\n    base;\nRuntime.getRuntime().exec(command);\n", findings.SeverityHigh},
