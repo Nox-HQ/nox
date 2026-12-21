@@ -76,7 +76,7 @@ func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
 			closeAt := blockClose(sans, bl)
 			// A branch that exits never reaches the serve, so the value it
 			// leaves does not count (#1365 review): else { log.Fatal(...) }.
-			if branchExits.MatchString(sans[bl:closeAt]) {
+			if lastStatementExits(e.file.code[bl+1 : closeAt]) {
 				continue
 			}
 			st := slices.Clone(state)
@@ -114,7 +114,37 @@ func (e *goExec) serveWrapped(name string, pos int) {
 }
 
 // branchExits is a statement that leaves the function or the program.
-var branchExits = regexp.MustCompile(`\breturn\b|\blog\.(?:Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\(|\bos\.Exit\s*\(|\bpanic\s*\(`)
+var branchExits = regexp.MustCompile(`^(?:return\b|log\.(?:Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\(|os\.Exit\s*\(|panic\s*\()`)
+
+// lastStatementExits reports whether the last statement of a block body
+// leaves the function or the program (#1365 review). body is the text
+// between the braces with strings and comments masked. Only a statement at
+// the body's own level counts, and only the last: an exit nested in an if,
+// a loop, a switch case, a deferred closure or a goroutine may not run, and
+// one followed by other statements is conditional or dead code after it.
+func lastStatementExits(body string) bool {
+	last, depth, start := "", 0, 0
+	end := func(i int) {
+		if t := strings.TrimSpace(body[start:i]); t != "" {
+			last = t
+		}
+		start = i + 1
+	}
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '\n', ';':
+			if depth == 0 {
+				end(i)
+			}
+		}
+	}
+	end(len(body))
+	return branchExits.MatchString(last)
+}
 
 // enclosingBrace is the offset of the `{` of the innermost block holding pos,
 // or -1 at the top level.
