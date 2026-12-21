@@ -18,6 +18,15 @@ func TestGoWrapperBranchShapes(t *testing.T) {
 		{"switch with no default", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\tcase \"b\":\n\t\thandler = otherAuth(mux)\n\t}", false},
 		{"switch with no default, a nested switch's default", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\t\tswitch x {\n\t\tdefault:\n\t\t\tlog.Print(x)\n\t\t}\n\t\thandler = otherAuth(mux)\n\t}", false},
 		{"else exits only on a nested path", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\tif strict {\n\t\t\treturn\n\t\t}\n\t\thandler = mux\n\t}", false},
+		// An exit counts only as a branch's last statement at its own level,
+		// read with strings masked (#1377 review).
+		{"E6: else returns on a nested path, one line", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else { if verbose { return }; log.Print(\"open\") }", false},
+		{"else logs the word return", "if cfg.Auth {\n\t\thandler = requireAuth(mux)\n\t} else {\n\t\tlog.Print(\"return\")\n\t}", false},
+		{"switch default logs the word panic(", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\tdefault:\n\t\tlog.Print(\"x\", `\npanic(`)\n\t}", false},
+		{"switch default returns on the label's line", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\tdefault: return\n\t}", true},
+		{"switch default returns only inside an if", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\tdefault:\n\t\tif strict {\n\t\t\treturn\n\t\t}\n\t}", false},
+		{"switch default returns, then logs", "switch cfg.Mode {\n\tcase \"a\":\n\t\thandler = requireAuth(mux)\n\tdefault:\n\t\tlog.Print(\"x\")\n\t\tos.Exit(2)\n\t}", true},
+		{"select, a := case returns on its label's line", "select {\n\tcase <-ready:\n\t\thandler = requireAuth(mux)\n\tcase err := <-errs: return\n\t}", true},
 		// 2. a nested full if/else inside a full if/else
 		{"nested if/else wraps on every path", "if a {\n\t\tif b {\n\t\t\thandler = requireAuth(mux)\n\t\t} else {\n\t\t\thandler = otherAuth(mux)\n\t\t}\n\t} else {\n\t\thandler = basicAuth(mux)\n\t}", true},
 		{"nested if/else, one inner path bare", "if a {\n\t\tif b {\n\t\t\thandler = requireAuth(mux)\n\t\t} else {\n\t\t\thandler = mux\n\t\t}\n\t} else {\n\t\thandler = basicAuth(mux)\n\t}", false},

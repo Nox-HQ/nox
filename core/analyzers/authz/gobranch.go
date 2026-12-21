@@ -50,12 +50,13 @@ type goWrapEv struct {
 // wrappersAt is the set of values name can hold at pos, and whether every one
 // of them is an authentication wrapper of a router.
 func (e *goExec) wrappersAt(name string, pos int) ([]goWrap, bool) {
-	return valuesAt(e.file.sans, e.wrapEvs[name], pos)
+	return valuesAt(e.file, e.wrapEvs[name], pos)
 }
 
 // valuesAt is the set of values the events evs leave at pos, and whether
 // every one of them is a wrapper of a router.
-func valuesAt(sans string, all []goWrapEv, pos int) ([]goWrap, bool) {
+func valuesAt(f *goFile, all []goWrapEv, pos int) ([]goWrap, bool) {
+	sans, code := f.sans, f.code
 	var evs []goWrapEv
 	for _, ev := range all {
 		if ev.at <= pos {
@@ -76,7 +77,7 @@ func valuesAt(sans string, all []goWrapEv, pos int) ([]goWrap, bool) {
 		for par := enclosingBrace(sans, top); !blockHolds(sans, par, pos); par = enclosingBrace(sans, top) {
 			top = par
 		}
-		state, i = evalConstruct(sans, state, top, evs, i)
+		state, i = evalConstruct(sans, code, state, top, evs, i)
 	}
 	for _, w := range state {
 		if w.router == nil {
@@ -165,7 +166,7 @@ func switchCases(sans string, top int, isSelect bool) (brs []goBranch, exhaustiv
 
 // evalConstruct runs the construct at top over the events from evs[i] on
 // that lie inside it, and returns the values it leaves and the next event.
-func evalConstruct(sans string, state []goWrap, top int, evs []goWrapEv, i int) (next []goWrap, j int) {
+func evalConstruct(sans, code string, state []goWrap, top int, evs []goWrapEv, i int) (next []goWrap, j int) {
 	brs, exhaustive, end := construct(sans, top)
 	j = i + 1 // the construct holds evs[i]; the bound only gathers the rest
 	for j < len(evs) && evs[j].at < end {
@@ -177,7 +178,7 @@ func evalConstruct(sans string, state []goWrap, top int, evs []goWrapEv, i int) 
 	for _, br := range brs {
 		// A branch that exits never reaches the serve, so the value it
 		// leaves does not count (#1365 review): else { log.Fatal(...) }.
-		if branchLeaves(sans, br) {
+		if branchLeaves(code, br) {
 			continue
 		}
 		var in []goWrapEv
@@ -186,14 +187,14 @@ func evalConstruct(sans string, state []goWrap, top int, evs []goWrapEv, i int) 
 				in = append(in, ev)
 			}
 		}
-		next = append(next, evalBranch(sans, state, br, in)...)
+		next = append(next, evalBranch(sans, code, state, br, in)...)
 	}
 	return next, j
 }
 
 // evalBranch runs one branch: its own assignments replace the value, and a
 // construct nested in it is run in turn (#1374).
-func evalBranch(sans string, state []goWrap, br goBranch, evs []goWrapEv) []goWrap {
+func evalBranch(sans, code string, state []goWrap, br goBranch, evs []goWrapEv) []goWrap {
 	st := slices.Clone(state)
 	for i := 0; i < len(evs); {
 		b := enclosingBrace(sans, evs[i].at)
@@ -206,20 +207,73 @@ func evalBranch(sans string, state []goWrap, br goBranch, evs []goWrapEv) []goWr
 		for par := enclosingBrace(sans, top); par != br.own && par >= 0; par = enclosingBrace(sans, top) {
 			top = par
 		}
-		st, i = evalConstruct(sans, st, top, evs, i)
+		st, i = evalConstruct(sans, code, st, top, evs, i)
 	}
 	return st
 }
 
-// branchLeaves reports whether a statement of the branch itself, not of a
-// block nested in it, leaves the function or the program.
-func branchLeaves(sans string, br goBranch) bool {
-	for _, m := range branchExits.FindAllStringIndex(sans[br.lo:br.hi], -1) {
-		if enclosingBrace(sans, br.lo+m[0]) == br.own {
-			return true
+// branchLeaves reports whether the branch's last statement at its own
+// level leaves the function or the program (lastStatementExits), read on
+// code with strings and comments masked: an exit nested in an if, a loop or
+// a closure may not run, and `log.Print("return")` is not one (#1377
+// review). A switch case is read after its label.
+func branchLeaves(code string, br goBranch) bool {
+	body := code[br.lo:br.hi]
+	if br.lo == br.own {
+		body = code[br.lo+1 : br.hi] // a block: inside its braces
+	} else if c := caseLabelEnd(body); c >= 0 {
+		body = body[c+1:]
+	}
+	return lastStatementExits(body)
+}
+
+// caseLabelEnd is the offset of the colon that ends a case or default label
+// at the start of text, or -1. The colon of := in a select case is not it.
+func caseLabelEnd(text string) int {
+	depth := 0
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ':':
+			if depth == 0 && (i+1 >= len(text) || text[i+1] != '=') {
+				return i
+			}
 		}
 	}
-	return false
+	return -1
+}
+
+// lastStatementExits reports whether the last statement of a block body
+// leaves the function or the program (#1365 review). body has strings and
+// comments masked. Only a statement at the body's own level counts, and only
+// the last: an exit nested in an if, a loop, a switch case, a deferred
+// closure or a goroutine may not run, and one followed by other statements
+// is conditional or dead code after it.
+func lastStatementExits(body string) bool {
+	last, depth, start := "", 0, 0
+	end := func(i int) {
+		if t := strings.TrimSpace(body[start:i]); t != "" {
+			last = t
+		}
+		start = i + 1
+	}
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '\n', ';':
+			if depth == 0 {
+				end(i)
+			}
+		}
+	}
+	end(len(body))
+	return branchExits.MatchString(last)
 }
 
 // serveWrapped credits the wrappers name holds at pos, if every value that can
@@ -244,7 +298,7 @@ func (e *goExec) serveBare(name string, pos int) {
 		}
 		return
 	}
-	ws, _ := valuesAt(e.file.sans, evs, pos)
+	ws, _ := valuesAt(e.file, evs, pos)
 	for _, w := range ws {
 		if w.bare != nil {
 			w.bare.root.bare = true
@@ -285,7 +339,7 @@ func (e *goExec) usedAt(r *goRouter, pos int) string {
 	if len(evs) == 0 {
 		return ""
 	}
-	if ws, all := valuesAt(e.file.sans, evs, pos); all && len(ws) > 0 {
+	if ws, all := valuesAt(e.file, evs, pos); all && len(ws) > 0 {
 		return ws[0].label
 	}
 	return ""
@@ -328,7 +382,7 @@ func (e *goExec) judgeLateUses(end int) {
 }
 
 // branchExits is a statement that leaves the function or the program.
-var branchExits = regexp.MustCompile(`\breturn\b|\blog\.(?:Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\(|\bos\.Exit\s*\(|\bpanic\s*\(`)
+var branchExits = regexp.MustCompile(`^(?:return\b|log\.(?:Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\(|os\.Exit\s*\(|panic\s*\()`)
 
 // enclosingBrace is the offset of the `{` of the innermost block holding pos,
 // or -1 at the top level.
