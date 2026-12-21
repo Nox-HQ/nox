@@ -66,7 +66,14 @@ func TestConfiguredCommandIsRatedBelowHigh(t *testing.T) {
 		{"py operator at the end of the line", "app/a.py", "cmd = base + \\\n    ' -x ' + arg\nos.system(cmd)\n", findings.SeverityHigh},
 		{"go operator at the start of the next line", "internal/a.go", "cmd := base\n\t+ \" -x \" + arg\nc := exec.Command(\"sh\", \"-c\", cmd)\n", findings.SeverityHigh},
 		{"go declared, filled by Sscan", "internal/a.go", "var command string\nfmt.Sscan(line, &command)\nc := exec.Command(\"sh\", \"-c\", command)\n", findings.SeverityHigh},
+		// ---- #1371: a field of a request-bound value, a re-bound route parameter ----
+		{"spring @RequestBody field", "src/main/java/a/A.java", "@PostMapping(\"/jobs\")\npublic String run(@RequestBody Job job) {\n    Runtime.getRuntime().exec(job.command);\n    return \"ok\";\n}\n", findings.SeverityHigh},
+		{"spring @RequestBody getter", "src/main/java/a/A.java", "@PostMapping(\"/jobs\")\npublic String run(@RequestBody Job job) {\n    new ProcessBuilder(\"sh\", \"-c\", job.getCommand()).start();\n    return \"ok\";\n}\n", findings.SeverityHigh},
+		{"fastapi body-model field", "app/main.py", "@app.post(\"/jobs\")\ndef run(job: Job):\n    subprocess.run(job.command, shell=True)\n", findings.SeverityHigh},
+		{"flask route parameter re-bound", "app/views.py", "@app.route(\"/run/<cmd>\")\ndef run(cmd):\n    c = cmd\n    os.system(c)\n", findings.SeverityHigh},
+		{"java bound on the next line", "src/main/java/a/A.java", "String command =\n    base;\nRuntime.getRuntime().exec(command);\n", findings.SeverityHigh},
 		// ---- still medium: a helper's parameter, a method with no request binding ----
+		{"a field of a helper's parameter", "src/main/java/a/Runner.java", "public void run(Job job) throws IOException {\n    Runtime.getRuntime().exec(job.command);\n}\n", findings.SeverityMedium},
 		{"flask handler running a configured command", "app/views.py", "@app.route(\"/deploy\")\ndef deploy():\n    cmd = settings.deploy_command\n    os.system(cmd)\n", findings.SeverityMedium},
 		{"python helper after a route", "app/views.py", "@app.route(\"/x\")\ndef x():\n    return \"ok\"\ndef command_out(command):\n    os.system(command)\n", findings.SeverityMedium},
 		{"python helper parameter", "introduction/mitre.py", "def command_out(command):\n    process = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE)\n", findings.SeverityMedium},
