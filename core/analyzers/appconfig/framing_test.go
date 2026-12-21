@@ -157,6 +157,7 @@ func TestFramingHeaderReadsAndTerminators(t *testing.T) {
 		{"js blanked then comment", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''  // embedded in the portal\n", []int{1}},
 		{"ruby blanked then comment", "application_controller.rb", lexctx.LangRuby, "response.headers['Content-Security-Policy'] = '' # iframe\n", []int{1}},
 		{"js blanked no semicolon, next statement", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''\nnext()\n", []int{1}},
+		{"js blanked, comment on the next line", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''\n// served inside the portal\n", []int{1}},
 		{"blanked at end of file", "views.py", lexctx.LangPython, "r['X-Frame-Options'] = ''", []int{1}},
 		// An empty string continued on the next line is built on.
 		{"js blank continued with +", "app.js", lexctx.LangJavaScript, "h[\"Content-Security-Policy\"] = \"\"\n  + policy;\n", nil},

@@ -56,23 +56,56 @@ func lambdaOrRef(method string) string {
 const badFrameValue = `["'](?:ALLOWALL|ALLOW-FROM\s+\*|\*)["']`
 
 // emptyHeaderValue is an empty string literal: a header set to it replaces
-// the value middleware set with nothing. It must be the whole value, so the
-// call closes, or the statement ends, right after it.
+// the value middleware set with nothing. It must be the whole value, so
+// valueEnd has to follow it.
 const emptyHeaderValue = `(?:""|'')`
 
-// headerSetTo is a header's value in a call (`set("H", v)`) or an index
-// assignment (`h["H"] = v`), for a value pattern bad.
+// valueEnd is what may follow a value for it to be the whole value: the call
+// closing, another argument, the statement ending, a trailing comment, or the
+// end of the line when the next line does not continue the expression with an
+// operator (`+ policy`, `. $policy`, `|| mode`). RE2 has no lookahead, so the
+// next line's first character is consumed; only the match's start is used.
+const valueEnd = `[ \t]*(?:\)|,|;|#|//|\r?\n\s*[^\s+\-.?:|&]|\s*\z)`
+
+// headerSetter is a call that writes a response header, whichever way the
+// framework spells it: set/setHeader/set_header, add/addHeader/append,
+// header (Express, Laravel, Spring's builder), put (a header map),
+// setdefault, withHeader (PSR-7), TryAddWithoutValidation (.NET). A read
+// such as get("H", "") or getOrDefault("H", "") passes a default, not a value.
+const headerSetter = `(?:set|set_?header|add|add_?header|append|header|put|setdefault|with_?header|tryAddWithoutValidation)`
+
+// headerSetTo is a header's value in a setter call (`set("H", v)`) or an
+// index assignment (`h["H"] = v`), for a value pattern bad.
 func headerSetTo(name, bad string) []*regexp.Regexp {
 	return []*regexp.Regexp{
-		regexp.MustCompile(`(?im)\b\w+\s*\(\s*["']` + name + `["']\s*,\s*` + bad),
-		regexp.MustCompile(`(?im)\b\w+\s*\[\s*["']` + name + `["']\s*\]\s*=\s*` + bad),
+		regexp.MustCompile(`(?i)\b` + headerSetter + `\s*\(\s*["']` + name + `["']\s*,\s*` + bad),
+		regexp.MustCompile(`(?i)\b\w+\s*\[\s*["']` + name + `["']\s*\]\s*=\s*` + bad),
 	}
 }
 
 var (
-	xfoSet      = headerSetTo("X-Frame-Options", `(?:`+badFrameValue+`|`+emptyHeaderValue+`\s*(?:\)|;|$))`)
-	cspEmptySet = headerSetTo("Content-Security-Policy", emptyHeaderValue+`\s*(?:\)|;|$)`)
+	xfoSet      = headerSetTo("X-Frame-Options", `(?:`+badFrameValue+`|`+emptyHeaderValue+valueEnd+`)`)
+	cspEmptySet = headerSetTo("Content-Security-Policy", emptyHeaderValue+valueEnd)
 )
+
+// phpHeader is PHP's header('Name: value') for a value pattern bad, in either
+// quote, ending the string where the call closes or takes its replace flag: a
+// value concatenated after the quote ('X-Frame-Options: ' . $mode) is not
+// empty. A double-quoted string may hold single quotes ('self') before the
+// part that matters, and the other way round.
+func phpHeader(name string, bad func(quote string) string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\bheader\s*\(\s*(?:"` + name + `\s*:` + bad(`"`) + `|'` + name + `\s*:` + bad(`'`) + `)`)
+}
+
+// phpBadXFO: the value is empty, ALLOWALL or *, and is the whole string.
+func phpBadXFO(q string) string {
+	return `\s*(?:ALLOWALL|ALLOW-FROM\s+\*|\*)?\s*` + q + `\s*[,)]`
+}
+
+// phpBadCSP: the policy is empty, or lets any origin frame the page.
+func phpBadCSP(q string) string {
+	return `(?:\s*` + q + `\s*[,)]|[^` + q + `\n]*\bframe-ancestors\s+\*)`
+}
 
 // xfoNeed and cspNeed are the literals a header-name pattern needs.
 const (
@@ -96,13 +129,15 @@ var framingRules = []rule{{
 		{langs: allCode, need: xfoNeed, re: xfoSet[0]},
 		{langs: allCode, need: xfoNeed, re: xfoSet[1]},
 		{langs: allCode, need: xfoNeed, re: regexp.MustCompile(`(?i)\b(?:remove|removeHeader|delete|del|pop)\s*\(\s*["']X-Frame-Options["']\s*\)`)},
+		// Ruby calls delete without parentheses as often as with them.
+		{langs: rbL, need: xfoNeed, re: regexp.MustCompile(`(?i)\bdelete\s+["']X-Frame-Options["']`)},
 		{langs: py, need: xfoNeed, re: regexp.MustCompile(`(?i)\bdel\s+[\w.]+\s*\[\s*["']X-Frame-Options["']\s*\]`)},
 		{langs: allCode, need: "frame-ancestors", re: regexp.MustCompile(`(?i)\b\w+\s*\(\s*["']Content-Security-Policy["']\s*,\s*(?:"[^"\n]*|'[^'\n]*)\bframe-ancestors\s+\*`)},
 		{langs: allCode, need: cspNeed, re: cspEmptySet[0]},
 		{langs: allCode, need: cspNeed, re: cspEmptySet[1]},
 		// PHP names the header and its value in one string.
-		{langs: phpL, need: xfoNeed, re: regexp.MustCompile(`(?i)\bheader\s*\(\s*["']X-Frame-Options\s*:\s*(?:ALLOWALL|ALLOW-FROM\s+\*|\*)?\s*["']`)},
-		{langs: phpL, need: cspNeed, re: regexp.MustCompile(`(?i)\bheader\s*\(\s*["']Content-Security-Policy\s*:\s*(?:["']|[^"'\n]*\bframe-ancestors\s+\*)`)},
+		{langs: phpL, need: xfoNeed, re: phpHeader("X-Frame-Options", phpBadXFO)},
+		{langs: phpL, need: cspNeed, re: phpHeader("Content-Security-Policy", phpBadCSP)},
 		{langs: phpL, need: xfoNeed, re: regexp.MustCompile(`(?i)\bheader_remove\s*\(\s*["']X-Frame-Options["']`)},
 		{langs: js, need: "frameguard", near: "helmet", re: regexp.MustCompile(`\bframeguard\s*:\s*false\b`)},
 		{langs: js, need: "xFrameOptions", near: "helmet", re: regexp.MustCompile(`\bxFrameOptions\s*:\s*false\b`)},
