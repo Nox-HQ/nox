@@ -400,11 +400,11 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 		}
 		return true
 	})
-	rule, msg, cwe := RuleNoContainment, "Archive entry written to a path built from its name with no check that the path stays inside the destination", "CWE-22"
+	rule, msg, cwe := RuleNoContainment, msgNoContainment, "CWE-22"
 	switch {
 	case !checked:
 	case links:
-		rule, msg, cwe = RuleTextualWithLinks, "Archive extraction confines entry paths by their text while also creating links from the archive", "CWE-59"
+		rule, msg, cwe = RuleTextualWithLinks, msgTextualWithLinks, "CWE-59"
 	default:
 		return findings.Finding{}, false
 	}

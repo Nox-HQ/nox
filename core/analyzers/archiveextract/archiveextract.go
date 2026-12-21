@@ -87,14 +87,18 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			return fs, err
 		}
 		lang := lexctx.LangFromPath(art.Path)
-		if lang != lexctx.LangGo {
+		if lang != lexctx.LangGo && specs[lang] == nil {
 			continue
 		}
 		content, err := os.ReadFile(art.AbsPath)
 		if err != nil {
 			continue
 		}
-		for _, f := range ScanGo(art.Path, content) {
+		found := ScanFile(art.Path, lang, content)
+		if lang == lexctx.LangGo {
+			found = ScanGo(art.Path, content)
+		}
+		for _, f := range found {
 			fs.Add(f)
 		}
 	}

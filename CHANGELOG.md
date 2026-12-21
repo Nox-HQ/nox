@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- ARCHIVE-001 and ARCHIVE-002 report archive extraction that can write outside its destination ([#1386](https://github.com/Nox-HQ/nox/issues/1386)). nox did not report its own archive-extraction flaw fixed in 1.73.0 (GHSA-mcvj-wrv7-m2m6): no rule read archive entries, and the path-traversal rules follow request data, not an entry's name. ARCHIVE-001 (CWE-22) reports a file, directory or link created at a path built from an entry's name with no check that the path stays inside the destination. ARCHIVE-002 (CWE-59) reports extraction that checks entry paths as text while also creating links from the archive, since a textual check does not describe what the file system resolves the path to. Go is read through the syntax tree, including checks and writes in helpers in the same file. Python, Java, Kotlin, JavaScript/TypeScript, C#, PHP and Ruby are read lexically, each within the block that declares the entry. Python's `tarfile` `extract`/`extractall` without a `filter` (or with `fully_trusted`) is ARCHIVE-001; `zipfile`'s `extractall` is not reported, since it drops absolute and `..` components itself. Extraction through an `*os.Root`, a base name, `securejoin`, or a check on the canonical or real path is not reported, and ARCHIVE-001 yields where a taint flow already reports the same write as CWE-22. nox 1.72.1's source reports one ARCHIVE-002 finding (`registry/oci/extract.go`); 1.73.0's reports none. On RealVuln dev it adds one finding, an unlabelled Zip Slip in lamp-cloud's `ZipUtils.unZipFiles`, and the score does not change.
+
 ## [1.73.0] - 2026-12-21
 
 ### Security

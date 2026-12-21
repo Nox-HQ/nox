@@ -2083,6 +2083,14 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 		allFindings.SuppressCoveredCWE(pathjoin.RuleID)
 	})
 
+	// ARCHIVE-001 (an archive entry written under its own name) yields where
+	// a taint flow already reports the same write as CWE-22 (TAINT-004): the
+	// flow traced the archive's origin to that sink, the stronger claim.
+	// ARCHIVE-002 (CWE-59) is a different weakness and stays.
+	withheld("archive entry write already reported as a taint flow on this line", func() {
+		allFindings.SuppressCoveredCWE(archiveextract.RuleNoContainment)
+	})
+
 	// XXE-001 (a parser left able to resolve external entities) yields where
 	// a taint flow already reports the same parse as CWE-611.
 	withheld("XML parser already reported as a taint flow on this line", func() {

@@ -290,6 +290,33 @@ func dump(rows *sql.Rows, dst string) {
 }
 `
 
+// Another type's Next() in a file that imports archive/zip.
+const otherIterator = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+var _ zip.File
+
+type item struct{ Name string }
+type iter struct{}
+
+func (iter) Next() (item, error) { return item{}, nil }
+
+func save(it iter, dst string) {
+	for {
+		v, err := it.Next()
+		if err != nil {
+			return
+		}
+		_ = os.WriteFile(filepath.Join(dst, v.Name), nil, 0o644)
+	}
+}
+`
+
 // Links created with no containment at all: the missing check is reported.
 const tarNoCheckWithLinks = `package x
 
@@ -315,6 +342,37 @@ func untar(tr *tar.Reader, dst string) {
 }
 `
 
+// The links are created in a helper the loop hands the entry's path to.
+const tarLinkHelper = `package x
+
+import (
+	"archive/tar"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func untar(tr *tar.Reader, dst string) {
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return
+		}
+		target := filepath.Join(dst, hdr.Name)
+		if !strings.HasPrefix(target, dst+string(os.PathSeparator)) {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeSymlink {
+			makeLink(hdr.Linkname, target)
+			continue
+		}
+		_ = os.MkdirAll(target, 0o755)
+	}
+}
+
+func makeLink(old, name string) { _ = os.Symlink(old, name) }
+`
+
 func TestGoArchiveExtraction(t *testing.T) {
 	for _, c := range []struct {
 		name, path, src string
@@ -325,12 +383,14 @@ func TestGoArchiveExtraction(t *testing.T) {
 		{"tar links, no containment", "untar.go", tarNoCheckWithLinks, []hit{{RuleNoContainment, 17}}},
 		{"tar textual check and links", "untar.go", tarRelCheckWithLinks, []hit{{RuleTextualWithLinks, 25}}},
 		{"tar check and write in helpers, links in the loop", "extract.go", tarHelpersWithLinks, []hit{{RuleTextualWithLinks, 27}}},
+		{"tar textual check, links made in a helper", "untar.go", tarLinkHelper, []hit{{RuleTextualWithLinks, 21}}},
 		// Not reported.
 		{"zip with a prefix check, no links", "unzip.go", zipPrefixCheck, nil},
 		{"tar IsLocal, no links", "untar.go", tarRelCheckNoLinks, nil},
 		{"tar through os.Root", "untar.go", tarRoot, nil},
 		{"zip base name only", "flatten.go", zipBase, nil},
 		{"zip securejoin", "unzip.go", zipSecureJoin, nil},
+		{"another iterator's Next", "save.go", otherIterator, nil},
 		{"rows.Next is not an archive", "dump.go", notAnArchive, nil},
 		{"test file", "unzip_test.go", zipNoCheck, nil},
 		{"testdata", "testdata/unzip.go", zipNoCheck, nil},
