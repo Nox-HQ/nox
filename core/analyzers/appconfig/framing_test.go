@@ -121,3 +121,58 @@ func TestSessionFixationOff(t *testing.T) {
 		}
 	}
 }
+
+// Follow-ups to the blanked-header patterns (#1387): a header read with an
+// empty default is not a header set to empty, a PHP header whose value is
+// concatenated is not empty, and a value that ends at a comment or with a
+// policy that admits any ancestor after a quoted source is still read.
+func TestFramingHeaderReadsAndTerminators(t *testing.T) {
+	for _, c := range []struct {
+		name, path string
+		lang       lexctx.Lang
+		src        string
+		want       []int
+	}{
+		// A setter, whichever way the framework spells it, still counts.
+		{"rails set_header blanked", "application_controller.rb", lexctx.LangRuby, "response.set_header('X-Frame-Options', '')\n", []int{1}},
+		{"csharp append allowall", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers.Append(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
+		{"csharp add csp blanked", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers.Add(\"Content-Security-Policy\", \"\");\n", []int{1}},
+		{"flask headers.add blanked", "app.py", lexctx.LangPython, "resp.headers.add('Content-Security-Policy', '')\n", []int{1}},
+		{"java addHeader allowall", "Filter.java", lexctx.LangJava, "response.addHeader(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
+		{"java map put blanked", "Filter.java", lexctx.LangJava, "headers.put(\"Content-Security-Policy\", \"\");\n", []int{1}},
+		{"python setdefault allowall", "mw.py", lexctx.LangPython, "response.headers.setdefault('X-Frame-Options', 'ALLOWALL')\n", []int{1}},
+		// A getter's empty default is not a header set to empty.
+		{"python get with empty default", "mw.py", lexctx.LangPython, "csp = resp.headers.get(\"Content-Security-Policy\", \"\")\n", nil},
+		{"java getOrDefault empty", "Filter.java", lexctx.LangJava, "String xfo = headers.getOrDefault(\"X-Frame-Options\", \"\");\n", nil},
+		{"ruby fetch empty default", "middleware.rb", lexctx.LangRuby, "csp = headers.fetch(\"Content-Security-Policy\", \"\")\n", nil},
+		{"js get empty default", "mw.js", lexctx.LangJavaScript, "const xfo = headers.get('X-Frame-Options', '');\n", nil},
+		{"python getheader allowall default", "mw.py", lexctx.LangPython, "v = resp.getheader('X-Frame-Options', 'ALLOWALL')\n", nil},
+		// PHP: a value concatenated after the colon is not empty.
+		{"php csp concatenated", "index.php", lexctx.LangPHP, "<?php\nheader('Content-Security-Policy: ' . $config['csp']);\n", nil},
+		{"php xfo concatenated", "index.php", lexctx.LangPHP, "<?php\nheader('X-Frame-Options: ' . $mode);\n", nil},
+		{"php xfo blanked", "index.php", lexctx.LangPHP, "<?php\nheader('X-Frame-Options: ');\n", []int{2}},
+		{"php csp blanked replace flag", "index.php", lexctx.LangPHP, "<?php\nheader('Content-Security-Policy:', true);\n", []int{2}},
+		// A trailing comment ends the value.
+		{"python blanked then comment", "views.py", lexctx.LangPython, "r[\"Content-Security-Policy\"] = \"\"  # allow embedding\n", []int{1}},
+		{"js blanked then comment", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''  // embedded in the portal\n", []int{1}},
+		{"ruby blanked then comment", "application_controller.rb", lexctx.LangRuby, "response.headers['Content-Security-Policy'] = '' # iframe\n", []int{1}},
+		{"js blanked no semicolon, next statement", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''\nnext()\n", []int{1}},
+		{"blanked at end of file", "views.py", lexctx.LangPython, "r['X-Frame-Options'] = ''", []int{1}},
+		// An empty string continued on the next line is built on.
+		{"js blank continued with +", "app.js", lexctx.LangJavaScript, "h[\"Content-Security-Policy\"] = \"\"\n  + policy;\n", nil},
+		{"php blank continued with .", "index.php", lexctx.LangPHP, "<?php\n$h['Content-Security-Policy'] = ''\n  . $policy;\n", nil},
+		{"js blank continued with ternary", "app.js", lexctx.LangJavaScript, "h['X-Frame-Options'] = ''\n  || mode;\n", nil},
+		// PHP: frame-ancestors * after a quoted source in a double-quoted header.
+		{"php csp self then any ancestor", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: default-src 'self'; frame-ancestors *\");\n", []int{2}},
+		{"php csp self then none", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\");\n", nil},
+		// Ruby: delete without parentheses.
+		{"ruby delete without parens", "application_controller.rb", lexctx.LangRuby, "response.headers.delete \"X-Frame-Options\"\n", []int{1}},
+		{"ruby delete other header", "application_controller.rb", lexctx.LangRuby, "response.headers.delete \"X-Powered-By\"\n", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := linesOf(RuleFramingOff, c.path, c.lang, c.src); !slices.Equal(got, c.want) {
+				t.Errorf("APPCFG-009 lines = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
