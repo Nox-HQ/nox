@@ -603,6 +603,9 @@ var needsByRule = map[string]string{
 	"AUTHN-007": "Where this account's password should come from instead: the environment or a secret store at deploy " +
 		"time, a random password per account, or no usable password and a set-password link. Sign in to the seeded or " +
 		"imported account with the literal: if it works wherever this code ran, change that password and remove the literal.",
+	"AUTHN-008": "Whether anything renews the session id around this sign-in: the function that calls it, a filter, or the " +
+		"framework's own login. Note the session cookie's value, sign in, and compare: if it did not change, renew the " +
+		"session (changeSessionId, req.session.regenerate, cycle_key, session_regenerate_id) before writing the user into it.",
 	"APPCFG-013": "Whether anything else ends this token's life: a server-side session or revocation list with its own TTL, " +
 		"or a gateway that enforces a maximum age. Take a token this code issued, wait past the intended lifetime and call an " +
 		"authenticated route: if it still works, add exp (expiresIn, setExpiration, withExpiresAt) to the token and stop " +

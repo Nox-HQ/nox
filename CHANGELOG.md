@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AUTHN-008 reports session fixation in a sign-in (CWE-384): a function that writes the user, or Spring's security context, into the session the request arrived with and does not give that session a new id. It covers sign-ins through a password reset, an invitation, a remember-me cookie or a partner hand-off, which a framework's own login protection does not see. It reads servlet, Spring, WebFlux and Micronaut sessions in Java and Kotlin; `req.session` in JavaScript and TypeScript; Django, aiohttp-session and Flask-Session in Python; `$_SESSION` and Laravel in PHP; ASP.NET sessions in C#; and scs and Fiber in Go. A renewal in the function, or in its caller in the same file, clears it. Sessions kept whole in a signed cookie have no id to fix and are not reported, which is why Rails is not read.
+
+  On RealVuln dev it reports 39 findings in 23 repositories, 26 of them labelled weaknesses. Dev F3 goes from 47.0 to 47.4, Java from 35.9 to 36.9, Python from 60.0 to 60.1 and TypeScript from 52.0 to 52.1. The 13 unlabelled findings were read: each is a sign-in that does not renew the session.
+
 ## [1.73.0] - 2026-12-21
 
 ### Security
