@@ -70,7 +70,7 @@ func TestStoreFetchFullFlow(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(cacheDir),
 		WithHTTPClient(srv.Client()),
-		WithVerifier(trust.NewVerifier()),
+		WithVerifier(permissiveVerifier()),
 	)
 
 	ve := registry.VersionEntry{
@@ -164,6 +164,7 @@ func TestStoreFetchCacheHit(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(cacheDir),
 		WithHTTPClient(srv.Client()),
+		WithVerifier(permissiveVerifier()),
 	)
 
 	ve := registry.VersionEntry{
@@ -248,6 +249,7 @@ func TestStoreFetchRawBinary(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(t.TempDir()),
 		WithHTTPClient(srv.Client()),
+		WithVerifier(permissiveVerifier()),
 	)
 
 	ve := registry.VersionEntry{
@@ -299,7 +301,7 @@ func TestStoreFetchTrustVerification(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(t.TempDir()),
 		WithHTTPClient(srv.Client()),
-		WithVerifier(trust.NewVerifier()),
+		WithVerifier(permissiveVerifier()),
 	)
 
 	ve := registry.VersionEntry{
@@ -556,7 +558,7 @@ func TestStoreFetch(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(cacheDir),
 		WithHTTPClient(srv.Client()),
-		WithVerifier(trust.NewVerifier()),
+		WithVerifier(permissiveVerifier()),
 	)
 
 	ve := registry.VersionEntry{
@@ -728,7 +730,7 @@ func TestStoreFetchWithMirror(t *testing.T) {
 	store := NewStore(
 		WithCacheDir(cacheDir),
 		WithHTTPClient(mirrorSrv.Client()),
-		WithVerifier(trust.NewVerifier()),
+		WithVerifier(permissiveVerifier()),
 		WithMirrorBase(mirrorSrv.URL),
 	)
 
@@ -786,7 +788,7 @@ func TestStoreEvict(t *testing.T) {
 		_, _ = w.Write(binaryData)
 	}))
 	defer srv.Close()
-	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()))
+	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()), WithVerifier(permissiveVerifier()))
 	ve := registry.VersionEntry{Version: "1.0.0", APIVersion: "v1", Artifacts: []registry.PlatformArtifact{
 		{OS: "linux", Arch: "amd64", URL: srv.URL + "/plugin", Size: int64(len(binaryData)), Digest: digest}}}
 	if _, err := store.FetchFor(context.Background(), "test/plugin", &ve, "linux", "amd64"); err != nil {

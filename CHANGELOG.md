@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Plugin sources, trust and sandbox settings are the operator's, not the scanned project's. A project's `.nox.yaml` may still list the plugins it needs (`plugins.required`), but:
+  - `plugins.registries` is not used by `nox scan`. `nox install` uses it only with `--project-registries`, for that install. Project registries are never written into nox's state.
+  - `plugins.trust_policy` is not applied. Choose the policy with the trust flags of `nox plugin install`, or with the new `NOX_PLUGIN_TRUST_POLICY` environment variable; the fallback stays `default`.
+  - `plugin_policy` from a workspace's `.nox.yaml` (for `nox scan`, `nox serve --plugins` and `nox plugin call`) widens nothing unless `NOX_TRUST_PROJECT_PLUGIN_POLICY=1` is set. `ignore_track_profiles`, which narrows, still applies.
+  - The default trust policy is met by a keyless signature from an official `nox-hq` release workflow, whose identity nox now pins, or by a signature from a key in the local keyring. A key supplied by the registry index next to its signature no longer raises an artifact's trust.
+  - The trust policy is enforced before a plugin artifact is unpacked or made executable.
+
+  nox says on stderr when it does not apply one of these settings. To keep a private registry, add it with `nox registry add`; to install unsigned plugins, pass `--allow-unverified` or set `NOX_PLUGIN_TRUST_POLICY=permissive`.
+
 ### Added
 
 - DOS-002 reports a database read that loads every row of a table, or every row a query matches, with no row limit, in a file that declares request handlers (CWE-400). It reads `findAll()`, `getResultList()` and a service's `list()` in Java and Kotlin; `findMany()`, a no-argument `find()` and `findAll()` in JavaScript and TypeScript; `.query.all()`, `db.query(Model).all()` and a consumed `objects.all()` in Python; `Find(&rows)` in Go; `ToListAsync()` on a DbSet in C#; `::all()` in PHP; `@x = Model.all` in Ruby; and Diesel `load` in Rust. A limit, take, page or slice in the statement, or `LIMIT` in the query, is not reported. Neither is a lazy query kept in a local name or returned to the framework (a DRF `get_queryset`), a Rails relation kept in an instance variable that the action goes on to chain (`@users = @users.page(…)`), a Django `Paginator`, a JPA query paged by an earlier `setFirstResult` or `setMaxResults` on the same local, a Laravel facade (`Request::all()`, `Session::get()`; a name imported from a `Models` namespace, such as `use App\Models\Event`, is the model), nor a JavaScript call on the application's own service. Only the read's own statement counts: a `page` or `limit` elsewhere in the handler does not clear it, in languages that end a statement at a line break too. A chain read across lines, blank or comment lines included, is one statement.

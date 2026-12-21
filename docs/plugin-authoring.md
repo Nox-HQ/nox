@@ -231,8 +231,11 @@ which is why the apex is listed separately. Generated from
 is a bug.
 
 These profiles are **enforced**. The host resolves each plugin's policy as its
-track profile merged with the operator's `.nox.yaml` `plugin_policy` block,
-where operator settings win. A `dynamic-runtime` plugin therefore gets
+track profile merged with the operator's `plugin_policy` block, where
+operator settings win. A workspace's `.nox.yaml` travels with the code being
+scanned, so its `plugin_policy` widens nothing unless the operator sets
+`NOX_TRUST_PROJECT_PLUGIN_POLICY=1`; without it only `ignore_track_profiles`,
+which narrows, applies. A `dynamic-runtime` plugin therefore gets
 localhost access without the operator configuring anything, and a
 `core-analysis` plugin does not — even in the same scan, since policy is
 per-plugin rather than host-wide.
@@ -283,7 +286,9 @@ The practical consequences:
 - Plugins installed before tracks were recorded also have no track and get the
   strict default until reinstalled.
 
-If your plugin needs more than its track grants, the operator must opt in:
+If your plugin needs more than its track grants, the operator must opt in,
+with this block and `NOX_TRUST_PROJECT_PLUGIN_POLICY=1` in the environment nox
+runs in:
 
 ```yaml
 # .nox.yaml
@@ -455,6 +460,7 @@ nox registry add https://raw.githubusercontent.com/nox-hq/registry/main/index.js
   alongside an active `apply` one is refused with it under a passive policy,
   which is not what you want: declare the narrower requirements per tool and
   the host will admit the plugin and refuse only the active tool.
-- Widen a sandbox with `plugin_policy` in `.nox.yaml`. Overrides are
+- Widen a sandbox with `plugin_policy` in `.nox.yaml`, applied when the
+  operator sets `NOX_TRUST_PROJECT_PLUGIN_POLICY=1`. Overrides are
   one-directional — you can add to an allowlist but not empty one; use
   `ignore_track_profiles: true` to revoke what a track profile grants.

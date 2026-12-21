@@ -34,8 +34,9 @@ plugins:
     - nox/ai-eval
     - nox/taint-analysis
   registries:
-    # Project-level registry overrides; merged with the official
-    # source. Use `name=url` to set an explicit name.
+    # Used only by `nox install --project-registries`, for that install.
+    # `nox scan` never uses them, and they are never saved; add a
+    # registry you trust with `nox registry add`.
     - acme=https://registry.acme.internal/nox/index.json
   # Optional: opt out of scan-time auto-install. Default true.
   # auto_install: false
@@ -162,17 +163,27 @@ Every registry entry includes:
 - `cosign_bundle_url` + `cosign_cert_identity_regexp` +
   `cosign_oidc_issuer` — Sigstore keyless attestation produced by the
   plugin's GitHub Actions release pipeline. nox fetches the bundle
-  and shells out to the local `cosign` binary; a passing verify
-  promotes the artifact to `TrustCommunity`, satisfying the default
-  policy without operator-managed keyrings.
+  and shells out to the local `cosign` binary. The identity is pinned
+  in nox, not taken from the index: only the `release.yml` workflow of
+  a `nox-hq` repository, issued by GitHub Actions, is checked, and a
+  passing verify promotes the artifact to `TrustCommunity`, satisfying
+  the default policy without operator-managed keyrings.
 
-Three trust policies, configurable per-project via
-`plugins.trust_policy` in `.nox.yaml` or per-invocation via flags:
+An Ed25519 signature raises trust only when its key is in the local
+keyring (`TrustVerified`). A key that arrives in the index entry beside
+the signature leaves the artifact unverified.
+
+Three trust policies, chosen by the operator per invocation with flags
+(`--trust-policy`, `--require-signature`, `--require-verified`,
+`--allow-unverified`) or with the `NOX_PLUGIN_TRUST_POLICY` environment
+variable. `plugins.trust_policy` in a project's `.nox.yaml` is not
+applied. The policy is enforced before an artifact is unpacked or made
+executable:
 
 | Policy | Accepts | Use case |
 |---|---|---|
 | `permissive` | any digest match (no signature required) | bootstrap, air-gapped sideload |
-| `default` (current default) | digest + Cosign keyless **or** Ed25519 signature | community trust — every plugin in the official registry meets this bar today |
+| `default` (current default) | digest + Cosign keyless from an official `nox-hq` release workflow, **or** an Ed25519 signature from a keyring key | every plugin in the official registry meets this bar today |
 | `enterprise` | digest + signature from a key in the local keyring | hardened orgs requiring operator-managed keys |
 
 The default policy was ramped from `permissive` to `default` once
@@ -182,7 +193,7 @@ Installing a plugin from the official registry today satisfies the
 default policy with no extra flags. Installing from a third-party
 registry or a private bootstrap fork that hasn't signed yet requires
 either `--allow-unverified` (or `--trust-policy permissive`) or
-adding a signer key.
+adding its signer key to the local keyring.
 
 CLI overrides:
 

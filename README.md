@@ -792,8 +792,9 @@ plugins:
     - nox/ai-eval
     - nox/depconfusion
   registries:
-    # Project-level registry overrides; merged with the official source.
-    # Use `name=url` to assign a name.
+    # Used only by `nox install --project-registries`, for that install;
+    # `nox scan` never uses them. Add a registry you trust with
+    # `nox registry add`.
     - acme=https://registry.acme.internal/nox/index.json
 ```
 
@@ -835,8 +836,10 @@ the release's `checksums.txt` + Sigstore bundle, verifies the bundle
 against the plugin's `release.yml` workflow OIDC subject, and
 confirms the artifact's SHA-256 is listed in the signed checksums.
 Install fails closed unless either Cosign keyless **or** an in-tool
-Ed25519 signature passes; operators bypass with `--allow-unverified`
-or `plugins.trust_policy: permissive` in `.nox.yaml`. See
+Ed25519 signature from a key in the local keyring passes; operators
+bypass with `--allow-unverified` or `NOX_PLUGIN_TRUST_POLICY=permissive`.
+The policy is the operator's: `plugins.trust_policy` in a project's
+`.nox.yaml` is not applied. See
 [`docs/marketplace.md`](docs/marketplace.md) for the trust model
 details.
 

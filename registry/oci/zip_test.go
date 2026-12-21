@@ -160,7 +160,7 @@ func TestStoreFetchWindowsZip(t *testing.T) {
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
 	defer srv.Close()
-	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()), WithVerifier(trust.NewVerifier()))
+	store := NewStore(WithCacheDir(t.TempDir()), WithHTTPClient(srv.Client()), WithVerifier(permissiveVerifier()))
 	ve := registry.VersionEntry{Version: "0.7.3", APIVersion: "v1", Artifacts: []registry.PlatformArtifact{{
 		OS: "windows", Arch: "amd64", URL: srv.URL + "/nox-plugin-taint-analysis_0.7.3_windows_amd64.zip",
 		Size: int64(len(data)), Digest: sha256Digest(data),
