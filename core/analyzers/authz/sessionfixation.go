@@ -45,7 +45,12 @@ import (
 //     context in the request, and sessions kept whole in a signed cookie
 //     (Flask, Starlette, cookie-session, iron-session), where there is no id to
 //     fix. Rails keeps its session in a cookie by default, so Ruby is not read;
-//   - a pending second factor, a profile change, a sign-out.
+//   - a pending second factor, a profile change, a sign-out;
+//   - an e-mail address or a token on its own, in a function that is only
+//     named for a registration, a reset or an invitation: those remember one
+//     or the other between their steps. It counts with a credential check, a
+//     login-named function or route, a session or access token obtained in the
+//     function, or a user written beside it.
 //
 // WHERE IT IS REPORTED: at the first such write in the function.
 
@@ -77,7 +82,14 @@ var (
 	identityKeyRe = regexp.MustCompile(`^(?:is|session|current|login|logged|loggedin|auth|portal)?` +
 		`(?:user|username|userid|uid|useremail|userrole|usertype|userinfo|userdetails|userobj|email|principal|token|sessiontoken|accesstoken|authtoken|jwt|identity|identityid|caller|` +
 		`account|accountid|member|memberid|customer|customerid|employee|employeeid|admin|adminid|role|loggedin|login|authenticated|auth)$`)
-	keySuffixRe = regexp.MustCompile(`(?i)_?(?:attr|attribute|key)$`)
+	// An e-mail address or a token is also what a reset or a registration
+	// remembers between its steps, before anyone is signed in.
+	weakKeyRe   = regexp.MustCompile(`^(?:email|useremail|token)$`)
+	loginNameRe = regexp.MustCompile(`(?i)log[_-]?in|log[_-]?on|sign[_-]?in|sign[_-]?on|authenticat`)
+	// The function obtains a session or an access token for the user, or
+	// signs in at another service.
+	issuesSessionRe = regexp.MustCompile(`(?i)\b(?:mint|issue|create|open)_?(?:user_?)?session\s*\(|\baccess_?token\b|["'][^"'\s]*/(?:login|sign-?in|authenticate)["']`)
+	keySuffixRe     = regexp.MustCompile(`(?i)_?(?:attr|attribute|key)$`)
 
 	signInNameRe    = regexp.MustCompile(`(?i)log[_-]?in|log[_-]?on|sign[_-]?in|sign[_-]?on|sign[_-]?up|authenticat|regist(?:er|ration)|reset[_-]?password|password[_-]?reset|recover|invit|activat|magic[_-]?link|(?:continue|resume)_?session`)
 	notSignInNameRe = regexp.MustCompile(`(?i)log_?out|log_?off|sign_?out|update|change|edit|profile|setting`)
@@ -91,12 +103,15 @@ var (
 	routeMarkRe     = regexp.MustCompile(`[@\[]\s*[\w.]+\s*\([^)\n]*?["'](/[^"']*)["']`)
 	routeCallbackRe = regexp.MustCompile(`\.\s*(?:get|post|put|patch|all|use|route)\s*\(\s*["'\x60](/[^"'\x60]*)["'\x60][^;]*$`)
 
-	renewsSessionRe = regexp.MustCompile(`(?i)\bchangeSessionId\b|session\w*(?:\s*\([^()]*\))?\s*(?:\.|->)\s*(?:invalidate|regenerate|abandon|clear|migrate)\s*\(` +
+	renewsSessionRe = regexp.MustCompile(`(?i)\bchangeSessionId\b|session\w*(?:\s*\([^()]*\))?\s*(?:\?\.|!!\.|\.|->)\s*(?:(?:invalidate|abandon|clear|migrate)\s*\(|regenerate\b)` +
 		`|\binvalidateSession|\bcycle_key\b|\bsession\s*\.\s*flush\b|\bsession_regenerate_id\b|\bsess_regenerate\b|\bRenewToken\b|\bSessionIDManager\b` +
 		`|\bsess\s*\.\s*(?:Regenerate|Reset|invalidate)\s*\(|\bSession\s*::\s*(?:regenerate|invalidate|migrate)\b|\bonAuthentication\s*\(` +
 		`|\b(?:renew|rotate|regenerate|recreate|refresh|reset|new|fresh)_?\w*session\w*\s*\(`)
 	// Sign-in calls that renew the session themselves.
-	frameworkLoginRe = regexp.MustCompile(`(?m)\breq(?:uest)?\s*\.\s*log[iI]n\s*\(|^\s*(?:\w+\s*\.\s*)*(?:auth_|django_)?login\s*\(\s*(?:self\s*\.\s*)?request\s*,|\bAuth\s*::\s*(?:login|attempt)\s*\(`)
+	frameworkLoginRe = regexp.MustCompile(`(?m)\breq(?:uest)?\s*\.\s*log[iI]n\s*\(|^\s*(?:\w+\s*\.\s*)*(?:auth_|django_)?login\s*\(\s*(?:self\s*\.\s*)?request\s*,|\b(?:Auth\s*::\s*|auth\s*\([^()]*\)\s*->\s*)(?:guard\s*\([^()]*\)\s*->\s*)?(?:login|loginUsingId|attempt)\s*\(`)
+	// A session held in a local under any name.
+	jvmSessionLocalRe = regexp.MustCompile(`\b(\w+)\s*=\s*[\w.()]*\bgetSession\s*\(`)
+	jvmInvalidateRe   = regexp.MustCompile(`\b(\w+)\s*(?:\?|!!)?\s*\.\s*invalidate\s*\(`)
 	// Micronaut's session.clear() empties the session and keeps its id.
 	jvmClearRe = regexp.MustCompile(`(?i)session\w*\s*\.\s*clear\s*\(\s*\)`)
 
@@ -106,6 +121,7 @@ var (
 type sessionWrite struct {
 	at      int
 	context bool // Spring's security context: a sign-in wherever it is written
+	weak    bool // an e-mail address or a token: needs more than the function's name
 }
 
 // scanSessionFixation reports AUTHN-008 in one source file.
@@ -132,6 +148,10 @@ func scanSessionFixation(path string, lang lexctx.Lang, raw []byte) []findings.F
 		if !w.context && !signInNameRe.MatchString(s.name) && !signInNameRe.MatchString(s.route) && !credentialCheckRe.MatchString(body) {
 			continue
 		}
+		if !strongWriteIn(writes, s.pwSpan) && !loginNameRe.MatchString(s.name) && !loginNameRe.MatchString(s.route) &&
+			!credentialCheckRe.MatchString(body) && !issuesSessionRe.MatchString(view[s.start:s.end]) {
+			continue
+		}
 		if renewsSession(lang, body) || fns.callerRenews(s) {
 			continue
 		}
@@ -149,6 +169,16 @@ func scanSessionFixation(path string, lang lexctx.Lang, raw []byte) []findings.F
 	return out
 }
 
+// strongWriteIn reports whether the function also writes who the user is.
+func strongWriteIn(writes []sessionWrite, sp pwSpan) bool {
+	for _, w := range writes {
+		if !w.weak && sp.start <= w.at && w.at < sp.end {
+			return true
+		}
+	}
+	return false
+}
+
 func mayWriteSession(raw []byte) bool {
 	s := string(raw)
 	return strings.Contains(s, "ession") || strings.Contains(s, "sess.") || strings.Contains(s, "_SESSION") || strings.Contains(s, "saveContext")
@@ -157,6 +187,15 @@ func mayWriteSession(raw []byte) bool {
 func renewsSession(lang lexctx.Lang, body string) bool {
 	if isJVM(lang) {
 		body = jvmClearRe.ReplaceAllString(body, "")
+		held := map[string]bool{}
+		for _, m := range jvmSessionLocalRe.FindAllStringSubmatch(body, -1) {
+			held[m[1]] = true
+		}
+		for _, m := range jvmInvalidateRe.FindAllStringSubmatch(body, -1) {
+			if held[m[1]] {
+				return true
+			}
+		}
 	}
 	return renewsSessionRe.MatchString(body) || frameworkLoginRe.MatchString(body)
 }
@@ -189,8 +228,10 @@ func sessionWrites(lang lexctx.Lang, code, view string) []sessionWrite {
 	isCode := func(at int) bool { return at < len(code) && code[at] == view[at] }
 	for _, re := range res {
 		for _, m := range re.FindAllStringSubmatchIndex(view, -1) {
-			if isCode(m[0]) && isIdentityKey(submatch(view, m)) && !emptyValueRe.MatchString(view[valueStart(view, m[1]):]) {
-				out = append(out, sessionWrite{at: m[0]})
+			if isCode(m[0]) && !emptyValueRe.MatchString(view[valueStart(view, m[1]):]) {
+				if key := normalizeSessionKey(submatch(view, m)); identityKeyRe.MatchString(key) {
+					out = append(out, sessionWrite{at: m[0], weak: weakKeyRe.MatchString(key)})
+				}
 			}
 		}
 	}
@@ -224,14 +265,14 @@ func valueStart(s string, end int) int {
 	return end
 }
 
-// isIdentityKey reports whether a session key names who is signed in:
-// "userId", "of.portal.userId", SessionAuthFilter.TOKEN_ATTR. A key such as
-// pendingUserId or csrfToken does not.
-func isIdentityKey(key string) bool {
+// normalizeSessionKey is the last word of a session key, in lower case and
+// without separators: "of.portal.userId" is userid, and
+// SessionAuthFilter.TOKEN_ATTR is token.
+func normalizeSessionKey(key string) string {
 	key = strings.Trim(key, `"'`)
 	key = key[strings.LastIndexByte(key, '.')+1:]
 	key = keySuffixRe.ReplaceAllString(key, "")
-	return identityKeyRe.MatchString(strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)))
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key))
 }
 
 // functionFinder finds the function a write belongs to.
