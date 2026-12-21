@@ -12,11 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugin sources, trust and sandbox settings are the operator's, not the scanned project's. A project's `.nox.yaml` may still list the plugins it needs (`plugins.required`), but:
   - `plugins.registries` is not used by `nox scan`. `nox install` uses it only with `--project-registries`, for that install. Project registries are never written into nox's state.
   - `plugins.trust_policy` is not applied. Choose the policy with the trust flags of `nox plugin install`, or with the new `NOX_PLUGIN_TRUST_POLICY` environment variable; the fallback stays `default`.
-  - `plugin_policy` from a workspace's `.nox.yaml` (for `nox scan`, `nox serve --plugins` and `nox plugin call`) widens nothing unless `NOX_TRUST_PROJECT_PLUGIN_POLICY=1` is set. `ignore_track_profiles`, which narrows, still applies.
-  - The default trust policy is met by a keyless signature from an official `nox-hq` release workflow, whose identity nox now pins, or by a signature from a key in the local keyring. A key supplied by the registry index next to its signature no longer raises an artifact's trust.
+  - `plugin_policy` from a workspace's `.nox.yaml` (for `nox scan`, `nox serve --plugins` and `nox plugin call`) widens nothing unless `NOX_TRUST_PROJECT_PLUGIN_POLICY=1` is set. `ignore_track_profiles`, which narrows, still applies. The variable trusts the `plugin_policy` of every workspace nox reads in that environment, including any repository `nox serve` is pointed at, so set it only where every such workspace is your own.
+  - The default trust policy is met by a keyless signature from the release workflow of the plugin's own `nox-hq` repository (`nox/<name>` is published by `nox-hq/nox-plugin-<name>`), which nox now pins, or by a signature from a key in the operator's keyring. A key supplied by the registry index next to its signature no longer raises an artifact's trust.
+  - The keyring is now read: `$NOX_HOME/trust/keyring.json` (`~/.nox/trust/keyring.json` by default). A key there makes a signed plugin verified, which `enterprise` requires; a keyring that cannot be read refuses plugin installs and updates.
   - The trust policy is enforced before a plugin artifact is unpacked or made executable.
 
-  nox says on stderr when it does not apply one of these settings. To keep a private registry, add it with `nox registry add`; to install unsigned plugins, pass `--allow-unverified` or set `NOX_PLUGIN_TRUST_POLICY=permissive`.
+  nox says on stderr when it does not apply one of these settings. To keep a private registry, add it with `nox registry add`; to trust a third-party signer, add its key to the keyring; to install unsigned plugins, pass `--allow-unverified` or set `NOX_PLUGIN_TRUST_POLICY=permissive`.
 
 ### Added
 

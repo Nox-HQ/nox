@@ -133,9 +133,13 @@ func SaveKeyring(path string, kr *Keyring) error {
 	return nil
 }
 
-// DefaultKeyringPath returns the default keyring file location:
-// ~/.nox/trust/keyring.json
+// DefaultKeyringPath returns the operator's keyring file:
+// $NOX_HOME/trust/keyring.json, or ~/.nox/trust/keyring.json when NOX_HOME
+// is unset, beside the rest of nox's state.
 func DefaultKeyringPath() string {
+	if h := os.Getenv("NOX_HOME"); h != "" {
+		return filepath.Join(h, "trust", "keyring.json")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "."

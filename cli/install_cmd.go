@@ -239,13 +239,16 @@ func installOne(name, constraint string, st *State) error {
 		return nil
 	}
 
-	client := newRegistryClient(st)
 	// Enforce the operator's trust policy here too: this path drives .nox.yaml
 	// plugins.required installs (including scan-time auto-install). The
 	// policy is the operator's (NOX_PLUGIN_TRUST_POLICY, else "default"),
 	// never the project's, and the store refuses before it unpacks.
 	policyName := resolveTrustPolicy("", false, false, false)
-	store := newOCIStoreWithPolicy(policyName)
+	store, err := newOCIStoreWithPolicy(policyName)
+	if err != nil {
+		return err
+	}
+	client := newRegistryClient(st)
 	ctx := context.Background()
 
 	ve, err := client.Resolve(ctx, name, constraint, registry.WithNoxVersion(version))

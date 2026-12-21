@@ -1,0 +1,165 @@
+{
+ "source": "https://raw.githubusercontent.com/nox-hq/registry/main/index.json (2026-12-21): every distinct (plugin, identity, issuer) across its 420 artifacts",
+ "entries": [
+  {
+   "name": "nox/reachability",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-reachability/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/taint-analysis",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-taint-analysis/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/k8s-runtime",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-k8s-runtime/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/red-team",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-red-team/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/grc",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-grc/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/ai-eval",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-ai-eval/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/dast",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-dast/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/dast",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-dast/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/container",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-container/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/container",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-container/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/policy-gate",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-policy-gate/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/baseline-mgmt",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-baseline-mgmt/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/depconfusion",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-depconfusion/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/depconfusion",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-depconfusion/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-enrich",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-threat-enrich/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-enrich",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-threat-enrich/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/triage-agent",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-triage-agent/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/triage-agent",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-triage-agent/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-model",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-threat-model/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-model",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-threat-model/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-explain",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-threat-explain/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/threat-explain",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-threat-explain/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/api-abuse",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-api-abuse/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/api-abuse",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-api-abuse/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/attack-surface",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-attack-surface/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/attack-surface",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-attack-surface/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/risk-score",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-risk-score/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/risk-score",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-risk-score/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/remediate",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-remediate/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/llm-triage",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-llm-triage/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/sast",
+   "identity": "(?i)https://github.com/nox-hq/nox-plugin-sast/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  },
+  {
+   "name": "nox/freshness",
+   "identity": "(?i)https://github.com/Nox-HQ/nox-plugin-freshness/.github/workflows/release.yml@.*",
+   "issuer": "https://token.actions.githubusercontent.com"
+  }
+ ]
+}

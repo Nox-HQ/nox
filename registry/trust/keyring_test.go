@@ -222,3 +222,14 @@ func TestExportKeyPEM(t *testing.T) {
 		t.Error("exported and re-parsed key do not match")
 	}
 }
+
+// TestDefaultKeyringPathHonoursNoxHome: the keyring lives with the rest of
+// nox's state, so an isolated NOX_HOME (CI, tests, a second install) has its
+// own keyring rather than reading or missing the user's.
+func TestDefaultKeyringPathHonoursNoxHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NOX_HOME", home)
+	if got, want := DefaultKeyringPath(), filepath.Join(home, "trust", "keyring.json"); got != want {
+		t.Errorf("DefaultKeyringPath() = %q, want %q", got, want)
+	}
+}

@@ -836,7 +836,8 @@ the release's `checksums.txt` + Sigstore bundle, verifies the bundle
 against the plugin's `release.yml` workflow OIDC subject, and
 confirms the artifact's SHA-256 is listed in the signed checksums.
 Install fails closed unless either Cosign keyless **or** an in-tool
-Ed25519 signature from a key in the local keyring passes; operators
+Ed25519 signature from a key in the keyring
+(`$NOX_HOME/trust/keyring.json`) passes; operators
 bypass with `--allow-unverified` or `NOX_PLUGIN_TRUST_POLICY=permissive`.
 The policy is the operator's: `plugins.trust_policy` in a project's
 `.nox.yaml` is not applied. See

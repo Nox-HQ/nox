@@ -218,14 +218,14 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 				Field:   "cosign_signature",
 				Message: fmt.Sprintf("downloading checksums.txt: %v", fetchErr),
 			})
-		} else if pinnedIdentity, pinnedIssuer, pinned := trust.PinnedReleaseIdentity(artifact.CosignCertIdentityRegexp, artifact.CosignOIDCIssuer); !pinned {
+		} else if pinnedIdentity, pinnedIssuer, pinned := trust.PinnedReleaseIdentity(name, artifact.CosignCertIdentityRegexp, artifact.CosignOIDCIssuer); !pinned {
 			// The identity comes from the same index entry as the
-			// artifact, so it is not the index's to choose: only an
-			// official nox-hq release workflow is checked, and nothing
-			// else raises the trust level.
+			// artifact, so it is not the index's to choose: only the
+			// release workflow of the plugin's own nox-hq repository is
+			// checked, and nothing else raises the trust level.
 			verifyResult.Violations = append(verifyResult.Violations, trust.Violation{
 				Field:   "cosign_signature",
-				Message: fmt.Sprintf("keyless signer identity %q is not an official nox-hq release workflow", artifact.CosignCertIdentityRegexp),
+				Message: fmt.Sprintf("keyless signer identity %q is not the release workflow of %s's own nox-hq repository", artifact.CosignCertIdentityRegexp, name),
 			})
 		} else {
 			params := trust.CosignVerifyParams{

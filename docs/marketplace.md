@@ -165,13 +165,22 @@ Every registry entry includes:
   plugin's GitHub Actions release pipeline. nox fetches the bundle
   and shells out to the local `cosign` binary. The identity is pinned
   in nox, not taken from the index: only the `release.yml` workflow of
-  a `nox-hq` repository, issued by GitHub Actions, is checked, and a
+  the plugin's own repository (`nox/<name>` is published by
+  `nox-hq/nox-plugin-<name>`), issued by GitHub Actions, is checked, and a
   passing verify promotes the artifact to `TrustCommunity`, satisfying
   the default policy without operator-managed keyrings.
 
-An Ed25519 signature raises trust only when its key is in the local
-keyring (`TrustVerified`). A key that arrives in the index entry beside
-the signature leaves the artifact unverified.
+An Ed25519 signature raises trust only when its key is in the
+operator's keyring (`TrustVerified`). A key that arrives in the index
+entry beside the signature leaves the artifact unverified. The keyring
+is `$NOX_HOME/trust/keyring.json` (`~/.nox/trust/keyring.json` when
+`NOX_HOME` is unset):
+
+```json
+{"keys": [{"name": "acme", "fingerprint": "<sha256 of the raw public key, hex>", "public_key_pem": "-----BEGIN ED25519 PUBLIC KEY-----\n...\n-----END ED25519 PUBLIC KEY-----\n"}]}
+```
+
+A keyring that exists but cannot be read refuses installs and updates.
 
 Three trust policies, chosen by the operator per invocation with flags
 (`--trust-policy`, `--require-signature`, `--require-verified`,
@@ -183,7 +192,7 @@ executable:
 | Policy | Accepts | Use case |
 |---|---|---|
 | `permissive` | any digest match (no signature required) | bootstrap, air-gapped sideload |
-| `default` (current default) | digest + Cosign keyless from an official `nox-hq` release workflow, **or** an Ed25519 signature from a keyring key | every plugin in the official registry meets this bar today |
+| `default` (current default) | digest + Cosign keyless from the plugin's own `nox-hq` release workflow, **or** an Ed25519 signature from a keyring key | every plugin in the official registry meets this bar today |
 | `enterprise` | digest + signature from a key in the local keyring | hardened orgs requiring operator-managed keys |
 
 The default policy was ramped from `permissive` to `default` once

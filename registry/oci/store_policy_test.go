@@ -135,6 +135,7 @@ func TestStoreKeylessIdentityIsPinned(t *testing.T) {
 		{"official release workflow", "(?i)https://github.com/nox-hq/nox-plugin-taint-analysis/.github/workflows/release.yml@.*", "https://token.actions.githubusercontent.com", true},
 		{"matches every certificate", ".*", "https://token.actions.githubusercontent.com", false},
 		{"another organisation", "(?i)https://github.com/acme/nox-plugin-x/.github/workflows/release.yml@.*", "https://token.actions.githubusercontent.com", false},
+		{"another official plugin's release workflow", "(?i)https://github.com/nox-hq/nox-plugin-grc/.github/workflows/release.yml@.*", "https://token.actions.githubusercontent.com", false},
 		{"another issuer", "(?i)https://github.com/nox-hq/nox-plugin-taint-analysis/.github/workflows/release.yml@.*", "https://issuer.example", false},
 	}
 	for _, tt := range tests {

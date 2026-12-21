@@ -235,7 +235,9 @@ track profile merged with the operator's `plugin_policy` block, where
 operator settings win. A workspace's `.nox.yaml` travels with the code being
 scanned, so its `plugin_policy` widens nothing unless the operator sets
 `NOX_TRUST_PROJECT_PLUGIN_POLICY=1`; without it only `ignore_track_profiles`,
-which narrows, applies. A `dynamic-runtime` plugin therefore gets
+which narrows, applies. The variable trusts the `plugin_policy` of every
+workspace nox reads in that environment, including any repository `nox serve`
+is pointed at, so set it only where every such workspace is your own. A `dynamic-runtime` plugin therefore gets
 localhost access without the operator configuring anything, and a
 `core-analysis` plugin does not — even in the same scan, since policy is
 per-plugin rather than host-wide.

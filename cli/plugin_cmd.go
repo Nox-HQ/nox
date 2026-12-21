@@ -68,22 +68,38 @@ func newRegistryClient(st *State) *registry.Client {
 	return c
 }
 
-// newOCIStore creates an OCI artifact store using the nox home cache.
+// newOCIStore creates an OCI artifact store over the nox home cache, for
+// cache maintenance (garbage collection) only: it verifies against no
+// keyring, so installs use newOCIStoreWithPolicy.
 func newOCIStore() *oci.Store {
-	return newOCIStoreWithPolicy("")
+	return oci.NewStore(oci.WithCacheDir(filepath.Join(noxHome(), "cache", "artifacts")))
 }
 
 // newOCIStoreWithPolicy creates an OCI store whose verifier enforces
 // the named trust policy ("permissive" / "default" / "enterprise").
 // Empty string falls through to the package default ("permissive"
 // for now while signatures are still rolling out across plugins).
-func newOCIStoreWithPolicy(policyName string) *oci.Store {
+//
+// The verifier checks Ed25519 signatures against the operator's keyring
+// (trust.DefaultKeyringPath, under NOX_HOME): a key there is what makes an
+// artifact verified, which the enterprise policy requires. A keyring that
+// exists but cannot be read is an error, under every policy: verifying
+// against an empty keyring instead would quietly change what the operator
+// trusts.
+func newOCIStoreWithPolicy(policyName string) (*oci.Store, error) {
+	keyring, err := trust.LoadKeyring(trust.DefaultKeyringPath())
+	if err != nil {
+		return nil, fmt.Errorf("loading the plugin keyring: %w", err)
+	}
 	cacheDir := filepath.Join(noxHome(), "cache", "artifacts")
-	verifier := trust.NewVerifier(trust.WithPolicy(policyFromName(policyName)))
+	verifier := trust.NewVerifier(
+		trust.WithPolicy(policyFromName(policyName)),
+		trust.WithKeyring(keyring),
+	)
 	return oci.NewStore(
 		oci.WithCacheDir(cacheDir),
 		oci.WithVerifier(verifier),
-	)
+	), nil
 }
 
 // trustViolationsBlock is the single trust-policy gate shared by the install
@@ -377,7 +393,7 @@ func runPluginInstall(args []string) int {
 		policyOverride   string
 	)
 	fs.BoolVar(&requireSignature, "require-signature", false, "fail install when artifact has no valid signature (any signer)")
-	fs.BoolVar(&requireVerified, "require-verified", false, "fail install when signer key is not in the local keyring")
+	fs.BoolVar(&requireVerified, "require-verified", false, "fail install when signer key is not in the keyring ($NOX_HOME/trust/keyring.json)")
 	fs.BoolVar(&allowUnverified, "allow-unverified", false, "accept unsigned artifacts (overrides NOX_PLUGIN_TRUST_POLICY)")
 	fs.StringVar(&policyOverride, "trust-policy", "", "override trust policy: permissive, default, enterprise")
 	var localPath string
@@ -435,7 +451,11 @@ func runPluginInstall(args []string) int {
 
 	policyName := resolveTrustPolicy(policyOverride, requireVerified, requireSignature, allowUnverified)
 	client := newRegistryClient(st)
-	store := newOCIStoreWithPolicy(policyName)
+	store, err := newOCIStoreWithPolicy(policyName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 	ctx := context.Background()
 
 	ve, err := client.Resolve(ctx, name, constraint, registry.WithNoxVersion(version))
@@ -596,7 +616,11 @@ func runPluginUpdate(args []string) int {
 	// operator's policy (NOX_PLUGIN_TRUST_POLICY, else "default") and
 	// build a policy-aware store so violations are both produced and gated.
 	policyName := resolveTrustPolicy("", false, false, false)
-	store := newOCIStoreWithPolicy(policyName)
+	store, err := newOCIStoreWithPolicy(policyName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 	ctx := context.Background()
 
 	updated := 0
