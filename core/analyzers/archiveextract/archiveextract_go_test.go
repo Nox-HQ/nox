@@ -1,0 +1,344 @@
+package archiveextract
+
+import (
+	"slices"
+	"testing"
+)
+
+type hit struct {
+	rule string
+	line int
+}
+
+func goHits(path, src string) []hit {
+	var out []hit
+	for _, f := range ScanGo(path, []byte(src)) {
+		out = append(out, hit{f.RuleID, f.Location.StartLine})
+	}
+	return out
+}
+
+const zipNoCheck = `package x
+
+import (
+	"archive/zip"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+func unzip(src, dst string) error {
+	r, err := zip.OpenReader(src)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		p := filepath.Join(dst, f.Name)
+		out, err := os.Create(p)
+		if err != nil {
+			return err
+		}
+		rc, _ := f.Open()
+		_, _ = io.Copy(out, rc)
+	}
+	return nil
+}
+`
+
+const zipPrefixCheck = `package x
+
+import (
+	"archive/zip"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func unzip(r *zip.Reader, dst string) error {
+	for _, f := range r.File {
+		p := filepath.Join(dst, f.Name)
+		if !strings.HasPrefix(p, filepath.Clean(dst)+string(os.PathSeparator)) {
+			return fmt.Errorf("illegal path %s", p)
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+`
+
+// Textual containment, and the same extraction creates links: the shape a
+// textual check cannot confine.
+const tarRelCheckWithLinks = `package x
+
+import (
+	"archive/tar"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func untar(r io.Reader, dst string) error {
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		target := filepath.Join(dst, filepath.Clean(hdr.Name))
+		rel, err := filepath.Rel(dst, target)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeReg:
+			f, _ := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644)
+			_, _ = io.Copy(f, tr)
+		case tar.TypeSymlink:
+			_ = os.Symlink(hdr.Linkname, target)
+		}
+	}
+}
+`
+
+// The check and the write live in helpers, as in nox's own registry code
+// before 1.73.0.
+const tarHelpersWithLinks = `package x
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func extract(src, dst string) error {
+	f, _ := os.Open(src)
+	gz, _ := gzip.NewReader(f)
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil
+		}
+		if err := validate(hdr, dst); err != nil {
+			return err
+		}
+		target := filepath.Join(dst, filepath.Clean(hdr.Name))
+		switch hdr.Typeflag {
+		case tar.TypeReg:
+			if err := writeFile(target, tr); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.Symlink(hdr.Linkname, target); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func validate(hdr *tar.Header, dst string) error {
+	rel, err := filepath.Rel(dst, filepath.Join(dst, hdr.Name))
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return err
+	}
+	return nil
+}
+
+func writeFile(target string, r io.Reader) error {
+	tmp := target + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(f, r)
+	return os.Rename(tmp, target)
+}
+`
+
+const tarRelCheckNoLinks = `package x
+
+import (
+	"archive/tar"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+func untar(tr *tar.Reader, dst string) error {
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil
+		}
+		if !filepath.IsLocal(hdr.Name) {
+			continue
+		}
+		f, _ := os.Create(filepath.Join(dst, hdr.Name))
+		_, _ = io.Copy(f, tr)
+	}
+}
+`
+
+const tarRoot = `package x
+
+import (
+	"archive/tar"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+func untar(tr *tar.Reader, dst string) error {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil
+		}
+		name := filepath.Clean(hdr.Name)
+		switch hdr.Typeflag {
+		case tar.TypeReg:
+			f, _ := root.Create(name)
+			_, _ = io.Copy(f, tr)
+		case tar.TypeSymlink:
+			_ = root.Symlink(hdr.Linkname, name)
+		}
+	}
+}
+`
+
+const zipBase = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+func flatten(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		_ = os.WriteFile(filepath.Join(dst, filepath.Base(f.Name)), nil, 0o644)
+	}
+}
+`
+
+const zipSecureJoin = `package x
+
+import (
+	"archive/zip"
+	"os"
+
+	securejoin "github.com/cyphar/filepath-securejoin"
+)
+
+func unzip(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		p, _ := securejoin.SecureJoin(dst, f.Name)
+		_ = os.MkdirAll(p, 0o755)
+	}
+}
+`
+
+const zipEntryParam = `package x
+
+import (
+	"archive/zip"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+func extractOne(f *zip.File, dst string) error {
+	out, err := os.Create(filepath.Join(dst, f.Name))
+	if err != nil {
+		return err
+	}
+	rc, _ := f.Open()
+	_, err = io.Copy(out, rc)
+	return err
+}
+`
+
+const notAnArchive = `package x
+
+import (
+	"archive/zip"
+	"database/sql"
+	"os"
+	"path/filepath"
+)
+
+var _ zip.File
+
+func dump(rows *sql.Rows, dst string) {
+	for rows.Next() {
+		var name string
+		_ = rows.Scan(&name)
+		_ = os.WriteFile(filepath.Join(dst, name), nil, 0o644)
+	}
+}
+`
+
+// Links created with no containment at all: the missing check is reported.
+const tarNoCheckWithLinks = `package x
+
+import (
+	"archive/tar"
+	"os"
+	"path/filepath"
+)
+
+func untar(tr *tar.Reader, dst string) {
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return
+		}
+		target := filepath.Join(dst, hdr.Name)
+		if hdr.Typeflag == tar.TypeSymlink {
+			_ = os.Symlink(hdr.Linkname, target)
+			continue
+		}
+		_ = os.MkdirAll(target, 0o755)
+	}
+}
+`
+
+func TestGoArchiveExtraction(t *testing.T) {
+	for _, c := range []struct {
+		name, path, src string
+		want            []hit
+	}{
+		{"zip with no containment", "unzip.go", zipNoCheck, []hit{{RuleNoContainment, 18}}},
+		{"zip entry parameter, no containment", "extract.go", zipEntryParam, []hit{{RuleNoContainment, 11}}},
+		{"tar links, no containment", "untar.go", tarNoCheckWithLinks, []hit{{RuleNoContainment, 17}}},
+		{"tar textual check and links", "untar.go", tarRelCheckWithLinks, []hit{{RuleTextualWithLinks, 25}}},
+		{"tar check and write in helpers, links in the loop", "extract.go", tarHelpersWithLinks, []hit{{RuleTextualWithLinks, 27}}},
+		// Not reported.
+		{"zip with a prefix check, no links", "unzip.go", zipPrefixCheck, nil},
+		{"tar IsLocal, no links", "untar.go", tarRelCheckNoLinks, nil},
+		{"tar through os.Root", "untar.go", tarRoot, nil},
+		{"zip base name only", "flatten.go", zipBase, nil},
+		{"zip securejoin", "unzip.go", zipSecureJoin, nil},
+		{"rows.Next is not an archive", "dump.go", notAnArchive, nil},
+		{"test file", "unzip_test.go", zipNoCheck, nil},
+		{"testdata", "testdata/unzip.go", zipNoCheck, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := goHits(c.path, c.src); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
