@@ -34,6 +34,20 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
+      - name: Temporary probe (removed before merge)
+        env:
+          KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          curl -sSf -o s.json https://raw.githubusercontent.com/klarlabs-studio/vee/3ac9fc45132f849cc743c93a0e947ea36b80c9da/schemas/provider-findings-v1.schema.json
+          base='{"model":"claude-opus-5-5","messages":[{"role":"system","content":"Return JSON."},{"role":"user","content":"No findings."}]}'
+          jq -n --argjson b "$base" '$b' > a.json
+          jq -n --argjson b "$base" --slurpfile s s.json '$b + {response_format:{type:"json_schema",json_schema:{name:"vee_findings",strict:true,schema:$s[0]}}}' > b.json
+          jq 'walk(if type=="object" then del(."$schema",."$id",.minLength,.maxLength,.minimum,.maximum,.minItems,.maxItems,.uniqueItems,.pattern) else . end)' b.json > c.json
+          for f in a b c; do
+            code=$(curl -sS -o out.json -w '%{http_code}' https://api.anthropic.com/v1/chat/completions -H "Authorization: Bearer $KEY" -H 'content-type: application/json' --data @$f.json)
+            echo "probe $f: $code $(jq -r '.error.type // "ok"' out.json)"
+          done
+
       - uses: klarlabs-studio/vee@3ac9fc45132f849cc743c93a0e947ea36b80c9da # v0.1.0
         with:
           version: v0.1.0
