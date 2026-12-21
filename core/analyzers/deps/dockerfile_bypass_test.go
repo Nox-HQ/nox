@@ -518,6 +518,78 @@ func TestAReplacedPackageManagerDoesNotPin(t *testing.T) {
 	}
 }
 
+// #1362: two writes that replace nothing distrusted every later pin. A link
+// from a path to its own merged-/usr alias (ln -s /usr/bin/env /bin/env, on
+// images without a merged /usr), and one file copied into a directory
+// (COPY docker-entrypoint.sh /usr/local/bin/, as the official postgres and
+// redis images do), which wrote that file, not the directory.
+// pinCtx is the build context of TestPinOverTriggers: the scripts are
+// regular files, the .d and .v2 names directories, and x/apt-get.sh is a
+// regular file under x/. out/ holds files with the paths the --from cases
+// copy, so only --from keeps them conservative.
+var pinCtx = []string{"docker-entrypoint.sh", "docker-ensure-initdb.sh", "entrypoint.sh", "foo.sh", "apt-get", "run.sh", "a.sh",
+	"tools.d/", "overlay.d/", "rootfs.v2/", "x/apt-get.sh", "x/run.sh", "tools/", "conf.d/", ".tools", "evil", "tools.tar.gz", "linked.sh@", "../outside.sh", "out/server.bin", "out/tools.d"}
+
+func TestPinOverTriggers(t *testing.T) {
+	keeps := map[string]string{
+		"self-alias link":                   "RUN ln -s /usr/bin/env /bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, run by path":      "RUN ln -s /usr/bin/env /bin/env\nRUN /bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, the other way":    "RUN ln -sf /bin/env /usr/bin/env\nRUN env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"self-alias link, then os-release":  "RUN ln -s /usr/bin/env /bin/env\nRUN . /etc/os-release && env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		"entrypoint copied into a PATH dir": "COPY docker-entrypoint.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"two scripts, two COPYs":            "COPY docker-entrypoint.sh /usr/local/bin/\nCOPY docker-ensure-initdb.sh /usr/local/bin/\nRUN . /etc/os-release && " + expatPin + "\n",
+		"exec form":                         "COPY [\"docker-entrypoint.sh\", \"/usr/local/bin/\"]\nRUN " + expatPin + "\n",
+		"with --chmod":                      "COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a script, then a bare system tool": "COPY entrypoint.sh /usr/local/bin/\nRUN update-ca-certificates && . /etc/os-release && " + expatPin + "\n",
+	}
+	for name, run := range keeps {
+		t.Run("keeps/"+name, func(t *testing.T) {
+			r := scanPinnedCtx(t, []byte(golangFrom+run), golangBookwormStatus, pinCtx)
+			if f, ok := r.vulns["DEBIAN-CVE-2026-113351"]; ok {
+				t.Errorf("the pin should hold; still reported: %s", f.Message)
+			}
+		})
+	}
+	// Still distrusted: the copied file is the program, the source may be a
+	// directory or an archive, or a link is a real replacement.
+	drops := map[string]string{
+		"copied file is apt-get":                        "COPY apt-get /usr/local/bin/\nRUN " + expatPin + "\n",
+		"copied file is the bare tool":                  "COPY foo.sh /usr/local/bin/\nRUN foo.sh && . /etc/os-release && " + expatPin + "\n",
+		"a source with no extension may be a directory": "COPY tools /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a directory source with a dot":                 "COPY conf.d/ /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a computed source":                             "COPY ${ENTRY}.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a destination with no slash":                   "COPY run.sh /usr/local/bin\nRUN " + expatPin + "\n",
+		"a hidden source may be a directory":            "COPY .tools /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a directory source":                            "COPY tools/ /usr/local/bin/\nRUN " + expatPin + "\n",
+		"several sources":                               "COPY a.sh apt-get /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a glob source":                                 "COPY *.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"ADD unpacks an archive":                        "ADD tools.tar.gz /usr/local/bin/\nRUN " + expatPin + "\n",
+		"COPY --parents keeps the path":                 "COPY --parents x/run.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a link to a replaced binary":                   "COPY evil /usr/bin/x\nRUN ln -sf /usr/bin/x /usr/bin/apt-get\nRUN " + expatPin + "\n",
+		"a self-alias link of a replaced env":           "COPY evil /usr/bin/env\nRUN ln -sf /usr/bin/env /bin/env\nRUN /bin/env DEBIAN_FRONTEND=noninteractive " + expatPin + "\n",
+		// #1375 review: a dot in a name does not make it a file. The context
+		// holds these as directories; Docker copies their contents.
+		"a context directory named tools.d":   "COPY tools.d /usr/bin/\nRUN " + expatPin + "\n",
+		"a context directory named overlay.d": "COPY overlay.d /usr/\nRUN " + expatPin + "\n",
+		"a context directory named rootfs.v2": "COPY rootfs.v2 /\nRUN " + expatPin + "\n",
+		"a source missing from the context":   "COPY absent.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a context link":                      "COPY linked.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"a source outside the context":        "COPY ../outside.sh /usr/local/bin/\nRUN " + expatPin + "\n",
+		"from another stage, a directory":     "COPY --from=b /out/tools.d /usr/bin/\nRUN " + expatPin + "\n",
+		"from another stage, a file name":     "COPY --from=build /out/server.bin /usr/local/bin/\nRUN " + expatPin + "\n",
+		"COPY --parents with a regular file":  "COPY --parents x/apt-get.sh /usr/bin/\nRUN " + expatPin + "\n",
+	}
+	for name, run := range drops {
+		t.Run("drops/"+name, func(t *testing.T) {
+			r := scanPinnedCtx(t, []byte(golangFrom+run), golangBookwormStatus, pinCtx)
+			f, ok := r.vulns["DEBIAN-CVE-2026-113351"]
+			if !ok || f.Metadata["version"] != "2.5.0-1+deb12u5" {
+				t.Fatalf("the pin was trusted: reported=%v version=%q", ok, f.Metadata["version"])
+			}
+		})
+	}
+}
+
 // Removing a system binary and linking it again to another system binary
 // is the same change as ln -sf: the command that recreates the path is
 // judged on its own, not the rm (#1356).
@@ -558,5 +630,16 @@ func TestOsReleaseExemptionAndRemoveThenLink(t *testing.T) {
 				t.Fatalf("the pin was trusted")
 			}
 		})
+	}
+}
+
+// Without a known build context no source counts as a file: an empty
+// directory would read names against the working directory.
+func TestCopyWritesWithoutAContext(t *testing.T) {
+	if got := copyWrites("COPY", "dockerfile_apt.go /usr/bin/", ""); got != "/usr/bin/" {
+		t.Fatalf("copyWrites = %q, want the directory", got)
+	}
+	if got := copyWrites("COPY", "dockerfile_apt.go /usr/bin/", "."); got != "/usr/bin/dockerfile_apt.go" {
+		t.Fatalf("copyWrites = %q, want the file", got)
 	}
 }
