@@ -12,6 +12,7 @@ import (
 	"sort"
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
+	"github.com/nox-hq/nox/core/analyzers/archiveextract"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
@@ -108,6 +109,7 @@ func allRuleSets() []*rules.RuleSet {
 		shellcmd.NewAnalyzer().Rules(),
 		outbound.NewAnalyzer().Rules(),
 		pathjoin.NewAnalyzer().Rules(),
+		archiveextract.NewAnalyzer().Rules(),
 		xmlentity.NewAnalyzer().Rules(),
 		sqltext.NewAnalyzer().Rules(),
 		deserial.NewAnalyzer().Rules(),
