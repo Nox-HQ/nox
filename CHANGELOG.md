@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   On RealVuln dev it reports 39 findings in 23 repositories, 26 of them labelled weaknesses. Dev F3 goes from 47.0 to 47.4, Java from 35.9 to 36.9, Python from 60.0 to 60.1 and TypeScript from 52.0 to 52.1. The 13 unlabelled findings were read: each is a sign-in that does not renew the session.
 
+- APPCFG-009 also reports a Django settings module whose MIDDLEWARE keeps sessions but not `XFrameOptionsMiddleware`, commented out or never listed. Django sends X-Frame-Options only from that middleware, so every page can then be framed. A module that sets a frame-ancestors policy (django-csp's `CSP_FRAME_ANCESTORS`, or the directive in its policy dict), or lists a middleware of its own named for frames or security headers, is not reported. Neither is an API whose MIDDLEWARE has no sessions, nor a local or test settings module. On RealVuln dev it adds 1 finding, a labelled weakness; the other 22 Django settings modules keep the middleware. Python F3 goes from 60.5 to 60.6.
+
+### Fixed
+
+- APPCFG-009 follow-ups from the #1381 review ([#1387](https://github.com/Nox-HQ/nox/issues/1387)):
+  - A header read with an empty default is no longer reported as a header set to empty. A call whose name is a read (`get…`, `fetch…`, `dig`, `pop`, `find…`, `has…`, `is…`, `assert…`, `expect…` and the like) is skipped, and every other call naming the header counts as a write, so `TryAdd`, `putIfAbsent`, `new StaticHeadersWriter(...)` and a project's own helper are still reported. `resp.headers.get("Content-Security-Policy", "")`, `getOrDefault("X-Frame-Options", "")` and Ruby's `fetch(...)` are not reported. A header named after a handle, as in h3's `setResponseHeader(event, 'Content-Security-Policy', '')`, is now read too, and `headers.pop('X-Frame-Options', None)` is reported as a removal.
+  - PHP `header('Content-Security-Policy: ' . $config['csp'])` and `header('X-Frame-Options: ' . $mode)` are no longer reported: the string has to end where the call closes or takes its replace flag.
+  - An empty value followed by a trailing comment (`r["Content-Security-Policy"] = ""  # allow embedding`) is reported. An empty string continued on the next line (`""` then `+ policy`, `. $policy` or `|| mode`) is not.
+  - PHP `header("Content-Security-Policy: default-src 'self'; frame-ancestors *")` is reported: a single-quoted source inside a double-quoted policy no longer ends the match.
+  - `frame-ancestors *` counts only when `*` is a whole source, followed by a space, `;` or the closing quote. `frame-ancestors *.example.com` restricts framing to subdomains and is no longer reported, in PHP `header(...)` and in the setter-call form.
+  - Ruby `response.headers.delete "X-Frame-Options"`, without parentheses, is reported.
+
+  On RealVuln dev APPCFG-009 reports the same 76 lines before and after, so the score does not change.
+
 ## [1.73.0] - 2026-12-21
 
 ### Security
@@ -45,8 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - APPCFG-009 (framing protection switched off, CWE-1021) now reports a Content-Security-Policy or X-Frame-Options header set to the empty string, which replaces the policy middleware set with nothing (`response["Content-Security-Policy"] = ""`, `res.setHeader('Content-Security-Policy', '')`), and reads Go, C#, PHP and Ruby as well as Java, Kotlin, JavaScript and Python: `w.Header().Set("X-Frame-Options", "ALLOWALL")`, `Header().Del("X-Frame-Options")`, `Response.Headers.Remove("X-Frame-Options")`, PHP `header('X-Frame-Options: ALLOWALL')`, `header('Content-Security-Policy: ')` and `header_remove('X-Frame-Options')`, and Rails' `default_headers.delete('X-Frame-Options')`. A header compared with the empty string, or an empty string a value is built on, is not reported.
 
   On RealVuln dev it adds 26 findings, all of them labelled weaknesses, and no unlabelled ones. Dev F3 goes from 47.2 to 47.7, and Python from 58.6 to 60.5; Java and TypeScript are unchanged.
-
-- APPCFG-009 also reports a Django settings module whose MIDDLEWARE keeps sessions but not `XFrameOptionsMiddleware`, commented out or never listed. Django sends X-Frame-Options only from that middleware, so every page can then be framed. A module that sets a frame-ancestors policy (django-csp's `CSP_FRAME_ANCESTORS`, or the directive in its policy dict), or lists a middleware of its own named for frames or security headers, is not reported. Neither is an API whose MIDDLEWARE has no sessions, nor a local or test settings module. On RealVuln dev it adds 1 finding, a labelled weakness; the other 22 Django settings modules keep the middleware. Python F3 goes from 60.5 to 60.6.
 
 ### Fixed
 
