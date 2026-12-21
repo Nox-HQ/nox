@@ -105,7 +105,7 @@ func TestDockerfileWalksAgreeWithHeredocs(t *testing.T) {
 			}
 			lines := dockerfileFromLines(b)
 			build := buildOnlyStages(b)
-			steps := packageSteps(b)
+			steps := packageSteps(b, "")
 			if len(lines) != len(pkgs) || len(build) != len(pkgs) || len(steps) != len(pkgs) {
 				t.Fatalf("images %d, FROM lines %d, build-only %d, step sets %d", len(pkgs), len(lines), len(build), len(steps))
 			}

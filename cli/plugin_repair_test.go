@@ -33,9 +33,9 @@ func pluginArchive(body []byte) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	// Named exactly after the plugin, the one name findPluginBinary resolves
-	// on every OS: Windows reports no execute bits, so its executable search
-	// finds nothing there.
+	// Named exactly after the plugin. The archive has no .exe, so on Windows
+	// findPluginBinary finds no program and falls back to this name, which
+	// is the file the test then reads.
 	_ = tw.WriteHeader(&tar.Header{Name: "threat-model", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()

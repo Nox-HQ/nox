@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -84,7 +86,10 @@ type stageSteps struct {
 // The alignment is by the FROM's line (dockerfileFromLines). Both walks read
 // the same instructions (dockerInstructions) and the same FROMs
 // (dockerFroms), so a heredoc's "FROM users" line is neither's (#1326).
-func packageSteps(content []byte) []stageSteps {
+//
+// ctxDir is the directory of the Dockerfile, read as the build context, or ""
+// when it is not known.
+func packageSteps(content []byte, ctxDir string) []stageSteps {
 	byLine := map[int]*stageSteps{}
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
@@ -125,7 +130,7 @@ func packageSteps(content []byte) []stageSteps {
 		case "WORKDIR":
 			writes.workdir = resolveDir(writes.workdir, strings.Trim(joinSegs(segs), `" `))
 		case "COPY", "ADD":
-			dest := copyDest(segs[0].text)
+			dest := copyWrites(instr, segs[0].text, ctxDir)
 			if writes.releaseWriter == "" && coversRelease(dest, writes.workdir) {
 				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
 			}
@@ -670,6 +675,12 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 	// ln -sf /bin/bash /bin/sh links one of the image's binaries to
 	// another: the link is replaced only when its source is (#1349).
 	if link, src, ok := systemLink(ws, cwd); ok {
+		// ln -s /usr/bin/env /bin/env names one file twice where /usr is
+		// merged, and adds the image's own env where it is not: either way
+		// nothing is replaced (#1362).
+		if slices.Contains(usrMergeAliases(link), path.Clean(src)) {
+			return
+		}
 		if sw.links == nil {
 			sw.links = map[string]string{}
 		}
@@ -895,25 +906,65 @@ func resolveDir(cwd, dir string) string {
 	return path.Join(cwd, dir)
 }
 
-// copyDest is the destination of a COPY or ADD: the last argument, in the
-// exec (JSON) form or past the --flags.
-func copyDest(args string) string {
+// copyArgs splits a COPY or ADD into its --flags, sources and destination,
+// the last argument, in the exec (JSON) form or past the --flags.
+func copyArgs(args string) (flags, srcs []string, dest string) {
 	args = strings.TrimSpace(args)
+	var fs []string
 	if strings.HasPrefix(args, "[") {
-		var argv []string
-		if json.Unmarshal([]byte(args), &argv) == nil && len(argv) > 0 {
-			return argv[len(argv)-1]
+		if json.Unmarshal([]byte(args), &fs) != nil || len(fs) == 0 {
+			return nil, nil, ""
 		}
-		return ""
+		return nil, fs[:len(fs)-1], fs[len(fs)-1]
 	}
-	fs := strings.Fields(args)
+	fs = strings.Fields(args)
 	for len(fs) > 0 && strings.HasPrefix(fs[0], "--") {
+		flags = append(flags, fs[0])
 		fs = fs[1:]
 	}
 	if len(fs) < 2 {
-		return ""
+		return flags, nil, ""
 	}
-	return fs[len(fs)-1]
+	return flags, fs[:len(fs)-1], fs[len(fs)-1]
+}
+
+// copyWrites is the path a COPY or ADD writes. COPY of one file into a
+// directory (COPY docker-entrypoint.sh /usr/local/bin/, as the official
+// postgres and redis images do) writes that file, not the directory (#1362).
+// The source counts as one file only when it is a regular file in the build
+// context, read beside the Dockerfile (ctxDir): a directory's contents are
+// copied, not the directory, whatever its name (tools.d, rootfs.v2), and a
+// missing source or a link may be either (#1375 review). --from= names a
+// stage nox does not see, ADD unpacks an archive and --parents keeps the
+// source's path, so all three stay the directory.
+func copyWrites(instr, args, ctxDir string) string {
+	flags, srcs, dest := copyArgs(args)
+	if instr != "COPY" || len(srcs) != 1 || !strings.HasSuffix(dest, "/") || ctxDir == "" {
+		return dest
+	}
+	for _, f := range flags {
+		if f == "--parents" || strings.HasPrefix(f, "--parents=") || strings.HasPrefix(f, "--from") {
+			return dest
+		}
+	}
+	src := srcs[0]
+	base := path.Base(src)
+	if strings.HasSuffix(src, "/") || strings.ContainsAny(src, "$`*?[~") || strings.HasPrefix(base, ".") ||
+		!contextFile(ctxDir, src) {
+		return dest
+	}
+	return dest + base
+}
+
+// contextFile reports whether src names a regular file inside the build
+// context at ctxDir.
+func contextFile(ctxDir, src string) bool {
+	rel := path.Clean(strings.TrimPrefix(src, "/"))
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(ctxDir, filepath.FromSlash(rel)))
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // absPath is an absolute path anywhere in a word: of=/etc/os-release,
