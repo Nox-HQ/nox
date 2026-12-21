@@ -61,6 +61,36 @@ func TestFramingProtectionOff(t *testing.T) {
 		{"frameguard false without helmet", "opts.js", lexctx.LangJavaScript, "const o = { frameguard: false };\n", nil},
 		{"django SAMEORIGIN", "settings.py", lexctx.LangPython, "X_FRAME_OPTIONS = 'SAMEORIGIN'\n", nil},
 		{"python header DENY", "app.py", lexctx.LangPython, "response.headers['X-Frame-Options'] = 'DENY'\n", nil},
+		// An empty Content-Security-Policy or X-Frame-Options overwrites the
+		// policy middleware set, frame-ancestors with it (#1021 seeded shape).
+		{"django csp blanked", "views.py", lexctx.LangPython, "response = JsonResponse({})\nresponse[\"Content-Security-Policy\"] = \"\"\n", []int{2}},
+		{"fastapi csp blanked", "routes.py", lexctx.LangPython, "response.headers[\"Content-Security-Policy\"] = ''\n", []int{1}},
+		{"python xfo blanked", "views.py", lexctx.LangPython, "response['X-Frame-Options'] = ''\n", []int{1}},
+		{"express csp blanked", "app.js", lexctx.LangJavaScript, "res.setHeader('Content-Security-Policy', '');\n", []int{1}},
+		{"servlet csp blanked", "Filter.java", lexctx.LangJava, "resp.setHeader(\"Content-Security-Policy\", \"\");\n", []int{1}},
+		{"go csp blanked", "main.go", lexctx.LangGo, "w.Header().Set(\"Content-Security-Policy\", \"\")\n", []int{1}},
+		{"go xfo allowall", "main.go", lexctx.LangGo, "w.Header().Set(\"X-Frame-Options\", \"ALLOWALL\")\n", []int{1}},
+		{"go xfo deleted", "main.go", lexctx.LangGo, "w.Header().Del(\"X-Frame-Options\")\n", []int{1}},
+		{"csharp xfo blanked", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers[\"X-Frame-Options\"] = \"\";\n", []int{1}},
+		{"csharp xfo removed", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers.Remove(\"X-Frame-Options\");\n", []int{1}},
+		{"php xfo allowall", "index.php", lexctx.LangPHP, "<?php\nheader('X-Frame-Options: ALLOWALL');\n", []int{2}},
+		{"php csp blanked", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: \");\n", []int{2}},
+		{"php csp ancestors any", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: frame-ancestors *\");\n", []int{2}},
+		{"php xfo removed", "index.php", lexctx.LangPHP, "<?php\nheader_remove('X-Frame-Options');\n", []int{2}},
+		{"ruby xfo allowall", "application_controller.rb", lexctx.LangRuby, "response.headers['X-Frame-Options'] = 'ALLOWALL'\n", []int{1}},
+		{"rails default header deleted", "application.rb", lexctx.LangRuby, "config.action_dispatch.default_headers.delete('X-Frame-Options')\n", []int{1}},
+		// Not reported.
+		{"csp with a policy", "views.py", lexctx.LangPython, "response[\"Content-Security-Policy\"] = \"default-src 'self'\"\n", nil},
+		{"csp compared with empty", "views.py", lexctx.LangPython, "if response[\"Content-Security-Policy\"] == \"\":\n    pass\n", nil},
+		{"js csp compared with empty", "app.js", lexctx.LangJavaScript, "if (headers['Content-Security-Policy'] == '') {}\n", nil},
+		{"csp blank built on", "app.js", lexctx.LangJavaScript, "res.setHeader('Content-Security-Policy', '' + policy);\n", nil},
+		{"csp index blank built on", "views.py", lexctx.LangPython, "response[\"Content-Security-Policy\"] = \"\" + policy\n", nil},
+		{"xfo blank built on", "app.js", lexctx.LangJavaScript, "res.setHeader('X-Frame-Options', '' + mode);\n", nil},
+		{"xfo allowall extra arg", "Controller.php", lexctx.LangPHP, "<?php\nreturn $r->header('X-Frame-Options', 'ALLOWALL', true);\n", []int{2}},
+		{"go xfo read", "main.go", lexctx.LangGo, "v := r.Header.Get(\"X-Frame-Options\")\n", nil},
+		{"go xfo deny", "main.go", lexctx.LangGo, "w.Header().Set(\"X-Frame-Options\", \"DENY\")\n", nil},
+		{"php xfo deny", "index.php", lexctx.LangPHP, "<?php\nheader('X-Frame-Options: DENY');\n", nil},
+		{"php csp policy", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: frame-ancestors 'none'\");\n", nil},
 	} {
 		if got := linesOf(RuleFramingOff, c.path, c.lang, c.src); !slices.Equal(got, c.want) {
 			t.Errorf("%s: lines %v, want %v", c.name, got, c.want)
