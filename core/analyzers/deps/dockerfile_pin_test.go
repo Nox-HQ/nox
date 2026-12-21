@@ -109,11 +109,39 @@ func seedImage(t testing.TB, cache string, files map[string]string) string {
 
 var reFromDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 
-// pinTree writes a fixture Dockerfile with its FROM digest replaced by
-// digest, the seeded image's.
-func pinTree(t testing.TB, dockerfile []byte, digest string) []discovery.Artifact {
+// pinTreeCtx writes a fixture Dockerfile with its FROM digest replaced by
+// digest, the seeded image's, and a build context beside it: a name ending
+// in "/" is made a directory, one ending in "@" a link to a regular file,
+// any other a regular file.
+func pinTreeCtx(t testing.TB, dockerfile []byte, digest string, ctx []string) []discovery.Artifact {
 	t.Helper()
 	dir := t.TempDir()
+	for _, name := range ctx {
+		if link, ok := strings.CutSuffix(name, "@"); ok {
+			// a link to a regular file beside it
+			target := filepath.Join(dir, link+".target")
+			if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		p := filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(name, "/")))
+		if strings.HasSuffix(name, "/") {
+			if err := os.MkdirAll(filepath.Join(p, "apt-get"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	df := filepath.Join(dir, "Dockerfile")
 	if err := os.WriteFile(df, reFromDigest.ReplaceAll(dockerfile, []byte("@"+digest)), 0o600); err != nil {
 		t.Fatal(err)
@@ -181,12 +209,18 @@ type scanResult struct {
 
 func scanPinned(t testing.TB, dockerfile []byte, status string) scanResult {
 	t.Helper()
+	return scanPinnedCtx(t, dockerfile, status, nil)
+}
+
+// scanPinnedCtx is scanPinned with a build context (pinTreeCtx).
+func scanPinnedCtx(t testing.TB, dockerfile []byte, status string, ctx []string) scanResult {
+	t.Helper()
 	cache := t.TempDir()
 	digest := seedImage(t, cache, map[string]string{"etc/os-release": bookwormRelease, "var/lib/dpkg/status": status})
 	deg := &degrade.Degradations{}
 	a := NewAnalyzer(WithSource(expatSource()), WithDegradations(deg),
 		WithImages(&image.Client{CacheDir: cache, Offline: true}))
-	inv, fs, err := a.ScanArtifacts(context.Background(), pinTree(t, dockerfile, digest))
+	inv, fs, err := a.ScanArtifacts(context.Background(), pinTreeCtx(t, dockerfile, digest, ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

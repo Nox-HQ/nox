@@ -767,7 +767,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// Determine line numbers for each FROM instruction for precise locations.
 		fromLines := dockerfileFromLines(content)
 		buildOnly := buildOnlyStages(content)
-		steps := packageSteps(content)
+		steps := packageSteps(content, filepath.Dir(art.AbsPath))
 
 		for i, img := range images {
 			line := 1
