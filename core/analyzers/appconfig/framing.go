@@ -4,6 +4,7 @@ import (
 	"regexp"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // RuleFramingOff (APPCFG-009) reports source that switches a response's
@@ -25,7 +26,10 @@ import (
 //     the header and its value in one string: header('X-Frame-Options: …'),
 //     header_remove('X-Frame-Options').
 //   - Express: helmet's `frameguard: false` or `xFrameOptions: false`.
-//   - Django: `@xframe_options_exempt` on a view, X_FRAME_OPTIONS = 'ALLOWALL'.
+//   - Django: `@xframe_options_exempt` on a view, X_FRAME_OPTIONS = 'ALLOWALL',
+//     and a settings module whose MIDDLEWARE keeps sessions but not
+//     XFrameOptionsMiddleware (commented out or never listed), with no
+//     frame-ancestors policy or header middleware of its own in its place.
 //
 // Another origin can then load the page in an invisible frame and have the
 // user click through it as themselves. A response that is never rendered (a
@@ -80,7 +84,7 @@ var framingRules = []rule{{
 	id: RuleFramingOff, cwe: "CWE-1021", severity: findings.SeverityMedium,
 	confidence:  findings.ConfidenceMedium,
 	message:     "Framing protection (X-Frame-Options / frame-ancestors) is switched off in source",
-	description: "Clickjacking protection switched off: Spring Security frameOptions().disable(), frameOptions(f -> f.disable()), headers().disable(); X-Frame-Options set to ALLOWALL, * or the empty string, or removed from the response; Content-Security-Policy frame-ancestors *, or the policy set to the empty string; helmet frameguard: false / xFrameOptions: false; Django @xframe_options_exempt, X_FRAME_OPTIONS = 'ALLOWALL'",
+	description: "Clickjacking protection switched off: Spring Security frameOptions().disable(), frameOptions(f -> f.disable()), headers().disable(); X-Frame-Options set to ALLOWALL, * or the empty string, or removed from the response; Content-Security-Policy frame-ancestors *, or the policy set to the empty string; helmet frameguard: false / xFrameOptions: false; Django @xframe_options_exempt, X_FRAME_OPTIONS = 'ALLOWALL', XFrameOptionsMiddleware left out of MIDDLEWARE",
 	remediation: "Send X-Frame-Options: DENY (or SAMEORIGIN where the application frames its own pages) and Content-Security-Policy: frame-ancestors 'none' or a list of the origins allowed to frame the page. Spring Security: keep the default headers, or use frameOptions(f -> f.sameOrigin()). Express: keep helmet's frameguard. Django: keep XFrameOptionsMiddleware and remove @xframe_options_exempt from views a user acts on.",
 	tags:        []string{"clickjacking", "headers", "spring", "express", "django", "owasp-a05"},
 	patterns: []pattern{
@@ -117,3 +121,30 @@ var framingRules = []rule{{
 		{langs: java, need: "sessionFixation", re: regexp.MustCompile(`\bsessionFixation\s*\{\s*none\s*\(\s*\)`)},
 	},
 }}
+
+// djangoFramingFramedRe: the settings module protects its pages from being
+// framed: a middleware that names frames or security headers (Django's own
+// XFrameOptionsMiddleware, or one of the project's), or a frame-ancestors
+// policy (django-csp's CSP_FRAME_ANCESTORS, or the directive in its policy
+// dict). Read with comments blanked, so an entry commented out is removed.
+var djangoFramingFramedRe = regexp.MustCompile(`(?i)frame[-_]ancestors|['"][\w.]*(?:frame|securityheader|secureheader)[\w.]*middleware['"]`)
+
+// scanDjangoFraming reports a Django settings module whose MIDDLEWARE keeps
+// sessions but not XFrameOptionsMiddleware: at the commented-out entry when
+// there is one, at MIDDLEWARE otherwise. Django sends X-Frame-Options only
+// from that middleware, so without it every page can be framed.
+func scanDjangoFraming(path string, lang lexctx.Lang, content []byte) []findings.Finding {
+	mw, ok := djangoSessionMiddleware(path, lang, content)
+	if !ok || djangoFramingFramedRe.MatchString(commentsBlanked(lang, content)) {
+		return nil
+	}
+	line := mw.lineOf(content, "XFrameOptionsMiddleware")
+	return []findings.Finding{{
+		RuleID:     RuleFramingOff,
+		Severity:   findings.SeverityMedium,
+		Confidence: findings.ConfidenceMedium,
+		Message:    "Framing protection (X-Frame-Options / frame-ancestors) is switched off in source: Django MIDDLEWARE keeps sessions but not XFrameOptionsMiddleware",
+		Location:   findings.Location{FilePath: path, StartLine: line, EndLine: line},
+		Metadata:   map[string]string{"cwe": "CWE-1021", "language": lang.String()},
+	}}
+}
