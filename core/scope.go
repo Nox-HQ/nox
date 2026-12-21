@@ -66,6 +66,7 @@ var analyzerScope = map[string]struct {
 	"shellcmd":       {ScopeCode, []string{"CMDI-*"}},
 	"outbound":       {ScopeCode, []string{"SSRF-*"}},
 	"pathjoin":       {ScopeCode, []string{"PATH-*"}},
+	"archiveextract": {ScopeCode, []string{"ARCHIVE-*"}},
 	"xmlentity":      {ScopeCode, []string{"XXE-*"}},
 	"sqltext":        {ScopeCode, []string{"SQLI-*"}},
 	"deserial":       {ScopeCode, []string{"DESER-*"}},
