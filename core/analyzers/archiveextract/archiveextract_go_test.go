@@ -551,6 +551,23 @@ func unzip(r *zip.Reader, dst string) {
 }
 `
 
+// A call nox cannot read, handed only the name, cannot confine the path to
+// the destination: the join after it is still unchecked.
+const unseenNameOnly = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+func unzip(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		_ = os.MkdirAll(filepath.Join(dst, normalize(f.Name)), 0o755)
+	}
+}
+`
+
 const linksResolved = `package x
 
 import (
@@ -593,6 +610,7 @@ func TestGoArchiveExtractionAcrossCalls(t *testing.T) {
 		{"join from another package", joinInAnotherPackage, nil},
 		{"join helper in this file without a check", joinHelperInFile, []hit{{RuleNoContainment, 13}}},
 		{"links resolved before the check", linksResolved, nil},
+		{"unseen call given the name only", unseenNameOnly, []hit{{RuleNoContainment, 11}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := goHits("x.go", c.src); !slices.Equal(got, c.want) {

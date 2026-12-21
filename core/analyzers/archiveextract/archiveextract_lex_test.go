@@ -63,7 +63,7 @@ func TestArchiveExtractionOtherLanguages(t *testing.T) {
 		{"py path from an imported helper", "unzip.py", py,
 			"import os, zipfile\nfrom .paths import safe_join\n\ndef unzip(zf, dst):\n    for n in zf.namelist():\n        p = safe_join(dst, n)\n        with open(p, 'wb') as out:\n            out.write(zf.read(n))\n", nil},
 		{"py path from a helper in this file", "unzip.py", py,
-			"import os, zipfile\n\ndef join(a, b):\n    return os.path.join(a, b)\n\ndef unzip(zf, dst):\n    for n in zf.namelist():\n        p = join(dst, n)\n        with open(p, 'wb') as out:\n            out.write(zf.read(n))\n", []hit{{RuleNoContainment, 9}}},
+			"import os, zipfile\n\ndef make_target(a, b):\n    return os.path.join(a, b)\n\ndef unzip(zf, dst):\n    for n in zf.namelist():\n        p = make_target(dst, n)\n        with open(p, 'wb') as out:\n            out.write(zf.read(n))\n", []hit{{RuleNoContainment, 9}}},
 		{"py test file", "tests/test_unpack.py", py,
 			"import tarfile\nwith tarfile.open(src) as tar:\n    tar.extractall(dst)\n", nil},
 

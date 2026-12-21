@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"strconv"
+	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/source"
@@ -28,6 +29,13 @@ var goConfiners = map[string]bool{
 	"securejoin.SecureJoin": true, "securejoin.SecureJoinVFS": true,
 }
 
+// goResolvers resolve the links already on disk, so a check on what they
+// return is not a check on text alone.
+var goResolvers = map[string]bool{"filepath.EvalSymlinks": true}
+
+// goBuiltins take two or more arguments without being a path helper.
+var goBuiltins = map[string]bool{"append": true, "copy": true, "min": true, "max": true, "delete": true}
+
 // goTextualChecks are containment checks made on the path's text.
 var goTextualChecks = map[string]bool{
 	"strings.HasPrefix": true, "filepath.Rel": true, "filepath.IsLocal": true,
@@ -36,10 +44,17 @@ var goTextualChecks = map[string]bool{
 
 // goFile is one parsed Go file and what its functions do with paths.
 type goFile struct {
-	fset  *token.FileSet
-	tar   map[string]bool // local names of archive/tar
-	zip   map[string]bool // local names of archive/zip
+	fset *token.FileSet
+	tar  map[string]bool // local names of archive/tar
+	zip  map[string]bool // local names of archive/zip
+	// funcs holds the file's functions by name and its methods by "#name":
+	// a method is found by the name it is called with, whatever its receiver.
 	funcs map[string]*ast.FuncDecl
+	// pkgs maps an imported package's local name to its import path.
+	pkgs map[string]string
+	// fedEntries: functions this file calls with an archive entry or a path
+	// derived from one. They are judged through their callers.
+	fedEntries map[*ast.FuncDecl]bool
 	// sinkParams: for a function in this file, the parameters whose value
 	// reaches a goSink inside it, directly or through another such function.
 	sinkParams map[string]map[int]bool
@@ -59,16 +74,30 @@ func ScanGo(path string, content []byte) []findings.Finding {
 		tar:   source.ImportAliases(file, "archive/tar"),
 		zip:   source.ImportAliases(file, "archive/zip"),
 		funcs: map[string]*ast.FuncDecl{},
+		pkgs:  map[string]string{},
 	}
 	if len(g.tar) == 0 && len(g.zip) == 0 {
 		return nil
 	}
+	for _, imp := range file.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		name := p[strings.LastIndexByte(p, '/')+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		g.pkgs[name] = p
+	}
 	for _, d := range file.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && fd.Recv == nil {
-			g.funcs[fd.Name.Name] = fd
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+			if fd.Recv == nil {
+				g.funcs[fd.Name.Name] = fd
+			} else {
+				g.funcs["#"+fd.Name.Name] = fd
+			}
 		}
 	}
 	g.computeSinkParams()
+	g.computeFedEntries(file)
 
 	var out []findings.Finding
 	for _, d := range file.Decls {
@@ -95,6 +124,51 @@ func callName(ce *ast.CallExpr) string {
 		return fn.Name
 	}
 	return ""
+}
+
+// key names a call's target in funcs: a function of this file by name, a
+// method by "#name". A call into an imported package has no key.
+func (g *goFile) key(ce *ast.CallExpr) string {
+	switch fn := ce.Fun.(type) {
+	case *ast.Ident:
+		return fn.Name
+	case *ast.SelectorExpr:
+		if id, ok := fn.X.(*ast.Ident); ok {
+			if _, pkg := g.pkgs[id.Name]; pkg {
+				return ""
+			}
+		}
+		return "#" + fn.Sel.Name
+	}
+	return ""
+}
+
+// unseen reports whether ce is a call nox cannot read from this file: a
+// function or method not declared here, or a function of a package outside
+// the standard library. Given the destination and an entry's name, such a
+// call may well confine the path it returns (safeJoin(dst, f.Name)), so its
+// result is not treated as an unchecked path. The cost: a helper elsewhere
+// that joins without checking goes unreported.
+func (g *goFile) unseen(ce *ast.CallExpr) bool {
+	if len(ce.Args) < 2 {
+		return false
+	}
+	switch fn := ce.Fun.(type) {
+	case *ast.Ident:
+		return g.funcs[fn.Name] == nil && !goBuiltins[fn.Name]
+	case *ast.SelectorExpr:
+		if id, ok := fn.X.(*ast.Ident); ok {
+			if p, pkg := g.pkgs[id.Name]; pkg {
+				first := p
+				if i := strings.IndexByte(p, '/'); i >= 0 {
+					first = p[:i]
+				}
+				return strings.Contains(first, ".")
+			}
+		}
+		return g.funcs["#"+fn.Sel.Name] == nil
+	}
+	return false
 }
 
 // computeSinkParams finds, for each function in the file, which parameters
@@ -228,7 +302,7 @@ func splitName(name string) (pkg, fn string, ok bool) {
 
 // mentions reports whether e uses a tainted variable, or an entry's name or
 // link name, outside a confiner.
-func mentions(e ast.Node, tainted, entries map[string]bool) bool {
+func (g *goFile) mentions(e ast.Node, tainted, entries map[string]bool) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		if found {
@@ -236,7 +310,7 @@ func mentions(e ast.Node, tainted, entries map[string]bool) bool {
 		}
 		switch v := n.(type) {
 		case *ast.CallExpr:
-			if goConfiners[callName(v)] {
+			if goConfiners[callName(v)] || g.unseen(v) {
 				return false
 			}
 		case *ast.SelectorExpr:
@@ -287,7 +361,7 @@ func (g *goFile) propagate(body *ast.BlockStmt, seed, entries map[string]bool) m
 			}
 			hit := false
 			for _, r := range rhs {
-				if mentions(r, tainted, entries) {
+				if g.mentions(r, tainted, entries) {
 					hit = true
 				}
 			}
@@ -315,13 +389,12 @@ func (g *goFile) sinks(body *ast.BlockStmt, tainted, entries map[string]bool) []
 		if !ok {
 			return true
 		}
-		name := callName(ce)
-		if at, ok := goSinks[name]; ok && at < len(ce.Args) && mentions(ce.Args[at], tainted, entries) {
+		if at, ok := goSinks[callName(ce)]; ok && at < len(ce.Args) && g.mentions(ce.Args[at], tainted, entries) {
 			out = append(out, ce)
 			return true
 		}
 		for i, a := range ce.Args {
-			if g.sinkParams[name][i] && mentions(a, tainted, entries) {
+			if g.sinkParams[g.key(ce)][i] && (g.mentions(a, tainted, entries) || isEntry(a, entries)) {
 				out = append(out, ce)
 				break
 			}
@@ -353,6 +426,51 @@ func checksText(body ast.Node) bool {
 	return found
 }
 
+// resolvesLinks reports whether body resolves the links on a path.
+func resolvesLinks(body ast.Node) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if ce, ok := n.(*ast.CallExpr); ok && goResolvers[callName(ce)] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// computeFedEntries marks the functions this file calls with an entry or a
+// path derived from one.
+func (g *goFile) computeFedEntries(file *ast.File) {
+	g.fedEntries = map[*ast.FuncDecl]bool{}
+	for _, d := range file.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		entries := g.entryVars(fd)
+		if len(entries) == 0 {
+			continue
+		}
+		tainted := g.propagate(fd.Body, nil, entries)
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			ce, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			callee := g.funcs[g.key(ce)]
+			if callee == nil || callee == fd {
+				return true
+			}
+			for _, a := range ce.Args {
+				if isEntry(a, entries) || g.mentions(a, tainted, entries) {
+					g.fedEntries[callee] = true
+				}
+			}
+			return true
+		})
+	}
+}
+
 // createsLinks reports whether body creates a symbolic or hard link.
 func createsLinks(body ast.Node) bool {
 	found := false
@@ -370,7 +488,9 @@ func createsLinks(body ast.Node) bool {
 // a textual check while the extraction also creates links is ARCHIVE-002.
 func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bool) {
 	entries := g.entryVars(fd)
-	if len(entries) == 0 {
+	if len(entries) == 0 || g.fedEntries[fd] {
+		// A function handed its entry by a caller in this file is part of
+		// that caller's extraction, judged there with the caller's checks.
 		return findings.Finding{}, false
 	}
 	tainted := g.propagate(fd.Body, nil, entries)
@@ -380,6 +500,7 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 	}
 	checked := checksText(fd.Body)
 	links := createsLinks(fd.Body)
+	resolved := resolvesLinks(fd.Body)
 	// A helper the extraction hands an entry or a derived path to is part of
 	// it: nox's own registry code checked in validateTarEntry(hdr, dst).
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -387,14 +508,15 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 		if !ok {
 			return true
 		}
-		callee, ok := g.funcs[callName(ce)]
+		callee, ok := g.funcs[g.key(ce)]
 		if !ok || callee == fd {
 			return true
 		}
 		for _, a := range ce.Args {
-			if mentions(a, tainted, entries) || isEntry(a, entries) {
+			if g.mentions(a, tainted, entries) || isEntry(a, entries) {
 				checked = checked || checksText(callee.Body)
 				links = links || createsLinks(callee.Body)
+				resolved = resolved || resolvesLinks(callee.Body)
 				break
 			}
 		}
@@ -403,6 +525,9 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 	rule, msg, cwe := RuleNoContainment, msgNoContainment, "CWE-22"
 	switch {
 	case !checked:
+	case resolved:
+		// The check is made on the path with the links on disk resolved.
+		return findings.Finding{}, false
 	case links:
 		rule, msg, cwe = RuleTextualWithLinks, msgTextualWithLinks, "CWE-59"
 	default:

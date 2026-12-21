@@ -269,6 +269,73 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	return []findings.Finding{newFinding(rule, msg, cwe, path, line, lang.String())}
 }
 
+// leadCall is the call a value starts with: its callee and the offset of
+// its opening parenthesis.
+var leadCall = regexp.MustCompile(`^\s*(?:new\s+|await\s+)?([A-Za-z_$][\w.$]*(?:->\w+)?)\s*\(`)
+
+// pathBuilders are the standard ways each language builds a path from
+// pieces. A value built with one of them is the pieces joined, no more.
+var pathBuilders = regexp.MustCompile(`^(?:os\.path\.\w+|posixpath\.\w+|ntpath\.\w+|pathlib\.\w+|Pure\w*Path|Path|str|File|Paths\.get|Path\.\w+|String\.format|path\.\w+|join|resolve|File\.\w+|sprintf|implode|\w+\.(?:resolve|join|joinpath|normalize|toPath|concat|format))$`)
+
+// declares finds a function or method declared in this file under a name.
+func declares(text, name string) bool {
+	short := name[strings.LastIndexAny(name, ".>")+1:]
+	re := regexp.MustCompile(`\b(?:def|function|func|fun|sub)\s+` + regexp.QuoteMeta(short) + `\b|\b` + regexp.QuoteMeta(short) + `\s*\([^;{}()]*\)\s*(?:throws\s+[\w.,\s]+)?\{`)
+	return re.MatchString(text)
+}
+
+// unseenCall reports whether value starts with a call nox cannot read from
+// this file, given two or more arguments: a helper imported from elsewhere
+// (safe_join(dst, name)) may confine the path it returns, so its result is
+// not treated as an unchecked path. The cost: a helper elsewhere that joins
+// without checking goes unreported.
+func unseenCall(text, value string) bool {
+	m := leadCall.FindStringSubmatchIndex(value)
+	if m == nil {
+		return false
+	}
+	callee := value[m[2]:m[3]]
+	if pathBuilders.MatchString(callee) || declares(text, callee) {
+		return false
+	}
+	args := callArgs(value, m[1]-1)
+	return topLevelArgs(args) >= 2
+}
+
+// topLevelArgs counts the arguments in an argument list.
+func topLevelArgs(args string) int {
+	if strings.TrimSpace(args) == "" {
+		return 0
+	}
+	n, depth := 1, 0
+	var quote byte
+	for i := 0; i < len(args); i++ {
+		c := args[i]
+		if quote != 0 {
+			switch c {
+			case '\\':
+				i++
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // seed is one entry (or entry-name) variable and the block it lives in:
 // what is derived from it, and the writes that use it, are read only there.
 // A name variable is a local, so the same identifier in another function is
@@ -364,7 +431,7 @@ func (sd seed) writes(spec *lexSpec, text string, inCode func(int) bool) []int {
 		changed = false
 		for _, m := range assignment.FindAllStringSubmatchIndex(text, -1) {
 			lhs, rhs := text[m[2]:m[3]], text[m[4]:m[5]]
-			if vars[lhs] || !in(m[2]) || !path.MatchString(rhs) || spec.base.MatchString(rhs) {
+			if vars[lhs] || !in(m[2]) || !path.MatchString(rhs) || spec.base.MatchString(rhs) || unseenCall(text, rhs) {
 				continue
 			}
 			vars[lhs] = true
