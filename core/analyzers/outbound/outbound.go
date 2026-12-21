@@ -136,7 +136,14 @@ var requestAccessor = regexp.MustCompile(`^(?:` +
 	`(?:\.get\(\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*(?:,[^()]*)?\)|\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\])` +
 	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getParameter\(\s*"` + urlKey + `"\s*\)` +
 	`|req(?:uest)?\.(?:query|body|params)\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\]` +
+	// The Host header names the host the request is for (#1373).
+	`|request\.headers\.get\(\s*['"]` + hostHeader + `['"]\s*(?:,[^()]*)?\)|request\.headers\[\s*['"]` + hostHeader + `['"]\s*\]` +
+	`|req(?:uest)?\.headers\.(?:host|\[\s*['"]` + hostHeader + `['"]\s*\])|req\.get\(\s*['"]` + hostHeader + `['"]\s*\)` +
+	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getHeader\(\s*"` + hostHeader + `"\s*\)|request\.get_host\(\)` +
 	`)`)
+
+// hostHeader is a request header that names a host.
+const hostHeader = `(?i:host|x-forwarded-host)`
 
 // schemePrefix is a literal scheme put before a value, in a concatenation or
 // an f-string: 'http://' + request.args.get('host'), f"https://{...}". What
@@ -144,18 +151,14 @@ var requestAccessor = regexp.MustCompile(`^(?:` +
 var (
 	schemeConcat  = regexp.MustCompile(`^['"]https?://['"]\s*\+\s*`)
 	fstringLead   = regexp.MustCompile(`^[fF]["'](?:https?://)?\{([^{}]*)\}`)
+	templateLead  = regexp.MustCompile("^`(?:https?://)?\\$\\{([^{}]*)\\}")
 	accessorByKey = regexp.MustCompile(`^request\.(?:args|form|values|json|GET|POST|query_params|data)\.get\(\s*([A-Z][A-Z0-9_]*)\s*(?:,[^()]*)?\)`)
 )
 
 // requestKeyed reports whether e reads the request under a key that names a
 // URL: by a literal (requestAccessor), or by a constant the window binds to
-// one (request.args.get(KEY) after KEY = 'url'), after any literal scheme.
+// one (request.args.get(KEY) after KEY = 'url').
 func requestKeyed(e, window string) bool {
-	if m := fstringLead.FindStringSubmatch(e); m != nil {
-		e = strings.TrimSpace(m[1])
-	} else if loc := schemeConcat.FindStringIndex(e); loc != nil {
-		e = e[loc[1]:]
-	}
 	if requestAccessor.MatchString(e) {
 		return true
 	}
@@ -208,6 +211,11 @@ func userURL(expr, window string, depth int) bool {
 	}
 	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
+	}
+	// What follows a literal scheme, or leads an f-string or a template, is
+	// the host: judged like the whole URL, through locals too (#1373).
+	if lead, ok := hostLead(e); ok && depth < 3 {
+		return userURL(lead, window, depth+1)
 	}
 	if depth >= 3 || !identRe.MatchString(e) {
 		return false
@@ -605,10 +613,65 @@ func guardDecides(w string, depth []int, head string, at, reqStart int) bool {
 		return false
 	}
 	m := guardKeyword.FindStringSubmatch(head)
+	if len(m) >= 2 && branchKeywords[m[1]] {
+		// An if decides the request only when the request is in the branch
+		// it allows, or its failing branch leaves before the request: one
+		// that only logs checks nothing (#1373).
+		return reqStart < at || requestInBranch(w, at, reqStart) || exitWord.MatchString(w[at:reqStart])
+	}
 	if len(m) < 2 || !exitKeywords[m[1]] {
 		return true
 	}
 	return reqStart >= stmtStart(w, depth, at) && reqStart < stmtEnd(w, depth, at)
+}
+
+// branchKeywords open a branch whose body runs only on one outcome.
+var branchKeywords = map[string]bool{"if": true, "elif": true, "elsif": true, "unless": true}
+
+// exitWord leaves the handler or the loop before a later request.
+var exitWord = regexp.MustCompile(`\b(?:return|raise|throw|abort|exit|redirect|panic|continue|break|reject)\b|\bos\.Exit\b|\bsys\.exit\b`)
+
+// requestInBranch reports whether the request at reqStart is in the body of
+// the if whose condition holds at: in a block opened after the check with no
+// statement between, on the line after a Python condition's colon, or in an
+// indented Python block under it.
+func requestInBranch(w string, at, reqStart int) bool {
+	if o := enclosingBrace(w, reqStart); o > at && !strings.ContainsAny(w[at:o], ";}") {
+		return true
+	}
+	ifLine := lineStart(w, at)
+	lineEnd := strings.IndexByte(w[at:], '\n')
+	if lineEnd < 0 || at+lineEnd > reqStart {
+		// The request is on the condition's own line: after its colon.
+		c := strings.LastIndexByte(w[at:reqStart], ':')
+		return c >= 0 && !inOtherCall(w[at:at+c])
+	}
+	if !strings.HasSuffix(strings.TrimRight(w[at:at+lineEnd], " \t"), ":") {
+		return false
+	}
+	indent := func(i int) int {
+		n := 0
+		for i+n < len(w) && (w[i+n] == ' ' || w[i+n] == '\t') {
+			n++
+		}
+		return n
+	}
+	base := indent(ifLine)
+	for l := at + lineEnd + 1; l <= reqStart && l < len(w); {
+		e := strings.IndexByte(w[l:], '\n')
+		line := w[l:]
+		if e >= 0 {
+			line = w[l : l+e]
+		}
+		if strings.TrimSpace(line) != "" && indent(l) <= base {
+			return false
+		}
+		if e < 0 {
+			break
+		}
+		l += e + 1
+	}
+	return true
 }
 
 // exitKeywords leave the function with their operand.
@@ -1277,4 +1340,35 @@ var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|ge
 // (#1368).
 func readForHost(mask []byte, end int) bool {
 	return hostRead.Match(mask[end+1:])
+}
+
+// hostLead is the operand that names the host after a literal scheme
+// ('http://' + h + '/x'), or that leads an f-string or a template literal
+// (f"{h}/x", `http://${h}/x`).
+func hostLead(e string) (string, bool) {
+	if m := fstringLead.FindStringSubmatch(e); m != nil {
+		return strings.TrimSpace(m[1]), true
+	}
+	if m := templateLead.FindStringSubmatch(e); m != nil {
+		return strings.TrimSpace(m[1]), true
+	}
+	loc := schemeConcat.FindStringIndex(e)
+	if loc == nil {
+		return "", false
+	}
+	rest := e[loc[1]:]
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case '+':
+			if depth == 0 {
+				return strings.TrimSpace(rest[:i]), true
+			}
+		}
+	}
+	return strings.TrimSpace(rest), true
 }
