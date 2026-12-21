@@ -56,7 +56,7 @@ func TestPackageSteps(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			st := packageSteps([]byte(from + c.body))
+			st := packageSteps([]byte(from+c.body), "")
 			if len(st) != 1 {
 				t.Fatalf("%d stages, want 1", len(st))
 			}
@@ -92,7 +92,7 @@ func TestPackageStepsFollowTheImagesStages(t *testing.T) {
 		"",
 	}, "\n")
 	pkgs, _ := ParseDockerfile([]byte(df))
-	st := packageSteps([]byte(df))
+	st := packageSteps([]byte(df), "")
 	if len(st) != len(pkgs) || len(st) != 2 {
 		t.Fatalf("%d step sets for %d images", len(st), len(pkgs))
 	}
@@ -118,7 +118,7 @@ func TestPackageStepsStayAlignedPastAHeredocFROM(t *testing.T) {
 		"",
 	}, "\n")
 	pkgs, _ := ParseDockerfile([]byte(df))
-	st := packageSteps([]byte(df))
+	st := packageSteps([]byte(df), "")
 	if len(st) != len(pkgs) {
 		t.Fatalf("%d step sets for %d images", len(st), len(pkgs))
 	}
