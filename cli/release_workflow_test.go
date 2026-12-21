@@ -68,7 +68,7 @@ func TestMajorTagJobChecksItsTokenFirst(t *testing.T) {
 
 	for _, c := range []struct {
 		name, token, ghExit string
-		wantOK               bool
+		wantOK              bool
 	}{
 		{"token accepted", "github_pat_ok", "0", true},
 		{"token rejected", "github_pat_expired", "1", false},
