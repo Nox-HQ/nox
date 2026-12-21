@@ -34,9 +34,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
-      - uses: klarlabs-studio/vee@3ac9fc45132f849cc743c93a0e947ea36b80c9da # v0.1.0
+      - uses: klarlabs-studio/vee@95752de6aeee74e772790b5e4092e781728cc938 # v0.2.0-alpha.2
         with:
-          version: v0.1.0
+          version: v0.2.0-alpha.2
           provider: anthropic-api
           model: claude-opus-5-5
           effort: low
