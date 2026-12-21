@@ -270,10 +270,14 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 	}
 
 	switch format {
-	case FormatTarGz:
+	case FormatTarGz, FormatZip:
+		extract := ExtractTarGz
+		if format == FormatZip {
+			extract = ExtractZip // GoReleaser's Windows packaging (#1333)
+		}
 		extractDir := s.extractPath(artifact.Digest)
 		if _, err := os.Stat(extractDir); os.IsNotExist(err) {
-			if _, err := ExtractTarGz(blobPath, extractDir); err != nil {
+			if _, err := extract(blobPath, extractDir); err != nil {
 				return nil, fmt.Errorf("extracting artifact: %w", err)
 			}
 		}
@@ -282,6 +286,9 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 		// plugin's repo (e.g. "nox-plugin-taint-analysis"), not its short
 		// registry name, so a fixed base-name guess misses it.
 		installed.BinaryPath = findPluginBinary(extractDir, name)
+		if installed.BinaryPath == "" {
+			return nil, fmt.Errorf("artifact for %s holds no plugin executable", name)
+		}
 
 	case FormatRawBinary:
 		if err := SetExecutable(blobPath); err != nil {
