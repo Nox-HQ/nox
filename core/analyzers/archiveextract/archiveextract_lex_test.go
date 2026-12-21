@@ -60,6 +60,10 @@ func TestArchiveExtractionOtherLanguages(t *testing.T) {
 			"import zipfile\n\ndef write_json(obj, path):\n    with open(path, 'w') as f:\n        f.write(obj)\n\ndef names(whl_zip):\n    for path in whl_zip.namelist():\n        print(path)\n", nil},
 		{"py write after the loop's function", "hooks.py", py,
 			"import zipfile, os\n\ndef names(zf, dst):\n    for info in zf.infolist():\n        target = os.path.join(dst, info.filename)\n    return target\n\ndef save(target):\n    with open(target, 'wb') as f:\n        f.write(b'')\n", nil},
+		{"py path from an imported helper", "unzip.py", py,
+			"import os, zipfile\nfrom .paths import safe_join\n\ndef unzip(zf, dst):\n    for n in zf.namelist():\n        p = safe_join(dst, n)\n        with open(p, 'wb') as out:\n            out.write(zf.read(n))\n", nil},
+		{"py path from a helper in this file", "unzip.py", py,
+			"import os, zipfile\n\ndef join(a, b):\n    return os.path.join(a, b)\n\ndef unzip(zf, dst):\n    for n in zf.namelist():\n        p = join(dst, n)\n        with open(p, 'wb') as out:\n            out.write(zf.read(n))\n", []hit{{RuleNoContainment, 9}}},
 		{"py test file", "tests/test_unpack.py", py,
 			"import tarfile\nwith tarfile.open(src) as tar:\n    tar.extractall(dst)\n", nil},
 

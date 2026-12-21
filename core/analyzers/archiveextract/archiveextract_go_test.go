@@ -402,3 +402,202 @@ func TestGoArchiveExtraction(t *testing.T) {
 		})
 	}
 }
+
+// Shapes from the review of #1391: checks and writes in methods, a check in
+// the caller of a helper that writes, a path from a call nox cannot see
+// into, and links resolved before the check.
+const checkInMethod = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type extractor struct{ dst string }
+
+func (e *extractor) safe(name string) (string, bool) {
+	p := filepath.Join(e.dst, name)
+	return p, strings.HasPrefix(p, filepath.Clean(e.dst)+string(os.PathSeparator))
+}
+
+func (e *extractor) run(r *zip.Reader) {
+	for _, f := range r.File {
+		p, ok := e.safe(f.Name)
+		if !ok {
+			continue
+		}
+		_ = os.MkdirAll(p, 0o755)
+	}
+}
+`
+
+const writeInMethod = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+type extractor struct{ dst string }
+
+func (e *extractor) write(p string) { _, _ = os.Create(p) }
+
+func (e *extractor) run(r *zip.Reader) {
+	for _, f := range r.File {
+		e.write(filepath.Join(e.dst, f.Name))
+	}
+}
+`
+
+const callerChecks = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+func all(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		if !filepath.IsLocal(f.Name) {
+			continue
+		}
+		one(f, dst)
+	}
+}
+
+func one(f *zip.File, dst string) {
+	_, _ = os.Create(filepath.Join(dst, f.Name))
+}
+`
+
+const callerDoesNotCheck = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+func all(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		one(f, dst)
+	}
+}
+
+func one(f *zip.File, dst string) {
+	_, _ = os.Create(filepath.Join(dst, f.Name))
+}
+`
+
+const joinInAnotherFile = `package x
+
+import (
+	"archive/zip"
+	"os"
+)
+
+func unzip(r *zip.Reader, dst string) error {
+	for _, f := range r.File {
+		p, err := safeJoin(dst, f.Name)
+		if err != nil {
+			return err
+		}
+		_ = os.MkdirAll(p, 0o755)
+	}
+	return nil
+}
+`
+
+const joinInAnotherPackage = `package x
+
+import (
+	"archive/zip"
+	"os"
+
+	"example.com/app/internal/pathutil"
+)
+
+func unzip(r *zip.Reader, dst string) error {
+	for _, f := range r.File {
+		p, err := pathutil.SafeJoin(dst, f.Name)
+		if err != nil {
+			return err
+		}
+		_ = os.MkdirAll(p, 0o755)
+	}
+	return nil
+}
+`
+
+// A helper in this file that joins without checking is seen, and reported.
+const joinHelperInFile = `package x
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+)
+
+func join(dst, name string) string { return filepath.Join(dst, name) }
+
+func unzip(r *zip.Reader, dst string) {
+	for _, f := range r.File {
+		_ = os.MkdirAll(join(dst, f.Name), 0o755)
+	}
+}
+`
+
+const linksResolved = `package x
+
+import (
+	"archive/tar"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func untar(tr *tar.Reader, dst string) {
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return
+		}
+		target := filepath.Join(dst, hdr.Name)
+		dir, err := filepath.EvalSymlinks(filepath.Dir(target))
+		if err != nil || !strings.HasPrefix(dir+string(os.PathSeparator), dst+string(os.PathSeparator)) {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeSymlink {
+			_ = os.Symlink(hdr.Linkname, target)
+			continue
+		}
+		_, _ = os.Create(target)
+	}
+}
+`
+
+func TestGoArchiveExtractionAcrossCalls(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+		want      []hit
+	}{
+		{"check in a method", checkInMethod, nil},
+		{"write in a method", writeInMethod, []hit{{RuleNoContainment, 15}}},
+		{"caller checks, helper writes", callerChecks, nil},
+		{"caller does not check", callerDoesNotCheck, []hit{{RuleNoContainment, 11}}},
+		{"join from another file of the package", joinInAnotherFile, nil},
+		{"join from another package", joinInAnotherPackage, nil},
+		{"join helper in this file without a check", joinHelperInFile, []hit{{RuleNoContainment, 13}}},
+		{"links resolved before the check", linksResolved, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := goHits("x.go", c.src); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
