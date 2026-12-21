@@ -41,3 +41,7 @@ jobs:
           model: claude-opus-5-5
           effort: low
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Show Vee's result (temporary)
+        if: failure()
+        run: |
+          jq '{gate, error, run: (.run // {} | {gate, error, review_id}), keys: keys}' "$RUNNER_TEMP/vee-ci-run.json"
