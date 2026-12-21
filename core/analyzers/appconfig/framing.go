@@ -67,20 +67,40 @@ const emptyHeaderValue = `(?:""|'')`
 // next line's first character is consumed; only the match's start is used.
 const valueEnd = `[ \t]*(?:\)|,|;|#|//|\r?\n\s*[^\s+\-.?:|&]|\s*\z)`
 
-// headerSetter is a call that writes a response header, whichever way the
-// framework spells it: set/setHeader/set_header, add/addHeader/append,
-// header (Express, Laravel, Spring's builder), put (a header map),
-// setdefault, withHeader (PSR-7), TryAddWithoutValidation (.NET). A read
-// such as get("H", "") or getOrDefault("H", "") passes a default, not a value.
-const headerSetter = `(?:set|set_?header|add|add_?header|append|header|put|setdefault|with_?header|tryAddWithoutValidation)`
+// headerRead is the name of a call that reads a header rather than writes
+// one: its second argument is a default (get("H", ""), getOrDefault, Ruby's
+// fetch and dig, pop returning the value) or an expectation (assertHeader).
+// Every other call naming the header writes it. Setters are spelled too many
+// ways to list (TryAdd, putIfAbsent, StaticHeadersWriter, setIfAbsent,
+// replaceHeader, a project's own helper), and missing one is a missed
+// finding, so the reads are what is listed.
+var headerRead = regexp.MustCompile(`(?i)^(?:get\w*|fetch\w*|dig|pop|peek|read\w*|lookup\w*|find\w*|has\w*|contains\w*|is\w*|assert\w*|expect\w*|equals?\w*|compare\w*|matches|includes|index_?of)$`)
 
-// headerSetTo is a header's value in a setter call (`set("H", v)`) or an
-// index assignment (`h["H"] = v`), for a value pattern bad.
+// headerWrite accepts a call name that is not a read.
+func headerWrite(name string) bool { return !headerRead.MatchString(name) }
+
+// headerCall is a call naming the header as its first argument, or as its
+// second after a handle (h3's setResponseHeader(event, "H", v)). The call's
+// name is captured for headerWrite.
+func headerCall(name string) string {
+	return `(?i)\b(\w+)\s*\(\s*(?:[\w.]+\s*,\s*)?["']` + name + `["']\s*,\s*`
+}
+
+// headerSetTo is a header's value in a call (`set("H", v)`, captured name
+// checked by headerWrite) or an index assignment (`h["H"] = v`), for a value
+// pattern bad.
 func headerSetTo(name, bad string) []*regexp.Regexp {
 	return []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b` + headerSetter + `\s*\(\s*["']` + name + `["']\s*,\s*` + bad),
+		regexp.MustCompile(headerCall(name) + bad),
 		regexp.MustCompile(`(?i)\b\w+\s*\[\s*["']` + name + `["']\s*\]\s*=\s*` + bad),
 	}
+}
+
+// anyAncestor is a frame-ancestors directive whose source is a bare *: the
+// * must be a whole source, followed by whitespace, the directive's end or
+// the string's. *.example.com is a restriction, not a wildcard.
+func anyAncestor(quote string) string {
+	return `\bframe-ancestors\s+\*(?:[\s;]|` + quote + `)`
 }
 
 var (
@@ -104,7 +124,7 @@ func phpBadXFO(q string) string {
 
 // phpBadCSP: the policy is empty, or lets any origin frame the page.
 func phpBadCSP(q string) string {
-	return `(?:\s*` + q + `\s*[,)]|[^` + q + `\n]*\bframe-ancestors\s+\*)`
+	return `(?:\s*` + q + `\s*[,)]|[^` + q + `\n]*` + anyAncestor(q) + `)`
 }
 
 // xfoNeed and cspNeed are the literals a header-name pattern needs.
@@ -126,14 +146,16 @@ var framingRules = []rule{{
 		{langs: java, need: "frameOptions", re: regexp.MustCompile(`\bframeOptions\s*\{\s*disable\s*\(\s*\)`)},
 		{langs: java, need: "headers", re: regexp.MustCompile(`\bheaders\s*\(\s*\)\s*\.\s*disable\s*\(`)},
 		{langs: java, need: "headers", re: regexp.MustCompile(`\bheaders\s*\(\s*` + lambdaOrRef("disable"))},
-		{langs: allCode, need: xfoNeed, re: xfoSet[0]},
+		{langs: allCode, need: xfoNeed, re: xfoSet[0], nameOK: headerWrite},
 		{langs: allCode, need: xfoNeed, re: xfoSet[1]},
 		{langs: allCode, need: xfoNeed, re: regexp.MustCompile(`(?i)\b(?:remove|removeHeader|delete|del|pop)\s*\(\s*["']X-Frame-Options["']\s*\)`)},
+		// pop with a default removes the header as surely as without one.
+		{langs: allCode, need: xfoNeed, re: regexp.MustCompile(`(?i)\bpop\s*\(\s*["']X-Frame-Options["']\s*,\s*(?:None|nil|null|undefined|""|'')\s*\)`)},
 		// Ruby calls delete without parentheses as often as with them.
 		{langs: rbL, need: xfoNeed, re: regexp.MustCompile(`(?i)\bdelete\s+["']X-Frame-Options["']`)},
 		{langs: py, need: xfoNeed, re: regexp.MustCompile(`(?i)\bdel\s+[\w.]+\s*\[\s*["']X-Frame-Options["']\s*\]`)},
-		{langs: allCode, need: "frame-ancestors", re: regexp.MustCompile(`(?i)\b\w+\s*\(\s*["']Content-Security-Policy["']\s*,\s*(?:"[^"\n]*|'[^'\n]*)\bframe-ancestors\s+\*`)},
-		{langs: allCode, need: cspNeed, re: cspEmptySet[0]},
+		{langs: allCode, need: "frame-ancestors", re: regexp.MustCompile(headerCall("Content-Security-Policy") + `(?:"[^"\n]*` + anyAncestor(`"`) + `|'[^'\n]*` + anyAncestor(`'`) + `)`), nameOK: headerWrite},
+		{langs: allCode, need: cspNeed, re: cspEmptySet[0], nameOK: headerWrite},
 		{langs: allCode, need: cspNeed, re: cspEmptySet[1]},
 		// PHP names the header and its value in one string.
 		{langs: phpL, need: xfoNeed, re: phpHeader("X-Frame-Options", phpBadXFO)},

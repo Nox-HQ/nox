@@ -141,6 +141,17 @@ func TestFramingHeaderReadsAndTerminators(t *testing.T) {
 		{"java addHeader allowall", "Filter.java", lexctx.LangJava, "response.addHeader(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
 		{"java map put blanked", "Filter.java", lexctx.LangJava, "headers.put(\"Content-Security-Policy\", \"\");\n", []int{1}},
 		{"python setdefault allowall", "mw.py", lexctx.LangPython, "response.headers.setdefault('X-Frame-Options', 'ALLOWALL')\n", []int{1}},
+		// Setters outside any fixed list: every call that is not a read counts.
+		{"csharp TryAdd blanked", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers.TryAdd(\"X-Frame-Options\", \"\");\n", []int{1}},
+		{"csharp TryAdd allowall", "Startup.cs", lexctx.LangCSharp, "context.Response.Headers.TryAdd(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
+		{"spring StaticHeadersWriter allowall", "SecurityConfig.java", lexctx.LangJava, "http.headers(h -> h.addHeaderWriter(new StaticHeadersWriter(\"X-Frame-Options\", \"ALLOWALL\")));\n", []int{1}},
+		{"java putIfAbsent allowall", "Filter.java", lexctx.LangJava, "headers.putIfAbsent(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
+		{"setIfAbsent blanked", "Filter.java", lexctx.LangJava, "headers.setIfAbsent(\"Content-Security-Policy\", \"\");\n", []int{1}},
+		{"replaceHeader allowall", "Filter.java", lexctx.LangJava, "response.replaceHeader(\"X-Frame-Options\", \"ALLOWALL\");\n", []int{1}},
+		{"setResponseHeader blanked", "handler.js", lexctx.LangJavaScript, "setResponseHeader(event, 'Content-Security-Policy', '');\n", []int{1}},
+		{"setResponseHeader name first", "handler.js", lexctx.LangJavaScript, "setResponseHeader('Content-Security-Policy', '');\n", []int{1}},
+		{"project helper allowall", "web.py", lexctx.LangPython, "add_security_header('X-Frame-Options', 'ALLOWALL')\n", []int{1}},
+		{"python pop with default removes", "mw.py", lexctx.LangPython, "response.headers.pop('X-Frame-Options', None)\n", []int{1}},
 		// A getter's empty default is not a header set to empty.
 		{"python get with empty default", "mw.py", lexctx.LangPython, "csp = resp.headers.get(\"Content-Security-Policy\", \"\")\n", nil},
 		{"java getOrDefault empty", "Filter.java", lexctx.LangJava, "String xfo = headers.getOrDefault(\"X-Frame-Options\", \"\");\n", nil},
@@ -166,6 +177,21 @@ func TestFramingHeaderReadsAndTerminators(t *testing.T) {
 		// PHP: frame-ancestors * after a quoted source in a double-quoted header.
 		{"php csp self then any ancestor", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: default-src 'self'; frame-ancestors *\");\n", []int{2}},
 		{"php csp self then none", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\");\n", nil},
+		// Reads: an empty or ALLOWALL default is not a value written.
+		{"getHeader with default", "Filter.java", lexctx.LangJava, "String v = getHeader(\"X-Frame-Options\", \"\");\n", nil},
+		{"csp read with an any-ancestor default", "mw.js", lexctx.LangJavaScript, "const csp = headers.get('Content-Security-Policy', 'frame-ancestors *');\n", nil},
+		{"ruby dig", "mw.rb", lexctx.LangRuby, "v = headers.dig(\"X-Frame-Options\", \"\")\n", nil},
+		{"assertHeader in a test", "FramingTest.php", lexctx.LangPHP, "<?php\n$response->assertHeader('X-Frame-Options', 'ALLOWALL');\n", nil},
+		{"python pop of the value", "mw.py", lexctx.LangPython, "v = response.headers.pop('Content-Security-Policy', '')\n", nil},
+		// frame-ancestors * only as a whole source: *.example.com restricts.
+		{"php csp self then wildcard subdomain", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: default-src 'self'; frame-ancestors *.example.com\");\n", nil},
+		{"php csp wildcard subdomain", "index.php", lexctx.LangPHP, "<?php\nheader('Content-Security-Policy: frame-ancestors *.example.com');\n", nil},
+		{"setHeader csp wildcard subdomain", "Filter.java", lexctx.LangJava, "response.setHeader(\"Content-Security-Policy\", \"frame-ancestors *.example.com\");\n", nil},
+		{"setHeader csp any then semicolon", "Filter.java", lexctx.LangJava, "response.setHeader(\"Content-Security-Policy\", \"frame-ancestors *; default-src 'self'\");\n", []int{1}},
+		{"setHeader csp any then quote", "app.js", lexctx.LangJavaScript, "res.setHeader('Content-Security-Policy', 'frame-ancestors *');\n", []int{1}},
+		{"php csp any then semicolon", "index.php", lexctx.LangPHP, "<?php\nheader(\"Content-Security-Policy: frame-ancestors *; default-src 'self'\");\n", []int{2}},
+		{"php csp any then quote", "index.php", lexctx.LangPHP, "<?php\nheader('Content-Security-Policy: frame-ancestors *');\n", []int{2}},
+		{"csp any then another source", "app.js", lexctx.LangJavaScript, "res.setHeader('Content-Security-Policy', \"frame-ancestors * 'self'\");\n", []int{1}},
 		// Ruby: delete without parentheses.
 		{"ruby delete without parens", "application_controller.rb", lexctx.LangRuby, "response.headers.delete \"X-Frame-Options\"\n", []int{1}},
 		{"ruby delete other header", "application_controller.rb", lexctx.LangRuby, "response.headers.delete \"X-Powered-By\"\n", nil},

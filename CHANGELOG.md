@@ -14,10 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - APPCFG-009 follow-ups from the #1381 review ([#1387](https://github.com/Nox-HQ/nox/issues/1387)):
-  - A header read with an empty default is no longer reported as a header set to empty. Only a call that writes a header counts: `set`, `setHeader`/`set_header`, `add`, `addHeader`, `append`, `header`, `put`, `setdefault`, `withHeader` and `TryAddWithoutValidation`. `resp.headers.get("Content-Security-Policy", "")`, `getOrDefault("X-Frame-Options", "")` and Ruby's `fetch(...)` are not reported.
+  - A header read with an empty default is no longer reported as a header set to empty. A call whose name is a read (`get…`, `fetch…`, `dig`, `pop`, `find…`, `has…`, `is…`, `assert…`, `expect…` and the like) is skipped, and every other call naming the header counts as a write, so `TryAdd`, `putIfAbsent`, `new StaticHeadersWriter(...)` and a project's own helper are still reported. `resp.headers.get("Content-Security-Policy", "")`, `getOrDefault("X-Frame-Options", "")` and Ruby's `fetch(...)` are not reported. A header named after a handle, as in h3's `setResponseHeader(event, 'Content-Security-Policy', '')`, is now read too, and `headers.pop('X-Frame-Options', None)` is reported as a removal.
   - PHP `header('Content-Security-Policy: ' . $config['csp'])` and `header('X-Frame-Options: ' . $mode)` are no longer reported: the string has to end where the call closes or takes its replace flag.
   - An empty value followed by a trailing comment (`r["Content-Security-Policy"] = ""  # allow embedding`) is reported. An empty string continued on the next line (`""` then `+ policy`, `. $policy` or `|| mode`) is not.
   - PHP `header("Content-Security-Policy: default-src 'self'; frame-ancestors *")` is reported: a single-quoted source inside a double-quoted policy no longer ends the match.
+  - `frame-ancestors *` counts only when `*` is a whole source, followed by a space, `;` or the closing quote. `frame-ancestors *.example.com` restricts framing to subdomains and is no longer reported, in PHP `header(...)` and in the setter-call form.
   - Ruby `response.headers.delete "X-Frame-Options"`, without parentheses, is reported.
 
   On RealVuln dev APPCFG-009 reports the same 76 lines before and after, so the score does not change.
