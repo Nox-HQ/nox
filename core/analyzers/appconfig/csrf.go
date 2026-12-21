@@ -57,28 +57,11 @@ var djangoMiddlewareRe = regexp.MustCompile(`(?m)^MIDDLEWARE(?:_CLASSES)?\s*=\s*
 // here: the list is taken with comments blanked, so an entry commented out is
 // an entry removed.
 func scanDjangoCSRF(path string, lang lexctx.Lang, content []byte) []findings.Finding {
-	if lang != lexctx.LangPython || !isDjangoSettings(path) {
+	mw, ok := djangoSessionMiddleware(path, lang, content)
+	if !ok || strings.Contains(mw.list, "CsrfViewMiddleware") {
 		return nil
 	}
-	loc := djangoMiddlewareRe.FindIndex(content)
-	if loc == nil {
-		return nil
-	}
-	code := commentsBlanked(lang, content)
-	end := strings.IndexAny(code[loc[1]:], "])")
-	if end < 0 {
-		return nil
-	}
-	end += loc[1]
-	list := code[loc[1]:end]
-	if !strings.Contains(list, "SessionMiddleware") || strings.Contains(list, "CsrfViewMiddleware") {
-		return nil
-	}
-	at := loc[0]
-	if i := bytes.Index(content[loc[1]:end], []byte("CsrfViewMiddleware")); i >= 0 {
-		at = loc[1] + i
-	}
-	line := lexctx.LineForOffset(content, at)
+	line := mw.lineOf(content, "CsrfViewMiddleware")
 	return []findings.Finding{{
 		RuleID:     RuleCSRFDisabled,
 		Severity:   findings.SeverityMedium,
@@ -87,6 +70,45 @@ func scanDjangoCSRF(path string, lang lexctx.Lang, content []byte) []findings.Fi
 		Location:   findings.Location{FilePath: path, StartLine: line, EndLine: line},
 		Metadata:   map[string]string{"cwe": "CWE-352", "language": lang.String()},
 	}}
+}
+
+// djangoMiddleware is a Django settings module's MIDDLEWARE list: where it
+// starts and ends in the file, and its text with comments blanked, so an entry
+// commented out is an entry removed.
+type djangoMiddleware struct {
+	start, open, end int
+	list             string
+}
+
+// djangoSessionMiddleware reads the MIDDLEWARE list of a deployed Django
+// settings module that serves sessions. A list without SessionMiddleware
+// belongs to an API that no browser session reaches.
+func djangoSessionMiddleware(path string, lang lexctx.Lang, content []byte) (djangoMiddleware, bool) {
+	if lang != lexctx.LangPython || !isDjangoSettings(path) {
+		return djangoMiddleware{}, false
+	}
+	loc := djangoMiddlewareRe.FindIndex(content)
+	if loc == nil {
+		return djangoMiddleware{}, false
+	}
+	code := commentsBlanked(lang, content)
+	end := strings.IndexAny(code[loc[1]:], "])")
+	if end < 0 {
+		return djangoMiddleware{}, false
+	}
+	end += loc[1]
+	mw := djangoMiddleware{start: loc[0], open: loc[1], end: end, list: code[loc[1]:end]}
+	return mw, strings.Contains(mw.list, "SessionMiddleware")
+}
+
+// lineOf is the line of a commented-out entry naming the middleware, or of
+// MIDDLEWARE itself when it was never listed.
+func (m djangoMiddleware) lineOf(content []byte, name string) int {
+	at := m.start
+	if i := bytes.Index(content[m.open:m.end], []byte(name)); i >= 0 {
+		at = m.open + i
+	}
+	return lexctx.LineForOffset(content, at)
 }
 
 // commentsBlanked returns raw with every comment byte blanked, offsets kept.

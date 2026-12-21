@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   On RealVuln dev it adds 26 findings, all of them labelled weaknesses, and no unlabelled ones. Dev F3 goes from 47.2 to 47.7, and Python from 58.6 to 60.5; Java and TypeScript are unchanged.
 
+- APPCFG-009 also reports a Django settings module whose MIDDLEWARE keeps sessions but not `XFrameOptionsMiddleware`, commented out or never listed. Django sends X-Frame-Options only from that middleware, so every page can then be framed. A module that sets a frame-ancestors policy (django-csp's `CSP_FRAME_ANCESTORS`, or the directive in its policy dict), or lists a middleware of its own named for frames or security headers, is not reported. Neither is an API whose MIDDLEWARE has no sessions, nor a local or test settings module. On RealVuln dev it adds 1 finding, a labelled weakness; the other 22 Django settings modules keep the middleware. Python F3 goes from 60.5 to 60.6.
+
 ### Fixed
 
 - CMDI-001 no longer rates a FastAPI dependency as request data. A route parameter whose default is `Depends(...)` or `Security(...)`, also inside `Annotated[...]` (`def build(settings: Settings = Depends(get_settings))`, then `subprocess.run(settings.build_cmd, shell=True)`), is built by the server, so a command read from it stays medium. Request parameters beside it stay high.

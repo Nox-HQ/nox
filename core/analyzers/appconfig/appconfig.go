@@ -329,6 +329,7 @@ func scanSourceFile(path string, lang lexctx.Lang, content []byte) []findings.Fi
 	out := append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
 	out = append(out, scanSecretFallbackCode(path, lang, content)...)
 	out = append(out, scanCORSReflection(path, lang, content)...)
+	out = append(out, scanDjangoFraming(path, lang, content)...)
 	return append(out, scanPlainHTTPCred(path, lang, content)...)
 }
 
