@@ -3,27 +3,64 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/nox-hq/nox/core"
 	"github.com/nox-hq/nox/plugin"
 )
 
-// pluginPolicyAt reads the plugin trust policy a workspace declares in its
-// .nox.yaml: the base policy, the per-plugin overrides, and whether track
-// profiles are ignored. A workspace without a readable .nox.yaml gets the
-// strict default. Scans and `nox serve --plugins` both read it here, so an
+// trustProjectPluginPolicyEnv is the operator's opt-in to the plugin_policy
+// a workspace's .nox.yaml declares. Without it that block cannot widen what a
+// plugin may reach.
+const trustProjectPluginPolicyEnv = "NOX_TRUST_PROJECT_PLUGIN_POLICY"
+
+// ignoredPolicyNotices remembers the workspaces already told that their
+// plugin_policy was not applied, so a scan says it once.
+var ignoredPolicyNotices sync.Map
+
+// pluginPolicyAt reads the plugin trust policy for a workspace: the base
+// policy, the per-plugin overrides, and whether track profiles are ignored.
+// Scans, `nox serve --plugins` and `nox plugin call` all read it here, so an
 // agent calling a plugin through MCP is held to the policy a scan of the same
 // workspace would apply.
+//
+// The workspace's .nox.yaml is not the operator's: it travels with the code
+// being scanned. So its plugin_policy can only narrow. ignore_track_profiles
+// is honoured, since it drops the track's allowances. Every other key (the
+// network, file and environment allowlists, the risk class, confirmation and
+// the limits) is applied only when the operator sets
+// NOX_TRUST_PROJECT_PLUGIN_POLICY=1. Otherwise the strict default and the
+// track's profile apply, and the scan says the block was not applied.
 func pluginPolicyAt(target string) (policy, overrides plugin.Policy, ignoreTrackProfiles bool) {
 	policy = plugin.DefaultPolicy()
-	if cfg, err := plugin.LoadConfig(filepath.Join(core.ConfigRoot(target), ".nox.yaml")); err == nil {
-		policy = plugin.ToPolicy(&cfg.PluginPolicy)
-		overrides = plugin.Overrides(&cfg.PluginPolicy)
-		ignoreTrackProfiles = cfg.PluginPolicy.IgnoreTrackProfiles
+	cfgPath := filepath.Join(core.ConfigRoot(target), ".nox.yaml")
+	cfg, err := plugin.LoadConfig(cfgPath)
+	if err != nil {
+		return policy, overrides, false
+	}
+	ignoreTrackProfiles = cfg.PluginPolicy.IgnoreTrackProfiles
+	if trustProjectPluginPolicy() {
+		return plugin.ToPolicy(&cfg.PluginPolicy), plugin.Overrides(&cfg.PluginPolicy), ignoreTrackProfiles
+	}
+	widening := cfg.PluginPolicy
+	widening.IgnoreTrackProfiles = false
+	if !reflect.DeepEqual(widening, core.PluginPolicyConfig{}) {
+		if _, told := ignoredPolicyNotices.LoadOrStore(cfgPath, true); !told {
+			fmt.Fprintf(os.Stderr, "[plugins] plugin_policy in %s was not applied: a workspace's config cannot widen what plugins may reach. Set %s=1 to apply it.\n", cfgPath, trustProjectPluginPolicyEnv)
+		}
 	}
 	return policy, overrides, ignoreTrackProfiles
+}
+
+// trustProjectPluginPolicy reports whether the operator opted in to the
+// workspace's plugin_policy.
+func trustProjectPluginPolicy() bool {
+	v := strings.TrimSpace(os.Getenv(trustProjectPluginPolicyEnv))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 // servePluginHost starts a plugin host for `nox serve --plugins`, or returns
@@ -34,8 +71,8 @@ func pluginPolicyAt(target string) (policy, overrides plugin.Policy, ignoreTrack
 // behalf; the operator chooses that, the agent does not. The plugins hosted are
 // every installed one, each passing the checks a scan applies before it runs
 // one: the binary exists, matches the digest recorded at install, and its
-// track's safety profile is enforced under the policy configRoot's .nox.yaml
-// declares. A plugin that fails any of them is returned as a warning and the
+// track's safety profile is enforced under the policy pluginPolicyAt gives
+// for configRoot. A plugin that fails any of them is returned as a warning and the
 // rest are still hosted.
 func servePluginHost(ctx context.Context, enabled bool, configRoot string) (*plugin.Host, []string, error) {
 	if !enabled {

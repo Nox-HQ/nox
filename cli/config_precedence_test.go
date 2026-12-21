@@ -49,9 +49,10 @@ import (
 //	explain.output     / explain -output     applyExplainDefaults — below
 //	explain.enrich     / explain -enrich     applyExplainDefaults — below
 //	explain.plugin_dir / explain -plugin-dir applyExplainDefaults — below
-//	plugins.trust_policy / plugin install --trust-policy, --require-verified,
-//	                       --require-signature, --allow-unverified
+//	NOX_PLUGIN_TRUST_POLICY / plugin install --trust-policy, --require-verified,
+//	                          --require-signature, --allow-unverified
 //	                                         resolveTrustPolicy   — below
+//	                          (plugins.trust_policy in .nox.yaml is not read)
 //
 // Two further pairs are one-way and cannot invert, because no flag re-enables
 // what either source turns off — there is no --osv and no --auto-install:
@@ -214,19 +215,19 @@ func TestExplainSettingPrecedence(t *testing.T) {
 // plugin install: plugins.trust_policy vs the four trust flags
 // ---------------------------------------------------------------------------
 
-// TestTrustPolicyPrecedence covers plugins.trust_policy in .nox.yaml against the
-// flags that override it. resolveTrustPolicy reads .nox.yaml from the process
-// working directory, so each row runs in its own temp dir.
+// TestTrustPolicyPrecedence covers the trust policy an install applies. Only
+// the operator chooses it: the four flags, then NOX_PLUGIN_TRUST_POLICY, then
+// "default". plugins.trust_policy in a .nox.yaml is not read, from the
+// working directory or anywhere else: a project that could select it could
+// select permissive for the plugins it asks for.
 //
-// The asymmetry is deliberate and worth pinning: a project pinning
-// `trust_policy: enterprise` asserts that unsigned plugins must not install, and
-// an operator flag may relax that — the documented order puts flags first. What
-// must not happen is config silently re-tightening or re-loosening a flag that
-// was passed.
+// Flags still beat the operator's environment in both directions, and an
+// explicit --trust-policy default must not read as "flag not passed" (#362).
 func TestTrustPolicyPrecedence(t *testing.T) {
 	cases := []struct {
 		name             string
-		configVal        string // "" means no plugins.trust_policy key
+		configVal        string // plugins.trust_policy in the working directory's .nox.yaml
+		envVal           string // NOX_PLUGIN_TRUST_POLICY
 		override         string // --trust-policy
 		requireVerified  bool   // --require-verified
 		requireSignature bool   // --require-signature
@@ -234,33 +235,25 @@ func TestTrustPolicyPrecedence(t *testing.T) {
 		want             string
 	}{
 		{name: "neither: built-in default", want: "default"},
-		{name: "config fills absent flags", configVal: "enterprise", want: "enterprise"},
-		{name: "config permissive with no flags", configVal: "permissive", want: "permissive"},
+		{name: "project config is not read", configVal: "permissive", want: "default"},
+		{name: "project config cannot tighten either", configVal: "enterprise", want: "default"},
+		{name: "operator env fills absent flags", envVal: "enterprise", want: "enterprise"},
+		{name: "operator env permissive", envVal: "permissive", configVal: "enterprise", want: "permissive"},
 
-		{name: "explicit --trust-policy beats config", configVal: "enterprise", override: "permissive", want: "permissive"},
-		// The #362 case. "default" is both a legal --trust-policy value and the
-		// built-in fallback: an implementation comparing the override against
-		// its own fallback would read this row as "flag not passed" and let
-		// config win, silently tightening an operator who asked to relax.
-		{name: "explicit --trust-policy == built-in default still beats config", configVal: "enterprise", override: "default", want: "default"},
-		{name: "explicit --trust-policy == config value", configVal: "permissive", override: "permissive", want: "permissive"},
+		{name: "explicit --trust-policy beats env", envVal: "enterprise", override: "permissive", want: "permissive"},
+		{name: "explicit --trust-policy == built-in default still beats env", envVal: "enterprise", override: "default", want: "default"},
 
-		{name: "--allow-unverified beats config", configVal: "enterprise", allowUnverified: true, want: "permissive"},
-		{name: "--require-verified beats config", configVal: "permissive", requireVerified: true, want: "enterprise"},
-		{name: "--require-signature beats config", configVal: "permissive", requireSignature: true, want: "default"},
-		// --require-signature resolves to "default", weaker than the configured
-		// "enterprise". The flag still wins: flags come first, and silently
-		// upgrading it would be config beating a flag.
-		{name: "--require-signature beats a stricter config", configVal: "enterprise", requireSignature: true, want: "default"},
+		{name: "--allow-unverified beats env", envVal: "enterprise", allowUnverified: true, want: "permissive"},
+		{name: "--require-verified beats env", envVal: "permissive", requireVerified: true, want: "enterprise"},
+		{name: "--require-signature beats env", envVal: "permissive", requireSignature: true, want: "default"},
+		{name: "--require-signature beats a stricter env", envVal: "enterprise", requireSignature: true, want: "default"},
 
-		{name: "config value is normalised", configVal: "  ENTERPRISE  ", want: "enterprise"},
-		{name: "flag value is normalised", override: "  PERMISSIVE  ", configVal: "enterprise", want: "permissive"},
+		{name: "env value is normalised", envVal: "  ENTERPRISE  ", want: "enterprise"},
+		{name: "flag value is normalised", override: "  PERMISSIVE  ", envVal: "enterprise", want: "permissive"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// t.Chdir is incompatible with t.Parallel; resolveTrustPolicy reads
-			// .nox.yaml from the working directory.
 			dir := t.TempDir()
 			if tc.configVal != "" {
 				body := "plugins:\n  trust_policy: \"" + tc.configVal + "\"\n"
@@ -269,11 +262,12 @@ func TestTrustPolicyPrecedence(t *testing.T) {
 				}
 			}
 			t.Chdir(dir)
+			t.Setenv(pluginTrustPolicyEnv, tc.envVal)
 
 			got := resolveTrustPolicy(tc.override, tc.requireVerified, tc.requireSignature, tc.allowUnverified)
 			if got != tc.want {
-				t.Errorf("resolveTrustPolicy(override=%q, verified=%v, signature=%v, unverified=%v) with config %q = %q, want %q",
-					tc.override, tc.requireVerified, tc.requireSignature, tc.allowUnverified, tc.configVal, got, tc.want)
+				t.Errorf("resolveTrustPolicy(override=%q, verified=%v, signature=%v, unverified=%v) with config %q, env %q = %q, want %q",
+					tc.override, tc.requireVerified, tc.requireSignature, tc.allowUnverified, tc.configVal, tc.envVal, got, tc.want)
 			}
 		})
 	}

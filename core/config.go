@@ -53,6 +53,11 @@ type ScanConfig struct {
 	// against, and a key missing from it is reported as one nox does not
 	// recognise.
 	//
+	// Only the operator may widen it: from a workspace's .nox.yaml it is
+	// applied when NOX_TRUST_PROJECT_PLUGIN_POLICY=1 is set, and otherwise
+	// only ignore_track_profiles, which narrows, takes effect (see
+	// cli.pluginPolicyAt).
+	//
 	// That report was wrong for this key, and wrong in the dangerous
 	// direction: `plugin_policy` was in force (it is how an operator widens a
 	// plugin's network or filesystem allowlist) while the scan told them it
@@ -109,20 +114,20 @@ type PluginsConfig struct {
 	// Required lists plugin specifiers — `name@constraint` or bare name.
 	// Examples: "nox/reachability@>=0.5", "nox/ai-eval", "nox/grc@0.5.0".
 	Required []string `yaml:"required"`
-	// Registries are extra registry index URLs to consult on top of the
-	// official source. Each entry is a URL or `name=url` pair.
+	// Registries are extra registry index URLs (a URL or `name=url` pair).
+	// They are the project's, not the operator's: a scan never uses them,
+	// and `nox install` uses them only with --project-registries, for that
+	// install alone. They are never written into the operator's state.
 	Registries []string `yaml:"registries"`
 	// AutoInstall, when true (default), lets `nox scan` install missing
 	// required plugins automatically. Set false to fail loudly instead.
 	AutoInstall *bool `yaml:"auto_install"`
-	// TrustPolicy controls signature enforcement on install. Values:
-	//   "permissive"  — accept unverified plugins (default until ecosystem
-	//                   pipelines stamp signatures consistently)
-	//   "default"     — require valid signature, any signer (community or
-	//                   verified)
-	//   "enterprise"  — require signature from a key in the local keyring
-	//
-	// Empty defaults to "permissive". CLI flags override.
+	// TrustPolicy is no longer applied: the trust policy is the operator's
+	// (`nox plugin install --trust-policy`, the other trust flags, or the
+	// NOX_PLUGIN_TRUST_POLICY environment variable), never the project's. A
+	// project that could choose it could choose permissive for the plugins
+	// it asks for. It stays in the schema so an existing .nox.yaml still
+	// loads, and nox says it was not applied.
 	TrustPolicy string `yaml:"trust_policy"`
 }
 
