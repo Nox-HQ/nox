@@ -27,6 +27,8 @@ import (
 //     encrypt, protect, jwt, token, hash, uuid, random, nonce;
 //   - a call this rule does not know takes the identity as an argument
 //     (`store.open(role)` answers a reference, not the role);
+//   - `dumps`, `encode` or the like is called on an object that is a signer
+//     (a URLSafeSerializer, a Fernet) or that the file does not place;
 //   - the framework signs or encrypts it: `signed: true`, Rails' signed and
 //     encrypted jars, Rust's PrivateCookieJar and SignedCookieJar, AdonisJS,
 //     and Koa, which signs whenever the application has keys.
@@ -39,6 +41,8 @@ import (
 // Ruby, Rust and Swift, and in a Set-Cookie value written out as a string.
 // KNOWN FALSE NEGATIVES: a value built in another function or assigned in a
 // branch that has closed, and an identity under a name of the project's own.
+// KNOWN FALSE POSITIVE: cookie options imported from another file that say
+// signed: true. Most options objects do not, so an unseen one is no excuse.
 const RuleIdentityCookie = "APPCFG-015"
 
 var identityCookieRules = []rule{{
@@ -162,6 +166,9 @@ type cookieReader struct {
 	lang            lexctx.Lang
 	content, masked []byte
 	writes          []cookieWrite
+	file            map[string][]int // every assignment in the file, by name
+	localsOf        map[string]byteRange
+	localsAt        int
 }
 
 func (c *cookieReader) text(s byteRange) string { return string(c.content[s.from:s.to]) }
@@ -246,6 +253,9 @@ func (c *cookieReader) addCall(at, open, name, value, minArgs int) {
 		return
 	}
 	args := c.split(byteRange{open + 1, end})
+	if c.lang == lexctx.LangJavaScript && c.signedByName(args, at) {
+		return
+	}
 	if len(args) == 1 {
 		// An options object, or Rust's Cookie::build((name, value)).
 		if in, ok := c.inside(args[0]); ok {
@@ -424,6 +434,9 @@ var (
 // the last expression each was given. An assignment inside a block that has
 // closed before at belongs to another function or a branch, and is not read.
 func (c *cookieReader) locals(at int) map[string]byteRange {
+	if c.localsOf != nil && c.localsAt == at {
+		return c.localsOf
+	}
 	from := max(0, at-cookieLookback)
 	if c.lang == lexctx.LangPython || c.lang == lexctx.LangRuby {
 		if defs := pyRubyDef.FindAllIndex(c.masked[from:at], -1); defs != nil {
@@ -450,6 +463,7 @@ func (c *cookieReader) locals(at int) map[string]byteRange {
 		}
 		out[string(c.masked[from+m[2]:from+m[3]])] = byteRange{end, at}
 	}
+	c.localsOf, c.localsAt = out, at
 	return out
 }
 
@@ -491,13 +505,12 @@ func (i *identity) add(o identity) {
 // statesIdentity decides one write.
 func (c *cookieReader) statesIdentity(w cookieWrite) bool {
 	code := c.code(w.value)
-	var locals map[string]byteRange
 	var id identity
 	seen := map[string]bool{}
 	for hop, exprs := 0, []string{code}; len(exprs) > 0 && hop <= maxCookieHops; hop++ {
 		var next []string
 		for _, e := range exprs {
-			found, ok := readIdentity(e)
+			found, ok := c.readIdentity(e, w.at)
 			if !ok {
 				return false
 			}
@@ -511,10 +524,7 @@ func (c *cookieReader) statesIdentity(w cookieWrite) bool {
 					continue
 				}
 				seen[v] = true
-				if locals == nil {
-					locals = c.locals(w.at)
-				}
-				def, ok := locals[v]
+				def, ok := c.locals(w.at)[v]
 				if !ok {
 					continue
 				}
@@ -522,7 +532,7 @@ func (c *cookieReader) statesIdentity(w cookieWrite) bool {
 				if !classify(v).empty() {
 					// The name already says what it holds; its definition matters
 					// only if it protects the value.
-					if protected(text) {
+					if c.disguised(text, w.at) {
 						return false
 					}
 					continue
@@ -561,7 +571,7 @@ var protectedWords = map[string]bool{
 	"seal": true, "sealed": true, "encrypt": true, "encrypted": true, "encryptor": true, "cipher": true, "crypto": true, "crypt": true,
 	"protect": true, "protector": true, "jwt": true, "jws": true, "jwe": true, "token": true, "tokens": true, "hash": true,
 	"hashed": true, "digest": true, "uuid": true, "guid": true, "random": true, "nonce": true, "secret": true, "csrf": true, "xsrf": true,
-	"password": true, "bcrypt": true, "itsdangerous": true, "serializer": true, "sid": true, "otp": true,
+	"password": true, "bcrypt": true, "itsdangerous": true, "fernet": true, "securecookie": true, "serializer": true, "sid": true, "otp": true,
 }
 
 func protected(code string) bool {
@@ -575,23 +585,158 @@ func protected(code string) bool {
 
 // plainCalls are the calls that hand their argument on readable: encoders,
 // formatters, string building, and reads of one named value. A call with no
-// arguments is an accessor and needs no entry.
+// arguments, or only a literal one, is an accessor and needs no entry.
 var plainCalls = regexp.MustCompile(`(?i)^(?:b64\w*|base64\w*|btoa|encode\w*|\w*encode|getbytes|bytes?|string|str|valueof|tostring|to_s|to_string|` +
 	`stringify|dumps|marshal\w*|serialize\w*|writevalueasstring|to_json|tobase64string|from|new|format|sprintf|concat|join\w*|implode|` +
 	`quote\w*|escape\w*|trim|strip|lower|upper|tolowercase|touppercase|name|of|entry|(?:list|map|set|array)of|map|list|dict|array|hash_?map|some|ok|` +
-	`strict_encode64|urlsafe_encode64|requirenonnull\w*|ofnullable|orelse\w*|getordefault|get|getparameter|getheader|getattribute|` +
-	`first|findfirst|fromstring|parse\w*|cast|int|long|number|stream|value|if|when|switch|init|into|as_bytes|wrap)$`)
+	`strict_encode64|urlsafe_encode64|requirenonnull\w*|ofnullable|orelse\w*|` +
+	`fromstring|parse\w*|cast|int|long|number|stream|value|if|when|switch|init|into|as_bytes|wrap)$`)
+
+// literalArgs is what follows the parenthesis of a call given nothing, or only
+// a literal: user.role(), row.get("role"), name.encode("utf-8").
+var literalArgs = regexp.MustCompile("^\\s*(?:\"[^\"]*\"|'[^']*'|`[^`]*`)?\\s*\\)")
+
+var (
+	// objectVerb are the calls whose result depends on whose they are:
+	// json.dumps(v) is readable, URLSafeSerializer(key).dumps(v) is signed.
+	objectVerb = regexp.MustCompile(`(?i)^(?:dumps|encode|encodetostring|marshal|serialize|wrap)$`)
+	// plainOwner names a library or object that only changes a value's form.
+	plainOwner = regexp.MustCompile(`(?i)json|gson|jackson|objectmapper|pickle|msgpack|yaml|cbor|marshal|base64|b64|hex|encoding|` +
+		`urlencoder|url|uri|querystring|convert|buffer|textencoder|html|codecs|proto`)
+	importedDumps = regexp.MustCompile(`\bfrom\s+\w*json\s+import\b[^\n]*\bdumps\b`)
+	// csharpJSON is a serializer whose name would read as itsdangerous'.
+	csharpJSON = regexp.MustCompile(`\bJson(?:Serializer|Convert)\b`)
+)
+
+// disguised reports whether an expression signs, encrypts or otherwise hides
+// what it is given: by a word in it, or by a verb of an object that is a
+// signer or that cannot be placed.
+func (c *cookieReader) disguised(code string, at int) bool {
+	code = csharpJSON.ReplaceAllString(code, "JSON")
+	if protected(code) {
+		return true
+	}
+	for _, m := range callName.FindAllStringSubmatchIndex(code, -1) {
+		if name := code[m[2]:m[3]]; objectVerb.MatchString(name) && !literalArgs.MatchString(code[m[1]:]) &&
+			!c.plainVerb(name, receiver(code, m[2]), at) {
+			return true
+		}
+	}
+	return false
+}
+
+// plainVerb reports whether owner.name(v) leaves v readable. An owner held in
+// a local, a field or a module variable is judged by what it was given.
+func (c *cookieReader) plainVerb(name, owner string, at int) bool {
+	if owner == "" {
+		return (c.lang == lexctx.LangPHP && strings.EqualFold(name, "serialize")) ||
+			(name == "dumps" && importedDumps.Match(c.content))
+	}
+	segs := pathSep.Split(owner, -1)
+	if v := segs[len(segs)-1]; !strings.ContainsAny(owner, "()") {
+		plain := false
+		for _, def := range c.definitions(v, at) {
+			if protected(def) {
+				return false
+			}
+			plain = plain || plainOwner.MatchString(def)
+		}
+		if plain {
+			return true
+		}
+	}
+	return plainOwner.MatchString(owner)
+}
+
+// receiver is the dotted path, calls included, before the name at end.
+func receiver(code string, end int) string {
+	i := len(strings.TrimRight(code[:end], " \t\r\n"))
+	switch {
+	case strings.HasSuffix(code[:i], "."):
+		i--
+	case strings.HasSuffix(code[:i], "->"), strings.HasSuffix(code[:i], "::"):
+		i -= 2
+	default:
+		return ""
+	}
+	stop, depth := i, 0
+	for ; i > 0; i-- {
+		switch b := code[i-1]; {
+		case b == ')':
+			depth++
+		case b == '(':
+			if depth == 0 {
+				return strings.TrimSpace(code[i:stop])
+			}
+			depth--
+		case depth > 0, isWordByte(b), strings.IndexByte(".:$?->\n\t ", b) >= 0:
+		default:
+			return strings.TrimSpace(code[i:stop])
+		}
+	}
+	return strings.TrimSpace(code[:stop])
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// maxDefinitions bounds the assignments read for one name.
+const maxDefinitions = 4
+
+// definitions are the expressions name is given: the local's in the function
+// holding at, or else every one in the file, fields and module variables
+// included.
+func (c *cookieReader) definitions(name string, at int) []string {
+	if def, ok := c.locals(at)[name]; ok {
+		return []string{c.code(c.expression(def.from))}
+	}
+	if c.file == nil {
+		c.file = map[string][]int{}
+		for _, m := range localAssign.FindAllSubmatchIndex(c.masked, -1) {
+			if m[1] < len(c.masked) && c.masked[m[1]] != '=' && c.masked[m[1]] != '>' {
+				n := string(c.masked[m[2]:m[3]])
+				if len(c.file[n]) < maxDefinitions {
+					c.file[n] = append(c.file[n], m[1])
+				}
+			}
+		}
+	}
+	var out []string
+	for _, from := range c.file[name] {
+		out = append(out, c.code(c.expression(from)))
+	}
+	return out
+}
+
+// optionsVar is an options argument given by name, whole or spread.
+var optionsVar = regexp.MustCompile(`^\s*([A-Za-z_$][\w$]*)\s*$|\.{3}\s*([A-Za-z_$][\w$]*)`)
+
+// signedByName reports whether an argument names options that say signed: true.
+// Options defined in another file are not seen, and do not silence a finding.
+func (c *cookieReader) signedByName(args []byteRange, at int) bool {
+	for _, a := range args {
+		for _, m := range optionsVar.FindAllSubmatch(c.masked[a.from:a.to], -1) {
+			for _, def := range c.definitions(string(m[1])+string(m[2]), at) {
+				if cookieSigned.MatchString(def) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // readIdentity reads one expression. It answers false when the value is
 // protected, or goes through a call that may answer something else.
-func readIdentity(code string) (identity, bool) {
-	if protected(code) {
+func (c *cookieReader) readIdentity(code string, at int) (identity, bool) {
+	if c.disguised(code, at) {
 		return identity{}, false
 	}
 	dumps := false
 	for _, m := range callName.FindAllStringSubmatchIndex(code, -1) {
 		name := code[m[2]:m[3]]
-		if next := strings.TrimLeft(code[m[1]:], " \t\r\n"); strings.HasPrefix(next, ")") {
+		if literalArgs.MatchString(code[m[1]:]) {
 			continue
 		}
 		if !plainCalls.MatchString(name) {
