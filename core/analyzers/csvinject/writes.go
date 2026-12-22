@@ -34,7 +34,7 @@ var jvmWriters = []writer{
 }
 
 var writersByLang = map[lexctx.Lang][]writer{
-	lexctx.LangPython: {lib(`\.writerows?\s*\(`, `\bcsv\b`)},
+	lexctx.LangPython: {lib(`\.writerows?\s*\(`, `(?m)^\s*(?:import|from)\s[^\n]*csv\b`)},
 	lexctx.LangJava:   jvmWriters,
 	lexctx.LangKotlin: jvmWriters,
 	lexctx.LangJavaScript: {
@@ -106,7 +106,7 @@ func (f *file) writes() []write {
 		if fn.end == 0 || importRe.MatchString(fn.name) || !csvRe.MatchString(f.view[max(0, fn.start-200):fn.end]) {
 			continue
 		}
-		if messageRe.MatchString(f.view[max(0, m[0]-20):m[0]]) && !strings.HasPrefix(f.view[m[0]:], ".") {
+		if messageRe.MatchString(f.view[max(0, m[0]-20):m[0]]) {
 			continue // "expected " + String.join(",", header)
 		}
 		from, to := f.handBuiltRow(m[0], m[1])
@@ -119,7 +119,7 @@ func (f *file) writes() []write {
 // handBuiltRow is the text of the row a comma at from joins: the array before
 // a join, the arguments of one, the line of a template, the statement of a
 // chain of appends.
-func (f *file) handBuiltRow(from, to int) (int, int) {
+func (f *file) handBuiltRow(from, to int) (rowStart, rowEnd int) {
 	switch joined := f.view[from:to]; {
 	case strings.HasPrefix(joined, ".join"):
 		i := len(strings.TrimRight(f.code[:from], " \t\r\n"))
@@ -146,7 +146,8 @@ func openingBracket(code string, end int) int {
 		case ')', ']', '}':
 			depth++
 		case '(', '[', '{':
-			if depth--; depth == 0 {
+			depth--
+			if depth == 0 {
 				return i
 			}
 		}
@@ -186,7 +187,8 @@ func closing(code string, open int) int {
 		case '(', '[', '{':
 			depth++
 		case ')', ']', '}':
-			if depth--; depth == 0 {
+			depth--
+			if depth == 0 {
 				return i
 			}
 		}
@@ -200,6 +202,7 @@ func closing(code string, open int) int {
 type span struct {
 	start, body, end int
 	name             string
+	top              bool // no function: a top-level statement
 }
 
 var (
@@ -259,7 +262,7 @@ func (f *file) functionAt(at int) span {
 			}
 		} else if m := assignedRe.FindStringSubmatchIndex(head); m != nil {
 			name, start, fn = head[m[2]:m[3]], from+m[2], true
-		} else if m := headerRe.FindStringSubmatchIndex(head); m != nil && !blockRe.MatchString(head[m[2]:m[3]]) && !strings.HasSuffix(strings.TrimRight(head[:m[2]], " \t\r\n"), "new") {
+		} else if m := headerRe.FindStringSubmatchIndex(head); len(m) > 3 && !blockRe.MatchString(head[m[2]:m[3]]) {
 			fn, start = true, from+m[2]
 			if n := head[m[2]:m[3]]; n != "function" && n != "func" && n != "fn" && n != "fun" {
 				name = n
@@ -336,7 +339,7 @@ var topNameRe = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:const|let|v
 // topLevel is the statement around at that starts in the first column.
 func (f *file) topLevel(at int) span {
 	if f.lang == lexctx.LangPHP {
-		return span{end: len(f.code)}
+		return span{end: len(f.code), top: true}
 	}
 	start := strings.LastIndexByte(f.code[:at], '\n') + 1
 	for start > 0 && !startsStatement(f.code[start:]) {
@@ -348,7 +351,7 @@ func (f *file) topLevel(at int) span {
 			break
 		}
 	}
-	s := span{start: start, body: start, end: end}
+	s := span{start: start, body: start, end: end, top: true}
 	if m := topNameRe.FindStringSubmatch(f.code[start:end]); m != nil {
 		s.name = m[1]
 	}

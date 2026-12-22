@@ -91,8 +91,9 @@ var (
 	// punctRe is a run of punctuation long enough to list the formula
 	// characters: ("=", "+", "-", "@"), "=+-@", [=+\-@\t\r].
 	punctRe = regexp.MustCompile(`(?:[^\w\n\\]|\\[a-z]?(?:\d\w)?){4,}`)
-	// compareRe is a chain of comparisons: c == '=' || c == '+' ... '@'.
-	compareRe  = regexp.MustCompile(`["']=["'][^;{}]{0,60}["'][+@-]["'][^;{}]{0,60}["'][+@-]["']`)
+	// compareRe is a chain of comparisons, c == '=' || c == '+' ..., up to the
+	// end of its statement.
+	compareRe  = regexp.MustCompile(`["']=["'][^;{}]{0,160}`)
 	constantRe = regexp.MustCompile(`(\w+)\s*(?::[^=\n]{0,60})?=[^=]`)
 	// carrierRe names a function that may pass cells on to a neutraliser.
 	carrierRe = regexp.MustCompile(`(?i)csv|cell|row|sanit|escape|neutral|defus|safe|clean|quote|format|serial`)
@@ -108,11 +109,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			return fs, err
 		}
 		lang := lexctx.LangFromPath(art.Path)
-		if writersFor(lang) == nil || strings.HasSuffix(art.Path, ".d.ts") || strings.HasSuffix(art.Path, ".min.js") || source.IsTestPath(art.Path) {
+		if writersFor(lang) == nil || source.IsTestPath(art.Path) {
 			continue
 		}
 		raw, err := os.ReadFile(art.AbsPath)
-		if err != nil || !(csvRe.Match(raw) || listsFormulaChars(string(raw))) || source.IsGenerated(raw) {
+		if err != nil || (!csvRe.Match(raw) && !listsFormulaChars(string(raw))) || source.IsGenerated(raw) {
 			continue
 		}
 		f := &file{path: art.Path, lang: lang, raw: raw, code: string(lexctx.MaskNonCode(lang, raw)), view: withoutComments(lang, raw)}
@@ -144,42 +145,55 @@ const (
 	helperMsg = "CSV helper writes the rows it is given without neutralising a leading =, +, - or @, so every export through it can carry a formula (CWE-1236)"
 )
 
-// export returns the offset and message of the file's first unsafe export,
-// or -1.
+// export returns the offset and message of the file's first unsafe export, or
+// -1. One that writes a file on disk is reported only when none is sent.
 func (f *file) export(files []*file, safe *nameSet, served bool) (at int, msg string) {
 	down := downRe.MatchString(f.view)
 	if !down && !served {
 		return -1, ""
 	}
+	at = -1
 	for _, w := range f.writes() {
 		fn := f.functionAt(w.at)
-		body := f.view[fn.start:fn.end]
-		if !down && localRe.MatchString(body) && !exportNameRe.MatchString(fn.name) {
+		local := localRe.MatchString(f.view[fn.start:fn.end])
+		if local && (at >= 0 || (!down && !exportNameRe.MatchString(fn.name))) {
 			continue
 		}
-		if neutral(body, safe) {
-			continue
+		a, m := f.unsafe(w, fn, files, safe)
+		if a >= 0 && !local {
+			return a, m
 		}
-		row := f.view[w.from:w.to]
-		if hasTextCell(row, true) {
-			return w.at, exportMsg
+		if a >= 0 {
+			at, msg = a, m
 		}
-		if len(cellRe.FindAllString(row, 2)) == 2 {
-			continue // the row names its cells, and none is text
-		}
-		if hasTextCell(f.view[fn.body:fn.end], false) || f.builtElsewhere(fn) {
-			return w.at, exportMsg
-		}
-		if fn.name == "" {
-			continue
-		}
-		callAt, called := f.caller(fn, safe)
-		if callAt >= 0 {
-			return callAt, exportMsg
-		}
-		if !called && rowsParamRe.MatchString(f.view[fn.start:fn.body]) && csvRe.MatchString(fn.name) && calledElsewhere(files, f, fn.name) {
-			return w.at, helperMsg
-		}
+	}
+	return at, msg
+}
+
+// unsafe returns where and how the row w, written by fn, is reported, or -1.
+func (f *file) unsafe(w write, fn span, files []*file, safe *nameSet) (at int, msg string) {
+	if neutral(f.view[fn.start:fn.end], safe) {
+		return -1, ""
+	}
+	row := f.view[w.from:w.to]
+	if hasTextCell(row, true) {
+		return w.at, exportMsg
+	}
+	if len(cellRe.FindAllString(row, 2)) == 2 {
+		return -1, "" // the row names its cells, and none is text
+	}
+	if hasTextCell(f.view[fn.body:fn.end], false) || f.builtElsewhere(fn) {
+		return w.at, exportMsg
+	}
+	if fn.name == "" {
+		return -1, ""
+	}
+	callAt, called := f.caller(fn, safe)
+	if callAt >= 0 {
+		return callAt, exportMsg
+	}
+	if !called && rowsParamRe.MatchString(f.view[fn.start:fn.body]) && calledElsewhere(files, f, fn.name) {
+		return w.at, helperMsg
 	}
 	return -1, ""
 }
@@ -219,9 +233,6 @@ func (f *file) caller(fn span, safe *nameSet) (at int, called bool) {
 // this file that reads text cells into them.
 func (f *file) builtElsewhere(fn span) bool {
 	for _, m := range builderRe.FindAllStringSubmatch(f.code[fn.body:fn.end], -1) {
-		if m[1] == fn.name {
-			continue
-		}
 		if b, ok := f.declared(m[1]); ok && hasTextCell(f.view[b.body:b.end], false) {
 			return true
 		}
@@ -246,10 +257,7 @@ func callRe(name string) *regexp.Regexp {
 // ---- neutralisers ----
 
 // nameSet is the functions of the scan that neutralise a cell.
-type nameSet struct {
-	names map[string]bool
-	re    *regexp.Regexp
-}
+type nameSet struct{ names map[string]bool }
 
 func (s *nameSet) add(name string) bool {
 	if name == "" || s.names[name] {
@@ -295,7 +303,8 @@ func formulaCharsAt(s string) int {
 		}
 	}
 	for _, m := range compareRe.FindAllStringIndex(s, -1) {
-		if strings.ContainsRune(s[m[0]:min(len(s), m[1]+40)], '@') {
+		chain := strings.ReplaceAll(s[m[0]:m[1]], `"`, `'`)
+		if strings.Contains(chain, "'+'") && strings.Contains(chain, "'-'") && strings.Contains(chain, "'@'") {
 			return m[0]
 		}
 	}
@@ -315,8 +324,10 @@ func neutralisers(files []*file) *nameSet {
 			i += at
 			if fn := f.functionAt(i); fn.name != "" {
 				safe.add(fn.name)
-			} else if m := constantRe.FindStringSubmatch(f.view[strings.LastIndexByte(f.view[:i], '\n')+1 : lineEnd(f.view, i)]); m != nil {
-				safe.add(m[1])
+			} else if fn.top { // a variable of an unnamed handler says nothing outside it
+				if m := constantRe.FindStringSubmatch(f.view[strings.LastIndexByte(f.view[:i], '\n')+1 : lineEnd(f.view, i)]); m != nil {
+					safe.add(m[1])
+				}
 			}
 			if nl := strings.IndexByte(f.view[i:], '\n'); nl >= 0 {
 				at = i + nl + 1
