@@ -192,7 +192,7 @@ func (f *file) unsafe(w write, fn span, files []*file, safe *nameSet) (at int, m
 	if callAt >= 0 {
 		return callAt, exportMsg
 	}
-	if !called && rowsParamRe.MatchString(f.view[fn.start:fn.body]) && calledElsewhere(files, f, fn.name) {
+	if !called && takesAnyRows(f.lang, f.view[fn.start:fn.body]) && calledElsewhere(files, f, fn.name) {
 		return w.at, helperMsg
 	}
 	return -1, ""
@@ -205,7 +205,15 @@ var cellRe = regexp.MustCompile(`(?:\.|->)\s*[A-Za-z_]\w*(?:\(\s*\))?\s*[,\])}]`
 // builderRe is a call that returns the rows of an export.
 var builderRe = regexp.MustCompile(`\b(\w*(?:[rR]ows|[rR]ecords|[eE]xport|[cC]sv|[lL]ines)\w*)\s*\(`)
 
-// rowsParamRe is a helper handed the rows to write.
+// takesAnyRows reports whether a function's header takes the rows to write,
+// whatever they hold. In Go the type says so: a writer of []BillingRow is the
+// export of that record, not a helper.
+func takesAnyRows(lang lexctx.Lang, header string) bool {
+	return rowsParamRe.MatchString(header) && (lang != lexctx.LangGo || goAnyRowsRe.MatchString(header))
+}
+
+var goAnyRowsRe = regexp.MustCompile(`\[\](?:\[\]|map\b|any\b|interface\b)`)
+
 var rowsParamRe = regexp.MustCompile(`(?i)\b(?:rows?|records?|data|lines|items|values|entries|list|table|objects|headers?|columns)\b`)
 
 // caller finds a function of this file that hands text cells to fn. called

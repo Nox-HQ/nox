@@ -677,6 +677,45 @@ export function send(res, users) {
 			t.Errorf("got %v, want src/raw.ts:2 only", got)
 		}
 	})
+	goHelper := func(rowType string) src {
+		return src{"internal/csvout/csvout.go", `package csvout
+
+import "encoding/csv"
+
+func WriteCSV(w io.Writer, rows ` + rowType + `) error {
+	cw := csv.NewWriter(w)
+	for _, r := range rows {
+		if err := cw.Write(r); err != nil {
+			return err
+		}
+	}
+	return cw.Error()
+}
+`}
+	}
+	goRoute := src{"internal/web/web.go", `package web
+
+func Export(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/csv")
+	_ = csvout.WriteCSV(w, all())
+}
+`}
+	t.Run("go helper for any rows", func(t *testing.T) {
+		if got := scan(t, goHelper("[][]string"), goRoute); len(got) != 1 || got["internal/csvout/csvout.go"] != 8 {
+			t.Errorf("got %v, want csvout.go:8", got)
+		}
+	})
+	t.Run("typescript helper for any records", func(t *testing.T) {
+		h := src{"src/csv.ts", "export function toCsv(rows: Record<string, unknown>[], cols: string[]) {\n  return rows.map((r) => cols.map((c) => String(r[c])).join(',')).join('\\n');\n}\n"}
+		if got := scan(t, h, route); len(got) != 1 || got["src/csv.ts"] != 2 {
+			t.Errorf("got %v, want src/csv.ts:2 only", got)
+		}
+	})
+	t.Run("go writer of one record type", func(t *testing.T) {
+		if got := scan(t, goHelper("[]BillingRow"), goRoute); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
 	t.Run("arrow helper", func(t *testing.T) {
 		h := src{"src/csv.ts", "export const toCsv = (rows: string[][]): string => {\n  return rows.map((r) => r.join(',')).join('\\n');\n};\n"}
 		if got := scan(t, h, route); len(got) != 1 || got["src/csv.ts"] != 2 {
