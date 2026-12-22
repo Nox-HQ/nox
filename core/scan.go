@@ -30,6 +30,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/authz"
 	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
+	"github.com/nox-hq/nox/core/analyzers/csvinject"
 	"github.com/nox-hq/nox/core/analyzers/data"
 	"github.com/nox-hq/nox/core/analyzers/deps"
 	"github.com/nox-hq/nox/core/analyzers/deserial"
@@ -791,6 +792,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	outboundAnalyzer := outbound.NewAnalyzer()
 	pathjoinAnalyzer := pathjoin.NewAnalyzer()
 	archiveAnalyzer := archiveextract.NewAnalyzer()
+	csvinjectAnalyzer := csvinject.NewAnalyzer()
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
 	sqltextAnalyzer := sqltext.NewAnalyzer()
 	deserialAnalyzer := deserial.NewAnalyzer()
@@ -1032,6 +1034,14 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
+		{"csvinject", func(c context.Context) error {
+			fs, err := csvinjectAnalyzer.ScanArtifacts(c, artifacts)
+			if err != nil {
+				return err
+			}
+			addFindings(fs)
+			return nil
+		}},
 		{"xmlentity", func(c context.Context) error {
 			fs, err := xmlentityAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
@@ -1233,6 +1243,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		{"outbound", outboundAnalyzer.Rules()},
 		{"pathjoin", pathjoinAnalyzer.Rules()},
 		{"archiveextract", archiveAnalyzer.Rules()},
+		{"csvinject", csvinjectAnalyzer.Rules()},
 		{"xmlentity", xmlentityAnalyzer.Rules()},
 		{"sqltext", sqltextAnalyzer.Rules()},
 		{"deserial", deserialAnalyzer.Rules()},

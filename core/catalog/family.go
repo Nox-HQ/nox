@@ -71,6 +71,7 @@ var familyRules = []familyRule{
 	{"CMDI-", RuleFamily{"command-injection", "Command Injection"}},
 	{"SSRF-", RuleFamily{"server-side-request", "Server-Side Request Forgery"}},
 	{"PATH-", RuleFamily{"path-traversal", "Path Traversal"}},
+	{"CSVINJ-", RuleFamily{"csv-injection", "CSV Formula Injection"}},
 	{"ARCHIVE-", RuleFamily{"archive-extraction", "Archive Extraction"}},
 	{"XXE-", RuleFamily{"xml-external-entity", "XML External Entities"}},
 	{"SQLI-", RuleFamily{"sql-injection", "SQL Injection"}},

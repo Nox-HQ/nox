@@ -179,7 +179,7 @@ var strideByCWE = []strideRow{
 	{[]string{"CWE-20", "CWE-73", "CWE-74", "CWE-91", "CWE-116", "CWE-345", "CWE-346", "CWE-353", "CWE-434", "CWE-494", "CWE-502", "CWE-506", "CWE-601", "CWE-829", "CWE-915", "CWE-1321", "CWE-1357", "CWE-1427"}, []Category{Tampering}},
 	{[]string{"CWE-77", "CWE-78", "CWE-94", "CWE-95", "CWE-134", "CWE-1336"}, []Category{Tampering, ElevationOfPrivilege}},
 	{[]string{"CWE-89", "CWE-90", "CWE-643", "CWE-22", "CWE-23", "CWE-36"}, []Category{Tampering, InformationDisclosure}},
-	{[]string{"CWE-79"}, []Category{Tampering, InformationDisclosure}},
+	{[]string{"CWE-79", "CWE-1236"}, []Category{Tampering, InformationDisclosure}},
 	{[]string{"CWE-117", "CWE-223", "CWE-778"}, []Category{Repudiation}},
 	{[]string{"CWE-200", "CWE-201", "CWE-209", "CWE-215", "CWE-311", "CWE-312", "CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-359", "CWE-497", "CWE-532", "CWE-538", "CWE-611", "CWE-918", "CWE-320"}, []Category{InformationDisclosure}},
 	{[]string{"CWE-400", "CWE-405", "CWE-674", "CWE-770", "CWE-772", "CWE-834", "CWE-1333", "CWE-754", "CWE-755", "CWE-190", "CWE-362"}, []Category{DenialOfService}},
