@@ -9,7 +9,7 @@ import (
 func TestCatalogContainsAllRules(t *testing.T) {
 	cat := Catalog()
 
-	// We expect 1560 built-in rules across all analyzers (SEC + DATA + AI
+	// We expect 1561 built-in rules across all analyzers (SEC + DATA + AI
 	// + IAC + VULN + SLOP-001/002 slopsquatting + VARIANT-001..006 CVE variants
 	// + PROV-001/002 provenance). AI includes AI-PI-* (LLM01),
 	// AI-EMBED-* (LLM08), MCP-* families: MCP-001..008 (server
@@ -215,8 +215,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// 1558 -> 1560 adds ARCHIVE-001 and ARCHIVE-002 (archive extraction with
 	// no containment, CWE-22; textual containment beside link creation,
 	// CWE-59; #1386).
-	if got := len(cat); got != 1560 {
-		t.Errorf("Catalog() returned %d rules, want 1560", got)
+	// 1560 -> 1561 adds AUTHN-008 (a sign-in that keeps the session id the
+	// browser already had, CWE-384).
+	if got := len(cat); got != 1561 {
+		t.Errorf("Catalog() returned %d rules, want 1561", got)
 	}
 }
 
