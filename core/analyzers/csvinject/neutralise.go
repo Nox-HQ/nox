@@ -113,6 +113,7 @@ func listed(run string) string {
 // declare is looked for in other files, and there in the same language.
 type neutralisers struct {
 	functions map[nameKey]map[*file]bool
+	sources   map[nameKey]map[string]bool // where they are declared, as sameSource
 	constants map[nameKey]bool
 }
 
@@ -134,8 +135,20 @@ func keyOf(f *file, name string) nameKey {
 var commonNames = wordSet("format get set replace replaceAll sub gsub test match matches search find join split map filter reduce apply call toString valueOf " +
 	"str repr escape quote encode decode trim strip append push add write print check validate parse read next value values includes contains startsWith startswith indexOf")
 
-// clears reports whether name, as f uses it at at, neutralises.
-func (s *neutralisers) clears(f *file, name string, at int) bool {
+// clears reports whether local, as f uses it at at, neutralises.
+func (s *neutralisers) clears(f *file, local string, at int) bool {
+	receiver, method := f.receiver(at)
+	name, from := local, f.wildcards
+	brought, isImported := f.imports[local]
+	switch {
+	case method:
+		if module, ok := f.imports[receiver]; ok {
+			receiver = module.name
+		}
+		from = []string{receiver}
+	case isImported:
+		name, from = brought.name, []string{brought.from}
+	}
 	key := keyOf(f, name)
 	if s.constants[key] {
 		return true
@@ -144,30 +157,40 @@ func (s *neutralisers) clears(f *file, name string, at int) bool {
 	if files == nil {
 		return false
 	}
-	receiver, method := f.receiver(at)
-	if files[f] {
-		if method && !receiver && commonNames[name] {
+	known := false // the use says where the function comes from, and it does
+	for _, source := range from {
+		known = known || (source != "" && s.sources[key][sameSource(source)])
+	}
+	own := method && ownReceivers[receiver]
+	switch {
+	case known:
+	case files[f]:
+		if method && !own && commonNames[name] {
 			return false // "{}".format(v) beside a function called format
 		}
-	} else if commonNames[name] || f.declares(name) {
+	case commonNames[name], name != local, f.declares(name):
 		return false
 	}
-	if f.called(at, name) {
+	if f.called(at, local) {
 		return true
 	}
 	// A variable may have the name of another file's function.
-	return (!method || receiver) && (files[f] || carrierRe.MatchString(name)) && f.passed(at, name)
+	return (!method || own || known) && (known || files[f] || carrierRe.MatchString(name)) && f.passed(at, local)
 }
 
-// receiver reports whether the name at at is a method, and if so whether it is
-// one of the object itself.
-func (f *file) receiver(at int) (own, method bool) {
-	before := strings.TrimRight(f.code[max(0, at-40):at], " \t\r\n")
-	if !strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "->") {
-		return false, false
+// ownReceivers stand for the object or class itself.
+var ownReceivers = map[string]bool{"this": true, "self": true, "Self": true, "static": true}
+
+var receiverRe = regexp.MustCompile(`(\w*)\s*(?:\?\.|!\.|&\.|\.|->|::)\s*$`)
+
+// receiver reports whether the name at at is a method, or a function of a
+// module, and what it is called on.
+func (f *file) receiver(at int) (receiver string, method bool) {
+	m := receiverRe.FindStringSubmatch(f.code[max(0, at-80):at])
+	if m == nil {
+		return "", false
 	}
-	before = strings.TrimRight(before, ".->? \t\r\n")
-	return strings.HasSuffix(before, "this") || strings.HasSuffix(before, "self"), true
+	return m[1], true
 }
 
 // called reports whether the name at at is called.
@@ -205,48 +228,55 @@ func (f *file) declares(name string) bool {
 // findNeutralisers names every function that tests for the formula
 // characters, directly, through a constant, or by calling one that does.
 func findNeutralisers(files []*file) *neutralisers {
-	safe := &neutralisers{functions: map[nameKey]map[*file]bool{}, constants: map[nameKey]bool{}}
-	type use struct {
-		name string
-		in   []*file // where its uses are still to be followed
-	}
-	var added []use
-	add := func(f *file, name string) {
-		key := keyOf(f, name)
-		if name == "" || safe.functions[key][f] {
-			return
-		}
-		where := []*file{f}
+	safe := &neutralisers{functions: map[nameKey]map[*file]bool{}, sources: map[nameKey]map[string]bool{}, constants: map[nameKey]bool{}}
+	found := map[nameKey]bool{} // names whose uses are still to be followed
+	add := func(f *file, fn span) {
+		key := keyOf(f, fn.name)
 		if safe.functions[key] == nil {
-			safe.functions[key] = map[*file]bool{}
-			where = files
+			safe.functions[key], safe.sources[key] = map[*file]bool{}, map[string]bool{}
 		}
-		safe.functions[key][f] = true
-		added = append(added, use{name, where})
+		if !safe.functions[key][f] {
+			safe.functions[key][f], found[key] = true, true
+		}
+		for _, source := range f.sources(fn) {
+			if source = sameSource(source); !safe.sources[key][source] {
+				safe.sources[key][source], found[key] = true, true
+			}
+		}
 	}
 	for _, f := range files {
 		for _, i := range formulaChars(f.view, -1) {
 			if fn := f.functionAt(i); fn.name != "" {
-				add(f, fn.name)
+				add(f, fn)
 			} else if fn.top { // a variable of an unnamed handler says nothing outside it
-				if m := constantRe.FindStringSubmatch(f.view[strings.LastIndexByte(f.view[:i], '\n')+1 : lineEnd(f.view, i)]); len(m) == 2 && !safe.constants[keyOf(f, m[1])] {
+				if m := constantRe.FindStringSubmatch(f.view[strings.LastIndexByte(f.view[:i], '\n')+1 : lineEnd(f.view, i)]); len(m) == 2 {
 					safe.constants[keyOf(f, m[1])] = true
-					added = append(added, use{m[1], files})
+					found[keyOf(f, m[1])] = true
 				}
 			}
 		}
 	}
-	for len(added) > 0 {
-		next := added[0]
-		added = added[1:]
-		for _, f := range next.in {
-			for _, at := range f.idents[next.name] {
-				fn := f.functionAt(at)
-				if carrierRe.MatchString(fn.name) && at >= fn.body && safe.clears(f, next.name, at) {
-					add(f, fn.name)
+	for len(found) > 0 {
+		follow := found
+		found = map[nameKey]bool{}
+		for _, f := range files {
+			for key := range follow {
+				if key == keyOf(f, key.name) {
+					f.follow(key.name, safe, add)
 				}
 			}
 		}
 	}
 	return safe
+}
+
+// follow adds the functions of f that pass cells on to the neutraliser name.
+func (f *file) follow(name string, safe *neutralisers, add func(*file, span)) {
+	for _, local := range append([]string{name}, f.aliases[name]...) {
+		for _, at := range f.idents[local] {
+			if fn := f.functionAt(at); carrierRe.MatchString(fn.name) && at >= fn.body && safe.clears(f, local, at) {
+				add(f, fn)
+			}
+		}
+	}
 }

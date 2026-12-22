@@ -996,3 +996,88 @@ func TestFunctionLimit(t *testing.T) {
 		t.Errorf("got %v, want none past the limit", got)
 	}
 }
+
+// A name every language has, such as escape, counts when the use says whose it
+// is: the class or module it is called on, or the import it came through.
+func TestCSVInjectionNamedSource(t *testing.T) {
+	const pyBody = " return \"'\" + v if v[0] in '=+-@' else v\n"
+	py := func(imports, cell string) string {
+		return imports + strings.Replace(djangoExport, "org.name]", cell+"]", 1)
+	}
+	const tsBody = "(v) { return /^[=+\\-@]/.test(v) ? \"'\" + v : v; }\n"
+	ts := func(imports, cell string) string {
+		return imports + "export function send(res) {\n  res.type('text/csv').send(users.map((u) => [u.id, " + cell + "].join(',')));\n}\n"
+	}
+	java := func(imports, cell string) string {
+		return imports + "class E {\n  static final String T = \"text/csv\";\n  void e() { for (User u : users) printer.printRecord(u.getId(), " + cell + "); } // CSVPrinter\n  CSVPrinter printer;\n}\n"
+	}
+	const javaBody = "{ static String escape(String v) { return \"=+-@\".indexOf(v.charAt(0)) >= 0 ? \"'\" + v : v; } }\n"
+	tests := []struct {
+		name  string
+		safe  src
+		path  string
+		body  string
+		clear bool
+	}{
+		{"java class", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("", "CsvUtils.escape(u.getName())"), true},
+		{"java class in a file of another name", src{"a/Helpers.java", "class C " + javaBody}, "b/E.java", java("", "C.escape(u.getName())"), true},
+		{"java other class", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("", "HtmlUtils.escape(u.getName())"), false},
+		{"java static import", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("import static a.CsvUtils.escape;\n", "escape(u.getName())"), true},
+		{"java static import of another class", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("import static org.x.HtmlUtils.escape;\n", "escape(u.getName())"), false},
+		{"java wildcard import", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("import static a.CsvUtils.*;\n", "escape(u.getName())"), true},
+		{"java wildcard import of another class", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("import static a.HtmlUtils.*;\n", "escape(u.getName())"), false},
+		{"java second class of the file", src{"a/All.java", "class A " + javaBody + "class B " + javaBody}, "b/E.java", java("", "B.escape(u.getName())"), true},
+		{"java method reference", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("", "opt(u.getName()).map(CsvUtils::escape)"), true},
+		{"java method reference with a name of its own", src{"a/CsvUtils.java", "class CsvUtils " + strings.Replace(javaBody, "escape", "prefix", 1)}, "b/E.java", java("", "opt(u.getName()).map(CsvUtils::prefix)"), true},
+		{"java method reference to another class", src{"a/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("", "opt(u.getName()).map(HtmlUtils::escape)"), false},
+		{"java folder of the project", src{"app/x/CsvUtils.java", "class CsvUtils " + javaBody}, "b/E.java", java("", "app.escape(u.getName())"), false},
+		{"kotlin import with an alias", src{"a/CsvUtils.kt", "object CsvUtils { fun escape(v: String): String { return if (v[0] in \"=+-@\") \"'\" + v else v } }\n"}, "b/E.kt",
+			"import a.CsvUtils.escape as esc\nclass E {\n  val t = \"text/csv\"\n  fun e() { users.forEach { printer.printRecord(it.id, esc(it.name)) } }\n  lateinit var printer: CSVPrinter\n}\n", true},
+		{"python from import", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from app.csvutil import escape\n", "escape(org.name)"), true},
+		{"python relative import", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from .csvutil import other, escape\n", "escape(org.name)"), true},
+		{"python import from a package", src{"app/util/cells.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from app.util import (\n    other,\n    escape,\n)\n", "escape(org.name)"), true},
+		{"python wildcard import", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from app.csvutil import *\n", "escape(org.name)"), true},
+		{"python import of another escape", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from django.utils.html import escape\n", "escape(org.name)"), false},
+		{"python alias", src{"app/csvutil.py", "def clean(v):\n   " + pyBody}, "app/views.py", py("from app.csvutil import clean as c2\n", "c2(org.name)"), true},
+		{"python alias of another clean", src{"app/csvutil.py", "def clean(v):\n   " + pyBody}, "app/views.py", py("from bleach import clean as c2\n", "c2(org.name)"), false},
+		{"python module", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("from app import csvutil\n", "csvutil.escape(org.name)"), true},
+		{"python module alias", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("import app.csvutil as cu\n", "cu.escape(org.name)"), true},
+		{"python other module", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("import html\n", "html.escape(org.name)"), false},
+		{"python bare", src{"app/csvutil.py", "def escape(v):\n   " + pyBody}, "app/views.py", py("", "escape(org.name)"), false},
+		{"ts import", src{"src/csv.ts", "export function escape" + tsBody}, "src/e.ts", ts("import { x, escape } from './csv';\n", "escape(u.name)"), true},
+		{"ts import through an index", src{"src/util/cells.ts", "export function escape" + tsBody}, "src/e.ts", ts("import { escape } from './util';\n", "escape(u.name)"), true},
+		{"ts import of another escape", src{"src/csv.ts", "export function escape" + tsBody}, "src/e.ts", ts("import { escape } from 'lodash';\n", "escape(u.name)"), false},
+		{"ts alias", src{"src/csv.ts", "export function safeCell" + tsBody}, "src/e.ts", ts("import { safeCell as sc } from './csv';\n", "sc(u.name)"), true},
+		{"ts alias passed on", src{"src/csv.ts", "export function safeCell" + tsBody}, "src/e.ts",
+			"import { safeCell as sc } from './csv';\nexport function send(res) {\n  res.type('text/csv').send(users.map((u) => [u.id, u.name].map(sc).join(',')));\n}\n", true},
+		{"ts import of an index file", src{"src/util/cells.ts", "export function escape" + tsBody}, "src/e.ts", ts("import { escape } from './util/index';\n", "escape(u.name)"), true},
+		{"ruby module named after its file", src{"lib/csv_cells.rb", "module CsvCells\n  def self.escape(v)\n    ['=', '+', '-', '@'].include?(v[0]) ? \"'\" + v : v\n  end\nend\n"}, "app/e.rb",
+			"def export\n  data = CSV.generate do |csv|\n    csv << [u.id, CsvCells.escape(u.name)]\n  end\n  send_data data, type: \"text/csv\"\nend\n", true},
+		{"ts default import", src{"src/csv.ts", "export function escape" + tsBody}, "src/e.ts", ts("import out from './csv';\n", "out.escape(u.name)"), true},
+		{"ts type import beside it", src{"src/csv.ts", "export function escape" + tsBody}, "src/e.ts", ts("import def, { type Row, escape } from './csv';\n", "escape(u.name)"), true},
+		{"ts namespace", src{"src/csv.ts", "export function escape" + tsBody}, "src/e.ts", ts("import * as out from './csv.js';\n", "out.escape(u.name)"), true},
+		{"js require", src{"src/csv.js", "exports.escape = function escape" + tsBody}, "src/e.js", ts("const { escape: esc } = require('./csv');\n", "esc(u.name)"), true},
+		{"js require of a module", src{"src/csv.js", "exports.escape = function escape" + tsBody}, "src/e.js", ts("const out = require('./csv');\n", "out.escape(u.name)"), true},
+		{"go package", src{"internal/csvsafe/cell.go", "package csvsafe\n\nfunc Escape(v string) string { if strings.ContainsRune(\"=+-@\", rune(v[0])) { return \"'\" + v }; return v }\n"}, "internal/web/e.go",
+			"package web\n\nimport \"encoding/csv\"\n\nfunc E(w http.ResponseWriter) {\n\tw.Header().Set(\"Content-Type\", \"text/csv\")\n\tcw := csv.NewWriter(w)\n\t_ = cw.Write([]string{u.ID, csvsafe.Escape(u.Name)})\n}\n", true},
+		{"php static method", src{"src/Csv.php", "<?php\nclass Csv { static function escape($v) { return in_array($v[0], ['=', '+', '-', '@']) ? \"'\" . $v : $v; } }\n"}, "src/e.php",
+			"<?php\nfunction e($out) {\n  header('Content-Type: text/csv');\n  fputcsv($out, [$u->id, Csv::escape($u->name)]);\n}\n", true},
+		{"php static method of another class", src{"src/Csv.php", "<?php\nclass Csv { static function escape($v) { return in_array($v[0], ['=', '+', '-', '@']) ? \"'\" . $v : $v; } }\n"}, "src/e.php",
+			"<?php\nfunction e($out) {\n  header('Content-Type: text/csv');\n  fputcsv($out, [$u->id, Html::escape($u->name)]);\n}\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scan(t, tc.safe, src{tc.path, tc.body})
+			if _, reported := got[tc.path]; reported == tc.clear {
+				t.Errorf("reported = %v (%v), want %v", reported, got, !tc.clear)
+			}
+		})
+	}
+	t.Run("alias inside a cell helper", func(t *testing.T) {
+		a := src{"src/a.ts", "export function escape" + tsBody}
+		b := src{"src/b.ts", "import { escape as e } from './a';\nexport function csvCell(v) { return e(String(v)); }\n"}
+		if got := scan(t, a, b, src{"src/e.ts", ts("", "csvCell(u.name)")}); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
+}

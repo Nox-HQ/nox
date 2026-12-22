@@ -14,6 +14,7 @@ const (
 	maxRow       = 8 << 10  // a row's arguments
 	maxBody      = 64 << 10 // a function's text
 	maxFunctions = 400      // functions examined in one file
+	maxWildcards = 100      // modules imported whole, each tried for a name
 )
 
 // file is one source file that mentions CSV or tests for formula characters,
@@ -31,6 +32,9 @@ type file struct {
 	statements []int            // lines that start in the first column
 	idents     map[string][]int // where each name stands in code
 	csvAt      []int            // where the file says CSV
+	imports    map[string]imported
+	aliases    map[string][]string // the local names of an imported one
+	wildcards  []string            // the modules and classes imported whole
 
 	facts    map[int]*facts
 	callers  map[string]callerFact
@@ -72,7 +76,7 @@ func newFile(path string, lang lexctx.Lang, raw []byte) *file {
 	f := &file{
 		path: path, lang: lang, raw: raw,
 		code: string(lexctx.MaskNonCode(lang, raw)), view: withoutComments(lang, raw),
-		idents: map[string][]int{}, facts: map[int]*facts{}, callers: map[string]callerFact{}, builds: map[string]bool{}, declared: map[string]bool{},
+		idents: map[string][]int{}, facts: map[int]*facts{}, callers: map[string]callerFact{}, builds: map[string]bool{}, declared: map[string]bool{}, imports: map[string]imported{}, aliases: map[string][]string{},
 	}
 	for _, m := range identRe.FindAllStringIndex(f.code, -1) {
 		name := f.code[m[0]:m[1]]
@@ -86,6 +90,7 @@ func newFile(path string, lang lexctx.Lang, raw []byte) *file {
 			f.statements = append(f.statements, at)
 		}
 	}
+	f.readImports()
 	if indented(lang) {
 		f.indexDefs()
 	} else {
