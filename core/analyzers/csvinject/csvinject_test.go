@@ -2,6 +2,7 @@ package csvinject
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,6 +310,15 @@ func (h *H) Export(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 }
 `, 10},
+		{"go field of the writer's name", "internal/export.go", `package internal
+
+func Export(w http.ResponseWriter, h *H) {
+	w.Header().Set("Content-Type", "text/csv")
+	cw := csv.NewWriter(io.Discard)
+	h.cw.Write(u.Name)
+	cw.Flush()
+}
+`, 0},
 		{"go plain Write is not CSV", "internal/export.go", `package internal
 
 func (h *H) Export(w http.ResponseWriter, r *http.Request) {
@@ -984,6 +994,18 @@ func TestLargeFiles(t *testing.T) {
 			}
 		})
 	}
+	t.Run("writers", func(t *testing.T) {
+		var same, other strings.Builder
+		same.WriteString("package a\n\nvar format = \"text/csv\"\n")
+		other.WriteString("package a\n\nvar format = \"text/csv\"\n")
+		for i := range 20000 {
+			fmt.Fprintf(&same, "func f%d() { w := csv.NewWriter(o); w.Write(x) }\n", i)
+			fmt.Fprintf(&other, "func f%d() { w%d := csv.NewWriter(o); w%d.Write(x) }\n", i, i, i)
+		}
+		if got := scan(t, src{"a/same.go", same.String()}, src{"a/other.go", other.String()}); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
 }
 
 func TestFunctionLimit(t *testing.T) {

@@ -17,7 +17,7 @@ type writer struct {
 	// bind captures the local name the library is known by; the call is then
 	// that name followed by suffix.
 	bind   *regexp.Regexp
-	suffix string
+	suffix *regexp.Regexp
 }
 
 func lib(call, needs string) writer {
@@ -25,7 +25,7 @@ func lib(call, needs string) writer {
 }
 
 func bound(bind, suffix string) writer {
-	return writer{bind: regexp.MustCompile(bind), suffix: suffix}
+	return writer{bind: regexp.MustCompile(bind), suffix: regexp.MustCompile(`^` + suffix)}
 }
 
 var jvmWriters = []writer{
@@ -76,29 +76,39 @@ type write struct{ at, from, to int }
 
 func (f *file) writes() []write {
 	var out []write
-	add := func(re *regexp.Regexp) {
-		for _, m := range re.FindAllStringIndex(f.code, -1) {
-			from, to := m[1], lineEnd(f.code, m[1])
-			if f.code[m[1]-1] == '(' {
-				to = closing(f.code, m[1]-1)
-			}
-			if strings.HasPrefix(f.code[m[0]:], "fputcsv") {
-				from += strings.IndexByte(f.code[from:to]+",", ',') // the stream
-				from = min(from, to)
-			}
-			if literalOnly(f.code[from:to]) {
-				continue
-			}
-			out = append(out, write{at: m[0] + leading(f.code[m[0]:m[1]]), from: from, to: to})
+	add := func(at, end int) { // a call, up to its parenthesis
+		from, to := end, lineEnd(f.code, end)
+		if f.code[end-1] == '(' {
+			to = closing(f.code, end-1)
+		}
+		if strings.HasPrefix(f.code[at:], "fputcsv") {
+			from += strings.IndexByte(f.code[from:to]+",", ',') // the stream
+			from = min(from, to)
+		}
+		if !literalOnly(f.code[from:to]) {
+			out = append(out, write{at: at, from: from, to: to})
 		}
 	}
 	for _, w := range writersFor(f.lang) {
 		if w.bind != nil {
+			// Each name's uses are looked up once, however often it is bound.
+			bound := map[string]bool{}
 			for _, m := range w.bind.FindAllStringSubmatch(f.view, -1) {
-				add(regexp.MustCompile(`(?:^|[^.\w])` + regexp.QuoteMeta(m[1]) + w.suffix))
+				if bound[m[1]] {
+					continue
+				}
+				bound[m[1]] = true
+				for _, at := range f.idents[m[1]] {
+					end := at + len(m[1])
+					if call := w.suffix.FindStringIndex(f.code[end:min(len(f.code), end+80)]); call != nil && (at == 0 || f.code[at-1] != '.') {
+						add(at, end+call[1])
+					}
+				}
 			}
 		} else if w.needs.MatchString(f.view) {
-			add(w.call)
+			for _, m := range w.call.FindAllStringIndex(f.code, -1) {
+				add(m[0], m[1])
+			}
 		}
 	}
 	for _, m := range handBuiltRe.FindAllStringIndex(f.view, -1) {
@@ -156,11 +166,6 @@ func openingBracket(code string, end int) int {
 		}
 	}
 	return low
-}
-
-// leading is the length of the character a bound call is anchored on.
-func leading(s string) int {
-	return len(s) - len(strings.TrimLeft(s, " \t\r\n([{=,:!&|?"))
 }
 
 var headerWordRe = regexp.MustCompile(`(?i)^(?:none|nil|null|new|string|str|list|vec|array|\w*(?:headers?|columns|field_?names))$`)
