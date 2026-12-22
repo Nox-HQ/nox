@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -579,6 +580,11 @@ foreach ($rows as $row) {
     fputcsv($out, $row);
 }
 `, 7},
+		{"template row with its first cell quoted", "src/a.ts", `export async function sheet(req, res) {
+  const csv = products.map((p) => ` + "`\"${p.title}\",${p.id},${p.price}`" + `).join('\n');
+  res.type('text/csv').send(csv);
+}
+`, 2},
 		{"test file", "tests/test_export.py", djangoExport, 0},
 	}
 	for _, tc := range tests {
@@ -792,5 +798,32 @@ func TestListsFormulaChars(t *testing.T) {
 		if got := listsFormulaChars(s); got != want {
 			t.Errorf("listsFormulaChars(%s) = %v, want %v", s, got, want)
 		}
+	}
+}
+
+// A scanned repository chooses what its files look like, so the work grows with
+// their size and not with its square. Each of these took minutes when the
+// function around a match was searched for again at every match.
+func TestLargeFiles(t *testing.T) {
+	for name, line := range map[string]string{
+		"helpers of one name": "function toCsv(rows) { return rows.map((x) => x.join(',')).join('\\n'); } toCsv(z); type('text/csv');\n",
+		"neutralisers":        "function cell(v) { return /^[=+\\-@]/.test(v) ? v : v; } cell(a); cell(b); // csv\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := scan(t, src{"src/a.js", strings.Repeat(line, 2500)}); len(got) != 0 {
+				t.Errorf("got %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestFunctionLimit(t *testing.T) {
+	ids := "export function csvIds(res) { res.type('text/csv').send([o.id, o.total].join(',')); }\n"
+	names := "export function csvNames(res) { res.type('text/csv').send([o.id, o.name].join(',')); }\n"
+	if got := scan(t, src{"src/a.js", strings.Repeat(ids, maxFunctions-1) + names}); got["src/a.js"] != maxFunctions {
+		t.Errorf("got %v, want the last function within the limit", got)
+	}
+	if got := scan(t, src{"src/a.js", strings.Repeat(ids, maxFunctions) + names}); len(got) != 0 {
+		t.Errorf("got %v, want none past the limit", got)
 	}
 }
