@@ -143,8 +143,8 @@ func TestOptInByDefault(t *testing.T) {
 	for _, r := range rs {
 		optIn[r.ID] = r.OptIn
 	}
-	if len(rs) != 11 || optIn[PeerGapRuleID] || optIn[HasherLiteralRuleID] || optIn[RuleID] || !optIn[AuthnRuleID] || optIn[WebhookRuleID] || optIn[BruteForceRuleID] || optIn[UnthrottledIssueRuleID] || optIn[CSRFRouteRuleID] || optIn[EnumerationRuleID] || optIn[StaleSessionRuleID] || optIn[ClientValueRuleID] {
-		t.Fatalf("rule catalogue = %v, want opt-in %s and default-on %s, %s, %s, %s, %s, %s, %s, %s, %s and %s", optIn, AuthnRuleID, RuleID, WebhookRuleID, BruteForceRuleID, UnthrottledIssueRuleID, CSRFRouteRuleID, EnumerationRuleID, StaleSessionRuleID, HasherLiteralRuleID, ClientValueRuleID, PeerGapRuleID)
+	if len(rs) != 12 || optIn[SessionFixationRuleID] || optIn[PeerGapRuleID] || optIn[HasherLiteralRuleID] || optIn[RuleID] || !optIn[AuthnRuleID] || optIn[WebhookRuleID] || optIn[BruteForceRuleID] || optIn[UnthrottledIssueRuleID] || optIn[CSRFRouteRuleID] || optIn[EnumerationRuleID] || optIn[StaleSessionRuleID] || optIn[ClientValueRuleID] {
+		t.Fatalf("rule catalogue = %v, want opt-in %s and default-on %s, %s, %s, %s, %s, %s, %s, %s, %s, %s and %s", optIn, AuthnRuleID, RuleID, WebhookRuleID, BruteForceRuleID, UnthrottledIssueRuleID, CSRFRouteRuleID, EnumerationRuleID, StaleSessionRuleID, HasherLiteralRuleID, SessionFixationRuleID, ClientValueRuleID, PeerGapRuleID)
 	}
 }
 
