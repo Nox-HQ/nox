@@ -16,7 +16,7 @@ import (
 // failure; this rule reports the code that makes that distinction: a catch
 // clause for a padding error, or a condition on a caught error that tests it
 // for a padding failure, followed by an answer (a return, a throw, a response)
-// of its own. A single answer for every failure is not reported.
+// of its own. Typed errors are read in padoracle_typed.go. A single answer for every failure is not reported.
 const paddingOracleRuleID = "CRYPTO-005"
 
 func paddingOracleRule() *rules.Rule {
@@ -75,18 +75,26 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 	}
 	code := blankComments(lang, content)
 	decrypts := decryptsRe.MatchString(code)
+	answered, judged := typedPaddingFailures(code, string(lexctx.MaskNonCode(lang, content)))
+	typed, done := lineNumbers(code, answered), lineNumbers(code, judged)
 	lines := strings.Split(code, "\n")
 	var out []findings.Finding
 	for i, line := range lines {
-		cond, ok := paddingTest(line)
-		if !ok {
-			continue
+		cond := typedPaddingRe.FindString(line)
+		if cond == "" {
+			cond = "a padding exception"
 		}
-		if !decrypts && !typedPaddingRe.MatchString(cond) {
-			continue
-		}
-		if !answersOnItsOwn(lines, i, len(cond)) {
-			continue
+		if !typed[i] {
+			var ok bool
+			if cond, ok = paddingTest(line); !ok || done[i] {
+				continue
+			}
+			if !decrypts && !typedPaddingRe.MatchString(cond) {
+				continue
+			}
+			if !answersOnItsOwn(lines, i, len(cond)) {
+				continue
+			}
 		}
 		out = append(out, findings.Finding{
 			RuleID:     paddingOracleRuleID,
@@ -104,6 +112,9 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 // paddingTest returns the condition part of line when line is a catch clause
 // for a padding error, or a condition on a caught error testing it for one.
 func paddingTest(line string) (string, bool) {
+	if c := caseClauseRe.FindString(line); c != "" {
+		return c, true
+	}
 	cond := line
 	if loc := conditionEndRe.FindStringIndex(line); loc != nil {
 		cond = line[:loc[0]]
