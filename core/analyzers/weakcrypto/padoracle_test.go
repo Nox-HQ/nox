@@ -270,7 +270,7 @@ try { d.final() } catch (err) {
 			if len(got) != 1 {
 				t.Fatalf("want one finding at line %d, got %d", tc.line, len(got))
 			}
-			if got[0].Location.StartLine != tc.line || got[0].RuleID != paddingOracleRuleID || got[0].Metadata["cwe"] != "CWE-203" {
+			if got[0].Location.StartLine != tc.line || got[0].RuleID != paddingOracleRuleID || got[0].Metadata["cwe"] != paddingOracleCWEs {
 				t.Fatalf("got %s at line %d (%s), want %s at %d", got[0].RuleID, got[0].Location.StartLine, got[0].Metadata["cwe"], paddingOracleRuleID, tc.line)
 			}
 		})

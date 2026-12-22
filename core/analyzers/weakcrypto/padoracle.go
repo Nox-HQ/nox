@@ -25,7 +25,7 @@ func paddingOracleRule() *rules.Rule {
 	return &rules.Rule{
 		ID:          paddingOracleRuleID,
 		Version:     "1.0",
-		Description: "Padding oracle: a decryption failure caused by bad padding is answered differently from other failures (CWE-203)",
+		Description: "Padding oracle: a decryption failure caused by bad padding is answered differently from other failures (CWE-203), and the ciphertext is not checked for changes (CWE-649)",
 		Severity:    findings.SeverityHigh,
 		// Medium: the distinction is read from the code; whether the
 		// ciphertext is the caller's to choose is not.
@@ -36,9 +36,10 @@ func paddingOracleRule() *rules.Rule {
 			"Until then, answer every decryption failure with one indistinguishable response.",
 		References: []string{
 			"https://cwe.mitre.org/data/definitions/203.html",
+			"https://cwe.mitre.org/data/definitions/649.html",
 			"https://owasp.org/www-community/attacks/Padding_Oracle_Attack",
 		},
-		Metadata: map[string]string{"cwe": "CWE-203"},
+		Metadata: map[string]string{"cwe": paddingOracleCWEs},
 	}
 }
 
@@ -113,7 +114,7 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 			Location:   findings.Location{FilePath: path, StartLine: i + 1, EndLine: i + 1},
 			Message: fmt.Sprintf("Padding oracle: %s is answered on its own, so a client can tell a padding failure from any other decryption failure and decrypt CBC ciphertext byte by byte. Use authenticated encryption, or verify a MAC before decrypting and answer every failure the same way.",
 				strings.TrimSpace(cond)),
-			Metadata: map[string]string{"cwe": "CWE-203"},
+			Metadata: map[string]string{"cwe": paddingCWEs(lines, i)},
 		})
 	}
 	return out
