@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -58,9 +59,11 @@ var (
 	answerRe = regexp.MustCompile(`\b(?:return|throw|raise|abort|render|halt)\b` +
 		`|\b(?:res|reply|response|resp|ctx|c|w)\s*\.\s*(?:status|json|send|code|redirect|write|JSON|String|WriteHeader|Write)\b` +
 		`|\bhttp\.Error\b|\bStatusCode\s*\(|\bBadRequest\s*\(|\bjsonify\s*\(|\bHttpResponse\w*\s*\(|\bhttp_response_code\s*\(|\bNextResponse\b|\bResponseEntity\b`)
-	// rethrowRe: a branch that rethrows what it caught, unchanged, leaves the
-	// answer to its caller, where the caller's own catch is judged.
-	rethrowRe = regexp.MustCompile(`^\s*(?:throw\s+\w+|raise(?:\s+\w+)?)\s*;?\s*$`)
+	// rethrowRe: a branch that only throws a name, or rethrows with none.
+	rethrowRe = regexp.MustCompile(`^\s*(?:throw|raise)(?:\s+(\$?\w+)(?:\s+from\s+\w+)?)?\s*;?\s*\}?\s*$`)
+	// boundRe: the name a clause gives the error it caught: `catch (T e)`,
+	// `catch (e: T)`, `.catch((e) =>`, `except T as e`, `rescue T => e`.
+	boundRe = regexp.MustCompile(`\bcatch\s*\(+\s*(?:(\w+)\s*(?::|=>)|[^(){}=:]*?(\$?\w+)\s*\))|\bexcept\b.*\bas\s+(\w+)|\brescue\b.*=>\s*(\w+)`)
 	// conditionEndRe: where a one-line condition's body starts.
 	conditionEndRe = regexp.MustCompile(`\b(?:return|throw|raise)\b|\{\s*$|:\s*$|\bthen\b`)
 )
@@ -138,7 +141,7 @@ func paddingTest(line string) (string, bool) {
 // the next clause, or the statement after it).
 func answersOnItsOwn(lines []string, i, condLen int) bool {
 	rest := lines[i][condLen:]
-	if rethrowRe.MatchString(rest) {
+	if passesOn(lines, i, condLen, rest) {
 		return false
 	}
 	if answerRe.MatchString(rest) {
@@ -153,7 +156,7 @@ func answersOnItsOwn(lines []string, i, condLen int) bool {
 		if indentOf(lines[j]) <= indent {
 			return false
 		}
-		if rethrowRe.MatchString(t) {
+		if passesOn(lines, i, condLen, t) {
 			return false
 		}
 		if answerRe.MatchString(t) {
@@ -161,6 +164,42 @@ func answersOnItsOwn(lines []string, i, condLen int) bool {
 		}
 	}
 	return false
+}
+
+// passesOn reports whether stmt, in the branch opened at lines[i], rethrows the
+// error that was caught, which leaves the answer to the caller, whose own
+// clause is judged. Throwing anything else is an answer. The caught error is
+// the name the clause around the branch gives it. Where no clause is found (an
+// error callback, a clause further up), it is what the condition tests.
+func passesOn(lines []string, i, condLen int, stmt string) bool {
+	m := rethrowRe.FindStringSubmatch(stmt)
+	if m == nil {
+		return false
+	}
+	if m[1] == "" {
+		return true
+	}
+	if name := caughtName(lines, i); name != "" {
+		return m[1] == name
+	}
+	return slices.Contains(strings.FieldsFunc(lines[i][:condLen], func(r rune) bool { return r != '$' && !isWordRune(r) }), m[1])
+}
+
+// clauseLookback is how many lines above a condition its clause may start.
+const clauseLookback = 40
+
+// caughtName is the name given to the error by the clause at lines[i] or the
+// nearest one around it, or "".
+func caughtName(lines []string, i int) string {
+	for j := i; j >= max(0, i-clauseLookback); j-- {
+		if j < i && indentOf(lines[j]) >= indentOf(lines[i]) {
+			continue
+		}
+		if m := boundRe.FindStringSubmatch(lines[j]); m != nil {
+			return m[1] + m[2] + m[3] + m[4]
+		}
+	}
+	return ""
 }
 
 func indentOf(s string) int {
