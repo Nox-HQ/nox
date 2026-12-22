@@ -25,7 +25,7 @@ jobs:
     permissions:
       # GitHub resolves a review thread only for a token with contents: write.
       # Without it the threads of fixed findings stay open and block the merge.
-      contents: write
+      contents: write # nox:ignore IAC-314 -- resolves the review threads of fixed findings; no runs for forks
       checks: write
       pull-requests: write
     steps:
