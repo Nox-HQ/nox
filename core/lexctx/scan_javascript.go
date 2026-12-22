@@ -78,13 +78,15 @@ func isJSSpace(c byte) bool {
 // (last < 0). After a value -- an identifier, a literal, `)`, `]` or `}` -- a
 // `/` is division, or the end of a self-closing JSX tag, and `</` opens a
 // closing one. This is the
-// well-known, deterministic heuristic; `}` and `)` are ambiguous without a
-// parser and are read as the end of a value.
+// well-known, deterministic heuristic. Three positions are ambiguous without a
+// parser: `}` and `)` are read as the end of a value, so the regex in
+// `if (x) /re/.test(y)` is not recognised, and `<` as the start of a closing
+// tag, so neither is the one in `a < /re/.exec(s)`.
 func regexAllowedAfter(content []byte, last int) bool {
 	if last < 0 {
 		return true
 	}
-	if isIdentByte(content[last]) {
+	if isJSIdentByte(content[last]) {
 		return keywordEndsAt(content, last)
 	}
 	switch content[last] {
@@ -102,13 +104,28 @@ var jsExpressionKeywords = map[string]bool{
 }
 
 // keywordEndsAt reports whether the word that ends at last is one of those
-// keywords, and not a property of that name (o.return).
+// keywords, and not a property of that name (o.return). A spread is not a
+// property access: [...typeof x].
 func keywordEndsAt(content []byte, last int) bool {
 	start := last
-	for start > 0 && isIdentByte(content[start-1]) && last-start < len("instanceof") {
+	for start > 0 && isJSIdentByte(content[start-1]) && last-start < len("instanceof") {
 		start--
 	}
-	return jsExpressionKeywords[string(content[start:last+1])] && (start == 0 || content[start-1] != '.')
+	if !jsExpressionKeywords[string(content[start:last+1])] {
+		return false
+	}
+	i := start - 1
+	for i >= 0 && isJSSpace(content[i]) {
+		i--
+	}
+	return i < 0 || content[i] != '.' || (i >= 2 && content[i-1] == '.' && content[i-2] == '.')
+}
+
+// isJSIdentByte reports whether c can be part of a JavaScript name: `$`, the
+// `#` of a private name and every byte of a letter outside ASCII count, so that
+// `$in`, `this.#in` and `éin` are not read as the keyword they end with.
+func isJSIdentByte(c byte) bool {
+	return isIdentByte(c) || c == '$' || c == '#' || c >= 0x80
 }
 
 // scanBlockComment returns the offset just past a `/* ... */` block comment
