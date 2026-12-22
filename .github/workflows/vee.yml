@@ -34,14 +34,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
-      - uses: klarlabs-studio/vee@95752de6aeee74e772790b5e4092e781728cc938 # v0.2.0-alpha.2
+      - uses: klarlabs-studio/vee@1bfe45486c942a517f15c113f6256fb8ab844e6a # v0.2.0-alpha.3
         with:
-          version: v0.2.0-alpha.2
+          version: v0.2.0-alpha.3
           provider: anthropic-api
           model: claude-opus-5-5
           effort: low
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-      - name: Show Vee's result (temporary)
-        if: failure()
-        run: |
-          jq '{gate, error, run: (.run // {} | {gate, error, review_id}), keys: keys}' "$RUNNER_TEMP/vee-ci-run.json"
