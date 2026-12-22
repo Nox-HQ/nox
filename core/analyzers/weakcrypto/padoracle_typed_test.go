@@ -362,6 +362,36 @@ public class PaddingMapper implements ExceptionMapper<BadPaddingException> {
   }
 }
 `, []int{3}},
+		{"padding type named for decryption", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (DecryptionPaddingException e) { return bad("padding"); }
+    catch (Exception e) { return bad("error"); }
+  }
+}
+`, []int{4}},
+		{"two padding types answered alike", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (BadPaddingException e) { return bad("x"); }
+    catch (CryptoPaddingException e) { return bad("x"); }
+    catch (Exception e) { return bad("error"); }
+  }
+}
+`, []int{4, 5}},
+		{"padding type caught with a decryption type", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (DecryptionPaddingException | DecryptionFailedException e) { return bad("x"); }
+    catch (Exception e) { return bad("error"); }
+  }
+}
+`, nil},
+		{"handler for a padding type named for decryption", java, `class T {
+  @ExceptionHandler(DecryptionPaddingException.class)
+  R unreadable(DecryptionPaddingException e) { return bad("x"); }
+}
+`, []int{2}},
 		{"unclosed clause", java, `class T { R a(String c){ try { return x; } catch (BadPaddingException e) { return bad(1);`, nil},
 		{"handler annotated by its full name", java, `class T {
   @org.springframework.web.bind.annotation.ExceptionHandler(javax.crypto.BadPaddingException.class)

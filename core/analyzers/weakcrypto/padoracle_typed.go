@@ -70,7 +70,7 @@ func typedPaddingFailures(code, masked string) (answered, judged []int) {
 			}
 			judged = append(judged, m[form.at])
 			end := form.end(masked, m[1])
-			if aead || end < 0 || coversRe.MatchString(types) {
+			if aead || end < 0 || coversOthers(types) {
 				continue
 			}
 			body := code[m[1]:end]
@@ -95,9 +95,9 @@ type clauseForm struct {
 }
 
 var clauseForms = []clauseForm{
-	{catchClauseRe, nextClauseRe, 0, 2, blockEnd, coversRe.MatchString},
+	{catchClauseRe, nextClauseRe, 0, 2, blockEnd, coversOthers},
 	{caseClauseRe, nextCaseRe, 2, 4, caseEnd, func(types string) bool {
-		return coversRe.MatchString(types) || catchAllRe.MatchString(types)
+		return coversOthers(types) || catchAllRe.MatchString(types)
 	}},
 }
 
@@ -121,6 +121,12 @@ func (f *clauseForm) answeredAlike(code, masked, body string, end int) bool {
 		}
 	}
 	return false
+}
+
+// coversOthers reports whether types names an exception for other decryption
+// failures. A padding type named for decryption is not one.
+func coversOthers(types string) bool {
+	return coversRe.MatchString(typedPaddingRe.ReplaceAllString(types, ""))
 }
 
 // tellsCaller reports whether a clause catching types answers or shows a
@@ -169,10 +175,10 @@ func paddingHandlers(code, masked string) []int {
 		}
 		switch {
 		case !typedPaddingRe.MatchString(types):
-			if coversRe.MatchString(types) {
+			if coversOthers(types) {
 				others[squeeze(body)] = true
 			}
-		case !coversRe.MatchString(types):
+		case !coversOthers(types):
 			if _, rethrows := dropRethrow(signature, body); !rethrows || tellsCaller(signature, body) {
 				padding = append(padding, handler{m[0], squeeze(body)})
 			}
