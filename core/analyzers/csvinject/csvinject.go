@@ -79,10 +79,13 @@ type file struct {
 var (
 	csvRe = regexp.MustCompile(`(?i)csv`)
 	// servedRe is a CSV sent somewhere, rather than accepted by an upload.
-	servedRe = regexp.MustCompile(`(?i)(?:content[-_]?type|media_?type|mimetype|produces|header|\btype|\bfile)\b[^\n;]{0,60}text/csv|data:text/csv`)
-	downRe   = regexp.MustCompile(`(?i)text/csv|attachment`)
+	servedRe = regexp.MustCompile(`(?i)(?:content[-_]?type|media_?type|mimetype|produces|header|\btype|\bfile)\b[^\n;]{0,60}text/csv|data:text/csv` +
+		`|\b(?:download|export|attachment|streamresource)\w*\s*\([^;{]{0,160}\.csv["']`)
+	downRe = regexp.MustCompile(`(?i)text/csv|attachment`)
 	// localRe opens a file on disk; php://output is the response.
 	localRe = regexp.MustCompile(`\bopen\s*\(|\bFileWriter\b|\bnewBufferedWriter\b|\bos\.Create\b|\bwriteFile(?:Sync)?\b|\bcreateWriteStream\b|\bFile\.(?:open|Create|write|WriteAll\w+)\b|\bStreamWriter\s*\(\s*["']`)
+	// exportNameRe is a function whose file is made to be handed out.
+	exportNameRe = regexp.MustCompile(`(?i)export|download|report|csv`)
 	// optionRe is a CSV library's own protection.
 	optionRe = regexp.MustCompile(`(?i)escape_?formula[se]?\b|escapeFormulae|InjectionOptions\s*\.\s*(?:Escape|Strip|Exception)|SanitizeForInjection`)
 	// punctRe is a run of punctuation long enough to list the formula
@@ -151,7 +154,7 @@ func (f *file) export(files []*file, safe *nameSet, served bool) (at int, msg st
 	for _, w := range f.writes() {
 		fn := f.functionAt(w.at)
 		body := f.view[fn.start:fn.end]
-		if !down && localRe.MatchString(body) {
+		if !down && localRe.MatchString(body) && !exportNameRe.MatchString(fn.name) {
 			continue
 		}
 		if neutral(body, safe) {
@@ -203,7 +206,7 @@ func (f *file) caller(fn span, safe *nameSet) (at int, called bool) {
 			continue
 		}
 		called = true
-		if hasTextCell(f.view[m[0]:closing(f.code, m[1]-1)], true) || hasTextCell(f.view[c.body:c.end], false) {
+		if hasTextCell(f.view[m[0]:closing(f.code, m[1]-1)], true) || hasTextCell(f.view[c.body:c.end], false) || f.builtElsewhere(c) {
 			if !neutral(f.view[c.start:c.end], safe) {
 				return m[0], true
 			}
@@ -286,7 +289,8 @@ func formulaCharsAt(s string) int {
 			continue
 		}
 		run := s[m[0]+open : m[1]]
-		if strings.Contains(run, "=") && strings.Contains(run, "+") && strings.Contains(run, "-") && strings.Contains(run, "@") {
+		// A password policy lists them too, among other symbols.
+		if !strings.ContainsAny(run, "#%&*") && strings.Contains(run, "=") && strings.Contains(run, "+") && strings.Contains(run, "-") && strings.Contains(run, "@") {
 			return m[0] + open
 		}
 	}

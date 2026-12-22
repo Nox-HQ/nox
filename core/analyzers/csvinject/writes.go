@@ -65,6 +65,9 @@ var handBuiltRe = regexp.MustCompile(`\.join\s*\(\s*["'` + "`" + `],["'` + "`" +
 	`|\+\s*["'],["']\s*\+` +
 	`|\$\{[^{}\n]*\},["']*\$\{`)
 
+// messageRe is the end of a string a joined list is appended to.
+var messageRe = regexp.MustCompile(`\w[^\w"'\n]*["']\s*\+\s*$`)
+
 // importRe names a function that reads CSV: its joins are messages.
 var importRe = regexp.MustCompile(`(?i)import|parse|^read|^load`)
 
@@ -102,6 +105,9 @@ func (f *file) writes() []write {
 		fn := f.functionAt(m[0])
 		if fn.end == 0 || importRe.MatchString(fn.name) || !csvRe.MatchString(f.view[max(0, fn.start-200):fn.end]) {
 			continue
+		}
+		if messageRe.MatchString(f.view[max(0, m[0]-20):m[0]]) && !strings.HasPrefix(f.view[m[0]:], ".") {
+			continue // "expected " + String.join(",", header)
 		}
 		from, to := f.handBuiltRow(m[0], m[1])
 		out = append(out, write{at: m[0], from: from, to: to})

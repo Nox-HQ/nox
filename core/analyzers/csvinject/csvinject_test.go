@@ -429,6 +429,60 @@ export function send(res) {
   res.type('text/csv').send(stringify(rows));
 }
 `, 7},
+		{"import message in a short method", "src/main/java/a/ImportService.java", `class ImportService {
+  static final String TYPE = "text/csv";
+  private Result run(User admin, List<String> header) {
+    List<String> expected = CUSTOMERS_HEADER;
+    if (!header.equals(expected)) {
+      return fail(admin.getName(), List.of("unexpected header, expected " + String.join(",", expected)));
+    }
+    return done();
+  }
+}
+`, 0},
+		{"password rule is not a neutraliser", "src/export.ts", `const SPECIAL = "!@#$%^&*+-=";
+function clean(value) { return SPECIAL.includes(value[0]) ? value : value.trim(); }
+export function send(res, users) {
+  const csv = users.map((u) => [u.id, clean(u.name)].join(',')).join('\\n');
+  res.type('text/csv').send(csv);
+}
+`, 4},
+		{"java buffered file served later", "src/main/java/a/ExportService.java", `class ExportService {
+  static final String TYPE = "text/csv";
+  public Path exportAudit() throws IOException {
+    try (Writer w = Files.newBufferedWriter(tmp); CSVPrinter printer = new CSVPrinter(w, CSVFormat.DEFAULT)) {
+      for (Audit a : audits) printer.printRecord(a.getId(), a.getActor().getUsername());
+    }
+    return tmp;
+  }
+}
+`, 5},
+		{"java vaadin download", "src/main/java/a/ReportView.java", `class ReportView {
+  Anchor link() { return new Anchor(new StreamResource("renewals.csv", () -> in(exportRenewals()))); }
+  String exportRenewals() throws IOException {
+    try (CSVPrinter printer = new CSVPrinter(out, CSVFormat.DEFAULT)) {
+      for (Deal d : deals) printer.printRecord(d.getId(), d.getOrganization().getName());
+    }
+    return out.toString();
+  }
+}
+`, 5},
+		{"java caller whose rows a builder makes", "src/main/java/a/ExportService.java", `class ExportService {
+  static final String TYPE = "text/csv";
+  String payroll(User actor) { return toCsv(HEADER, payrollRows(actor)); }
+  List<String[]> payrollRows(User actor) {
+    List<String[]> rows = new ArrayList<>();
+    for (Employee e : staff) { rows.add(new String[] {e.getId(), e.getFullName()}); }
+    return rows;
+  }
+  String toCsv(String[] header, List<String[]> rows) {
+    try (CSVPrinter printer = new CSVPrinter(out, CSVFormat.DEFAULT)) {
+      for (String[] row : rows) printer.printRecord((Object[]) row);
+    }
+    return out.toString();
+  }
+}
+`, 3},
 		{"test file", "tests/test_export.py", djangoExport, 0},
 	}
 	for _, tc := range tests {
@@ -495,6 +549,28 @@ export function send(res, users) {
 }
 `}
 		if got := scan(t, cell, exp); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
+	t.Run("export written to a file another class serves", func(t *testing.T) {
+		svc := src{"src/main/java/a/ExportService.java", `class ExportService {
+  public Path exportAudit() throws IOException {
+    try (Writer w = Files.newBufferedWriter(tmp); CSVPrinter printer = new CSVPrinter(w, CSVFormat.DEFAULT)) {
+      for (Audit a : audits) printer.printRecord(a.getId(), a.getActor().getUsername());
+    }
+    return tmp;
+  }
+}
+`}
+		ctl := src{"src/main/java/a/ExportServlet.java", "class ExportServlet {\n  void get(HttpServletResponse r) { r.setContentType(\"text/csv\"); }\n}\n"}
+		if got := scan(t, svc, ctl); len(got) != 1 || got[svc.path] != 4 {
+			t.Errorf("got %v, want the service at line 4", got)
+		}
+	})
+	t.Run("local dump in a project that serves CSV", func(t *testing.T) {
+		dump := src{"tools/dump.py", "import csv\ndef dump(users):\n    with open('u.csv', 'w') as f:\n        w = csv.writer(f)\n        for u in users:\n            w.writerow([u.id, u.name])\n"}
+		view := src{"app/views.py", "import csv\ndef page(request):\n    return HttpResponse(body, content_type='text/csv')\n"}
+		if got := scan(t, dump, view); len(got) != 0 {
 			t.Errorf("got %v, want none", got)
 		}
 	})
