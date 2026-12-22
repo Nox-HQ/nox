@@ -28,11 +28,21 @@ var (
 	blockRe  = regexp.MustCompile(`\b(?:if|else|for|foreach|while|switch|try|catch|using|synchronized|lock|with|new)\b`)
 )
 
+// macCheckLines returns the lines of code that verify a MAC. It is read once a
+// file, as neighbouring clauses look back over the same lines.
+func macCheckLines(code string) map[int]bool {
+	var at []int
+	for _, m := range macCheckRe.FindAllStringIndex(code, -1) {
+		at = append(at, m[0])
+	}
+	return lineNumbers(code, at)
+}
+
 // paddingCWEs is what the rule claims for the clause at lines[i].
-func paddingCWEs(lines []string, i int) string {
+func paddingCWEs(lines []string, macChecks map[int]bool, i int) string {
 	level := indentOf(lines[i])
 	for j := i - 1; j >= max(0, i-clauseLookback); j-- {
-		if macCheckRe.MatchString(lines[j]) {
+		if macChecks[j] {
 			return paddingAnswerCWE
 		}
 		if indent := indentOf(lines[j]); indent < level && strings.Trim(lines[j], " \t\r{") != "" {
