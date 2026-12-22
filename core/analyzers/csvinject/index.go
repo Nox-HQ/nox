@@ -27,13 +27,15 @@ type file struct {
 
 	braces     []brace
 	defs       []def
+	inner      []boundary       // the innermost brace or def, by offset
 	statements []int            // lines that start in the first column
 	idents     map[string][]int // where each name stands in code
 	csvAt      []int            // where the file says CSV
 
-	facts   map[int]*facts
-	callers map[string]callerFact
-	builds  map[string]bool
+	facts    map[int]*facts
+	callers  map[string]callerFact
+	builds   map[string]bool
+	declared map[string]bool
 }
 
 type brace struct {
@@ -41,6 +43,19 @@ type brace struct {
 	resolved          bool
 	fn                span
 	found             bool
+}
+
+// boundary is an offset from which on the innermost brace or def is another
+// one, or none (-1).
+type boundary struct{ at, inner int }
+
+// innermost returns the index of the brace or def that at stands in, or -1.
+func (f *file) innermost(at int) int {
+	i := sort.Search(len(f.inner), func(i int) bool { return f.inner[i].at > at }) - 1
+	if i < 0 {
+		return -1
+	}
+	return f.inner[i].inner
 }
 
 type def struct{ start, body, end, name0, name1 int }
@@ -57,7 +72,7 @@ func newFile(path string, lang lexctx.Lang, raw []byte) *file {
 	f := &file{
 		path: path, lang: lang, raw: raw,
 		code: string(lexctx.MaskNonCode(lang, raw)), view: withoutComments(lang, raw),
-		idents: map[string][]int{}, facts: map[int]*facts{}, callers: map[string]callerFact{}, builds: map[string]bool{},
+		idents: map[string][]int{}, facts: map[int]*facts{}, callers: map[string]callerFact{}, builds: map[string]bool{}, declared: map[string]bool{},
 	}
 	for _, m := range identRe.FindAllStringIndex(f.code, -1) {
 		name := f.code[m[0]:m[1]]
@@ -88,23 +103,41 @@ func (f *file) indexBraces() {
 		case '{':
 			f.braces = append(f.braces, brace{open: i, end: len(f.code), parent: current})
 			current = len(f.braces) - 1
+			f.inner = append(f.inner, boundary{i + 1, current})
 		case '}':
 			if current >= 0 {
 				f.braces[current].end = i
 				current = f.braces[current].parent
+				f.inner = append(f.inner, boundary{i + 1, current})
 			}
 		}
 	}
 }
 
 func (f *file) indexDefs() {
+	var open []int
+	leave := func(at int) { // the defs that end by at
+		for len(open) > 0 && f.defs[open[len(open)-1]].end <= at {
+			end := f.defs[open[len(open)-1]].end
+			open = open[:len(open)-1]
+			around := -1
+			if len(open) > 0 {
+				around = open[len(open)-1]
+			}
+			f.inner = append(f.inner, boundary{end, around})
+		}
+	}
 	for _, m := range indentDefRe.FindAllStringSubmatchIndex(f.code, -1) {
 		body := lineEnd(f.code, m[1])
 		if i := strings.IndexByte(f.code[m[1]:body], '('); i >= 0 {
 			body = lineEnd(f.code, closing(f.code, m[1]+i))
 		}
 		f.defs = append(f.defs, def{start: m[0], body: body, end: f.indentEnd(body, m[3]-m[2]), name0: m[4], name1: m[5]})
+		leave(m[0])
+		open = append(open, len(f.defs)-1)
+		f.inner = append(f.inner, boundary{m[0], len(f.defs) - 1})
 	}
+	leave(len(f.code))
 }
 
 // saysCSV reports whether the file says CSV between from and to.
@@ -133,7 +166,7 @@ func (f *file) text(fn span) string { return f.view[fn.body:min(fn.end, fn.body+
 
 // of returns the facts of fn, or nil when the file has more functions to
 // examine than the limit.
-func (f *file) of(fn span, safe *nameSet) *facts {
+func (f *file) of(fn span, safe *neutralisers) *facts {
 	if known, ok := f.facts[fn.start]; ok {
 		return known
 	}
@@ -141,7 +174,7 @@ func (f *file) of(fn span, safe *nameSet) *facts {
 		return nil
 	}
 	whole := f.view[fn.start:min(fn.end, fn.start+maxBody)]
-	known := &facts{local: localRe.MatchString(whole), neutral: neutral(whole, safe)}
+	known := &facts{local: localRe.MatchString(whole), neutral: f.neutral(fn, safe)}
 	known.text = hasTextCell(f.text(fn), false) || f.builtElsewhere(fn)
 	f.facts[fn.start] = known
 	return known
@@ -170,18 +203,13 @@ var (
 // top-level statement it stands in, or the page in PHP.
 func (f *file) functionAt(at int) span {
 	if indented(f.lang) {
-		for i := sort.Search(len(f.defs), func(i int) bool { return f.defs[i].start > at }) - 1; i >= 0; i-- {
-			if d := f.defs[i]; at < d.end {
-				return span{start: d.start, body: d.body, end: d.end, name: f.code[d.name0:d.name1]}
-			}
+		if i := f.innermost(at); i >= 0 {
+			d := f.defs[i]
+			return span{start: d.start, body: d.body, end: d.end, name: f.code[d.name0:d.name1]}
 		}
 		return f.topLevel(at)
 	}
-	i := sort.Search(len(f.braces), func(i int) bool { return f.braces[i].open >= at }) - 1
-	for i >= 0 && f.braces[i].end < at {
-		i = f.braces[i].parent
-	}
-	if i >= 0 {
+	if i := f.innermost(at); i >= 0 {
 		if s, ok := f.functionOf(i); ok {
 			return s
 		}
@@ -243,8 +271,8 @@ func (f *file) header(i int) (span, bool) {
 	return s, true
 }
 
-// declared returns the function of this file with that name.
-func (f *file) declared(name string) (span, bool) {
+// declaration returns the function of this file with that name.
+func (f *file) declaration(name string) (span, bool) {
 	for _, at := range f.calls(name) {
 		inside := at
 		if !indented(f.lang) {

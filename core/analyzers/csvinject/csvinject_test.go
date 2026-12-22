@@ -585,6 +585,99 @@ foreach ($rows as $row) {
   res.type('text/csv').send(csv);
 }
 `, 2},
+		{"option turned off", "src/reports.ts", `import { stringify } from 'csv-stringify/sync';
+export async function run(res) {
+  res.type('text/csv').send(stringify(orgs.map((o) => ({ name: o.name })), { escape_formulas: false }));
+}
+`, 3},
+		{"papaparse option turned off", "src/reports.ts", `import Papa from 'papaparse';
+export async function run(res) {
+  res.type('text/csv').send(Papa.unparse(orgs.map((o) => ({ name: o.name })), { escapeFormulae: false }));
+}
+`, 3},
+		{"comparisons in another order", "src/export.ts", `function csvCell(v) {
+  const c = v[0];
+  return c === '@' || c === '+' || c === '-' || c === '=' ? "'" + v : v;
+}
+export function send(res, users) {
+  res.type('text/csv').send(users.map((u) => [u.id, csvCell(u.name)].join(',')).join('\n'));
+}
+`, 0},
+		{"alternation", "src/export.ts", `function csvCell(v) {
+  return /^(=|\+|-|@)/.test(v) ? "'" + v : v;
+}
+export function send(res, users) {
+  res.type('text/csv').send(users.map((u) => [u.id, csvCell(u.name)].join(',')).join('\n'));
+}
+`, 0},
+		{"alternation without a group", "src/export.ts", `function csvCell(v) {
+  return /^=|^\+|^-|^@/.test(v) ? "'" + v : v;
+}
+export function send(res, users) {
+  res.type('text/csv').send(users.map((u) => [u.id, csvCell(u.name)].join(',')).join('\n'));
+}
+`, 0},
+		{"defusedcsv", "app/views.py", "from defused" + strings.Replace(djangoExport, "import csv", "csv import csv", 1), 0},
+		{"php league formatter", "export.php", `<?php
+function export($users) {
+    header('Content-Type: text/csv');
+    $csv->addFormatter(new EscapeFormula());
+    foreach ($users as $u) {
+        $csv->insertOne([$u->id, $u->name]);
+    }
+}
+`, 0},
+		{"helper of this file through self", "app/views.py", `import csv
+class Export:
+    def _cell(self, v):
+        return "'" + v if v[0] in "=+-@" else v
+
+    def get(self, request):
+        response = HttpResponse(content_type="text/csv")
+        csv.writer(response).writerow([o.id, self._cell(o.name)])
+        return response
+`, 0},
+		{"built-in method beside a function of its name", "app/views.py", "def format(t):\n    return t in ('=', '+', '-', '@')\n\n" + strings.Replace(djangoExport, "org.name]", "'{}'.format(org.name)]", 1), 12},
+		{"own method with a built-in name", "app/views.py", `import csv
+class Export:
+    def format(self, v):
+        return "'" + v if v[0] in "=+-@" else v
+
+    def get(self, request):
+        response = HttpResponse(content_type="text/csv")
+        csv.writer(response).writerow([o.id, self.format(o.name)])
+        return response
+`, 0},
+		{"own method passed on", "src/a.ts", `export class Export {
+  prefixed(v) { return /^[=+\-@]/.test(v) ? "'" + v : v; }
+  send(res) { res.type('text/csv').send(users.map((u) => [u.id, u.name].map(this.prefixed).join(',')).join('\n')); }
+}
+`, 0},
+		{"the characters far apart", "app/views.py", `import csv
+OPS = {'=': 1}
+def export(request):
+    response = HttpResponse(content_type="text/csv")
+    writer = csv.writer(response)
+    sign = '+' if request.GET.get('ascending', default='yes please') else '='
+    order = [field for field in fields if field.startswith(prefix or '-')]
+    owner = request.user.username.split('@')[0]
+    writer.writerow([o.id, o.name])
+    return response
+`, 9},
+		{"top-level export after a neutralising function", "src/a.js", `function defuse(v) {
+  return /^[=+\-@]/.test(v) ? "'" + v : v;
+}
+export const csv = users.map((u) => [u.id, u.name].join(','));
+res.type('text/csv').send(csv);
+`, 4},
+		{"top-level row after a neutralising def", "app/export.py", `import csv
+def defuse(v):
+    return "'" + v if v[0] in "=+-@" else v
+
+writer = csv.writer(response)
+writer.writerow([o.id, o.name])
+send(response, content_type="text/csv")
+`, 6},
 		{"test file", "tests/test_export.py", djangoExport, 0},
 	}
 	for _, tc := range tests {
@@ -722,6 +815,72 @@ func Export(w http.ResponseWriter, r *http.Request) {
 			t.Errorf("got %v, want none", got)
 		}
 	})
+	// What one file neutralises says nothing about another that only shares a
+	// name with it.
+	safeExport := strings.Replace(djangoExport, "org.name]", "\"'\" + org.name if org.name[0] in '=+-@' else org.name]", 1)
+	silencers := []struct {
+		name       string
+		safe       src
+		path, body string
+		line       int
+	}{
+		{"export of the same name", src{"a/views.py", safeExport}, "b/views.py", djangoExport, 9},
+		{"tokenizer called like a built-in method", src{"a/lex.py", "def format(t):\n    return t in ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "org.name]", "'{}'.format(org.name)]", 1), 9},
+		{"tokenizer called like a built-in function", src{"a/lex.py", "def format(t):\n    return t in ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "org.name]", "format(org.name)]", 1), 9},
+		{"function of another language", src{"web/lex.js", "function clean(t) { return ['=', '+', '-', '@'].includes(t); }\n"}, "b/views.py",
+			strings.Replace(djangoExport, "org.name]", "clean(org.name)]", 1), 9},
+		{"name in a string", src{"a/lex.py", "def status(t):\n    return t in ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "[org.id, org.name]", "['status', org.name]", 1), 9},
+		{"field of the same name", src{"a/lex.py", "def status(t):\n    return t in ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "[org.id, org.name]", "[org.status, org.name]", 1), 9},
+		{"helper of this file with the same name", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			"def cell(v):\n    return str(v)\n\n" + strings.Replace(djangoExport, "org.name]", "cell(org.name)]", 1), 12},
+		{"variable of the same name", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			strings.Replace(djangoExport, "[org.id, org.name]", "[cell, org.name]", 1), 9},
+		{"compared variable of the same name", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			strings.Replace(djangoExport, "[org.id, org.name]", "[pick(cell == 1), org.name]", 1), 9},
+		{"variable passed on", src{"a/lex.py", "def status(t):\n    return t in ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "[org.id, org.name]", "row(status, org.name)", 1), 9},
+		{"parameter of a row helper", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			"def csv_row(cell, name):\n    return [cell, name]\n\n" + strings.Replace(djangoExport, "[org.id, org.name]", "csv_row(org.id, org.name)", 1), 12},
+		{"field in a row helper", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			"def csv_row(o):\n    return [o.cell, o.id]\n\n" + strings.Replace(djangoExport, "[org.id, org.name]", "csv_row(org) + [org.name]", 1), 12},
+		{"method of an imported module", src{"a/cells.py", "def cell(v):\n    return \"'\" + v if v[0] in '=+-@' else v\n"}, "b/views.py",
+			strings.Replace(djangoExport, "org.name]", "cells.cell(org.name)]", 1), 0},
+		{"constant of another file", src{"a/cells.py", "FORMULA = ('=', '+', '-', '@')\n"}, "b/views.py",
+			strings.Replace(djangoExport, "org.name]", "\"'\" + org.name if org.name.startswith(FORMULA) else org.name]", 1), 0},
+	}
+	for _, tc := range silencers {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scan(t, tc.safe, src{tc.path, tc.body}); got[tc.path] != tc.line || len(got) > 1 {
+				t.Errorf("got %v, want line %d of %s", got, tc.line, tc.path)
+			}
+		})
+	}
+	t.Run("arrow function of this file with the same name", func(t *testing.T) {
+		safe := src{"src/safe.ts", "export const csvCell = (v) => (/^[=+\\-@]/.test(v) ? \"'\" + v : v);\n"}
+		raw := src{"src/raw.ts", "const csvCell = (v) => String(v);\nexport function send(res) {\n  res.type('text/csv').send(users.map((u) => [u.id, csvCell(u.name)].join(',')));\n}\n"}
+		if got := scan(t, safe, raw); len(got) != 1 || got["src/raw.ts"] != 3 {
+			t.Errorf("got %v, want src/raw.ts:3", got)
+		}
+	})
+	t.Run("neutraliser two files away", func(t *testing.T) {
+		a := src{"src/a.ts", "export function neutralise(s) { return /^[=+\\-@]/.test(s) ? \"'\" + s : s; }\n"}
+		b := src{"src/b.ts", "export function csvCell(v) { return neutralise(String(v)); }\n"}
+		c := src{"src/c.ts", "export function send(res) {\n  res.type('text/csv').send(users.map((u) => [u.id, u.name].map(csvCell).join(',')));\n}\n"}
+		if got := scan(t, a, b, c); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
+	t.Run("java helper used from kotlin", func(t *testing.T) {
+		h := src{"src/main/java/a/Cells.java", "class Cells {\n  static String cell(String v) { return \"=+-@\".indexOf(v.charAt(0)) >= 0 ? \"'\" + v : v; }\n}\n"}
+		e := src{"src/main/kotlin/a/Export.kt", "class Export {\n  @GetMapping(\"/r.csv\", produces = [\"text/csv\"])\n  fun export() {\n    val p = CSVPrinter(out, CSVFormat.DEFAULT)\n    users.forEach { p.printRecord(it.id, Cells.cell(it.name)) }\n  }\n}\n"}
+		if got := scan(t, h, e); len(got) != 0 {
+			t.Errorf("got %v, want none", got)
+		}
+	})
 	t.Run("arrow helper", func(t *testing.T) {
 		h := src{"src/csv.ts", "export const toCsv = (rows: string[][]): string => {\n  return rows.map((r) => r.join(',')).join('\\n');\n};\n"}
 		if got := scan(t, h, route); len(got) != 1 || got["src/csv.ts"] != 2 {
@@ -783,16 +942,26 @@ func TestListsFormulaChars(t *testing.T) {
 		`("=", "+", "-", "@")`: true,
 		`"=+-@"`:               true,
 		`/^[=+\-@\t\r]/`:       true,
-		`c == '=' || c == '+' || c == '-' || c == '@'`:  true,
-		`c == "=" or c == "+" or c == "-" or c == "@"`:  true,
-		`x = ("=", "+", "-"); mail("a@b")`:              false,
-		`("+", "-", "@")`:                               false,
-		`("=", "-", "@")`:                               false,
-		`("=", "+", "@")`:                               false,
-		`("=", "+", "-")`:                               false,
-		`x = ("+", "-", "@")`:                           false,
-		`"!@#$%^&*+-="`:                                 false,
-		`c == '=' || c == '+' || c == '-'; mail("a@b")`: false,
+		`c == '=' || c == '+' || c == '-' || c == '@'`:              true,
+		`c == "=" or c == "+" or c == "-" or c == "@"`:              true,
+		`x = ("=", "+", "-"); mail("a@b")`:                          false,
+		`("+", "-", "@")`:                                           false,
+		`if (!s.isEmpty() && "=+-@".indexOf(c) >= 0 && ok)`:         true,
+		`f(c in ("=", "+", "-", "@")) && (ok)`:                      true,
+		`if (strchr("=+-@", c)) && (ok)`:                            true,
+		`if ("=+-@") && (ok)`:                                       true,
+		`/^(=|\+|-|@)/`:                                             true,
+		`c === "@" || c === "=" || c === "+" || c === "-"`:          true,
+		`case '=': case '+': case '-': case '@':`:                   true,
+		`if (c == '=') { x } if (c == '+' || c == '-' || c == '@')`: false,
+		`['!', '#', '=', '+', '-', '@', '#']`:                       true,
+		`['=', '!', '+', '#', '-', '%', '@']`:                       false,
+		`("=", "-", "@")`:                                           false,
+		`("=", "+", "@")`:                                           false,
+		`("=", "+", "-")`:                                           false,
+		`x = ("+", "-", "@")`:                                       false,
+		`"!@#$%^&*+-="`:                                             false,
+		`c == '=' || c == '+' || c == '-'; mail("a@b")`:             false,
 	}
 	for s, want := range tests {
 		if got := listsFormulaChars(s); got != want {
