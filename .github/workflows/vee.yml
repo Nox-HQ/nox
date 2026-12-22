@@ -23,7 +23,9 @@ jobs:
     # model key.
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
-      contents: read
+      # GitHub resolves a review thread only for a token with contents: write.
+      # Without it the threads of fixed findings stay open and block the merge.
+      contents: write # nox:ignore IAC-314 -- resolves the review threads of fixed findings; no runs for forks
       checks: write
       pull-requests: write
     steps:
@@ -33,6 +35,8 @@ jobs:
           # and needs the history back to the base.
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          # Vee gets the token itself; nothing else in the job needs it.
+          persist-credentials: false
 
       - uses: klarlabs-studio/vee@e9f27151bcce07e70861c1c5748cb077152d0200 # v0.2.0-alpha.5
         with:
