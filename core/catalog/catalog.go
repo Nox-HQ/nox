@@ -16,6 +16,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
+	"github.com/nox-hq/nox/core/analyzers/csvinject"
 	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
@@ -110,6 +111,7 @@ func allRuleSets() []*rules.RuleSet {
 		outbound.NewAnalyzer().Rules(),
 		pathjoin.NewAnalyzer().Rules(),
 		archiveextract.NewAnalyzer().Rules(),
+		csvinject.NewAnalyzer().Rules(),
 		xmlentity.NewAnalyzer().Rules(),
 		sqltext.NewAnalyzer().Rules(),
 		deserial.NewAnalyzer().Rules(),
