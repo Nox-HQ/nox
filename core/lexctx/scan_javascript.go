@@ -23,9 +23,9 @@ func scanJavaScript(content []byte) []Region {
 	var b regionBuilder
 	i := 0
 	n := len(content)
-	// lastSignificant is the previous non-space, non-comment byte; it decides
-	// whether a `/` begins a regex literal or is a division operator.
-	var lastSignificant byte
+	// last is the offset of the previous non-space, non-comment byte, or -1; it
+	// decides whether a `/` begins a regex literal or is a division operator.
+	last := -1
 	for i < n {
 		c := content[i]
 		switch {
@@ -35,29 +35,29 @@ func scanJavaScript(content []byte) []Region {
 				i++
 			}
 			b.emit(start, i, KindComment)
-			// comment does not change lastSignificant
+			// comment does not change last
 		case c == '/' && i+1 < n && content[i+1] == '*':
 			end := scanBlockComment(content, i+2)
 			b.emit(i, end, KindComment)
 			i = end
-		case c == '/' && regexAllowedAfter(lastSignificant):
+		case c == '/' && regexAllowedAfter(content, last):
 			end := scanJSRegex(content, i)
 			b.emit(i, end, KindString)
 			i = end
-			lastSignificant = '/'
+			last = end - 1
 		case c == '\'' || c == '"':
 			end := scanJSQuoted(content, i, c)
 			b.emit(i, end, KindString)
 			i = end
-			lastSignificant = c
+			last = end - 1
 		case c == '`':
 			end := scanJSTemplate(content, i, &b)
 			i = end
-			lastSignificant = '`'
+			last = end - 1
 		default:
 			b.emit(i, i+1, KindCode)
 			if !isJSSpace(c) {
-				lastSignificant = c
+				last = i
 			}
 			i++
 		}
@@ -71,26 +71,44 @@ func isJSSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
-// regexAllowedAfter reports whether a `/` following the given previous
-// significant byte begins a regex literal rather than a division. A regex is
-// allowed at expression-start positions: after operators, `(`, `[`, `{`, `,`,
-// `;`, etc., or at the very start of input (prev == 0). After an identifier
-// char, `)`, `]`, or `}` a `/` is division. This is the well-known,
-// deterministic heuristic; it can misjudge a few exotic cases, but a misjudged
-// regex only ever fails to suppress an FP — it never surfaces one.
-func regexAllowedAfter(prev byte) bool {
-	if prev == 0 {
+// regexAllowedAfter reports whether a `/` whose previous significant byte is at
+// last begins a regex literal rather than a division. A regex is allowed at
+// expression-start positions: after operators, `(`, `[`, `{`, `,`, `;`, etc.,
+// after a keyword that takes an expression, or at the very start of input
+// (last < 0). After a value -- an identifier, a literal, `)`, `]` or `}` -- a
+// `/` is division, or the end of a self-closing JSX tag, and `</` opens a
+// closing one. This is the
+// well-known, deterministic heuristic; `}` and `)` are ambiguous without a
+// parser and are read as the end of a value.
+func regexAllowedAfter(content []byte, last int) bool {
+	if last < 0 {
 		return true
 	}
-	if isIdentByte(prev) {
-		return false
+	if isIdentByte(content[last]) {
+		return keywordEndsAt(content, last)
 	}
-	switch prev {
-	case ')', ']', '}':
+	switch content[last] {
+	case ')', ']', '}', '"', '\'', '`', '<':
 		return false
 	default:
 		return true
 	}
+}
+
+// jsExpressionKeywords are the keywords an expression follows directly.
+var jsExpressionKeywords = map[string]bool{
+	"return": true, "typeof": true, "case": true, "in": true, "of": true, "do": true, "else": true, "void": true,
+	"delete": true, "throw": true, "new": true, "await": true, "yield": true, "instanceof": true,
+}
+
+// keywordEndsAt reports whether the word that ends at last is one of those
+// keywords, and not a property of that name (o.return).
+func keywordEndsAt(content []byte, last int) bool {
+	start := last
+	for start > 0 && isIdentByte(content[start-1]) && last-start < len("instanceof") {
+		start--
+	}
+	return jsExpressionKeywords[string(content[start:last+1])] && (start == 0 || content[start-1] != '.')
 }
 
 // scanBlockComment returns the offset just past a `/* ... */` block comment
@@ -196,16 +214,39 @@ func scanJSTemplate(content []byte, start int, b *regionBuilder) int {
 
 // scanJSInterpolation classifies a `${ ... }` field opening at content[open].
 // The `${` and `}` framing plus the expression bytes are code, except that
-// nested strings and nested templates inside the expression are recursed into
-// so their contents keep the correct kind. Returns the offset just past `}`.
+// strings, regexes, comments and nested templates inside the expression keep
+// their own kind: a quote or a brace in one of them neither opens a string nor
+// closes the field. Returns the offset just past `}`.
 func scanJSInterpolation(content []byte, open int, b *regionBuilder) int {
 	n := len(content)
 	depth := 0
 	i := open
 	codeRunStart := open
+	last := -1
 	for i < n {
 		c := content[i]
 		switch c {
+		case '/':
+			end, kind := i, KindString
+			switch {
+			case i+1 < n && content[i+1] == '/':
+				kind = KindComment
+				for end < n && content[end] != '\n' {
+					end++
+				}
+			case i+1 < n && content[i+1] == '*':
+				end, kind = scanBlockComment(content, i+2), KindComment
+			case regexAllowedAfter(content, last):
+				end = scanJSRegex(content, i)
+				last = end - 1
+			}
+			if end > i {
+				b.emit(codeRunStart, i, KindCode)
+				b.emit(i, end, kind)
+				i = end
+				codeRunStart = i
+				continue
+			}
 		case '{':
 			depth++
 		case '}':
@@ -219,14 +260,19 @@ func scanJSInterpolation(content []byte, open int, b *regionBuilder) int {
 			end := scanJSQuoted(content, i, c)
 			b.emit(i, end, KindString)
 			i = end
+			last = end - 1
 			codeRunStart = i
 			continue
 		case '`':
 			b.emit(codeRunStart, i, KindCode)
 			end := scanJSTemplate(content, i, b)
 			i = end
+			last = end - 1
 			codeRunStart = i
 			continue
+		}
+		if !isJSSpace(c) {
+			last = i
 		}
 		i++
 	}
