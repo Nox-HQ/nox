@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- APPCFG-015 reports a cookie that states its holder's role or user id, or an organisation together with either, without a signature (CWE-565). The browser holds the cookie, so the user can change what it says, and Base64 or JSON does not prevent that. It covers JavaScript/TypeScript, Python, Java, Kotlin, Scala, Go, C#, PHP, Ruby, Rust, Swift and Set-Cookie values written out as strings, and follows the value through the function's locals and plain encoders. It does not report a signed or encrypted value, an opaque reference, an organisation on its own, or a user name remembered for the sign-in form.
+
+  On RealVuln dev it reports 23 cookies in 19 repositories, 13 of them labelled weaknesses out of 22. Dev F3 goes from 47.7 to 48.0: Java from 36.9 to 37.4 and Python from 61.5 to 61.6, with TypeScript unchanged at 52.0. The 10 unlabelled findings were read: each cookie names a user in a form the client can rewrite.
+
 - CSVINJ-001 reports a CSV export that writes stored text (names, titles, notes, e-mail addresses) without neutralising a leading `=`, `+`, `-` or `@`, so a spreadsheet runs the cell as a formula when someone opens the file (CWE-1236). It reads the CSV libraries and hand-built rows of Python, JavaScript, TypeScript, Java, Kotlin, Go, C#, PHP, Ruby and Rust, and reports each file once: at the export, or at a shared helper when only other files call it. An export of numbers, dates and statuses is not reported, nor is one that calls a neutralising function of the scan in the same language, writes through `defusedcsv`, or sets the library's own option (csv-stringify `escape_formulas`, Papa Parse `escapeFormulae`, CsvHelper `InjectionOptions`). pandas `to_csv` is not read.
 
   On RealVuln dev it reports 85 files, 21 of them labelled weaknesses out of 22, and neither of the two Python projects that neutralise their cells. RealVuln labels this weakness only in Python; the TypeScript and Java exports it reports have the same flaw. Dev F3 goes from 47.4 to 47.7: Python from 60.1 to 61.5, TypeScript from 52.1 to 52.0, Java unchanged at 36.9.
