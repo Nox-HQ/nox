@@ -1,6 +1,7 @@
 package weakcrypto
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
@@ -73,6 +74,9 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 	if lang == lexctx.LangUnknown || !paddingMarkRe.Match(content) {
 		return nil
 	}
+	// NoSuchPaddingException is an unknown cipher name, not a padding failure.
+	// The substitute has the same length, so offsets are kept.
+	content = bytes.ReplaceAll(content, []byte("NoSuchPaddingException"), []byte("NoSuchScheme_Exception"))
 	code := blankComments(lang, content)
 	decrypts := decryptsRe.MatchString(code)
 	answered, judged := typedPaddingFailures(code, string(lexctx.MaskNonCode(lang, content)))
@@ -112,9 +116,6 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 // paddingTest returns the condition part of line when line is a catch clause
 // for a padding error, or a condition on a caught error testing it for one.
 func paddingTest(line string) (string, bool) {
-	if c := caseClauseRe.FindString(line); c != "" {
-		return c, true
-	}
 	cond := line
 	if loc := conditionEndRe.FindStringIndex(line); loc != nil {
 		cond = line[:loc[0]]
@@ -136,7 +137,11 @@ func paddingTest(line string) (string, bool) {
 // the first line indented no deeper than the branch (its closing brace, `end`,
 // the next clause, or the statement after it).
 func answersOnItsOwn(lines []string, i, condLen int) bool {
-	if answerRe.MatchString(lines[i][condLen:]) {
+	rest := lines[i][condLen:]
+	if rethrowRe.MatchString(rest) {
+		return false
+	}
+	if answerRe.MatchString(rest) {
 		return true
 	}
 	indent := indentOf(lines[i])

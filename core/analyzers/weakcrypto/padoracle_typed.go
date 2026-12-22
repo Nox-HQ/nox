@@ -2,6 +2,7 @@ package weakcrypto
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -28,16 +29,23 @@ var (
 	handlerRe = regexp.MustCompile(`@(?:[\w.]+\.)?(?:ExceptionHandler|ServerExceptionMapper|Error)\b(?:\s*\(([^()]{0,600})\))?`)
 	// mapperRe: a class that answers for one exception type.
 	mapperRe = regexp.MustCompile(`\bException(?:Mapper|Handler)\s*<\s*[\w.]*Padding\w*Exception\b`)
-	// broadRe: an exception type that covers every decryption failure.
-	broadRe = regexp.MustCompile(`\b(?:GeneralSecurityException|RuntimeException|Exception|Throwable)\b`)
-	// blockSizeRe: a wrong length says nothing about the padding, so a clause
-	// for it is no cover for one that does.
-	blockSizeRe = regexp.MustCompile(`\bIllegalBlockSizeException\b`)
+	// coversRe: an exception type for other decryption failures. A clause or
+	// handler for one of these that answers like the padding one hides it. A
+	// wrong block length does not count: it says nothing about the padding.
+	// IllegalArgumentException is what decoding a garbled plaintext throws.
+	coversRe = regexp.MustCompile(`\b(?:GeneralSecurity|Runtime|IllegalArgument|InvalidKey)?Exception\b|\bThrowable\b|\b\w*(?:Crypto|Decrypt)\w*(?:Exception|Error)\b`)
+	// catchAllRe: a Scala pattern that matches any exception.
+	catchAllRe = regexp.MustCompile(`^(?:\w+|NonFatal\s*\(\s*\w+\s*\))$`)
+	// throwNameRe: a statement that throws a variable.
+	throwNameRe = regexp.MustCompile(`\bthrow\s+\$?(\w+)\s*(?:;|\n|$)`)
+	// throwsRe: the exceptions a Java method declares, not those it handles.
+	throwsRe = regexp.MustCompile(`\bthrows\b.*`)
 	// messageRe: text put in a field, such as the message a page shows. A
 	// declaration (`String why = "..."`) has a type before the name.
 	messageRe = regexp.MustCompile(`(?:^|[;{}])\s*(?:this\.)?\w+\s*=\s*"`)
-	// caseClauseRe: a Scala catch clause.
-	caseClauseRe = regexp.MustCompile(`^\s*case\s+\w+\s*:\s*[\w.|\s]*Padding\w*(?:Error|Exception)\b[^=]*=>`)
+	// caseClauseRe: a clause of a Scala catch block.
+	caseClauseRe = regexp.MustCompile(`(?m)^[ \t]*(case)\s+([^=\n]{1,300}?)\s*=>`)
+	nextCaseRe   = regexp.MustCompile(`^\s*(case)\s+([^=\n]{1,300}?)\s*=>`)
 
 	aeadRe        = regexp.MustCompile(`(?i)/GCM/|\bChaCha20\b`)
 	paddedModesRe = regexp.MustCompile(`(?i)/(?:CBC|ECB)/|getInstance\s*\(\s*"(?:AES|DES|DESede|Blowfish)"`)
@@ -54,18 +62,21 @@ func typedPaddingFailures(code, masked string) (answered, judged []int) {
 	// cipher alone, the clause handles a failed tag, not a padding oracle.
 	aead := aeadRe.MatchString(code) && !paddedModesRe.MatchString(code)
 
-	for _, m := range catchClauseRe.FindAllStringSubmatchIndex(masked, -1) {
-		if !typedPaddingRe.MatchString(masked[m[2]:m[3]]) {
-			continue
-		}
-		judged = append(judged, m[0])
-		end := blockEnd(masked, m[1])
-		if aead || end < 0 {
-			continue
-		}
-		body := code[m[1] : end-1]
-		if tellsCaller(body) && !answeredAlike(code, masked, body, end) {
-			answered = append(answered, m[0])
+	for _, form := range clauseForms {
+		for _, m := range form.first.FindAllStringSubmatchIndex(masked, -1) {
+			types := masked[m[form.types]:m[form.types+1]]
+			if !typedPaddingRe.MatchString(types) {
+				continue
+			}
+			judged = append(judged, m[form.at])
+			end := form.end(masked, m[1])
+			if aead || end < 0 || coversRe.MatchString(types) {
+				continue
+			}
+			body := code[m[1]:end]
+			if tellsCaller(types, body) && !form.answeredAlike(code, masked, body, end) {
+				answered = append(answered, m[form.at])
+			}
 		}
 	}
 	if !aead {
@@ -74,33 +85,72 @@ func typedPaddingFailures(code, masked string) (answered, judged []int) {
 	return answered, judged
 }
 
-// tellsCaller reports whether a clause answers or shows a message.
-func tellsCaller(body string) bool {
-	return !rethrowRe.MatchString(body) && (answerRe.MatchString(body) || messageRe.MatchString(body))
+// clauseForm is one way to write the clauses of a try. at and types index the
+// submatches of first and next: where the clause starts, and what it catches.
+type clauseForm struct {
+	first, next *regexp.Regexp
+	at, types   int
+	end         func(masked string, start int) int
+	covers      func(types string) bool
 }
 
-// answeredAlike reports whether a later clause of the same try, starting at
-// end, has the same body, so the padding failure is not told apart from it.
-func answeredAlike(code, masked, body string, end int) bool {
+var clauseForms = []clauseForm{
+	{catchClauseRe, nextClauseRe, 0, 2, blockEnd, coversRe.MatchString},
+	{caseClauseRe, nextCaseRe, 2, 4, caseEnd, func(types string) bool {
+		return coversRe.MatchString(types) || catchAllRe.MatchString(types)
+	}},
+}
+
+// answeredAlike reports whether a later clause of the same try covers other
+// decryption failures and has the same body as the one whose body ends at end.
+func (f *clauseForm) answeredAlike(code, masked, body string, end int) bool {
 	want := squeeze(body)
 	for range maxSiblings {
-		m := nextClauseRe.FindStringSubmatchIndex(masked[end:])
+		rest := strings.TrimPrefix(masked[end:], "}")
+		from := len(masked) - len(rest)
+		m := f.next.FindStringSubmatchIndex(rest)
 		if m == nil {
 			return false
 		}
-		start, types := end+m[1], masked[end+m[2]:end+m[3]]
-		if end = blockEnd(masked, start); end < 0 {
+		start := from + m[1]
+		if end = f.end(masked, start); end < 0 {
 			return false
 		}
-		if !blockSizeRe.MatchString(types) && squeeze(code[start:end-1]) == want {
+		if f.covers(rest[m[f.types]:m[f.types+1]]) && squeeze(code[start:end]) == want {
 			return true
 		}
 	}
 	return false
 }
 
+// tellsCaller reports whether a clause catching types answers or shows a
+// message. Passing on the exception it caught is not an answer: the caller's
+// own clause is judged.
+func tellsCaller(types, body string) bool {
+	body, _ = dropRethrow(types, body)
+	return answerRe.MatchString(body) || messageRe.MatchString(body)
+}
+
+// dropRethrow removes from body each statement that throws a variable named in
+// header, and reports whether there was one.
+func dropRethrow(header, body string) (rest string, dropped bool) {
+	names := strings.FieldsFunc(header, func(r rune) bool { return !isWordRune(r) })
+	rest = throwNameRe.ReplaceAllStringFunc(body, func(stmt string) string {
+		if slices.Contains(names, throwNameRe.FindStringSubmatch(stmt)[1]) {
+			dropped = true
+			return ""
+		}
+		return stmt
+	})
+	return rest, dropped
+}
+
+func isWordRune(r rune) bool {
+	return r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+}
+
 // paddingHandlers returns the offsets of the framework handlers that answer a
-// padding exception differently from every other handler in the file.
+// padding exception differently from the handlers of other decryption failures.
 func paddingHandlers(code, masked string) []int {
 	type handler struct {
 		at   int
@@ -113,15 +163,19 @@ func paddingHandlers(code, masked string) []int {
 		if !ok {
 			continue
 		}
-		types := signature
+		types := throwsRe.ReplaceAllString(signature, "")
 		if m[2] >= 0 && strings.TrimSpace(masked[m[2]:m[3]]) != "" {
 			types = masked[m[2]:m[3]]
 		}
 		switch {
 		case !typedPaddingRe.MatchString(types):
-			others[squeeze(body)] = true
-		case !broadRe.MatchString(types) && !rethrowRe.MatchString(body):
-			padding = append(padding, handler{m[0], squeeze(body)})
+			if coversRe.MatchString(types) {
+				others[squeeze(body)] = true
+			}
+		case !coversRe.MatchString(types):
+			if _, rethrows := dropRethrow(signature, body); !rethrows || tellsCaller(signature, body) {
+				padding = append(padding, handler{m[0], squeeze(body)})
+			}
 		}
 	}
 	var out []int
@@ -152,7 +206,7 @@ func handlerBody(code, masked string, from int) (signature, body string, ok bool
 			}
 		case '=':
 			if depth <= 0 {
-				rest, _, _ := strings.Cut(code[i+1:], "\n")
+				rest, _, _ := strings.Cut(code[i+1:min(len(code), i+1+maxClause)], "\n")
 				return masked[from:i], rest, true
 			}
 		case '{':
@@ -163,13 +217,36 @@ func handlerBody(code, masked string, from int) (signature, body string, ok bool
 			if end < 0 {
 				return "", "", false
 			}
-			return masked[from:i], code[i+1 : end-1], true
+			return masked[from:i], code[i+1 : end], true
 		}
 	}
 	return "", "", false
 }
 
-// blockEnd returns the offset after the brace closing the block whose body
+// caseEnd returns where a Scala case clause whose body starts at start ends: at
+// the next case or at the brace closing the catch block. It returns -1 when
+// neither comes within maxClause.
+func caseEnd(masked string, start int) int {
+	depth := 0
+	for i := start; i < min(len(masked), start+maxClause); i++ {
+		switch masked[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case '\n':
+			if depth == 0 && strings.HasPrefix(strings.TrimLeft(masked[i:min(len(masked), i+200)], " \t\r\n"), "case ") {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// blockEnd returns the offset of the brace closing the block whose body
 // starts at start, or -1 when it does not close within maxClause.
 func blockEnd(masked string, start int) int {
 	depth := 1
@@ -180,7 +257,7 @@ func blockEnd(masked string, start int) int {
 		case '}':
 			depth--
 			if depth == 0 {
-				return i + 1
+				return i
 			}
 		}
 	}

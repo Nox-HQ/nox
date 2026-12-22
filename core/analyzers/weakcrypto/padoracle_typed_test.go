@@ -223,6 +223,145 @@ public class PaddingMapper implements ExceptionMapper<BadPaddingException> {
   }
 }
 `, []int{4}},
+		{"clause that logs and rethrows", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (BadPaddingException e) { log.warn("x"); throw e; }
+    catch (Exception e) { return failed(); }
+  }
+}
+`, nil},
+		{"clause that logs and throws another error", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (BadPaddingException e) { log.warn("x"); throw expired; }
+    catch (Exception e) { return failed(); }
+  }
+}
+`, []int{4}},
+		{"clause that may answer before it rethrows", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (BadPaddingException e) { if (strict) { return bad("x"); } throw e; }
+    catch (Exception e) { return failed(); }
+  }
+}
+`, []int{4}},
+		{"handler that logs and rethrows", java, `class T {
+  @ExceptionHandler(BadPaddingException.class)
+  R unreadable(BadPaddingException e) throws Exception { log.warn("x"); throw e; }
+}
+`, nil},
+		{"handler that throws another error", java, `class T {
+  @ExceptionHandler(BadPaddingException.class)
+  R unreadable(BadPaddingException e) { log.warn("x"); throw new Expired(); }
+}
+`, []int{2}},
+		{"handler that may answer before it rethrows", java, `class T {
+  @ExceptionHandler(BadPaddingException.class)
+  R unreadable(BadPaddingException e) throws Exception { if (strict) { return bad("x"); } throw e; }
+}
+`, []int{2}},
+		{"bare handler declared to throw", java, `class T {
+  @ExceptionHandler
+  R unreadable(BadPaddingException e) throws Exception { return bad("x"); }
+}
+`, []int{2}},
+		{"handler answering like an unrelated one", java, `class T {
+  @ExceptionHandler(BadPaddingException.class)
+  R unreadable(BadPaddingException e) { return bad("x"); }
+  @ExceptionHandler(UserNotFoundException.class)
+  R other(UserNotFoundException e) { return bad("x"); }
+}
+`, []int{2}},
+		{"handler answering like the one for keys", java, `class T {
+  @ExceptionHandler(BadPaddingException.class)
+  R unreadable(BadPaddingException e) { return bad("x"); }
+  @ExceptionHandler(InvalidKeyException.class)
+  R other(InvalidKeyException e) { return bad("x"); }
+}
+`, nil},
+		{"clause for every cipher failure", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (NoSuchAlgorithmException | InvalidKeyException | BadPaddingException e) { return bad("x"); }
+    catch (Exception e) { return failed(); }
+  }
+}
+`, nil},
+		{"padding scheme that does not exist", java, `class T {
+  R open(String c) {
+    try { return ok(codec.open(c)); }
+    catch (NoSuchPaddingException e) { return bad("x"); }
+    catch (Exception e) { return failed(); }
+  }
+}
+`, nil},
+		{"scala with an authenticated cipher", "app/controllers/Tokens.scala", `object Tokens {
+  val alg = "AES/GCM/NoPadding"
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => BadRequest("expired")
+    case e: Exception => InternalServerError("failed")
+  }
+}
+`, nil},
+		{"scala clause answering like the next", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => BadRequest("x")
+    case e: Exception => BadRequest("x")
+  }
+}
+`, nil},
+		{"scala clause answering like the catch-all", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => BadRequest("x")
+    case _ => BadRequest("x")
+  }
+}
+`, nil},
+		{"scala clause answering like an unrelated one", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => BadRequest("x")
+    case e: UserNotFoundException => BadRequest("x")
+  }
+}
+`, []int{3}},
+		{"scala clause that logs and rethrows", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => 
+      log.warn("x")
+      throw e
+    case e: Exception => BadRequest("x")
+  }
+}
+`, nil},
+		{"scala clause with a block", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => {
+      log.warn("x")
+      BadRequest("y")
+    }
+    case e: Exception => BadRequest("x")
+  }
+}
+`, []int{3}},
+		{"js branch that rethrows on its line", "routes/cookie.js", `function read(req, res) {
+  try { return decrypt(buf); } catch (err) {
+    if (err.message.includes("bad decrypt")) throw err;
+    return res.status(400).json({});
+  }
+}
+`, nil},
+		{"scala clause with a nested match", "app/controllers/Tokens.scala", `object Tokens {
+  def open(t: String) = try Ok(codec.open(t)) catch {
+    case e: BadPaddingException => mode match {
+      case "strict" => metrics.increment()
+      case _ => BadRequest("expired")
+    }
+    case e: Exception => InternalServerError("failed")
+  }
+}
+`, []int{3}},
 		{"unclosed clause", java, `class T { R a(String c){ try { return x; } catch (BadPaddingException e) { return bad(1);`, nil},
 		{"handler annotated by its full name", java, `class T {
   @org.springframework.web.bind.annotation.ExceptionHandler(javax.crypto.BadPaddingException.class)
@@ -267,6 +406,8 @@ public class PaddingMapper implements ExceptionMapper<BadPaddingException> {
 // Repeated clauses and handlers must cost linear time, closed or not.
 func TestPaddingOracle_LargeFiles(t *testing.T) {
 	shapes := map[string]string{
+		"kotlin one line": "@ExceptionHandler(BadPaddingException::class) fun h%d()=a ",
+		"scala clauses":   "case e: BadPaddingException => x%d()\n",
 		"handlers":        "  @ExceptionHandler(BadPaddingException.class)\n  R h%d(BadPaddingException e) { return bad(%[1]d); }\n",
 		"bare handlers":   "  @ExceptionHandler\n  R h%d(BadPaddingException e)\n",
 		"catches":         "  try { a(); } catch (BadPaddingException e) { return bad(%d); } catch (Exception e) { return bad(-1); }\n",
@@ -276,15 +417,25 @@ func TestPaddingOracle_LargeFiles(t *testing.T) {
 	}
 	for name, shape := range shapes {
 		t.Run(name, func(t *testing.T) {
-			var b strings.Builder
-			b.WriteString("class T {\n")
-			for i := 0; b.Len() < 400_000; i++ {
-				fmt.Fprintf(&b, shape, i)
+			path := "src/main/java/a/T.java"
+			if strings.HasPrefix(name, "scala") {
+				path = "app/T.scala"
 			}
-			start := time.Now()
-			scanPaddingOracle("src/main/java/a/T.java", []byte(b.String()))
-			if d := time.Since(start); d > 10*time.Second {
-				t.Fatalf("scan took %s", d)
+			scan := func(size int) time.Duration {
+				var b strings.Builder
+				b.WriteString("class T {\n")
+				for i := 0; b.Len() < size; i++ {
+					fmt.Fprintf(&b, shape, i)
+				}
+				start := time.Now()
+				scanPaddingOracle(path, []byte(b.String()))
+				return time.Since(start)
+			}
+			// Four times the input: about 4x when linear, 16x when quadratic.
+			small, large := scan(100_000), scan(400_000)
+			t.Logf("100 KB %s, 400 KB %s", small, large)
+			if large > 2*time.Second && large > 8*small {
+				t.Fatalf("400 KB took %s, 100 KB %s", large, small)
 			}
 		})
 	}
