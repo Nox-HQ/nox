@@ -2473,7 +2473,10 @@ fails the scan, so little is left out.
 
 Leaving an alert out of a pull request does not close it. GitHub tracks alerts
 per branch: one that is open on the default branch stays open there until an
-upload from that branch no longer contains it.
+upload from that branch no longer contains it. If an earlier upload on the same
+pull request did contain it, GitHub marks it fixed on that pull request only.
+This can happen on pull requests that are open when you update the action or
+change this setting.
 
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
 an OSV outage, a required plugin that failed to install, or a lockfile nox
