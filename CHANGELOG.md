@@ -7,10 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nox scan --sarif-gating-only` writes only the findings that fail the scan to `results.sarif`, and all of them to `results.full.sarif` ([#1401](https://github.com/Nox-HQ/nox/issues/1401)).
+
+### Changed
+
+- **Changed default:** on a pull request, the GitHub action's `results.sarif` holds only the findings that fail the scan ([#1401](https://github.com/Nox-HQ/nox/issues/1401)). Set `sarif-findings: all` to upload everything, as before. GitHub opens a review thread for every finding a pull request uploads, so a repository that requires resolved conversations refused merges over findings nox itself let pass. The rest are counted in the job summary and kept in `results.full.sarif` (output `sarif-full-file`). Runs on a branch are unchanged. `sarif-findings: gating` limits every run.
+
 ### Fixed
 
 - CMDI-001 (command injection) no longer reports `spawn(program, args, { shell: false })` ([#1364](https://github.com/Nox-HQ/nox/issues/1364)). The option that turns the shell off was read as turning it on, in the form the remediation recommends. `null`, `undefined` and an empty text count as off too. A variable, any other expression, or a spread after the option is still reported. New are a shell named as text (`shell: '/bin/bash'`), the short form `{ shell }` and a quoted key, which were missed. Only the options' own entries count, not a `shell` further in, such as in `env`.
+- CMDI-001 (command injection) no longer misses commands built from raw values because something nearby looked like a conversion ([#1363](https://github.com/Nox-HQ/nox/issues/1363)). nox 1.74.0 and earlier stay silent on `cmd := fmt.Sprintf("soffice %s", name)` run through `sh -c`, as "int" in `Sprintf` was read as a conversion to a number; the same goes for a comment that says `print`. A conversion also counted when it stood in another function, when the variable was set to a raw value afterwards, or when it covered only one of several values. A value now counts as safe only if its nearest binding above, in the same function and at the same depth or further out, consists of conversions and constants, and everything since plainly only reads it. In Ruby, and in PHP files with `if: ... endif;`, only a conversion in the command itself counts: after `n = x.to_i`, `system("kill #{n}")` is reported now, while `system("kill #{x.to_i}")` is not ([#1422](https://github.com/Nox-HQ/nox/issues/1422)). On RealVuln dev this adds two findings, both real command injections, and loses none.
+- SLOP-001 (undeclared package) no longer reports a Python import of a module that stands beside the importing file ([#1357](https://github.com/Nox-HQ/nox/issues/1357)). `import gatelib` in `ci/tools/run.py` is local when `ci/tools/gatelib.py` or `ci/tools/gatelib/__init__.py` exists, as Python searches the directory of the script it runs first. nox knew only the modules at the top of the repository. In a package (a folder with an `__init__.py`) this holds only for a file that is run directly (`if __name__ == "__main__"`), as Python looks elsewhere when the file is imported. A file that imports its own name, like `contrib/socks.py` with `import socks`, still means the package and is reported.
 - CRYPTO-005 (padding oracle) leaves CWE-649 out only when the integrity check always runs before the decryption ([#1403](https://github.com/Nox-HQ/nox/issues/1403)). A check after the decryption in the same `try` no longer counts, as a padding error skips it, nor does one in a condition's branch, such as `if tag: check_mac(ct, tag)`. A `try` that checks, decrypts and catches on one line is now read as checked. Which code is reported does not change, and all 68 findings on RealVuln dev keep both CWEs.
+- The GitHub action's job summary said "No findings detected" whenever the check passed, also when findings below the threshold were reported. It now counts them.
+- The GitHub action no longer stops with `extra_args[@]: unbound variable` on macOS runners when none of its optional inputs is set.
 
 ## [1.74.0] - 2026-12-23
 

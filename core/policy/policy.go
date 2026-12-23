@@ -105,8 +105,12 @@ type Result struct {
 	// Suppressed holds inline-suppressed (nox:ignore) and VEX-cleared findings.
 	// They are excluded from the fail-on gate.
 	Suppressed []findings.Finding
-	Warnings   []string
-	Summary    string
+	// Gating holds the findings that failed the policy: new ones past their
+	// severity's budget and, in strict baseline mode, baselined ones at or above
+	// fail_on. Empty when it passed.
+	Gating   []findings.Finding
+	Warnings []string
+	Summary  string
 }
 
 // Evaluate applies policy rules to the given findings and returns the result.
@@ -134,6 +138,7 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 	// only once its new-finding count exceeds its budget (default 0). With an
 	// empty budget this is identical to the previous "any new finding at/above
 	// fail_on fails" gate.
+	failed := map[findings.Severity]bool{}
 	for sev, n := range findings.CountBySeverity(r.New) {
 		// An unrecognised severity is gated unconditionally.
 		//
@@ -149,8 +154,7 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 		// get to decide the finding is unimportant.
 		gated := cfg.FailOn == "" || !sev.IsValid() || meetsThreshold(sev, cfg.FailOn)
 		if gated && n > cfg.Budget[sev] {
-			r.Pass = false
-			r.ExitCode = 1
+			failed[sev] = true
 			if cfg.Budget[sev] > 0 {
 				r.Warnings = append(r.Warnings, fmt.Sprintf(
 					"%d new %s finding(s) exceed the budget of %d", n, sev, cfg.Budget[sev]))
@@ -158,23 +162,30 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 		}
 	}
 
+	for i := range r.New {
+		if failed[r.New[i].Severity] {
+			r.Gating = append(r.Gating, r.New[i])
+		}
+	}
+
 	// Handle baselined findings per mode.
 	switch cfg.BaselineMode {
 	case BaselineModeStrict:
-		if cfg.FailOn != "" {
-			maxBaselined := maxSeverity(r.Baselined)
-			if maxBaselined != "" && meetsThreshold(maxBaselined, cfg.FailOn) {
-				r.Pass = false
-				r.ExitCode = 1
+		for i := range r.Baselined {
+			if cfg.FailOn == "" || meetsThreshold(r.Baselined[i].Severity, cfg.FailOn) {
+				r.Gating = append(r.Gating, r.Baselined[i])
 			}
-		} else if len(r.Baselined) > 0 {
-			r.Pass = false
-			r.ExitCode = 1
 		}
 	case BaselineModeWarn:
 		if len(r.Baselined) > 0 {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%d baselined finding(s) still present", len(r.Baselined)))
 		}
+	}
+
+	// The findings decide, and nothing else: whatever fails the policy is named.
+	if len(r.Gating) > 0 {
+		r.Pass = false
+		r.ExitCode = 1
 	}
 
 	// Check warnings threshold.
@@ -205,7 +216,7 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 		// somebody just introduced. Observed doing exactly that — the count
 		// sent a reader off to hunt for baseline drift that did not exist,
 		// while the single critical that failed the run went unmentioned.
-		r.Summary = fmt.Sprintf("policy: fail (%s)%s", strings.Join(parts, ", "), gatingSuffix(r, cfg))
+		r.Summary = fmt.Sprintf("policy: fail (%s)%s", strings.Join(parts, ", "), gatingSuffix(r))
 	}
 
 	return r
@@ -216,8 +227,8 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 // Bounded at three, with a count for the rest: the point is to identify the
 // problem, and a wall of findings pushes the summary off the top of a CI log
 // as surely as saying nothing does.
-func gatingSuffix(r *Result, cfg Config) string {
-	gating := gatingFindings(r, cfg)
+func gatingSuffix(r *Result) string {
+	gating := newGating(r)
 	if len(gating) == 0 {
 		// The baseline modes fail without any new finding to point at. Saying
 		// nothing is right there — the existing warnings already explain it.
@@ -247,14 +258,12 @@ func gatingSuffix(r *Result, cfg Config) string {
 	return suffix
 }
 
-// gatingFindings are the new findings that actually failed the gate: the ones
-// at or above fail_on, in severity order so the worst is named first.
-func gatingFindings(r *Result, cfg Config) []findings.Finding {
+// newGating returns the new findings that failed the gate, the worst first.
+func newGating(r *Result) []findings.Finding {
 	var out []findings.Finding
-	for i := range r.New {
-		f := r.New[i]
-		if cfg.FailOn == "" || meetsThreshold(f.Severity, cfg.FailOn) {
-			out = append(out, f)
+	for i := range r.Gating {
+		if r.Gating[i].Status != findings.StatusBaselined {
+			out = append(out, r.Gating[i])
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -277,19 +286,4 @@ func meetsThreshold(severity, threshold findings.Severity) bool {
 		return false
 	}
 	return sr <= tr
-}
-
-// maxSeverity returns the most severe severity in the given findings.
-func maxSeverity(ff []findings.Finding) findings.Severity {
-	best := findings.Severity("")
-	bestRank := 999
-	for i := range ff {
-		finding := ff[i]
-		r, ok := severityRankOK(finding.Severity)
-		if ok && r < bestRank {
-			bestRank = r
-			best = finding.Severity
-		}
-	}
-	return best
 }

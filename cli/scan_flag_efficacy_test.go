@@ -60,6 +60,7 @@ var scanFlagBindings = []scanFlagBinding{
 	{"only", "onlyFlag"},
 	{"skip", "skipFlag"},
 	{"previous", "previousFlag"},
+	{"sarif-gating-only", "sarifGatingFlag"},
 }
 
 // inertScanFlags are flags that deliberately do nothing. An entry is a promise

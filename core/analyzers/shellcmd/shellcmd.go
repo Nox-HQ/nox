@@ -193,8 +193,10 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if specs == nil {
 		return nil
 	}
+	defer lexctx.Pin(content)() // each finding asks for its line
 	mask := lexctx.MaskNonCode(lang, content)
-	text := string(content)
+	masked, text := string(mask), string(content)
+	src := newCode(lang, masked, text)
 	seen := map[int]bool{}
 	var out []findings.Finding
 	for _, sp := range specs {
@@ -211,7 +213,14 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) || neutralized(text, m[0], args[cmdIndex(sp, lang, args)]) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) {
+				continue
+			}
+			cmdAt := open + 1
+			for _, arg := range args[:cmdIndex(sp, lang, args)] {
+				cmdAt += len(arg) + 1
+			}
+			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
 				continue
 			}
 			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {
@@ -258,8 +267,9 @@ func calleeName(mask []byte, open int) string {
 	return string(mask[start:end])
 }
 
+// isIdent takes every byte outside ASCII for part of a name.
 func isIdent(c byte) bool {
-	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return c >= 0x80 || c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // ownFunction reports whether a bare JS call names a function this file
@@ -471,64 +481,6 @@ func methodCall(mask []byte, at int) bool {
 var callbackRe = regexp.MustCompile(`^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`)
 
 func callback(arg string) bool { return callbackRe.MatchString(arg) }
-
-// neutralizer coerces a value to a number or escapes it for the shell: what
-// survives it carries no shell syntax.
-var neutralizer = `(?:parseInt|parseFloat|Number|int|float|shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
-	`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote|quote|Integer\.parseInt|Integer\.valueOf|` +
-	`Long\.parseLong|Long\.valueOf|Double\.parseDouble|UUID\.fromString|strconv\.Atoi|strconv\.ParseInt|` +
-	`\.toInt|\.toLong|\.toIntOrNull|\.toLongOrNull|\.to_i)`
-
-var (
-	identRe       = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
-	qualifiedCall = regexp.MustCompile(`^(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(`)
-	quotedRe      = regexp.MustCompile("'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"")
-	langWord      = map[string]bool{"str": true, "String": true, "toString": true, "new": true, "this": true, "self": true,
-		"true": true, "false": true, "null": true, "None": true, "nil": true, "undefined": true, "await": true, "f": true}
-)
-
-// neutralized reports whether every value interpolated into cmd is coerced or
-// escaped, either inline (shlex.quote(q)) or where it is bound within the 40
-// lines above the call (n = parseInt(req.query.n); $h = escapeshellarg($raw)).
-func neutralized(text string, at int, cmd string) bool {
-	body := quotedRe.ReplaceAllString(cmd, `""`)
-	// a template's ${...} and an f-string's {...} are code; keep them.
-	for _, q := range quotedRe.FindAllString(cmd, -1) {
-		for _, m := range regexp.MustCompile(`\$?\{([^}]*)\}`).FindAllStringSubmatch(q, -1) {
-			body += " " + m[1]
-		}
-	}
-	if strings.HasPrefix(strings.TrimSpace(cmd), "`") {
-		for _, m := range regexp.MustCompile(`\$\{([^}]*)\}`).FindAllStringSubmatch(cmd, -1) {
-			body += " " + m[1]
-		}
-		body = strings.Replace(body, cmd, "", 1)
-	}
-	above := text[aboveStart(text, at):at]
-	var names []string
-	for _, loc := range identRe.FindAllStringIndex(body, -1) {
-		name := body[loc[0]:loc[1]]
-		if langWord[name] || loc[0] > 0 && body[loc[0]-1] == '.' {
-			continue
-		}
-		if qualifiedCall.MatchString(body[loc[1]:]) {
-			continue // a function name (quote(...), shlex.quote(...)), not a value
-		}
-		names = append(names, name)
-	}
-	if len(names) == 0 {
-		return false
-	}
-	for _, name := range names {
-		q := regexp.QuoteMeta(name)
-		inline := regexp.MustCompile(neutralizer + `\s*\(\s*` + q + `\b|\b` + q + `\s*\.(?:toInt|toLong|toIntOrNull|toLongOrNull|to_i)\b`)
-		bound := regexp.MustCompile(`(?m)(?:^|[^\w$.])` + q + `\s*(?::[^=\n]*)?=[^=\n][^\n]*` + neutralizer)
-		if !inline.MatchString(cmd) && !bound.MatchString(above) {
-			return false
-		}
-	}
-	return true
-}
 
 // leadingSkip is the one character a pattern consumes before the call name.
 func leadingSkip(mask []byte, at int) int {
