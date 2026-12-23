@@ -27,6 +27,10 @@ var (
 		`(?:and|or|is|if|else|unless|instanceof)\b)`)
 	// bindsInsideRe: what may bind a name within brackets that only read.
 	bindsInsideRe = regexp.MustCompile(`\||\b(?:for|lambda)\b`)
+	// shellImportRe: Python's import of names from shlex or pipes. starImportRe:
+	// an import that may bring any name.
+	shellImportRe = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+(?:shlex|pipes)[ \t]+import\b[ \t]*(\([^()]*\)|(?:[^\n;\\]|\\\r?\n)*)`)
+	starImportRe  = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t]*\*`)
 	rubyReadRe    = regexp.MustCompile(`^\.(?:to_\w+|times|zero\?|positive\?|negative\?|nil\?)`)
 	// readWord: a word that reads the value or the brackets behind it.
 	readWord = wordSet("if elif elsif while until unless switch when return and or not in await typeof print puts echo assert throw raise yield")
@@ -51,8 +55,72 @@ func wordSet(words string) map[string]bool {
 
 // code is a file as the check for plain reads sees it.
 type code struct {
-	lang lexctx.Lang
-	mask string
+	lang       lexctx.Lang
+	mask, text string
+	shellQuote bool // Python: quote is the one from shlex or pipes
+}
+
+func newCode(lang lexctx.Lang, mask, text string) code {
+	c := code{lang: lang, mask: mask, text: text}
+	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
+	return c
+}
+
+// importsShellQuote reports whether the file imports quote from shlex or pipes
+// and the name plainly means nothing else anywhere in it.
+func (c code) importsShellQuote() bool {
+	const name = "quote"
+	imports := shellImportRe.FindAllStringSubmatchIndex(c.mask, -1)
+	found, from := false, 0
+	for _, m := range imports {
+		for _, item := range strings.Split(strings.Trim(c.mask[m[2]:m[3]], "( \t)"), ",") {
+			words := strings.Fields(strings.ReplaceAll(item, "\\", " "))
+			if len(words) == 0 || words[len(words)-1] != name {
+				continue
+			}
+			if len(words) > 1 {
+				return false // another one under this name
+			}
+			found = true
+		}
+	}
+	if !found || starImportRe.MatchString(c.mask) {
+		return false
+	}
+	for _, m := range imports {
+		if !c.onlyCalled(name, from, m[0]) {
+			return false
+		}
+		from = m[1]
+	}
+	return c.onlyCalled(name, from, len(c.mask))
+}
+
+// onlyCalled reports whether every use of name between from and to calls it or
+// plainly only reads it.
+func (c code) onlyCalled(name string, from, to int) bool {
+	reads := 0
+	for i := from; ; i += len(name) {
+		next := strings.Index(c.mask[i:to], name)
+		if next < 0 {
+			return true
+		}
+		i += next
+		end := i + len(name)
+		if end < len(c.mask) && isIdent(c.mask[end]) || c.partOfAnother(i) {
+			continue
+		}
+		if strings.HasPrefix(c.after(end), "(") {
+			if word := lastWord(c.mask[max(0, i-20):i]); word == "def" || word == "class" {
+				return false
+			}
+			continue
+		}
+		reads++
+		if reads > maxUses || !c.reads(i, end) {
+			return false
+		}
+	}
 }
 
 // onlyRead reports whether every use of name between from and to plainly only
@@ -79,6 +147,9 @@ func (c code) onlyRead(name string, from, to int) bool {
 // partOfAnother reports whether the name at i is the end of a longer name or a
 // field of something else. Two dots are a range or JavaScript's rest.
 func (c code) partOfAnother(i int) bool {
+	if i == 0 {
+		return false
+	}
 	return isIdent(c.mask[i-1]) || c.mask[i-1] == '@' || c.mask[i-1] == '.' && !strings.HasSuffix(c.mask[:i], "..")
 }
 

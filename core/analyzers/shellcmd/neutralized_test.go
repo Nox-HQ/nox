@@ -1,6 +1,7 @@
 package shellcmd
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -480,6 +481,105 @@ func TestNeutralizedShapes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
+
+// A name that ends or begins like a known one, in another script, is another
+// name: nothing is known about what it does.
+func TestNeutralizedNamesInAnotherScript(t *testing.T) {
+	const (
+		py     = "def a(x):\n    os.system('kill ' + %s)\n"
+		js     = "function a(x) {\n  execSync('kill ' + %s);\n}\n"
+		java   = "class A {\n  void a(String x) {\n    Runtime.getRuntime().exec(\"kill \" + %s);\n  }\n}\n"
+		php    = "<?php\nfunction a($x) {\n  system('kill ' . %s);\n}\n"
+		ruby   = "def a(x)\n  system('kill ' + %s)\nend\n"
+		csharp = "class A {\n  void B(string x) {\n    Process.Start(\"cmd.exe\", \"/c\", \"kill \" + %s);\n  }\n}\n"
+		golang = "package a\n\nfunc a(x string) {\n\texec.Command(\"sh\", \"-c\", \"kill \"+%s)\n}\n"
+		kotlin = "fun a(x: String) {\n    Runtime.getRuntime().exec(\"kill \" + %s)\n}\n"
+	)
+	for _, tc := range []struct {
+		path, src string
+		calls     []string
+	}{
+		{"a.py", py, []string{"int(x)", "float(x)", "shlex.quote(x)", "pipes.quote(x)", "str(int(x))"}},
+		{"a.js", js, []string{"parseInt(x)", "parseFloat(x)", "Number(x)", "Number.parseInt(x)", "shellQuote(x)", "shellescape(x)", "String(Number(x))"}},
+		{"A.java", java, []string{"Integer.parseInt(x)", "Long.parseLong(x)", "UUID.fromString(x)", "String.valueOf(Integer.parseInt(x))"}},
+		{"a.php", php, []string{"intval($x)", "floatval($x)", "escapeshellarg($x)", "escapeshellcmd($x)", "strval(intval($x))"}},
+		{"a.rb", ruby, []string{"Integer(x)", "Float(x)", "Shellwords.escape(x)"}},
+		{"a.cs", csharp, []string{"int.Parse(x)", "Guid.Parse(x)", "Convert.ToInt32(x)"}},
+		{"a.go", golang, []string{"strconv.Itoa(int(x))"}},
+		{"A.kt", kotlin, []string{"x.toInt()"}},
+	} {
+		lang := lexctx.LangFromPath(tc.path)
+		for _, call := range tc.calls {
+			if got := ScanFile(tc.path, lang, []byte(fmt.Sprintf(tc.src, call))); len(got) > 0 {
+				t.Errorf("%s: %s is reported", tc.path, call)
+			}
+			open := strings.IndexByte(call, '(')
+			for _, other := range []string{"数" + call, call[:open] + "数" + call[open:]} {
+				if got := ScanFile(tc.path, lang, []byte(fmt.Sprintf(tc.src, other))); len(got) == 0 {
+					t.Errorf("%s: %s is not reported", tc.path, other)
+				}
+			}
+		}
+	}
+	for _, word := range []string{"if", "for", "while", "switch", "catch", "with", "else", "do", "try", "default"} {
+		src := "const n = parseInt(x);\nmodule.exports = {\n  " + word + "数(n) {\n    execSync('kill ' + n);\n  },\n};\n"
+		if got := ScanFile("a.js", lexctx.LangJavaScript, []byte(src)); len(got) == 0 {
+			t.Errorf("method %s数 is not reported", word)
+		}
+	}
+}
+
+// In Python a bare quote() escapes for the shell only when it is the one from
+// shlex or pipes.
+func TestNeutralizedPythonQuote(t *testing.T) {
+	const call = "\ndef a(x):\n    os.system('echo ' + quote(x))\n"
+	for _, tc := range []struct {
+		name, src string
+		reported  bool
+	}{
+		{"from shlex", "from shlex import quote\n" + call, false},
+		{"from pipes", "from pipes import quote\n" + call, false},
+		{"among others", "from shlex import split, quote\n" + call, false},
+		{"in parentheses", "from shlex import (\n    split,\n    quote,\n)\n" + call, false},
+		{"over lines", "from shlex import split, \\\n    quote\n" + call, false},
+		{"either of the two", "try:\n    from shlex import quote\nexcept ImportError:\n    from pipes import quote\n" + call, false},
+		{"in the function", "def a(x):\n    from shlex import quote\n    os.system('echo ' + quote(x))\n", false},
+		{"with a comment", "from shlex import quote  # for the shell\n" + call, false},
+		{"used elsewhere", "from shlex import quote\n\ndef b(xs):\n    return ' '.join(map(quote, xs)) + quote('a')\n" + call, false},
+		{"another object's", "from shlex import quote\n\ndef b(p):\n    p.quote = 1\n" + call, false},
+		{"longer names", "from shlex import quote\nquote_all = unquote = 1\n" + call, false},
+
+		{"in a list", "from shlex import quote\n\ndef b(xs):\n    return [quote(v) for v in xs]\n" + call, false},
+
+		{"no import", call, true},
+		{"something else from shlex", "from shlex import split\n" + call, true},
+		{"set before the import", "quote = str\nfrom shlex import quote\n" + call, true},
+		{"the module only", "import shlex\n" + call, true},
+		{"its own", "def quote(s):\n    return '\"' + s + '\"'\n" + call, true},
+		{"its own, behind the import", "from shlex import quote\n\ndef quote(s):\n    return s\n" + call, true},
+		{"a class", "from shlex import quote\n\nclass quote(str): pass\n" + call, true},
+		{"set again", "from shlex import quote\nquote = str\n" + call, true},
+		{"set again, unpacked", "from shlex import quote\nquote, b = str, 1\n" + call, true},
+		{"a parameter", "from shlex import quote\n\ndef b(x, quote):\n    os.system('echo ' + quote(x))\n", true},
+		{"from urllib", "from urllib.parse import quote\n" + call, true},
+		{"from urllib too", "from shlex import quote\nfrom urllib.parse import quote\n" + call, true},
+		{"from urllib too, in parentheses", "from shlex import quote\nfrom urllib.parse import (\n    quote,\n    unquote,\n)\n" + call, true},
+		{"anything from elsewhere", "from shlex import quote\nfrom helpers import *\n" + call, true},
+		{"another one under its name", "from shlex import join as quote\n" + call, true},
+		{"another one under its name too", "from shlex import quote, join as quote\n" + call, true},
+		{"under another name", "from shlex import quote as q\n" + call, true},
+		{"in a comment", "# from shlex import quote\n" + call, true},
+		{"in a string", "DOC = '''\nfrom shlex import quote\n'''\n" + call, true},
+		{"from another shlex", "from helpers.shlex import quote\n" + call, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile("a.py", lexctx.LangPython, []byte(tc.src))
 			if (len(got) > 0) != tc.reported {
 				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
 			}

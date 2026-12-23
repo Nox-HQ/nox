@@ -190,6 +190,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	}
 	mask := lexctx.MaskNonCode(lang, content)
 	masked, text := string(mask), string(content)
+	src := newCode(lang, masked, text)
 	seen := map[int]bool{}
 	var out []findings.Finding
 	for _, sp := range specs {
@@ -213,7 +214,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			for _, arg := range args[:cmdIndex(sp, lang, args)] {
 				cmdAt += len(arg) + 1
 			}
-			if neutralized(lang, masked, text, m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
+			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
 				continue
 			}
 			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {

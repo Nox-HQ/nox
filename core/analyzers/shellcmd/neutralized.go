@@ -27,8 +27,8 @@ var (
 		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
-	// escapePyRe: from shlex import quote. Elsewhere the bare name says nothing
-	// about a shell.
+	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
+	// Elsewhere the bare name says nothing about a shell.
 	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
 	// asTextRe: a method that writes a value out, behind a conversion.
 	asTextRe = regexp.MustCompile(`^\s*\.\s*(?:to(?:String|Fixed)|ToString)\s*\(\s*\d*\s*\)|^\s*\.to_s\b`)
@@ -50,7 +50,7 @@ var (
 		lexctx.LangJava: castRe, lexctx.LangCSharp: castRe,
 	}
 	// formatRe: a call that writes a number out, and no more.
-	formatRe = regexp.MustCompile(`(?:^|[^\w$.])(?:str|String|strval|String\.valueOf|Integer\.toString|strconv\.Itoa)\s*\(`)
+	formatRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:str|String|strval|String\.valueOf|Integer\.toString|strconv\.Itoa)\s*\(`)
 	// prefixRe: the letters before a Python or C# string.
 	prefixRe = regexp.MustCompile("(^|[^\\w$])[fFrRbBuU]{1,2}([\"'])")
 	// nameRe: a name, with the signs that are part of it.
@@ -73,32 +73,34 @@ var (
 	plainRe = regexp.MustCompile(`^[\s}]*(?:(?:if|elif|elsif|else|unless|for|foreach|while|until|loop|when|case|switch|select|` +
 		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock)\b|default\s*(?::|->)|synchronized\s*\()|` +
 		`\.(?:each|forEach|times|map)\s*\{$`)
-	plainJSRe = regexp.MustCompile(`^[\s}]*(?:(?:if|for|while|switch|case|catch|with)\b|(?:else|do|try|finally|default)\b\s*(?:[^\s(]|$))`)
+	plainJSRe = regexp.MustCompile(`^[\s}]*(?:(?:if|for|while|switch|case|catch|with)(?:[^\w$\x{80}-\x{10ffff}]|$)|` +
+		`(?:else|do|try|finally|default)(?:\s*(?:[{:]|$)|\s+[^\s(]))`)
 	// literalRe: what stands before the brace of an object, not of a block.
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
 
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
-func neutralized(lang lexctx.Lang, mask, text string, at, cmdAt, cmdEnd int) bool {
-	names, converted := unconverted(lang, mask[cmdAt:cmdEnd], text[cmdAt:cmdEnd])
+func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
+	names, converted := c.unconverted(cmdAt, cmdEnd)
 	if len(names) == 0 && !converted {
 		return false
 	}
 	for _, name := range names {
-		if !boundToConversion(lang, mask, text, at, name) {
+		if !c.boundToConversion(at, name) {
 			return false
 		}
 	}
 	return true
 }
 
-// unconverted takes the conversions out of a masked expression, in which a
-// string shows only the values it interpolates. It returns the names left in it,
-// and whether it held a conversion: neither when it holds something it
+// unconverted takes the conversions out of the expression from from to to. On the
+// mask, a string shows only the values it interpolates. It returns the names left
+// in it, and whether it held a conversion: neither when it holds something it
 // cannot read.
-func unconverted(lang lexctx.Lang, expr, text string) (names []string, converted bool) {
-	names, ok := hiddenValues(lang, expr, text)
+func (c code) unconverted(from, to int) (names []string, converted bool) {
+	expr := c.mask[from:to]
+	names, ok := hiddenValues(c.lang, expr, c.text[from:to])
 	if !ok {
 		return nil, false
 	}
@@ -111,14 +113,14 @@ func unconverted(lang lexctx.Lang, expr, text string) (names []string, converted
 	if !ok {
 		return nil, false
 	}
-	if lang == lexctx.LangPython {
+	if c.shellQuote {
 		var quoted bool
 		if rest, quoted, ok = takeOut(escapePyRe, rest); !ok {
 			return nil, false
 		}
 		escapes = escapes || quoted
 	}
-	if re := afterValue[lang]; re != nil && re.MatchString(rest) {
+	if re := afterValue[c.lang]; re != nil && re.MatchString(rest) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
@@ -178,22 +180,21 @@ func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool)
 
 // boundToConversion reports whether name's nearest binding above the call is a
 // conversion, by the rule above.
-func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string) bool {
+func (c code) boundToConversion(at int, name string) bool {
 	bound := `(?:^|[^\w.$@])` + regexp.QuoteMeta(name)
 	bindRe := regexp.MustCompile(bound + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
-	src := code{lang, mask}
-	start, short := lineStart(mask, at)
-	callLine := mask[start:at]
+	start, short := lineStart(c.mask, at)
+	callLine := c.mask[start:at]
 	if !short || functionRe.MatchString(callLine) {
 		return false
 	}
-	until, ok := src.statementEnd(at) // the name may only be read up to here
+	until, ok := c.statementEnd(at) // the name may only be read up to here
 	if !ok {
 		return false
 	}
 	level := lineIndent(callLine + "x")
 	if loopRe.MatchString(callLine) {
-		end, ok := src.loopEnd(at, level)
+		end, ok := c.loopEnd(at, level)
 		if !ok {
 			return false
 		}
@@ -201,30 +202,30 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 	}
 	closed := 0 // blocks that end between the line read and the call
 	if semi := strings.LastIndexByte(callLine, ';'); semi >= 0 {
-		if found, safe := boundOnLine(src, text, start, start+semi, at, until, bindRe, name); found {
+		if found, safe := c.boundOnLine(start, start+semi, at, until, bindRe, name); found {
 			return safe
 		}
 	}
-	if header := blockHeader(callLine, &closed); header != "" && !isPlain(lang, header) {
+	if header := blockHeader(callLine, &closed); header != "" && !isPlain(c.lang, header) {
 		return false
 	}
 	braceAlone := false // the header stands above its brace
 	for n := 0; n < bindingLookback && start > 0; n++ {
 		end := start - 1
-		if start, short = lineStart(mask, end); !short {
+		if start, short = lineStart(c.mask, end); !short {
 			return false
 		}
-		line := mask[start:end]
+		line := c.mask[start:end]
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		indent := lineIndent(line)
 		b := bindRe.FindStringSubmatchIndex(line)
-		if len(b) > 0 && !src.label(start+b[0]+strings.Index(line[b[0]:b[1]], name), len(name)) {
+		if len(b) > 0 && !c.label(start+b[0]+strings.Index(line[b[0]:b[1]], name), len(name)) {
 			if indent > level || closed > 0 { // in a block that has ended
 				return false
 			}
-			return conversionBinding(lang, mask, text, start, end, b, name) && src.onlyRead(name, end, until)
+			return c.conversionBinding(start, end, b, name) && c.onlyRead(name, end, until)
 		}
 		header := blockHeader(line, &closed)
 		if braceAlone {
@@ -233,7 +234,7 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		if braceAlone = header != "" && strings.TrimSpace(header) == "{"; braceAlone {
 			continue
 		}
-		if header != "" && !isPlain(lang, header) {
+		if header != "" && !isPlain(c.lang, header) {
 			return false
 		}
 		if indent >= level && header == "" {
@@ -247,7 +248,7 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 			if indent >= level {
 				loop = -1 // not indented: nothing shows where the loop ends
 			}
-			end, ok := src.loopEnd(at, loop)
+			end, ok := c.loopEnd(at, loop)
 			if !ok {
 				return false
 			}
@@ -260,12 +261,12 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 
 // boundOnLine looks for the binding in the statements from start to end, before
 // the call at at on its own line.
-func boundOnLine(src code, text string, start, end, at, until int, bindRe *regexp.Regexp, name string) (found, safe bool) {
+func (c code) boundOnLine(start, end, at, until int, bindRe *regexp.Regexp, name string) (found, safe bool) {
 	for end > start {
-		from := start + strings.LastIndexByte(src.mask[start:end], ';') + 1
-		if b := bindRe.FindStringSubmatchIndex(src.mask[from:end]); len(b) > 0 {
-			return true, !strings.Contains(src.mask[from:at], "}") &&
-				conversionBinding(src.lang, src.mask, text, from, end, b, name) && src.onlyRead(name, end, until)
+		from := start + strings.LastIndexByte(c.mask[start:end], ';') + 1
+		if b := bindRe.FindStringSubmatchIndex(c.mask[from:end]); len(b) > 0 {
+			return true, !strings.Contains(c.mask[from:at], "}") &&
+				c.conversionBinding(from, end, b, name) && c.onlyRead(name, end, until)
 		}
 		end = from - 1
 	}
@@ -302,8 +303,8 @@ func isPlain(lang lexctx.Lang, header string) bool {
 
 // conversionBinding reports whether the binding at b, on the line from start to
 // end, always runs and consists of conversions and constants.
-func conversionBinding(lang lexctx.Lang, mask, text string, start, end int, b []int, name string) bool {
-	line := mask[start:end]
+func (c code) conversionBinding(start, end int, b []int, name string) bool {
+	line := c.mask[start:end]
 	at := b[0] + strings.Index(line[b[0]:b[1]], name)
 	if op := line[b[2]:b[3]]; op != "" && op != ":" {
 		return false // appended to
@@ -318,10 +319,10 @@ func conversionBinding(lang lexctx.Lang, mask, text string, start, end int, b []
 			return false
 		}
 		value = value[:semi]
-	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || goesOnRe.MatchString(mask[end:]) || strings.Count(t, "(") != strings.Count(t, ")") {
+	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || goesOnRe.MatchString(c.mask[end:]) || strings.Count(t, "(") != strings.Count(t, ")") {
 		return false // goes on below
 	}
-	names, converted := unconverted(lang, value, text[start+from:start+from+len(value)])
+	names, converted := c.unconverted(start+from, start+from+len(value))
 	return converted && len(names) == 0
 }
 
