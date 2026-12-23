@@ -153,6 +153,8 @@ func TestNeutralizedTiming(t *testing.T) {
 		"loops":          {"def a(x):\n    n = int(x)\n", "    for i in x:\n        os.system('kill ' + n)\n"},
 		"one long line":  {"n = int(x)\n", "os.system('kill ' + n); "},
 		"long value":     {"n = ", "int(x) + "},
+		"loops in a row": {"n = int(x)\n", "while n: os.system('kill ' + n); "},
+		"brackets":       {"def a(x):\n    n = int(x)\n", "    f([n, (n, [n, (n\n    while n: os.system('kill ' + n)\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testtiming.Growth{Small: 30_000, Large: 120_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
@@ -259,6 +261,69 @@ func TestNeutralizedStopsAtAFunction(t *testing.T) {
 		{"csharp using", "a.cs", "class A\n{\n    void B(string x)\n    {\n        var n = int.Parse(x);\n        using (var p = Open())\n        {\n            Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n        }\n    }\n}\n", false},
 		{"ruby block", "a.rb", "def a(x)\n  n = Integer(x)\n  Dir.chdir('/tmp') do\n    system(\"kill #{n}\")\n  end\nend\n", false},
 		{"python with", "a.py", "def a(x):\n    n = int(x)\n    with lock:\n        os.system('kill ' + str(n))\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
+
+// A conversion counts only as long as the name keeps the value: however the
+// name is set again between it and the call, or later in the loop around the
+// call, the value is reported.
+func TestNeutralizedSetAgain(t *testing.T) {
+	js := func(between string) string {
+		return "function a(req) {\n  let n = parseInt(req.query.n);\n  " + between + "\n  execSync('kill ' + n);\n}\n"
+	}
+	py := func(between string) string {
+		return "def a(x, req):\n    n = int(x)\n    " + between + "\n    os.system('kill ' + str(n))\n"
+	}
+	jsLoop := func(loop string) string {
+		return "function a(req) {\n  let n = parseInt(req.query.n);\n  " + loop + "\n}\n"
+	}
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		{"js object", "a.js", js("({ n } = req.query);"), true},
+		{"js object, renamed", "a.js", js("({ pid: n } = req.query);"), true},
+		{"js object, with a default", "a.js", js("({ n = 1 } = req.query);"), true},
+		{"js array", "a.js", js("[n] = req.query.list;"), true},
+		{"js array, second", "a.js", js("[, n] = req.query.list;"), true},
+		{"js nested", "a.js", js("({ a: [n] } = req.query);"), true},
+		{"js behind a condition", "a.js", js("if (ok) [n] = req.query.list;"), true},
+		{"js object over lines", "a.js", js("({\n    n,\n  } = req.query);"), true},
+		{"js array over lines", "a.js", js("[\n    n,\n  ] = req.query.list;"), true},
+		{"py tuple", "a.py", py("(n, m) = req"), true},
+		{"py list", "a.py", py("[n, m] = req"), true},
+		{"py with a rest", "a.py", py("n, *m = req"), true},
+		{"py second, in a tuple", "a.py", py("m, (o, n) = req"), true},
+		{"py into a field too", "a.py", py("n, self.m = req"), true},
+		{"php array", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  [$n, $m] = $r;\n  system(\"kill $n\");\n}\n", true},
+		{"php list", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  list($n) = $r;\n  system(\"kill $n\");\n}\n", true},
+		{"ruby group", "a.rb", "def a(x, r)\n  n = Integer(x)\n  (n, m) = r\n  system(\"kill #{n}\")\nend\n", true},
+
+		{"later on the call's line", "a.py", "def a(x, rest):\n    n = int(x)\n    while n:\n        os.system('kill ' + str(n)); n = rest.pop()\n", true},
+		{"loop on one line", "a.js", jsLoop("while (n) { execSync('kill ' + n); n = next(); }"), true},
+		{"py loop on one line", "a.py", "def a(x, rest):\n    n = int(x)\n    while n: os.system('kill ' + str(n)); n = rest.pop()\n", true},
+		{"in the condition below", "a.js", jsLoop("do {\n    execSync('kill ' + n);\n  } while ((n = next()));"), true},
+		{"unpacked further down in the loop", "a.js", jsLoop("while (n) {\n    execSync('kill ' + n);\n    [n] = next();\n  }"), true},
+		{"unpacked over lines in the loop", "a.js", jsLoop("while (n) {\n    execSync('kill ' + n);\n    [\n      n,\n    ] = next();\n  }"), true},
+
+		{"another name", "a.js", js("({ m } = req.query);"), false},
+		{"another name, over lines", "a.js", js("const {\n    m,\n  } = req.query;"), false},
+		{"as an index", "a.js", js("seen[n] = true;"), false},
+		{"as an argument", "a.js", js("const m = f({ n });"), false},
+		{"compared", "a.js", js("if ((n) === 1) log();"), false},
+		{"in an arrow", "a.js", js("const f = (n) => 1;"), false},
+		{"in a condition before another", "a.js", js("if (ok(n)) m = 1;"), false},
+		{"js unpacked as a converted value", "a.js", js("const { m } = f(n);"), false},
+		{"after the loop", "a.js", jsLoop("while (ok) {\n    execSync('kill ' + n);\n  }\n  n = next();"), false},
+		{"after a loop on one line", "a.js", jsLoop("while (ok) { execSync('kill ' + n); }\n  n = next();"), false},
+		{"on the call's line, no loop", "a.js", jsLoop("execSync('kill ' + n); n = next();"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
