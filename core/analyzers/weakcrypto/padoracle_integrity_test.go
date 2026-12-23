@@ -1,6 +1,9 @@
 package weakcrypto
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The rule claims CWE-649 (encrypted input trusted without an integrity check)
 // next to CWE-203, unless the function verifies a MAC before the clause.
@@ -38,6 +41,44 @@ func TestPaddingOracleIntegrityClaim(t *testing.T) {
 		{"swift", "A.swift", "func open(ct: Data, tag: Data) -> String {\n    guard HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: ct, using: key) else { return bad() }\n    let error = decrypt(ct)\n    if error.message.contains(\"bad decrypt\") {\n        return bad(422)\n    }\n    return done()\n}\n", one},
 		{"a check, then a local function", "src/a.js", js("  if (!verifyHmac(ct, tag)) return res.sendStatus(400)\n  const parse = (x) => JSON.parse(x)\n"), one},
 		{"a check outside the block around the try", "src/T.java", "class T {\n  String open(byte[] ct, byte[] tag) throws Exception {\n    if (!MessageDigest.isEqual(mac(ct), tag)) return null;\n    if (ready(ct)) {\n      try {\n        return new String(cipher.doFinal(ct));\n      } catch (BadPaddingException e) {\n        return \"padding\";\n      }\n    }\n    return null;\n  }\n}\n", one},
+		// A clause at its function's own indentation, or outside any function.
+		{"ruby rescue on the method, check in the method above", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\n\ndef open(ct)\n  decrypt(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n", both},
+		{"ruby rescue on the method, condition inside", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\n\ndef open(ct)\n  decrypt(ct)\nrescue StandardError => e\n  if e.message.include?('bad decrypt')\n    return 'padding'\n  end\nend\n", both},
+		{"ruby rescue on the method, its own check", "a.rb", "def open(ct, tag)\n  raise Bad unless OpenSSL.secure_compare(mac(ct), tag)\n  decrypt(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n", one},
+		{"ruby rescue on the method, condition inside, its own check", "a.rb", "def open(ct, tag)\n  raise Bad unless OpenSSL.secure_compare(mac(ct), tag)\n  decrypt(ct)\nrescue StandardError => e\n  if e.message.include?('bad decrypt')\n    return 'padding'\n  end\nend\n", one},
+		{"promise catch, its function's check", "src/a.js", "function open(ct, tag, res) {\n  if (!verifyHmac(ct, tag)) return res.sendStatus(400)\n  return decrypt(ct).catch((err) => {\n    if (err.message.includes('bad decrypt')) {\n      return res.sendStatus(422)\n    }\n  })\n}\n", one},
+		{"route callback, check in the route above", "src/a.js", "router.post('/hook', (req, res) => {\n  if (!crypto.timingSafeEqual(a, b)) return res.sendStatus(400)\n})\nrouter.post('/open', (req, res) => {\n  try {\n    decrypt(req.body.ct)\n  } catch (err) {\n    if (err.message.includes('bad decrypt')) {\n      return res.sendStatus(422)\n    }\n  }\n})\n", both},
+		{"ruby top level, check in a method", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\nbegin\n  decrypt(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n", both},
+		{"python top level, check in a function", "a.py", "def same(a, b):\n    return hmac.compare_digest(a, b)\n\ntry:\n    decrypt(ct)\nexcept PaddingError as e:\n    raise SystemExit('padding')\n", both},
+		{"python top level, check in a function with long parameters", "a.py", "def same(\n    a,\n    b,\n):\n    return hmac.compare_digest(a, b)\n\ntry:\n    decrypt(ct)\nexcept PaddingError as e:\n    raise SystemExit('padding')\n", both},
+		{"python top level, its own check", "a.py", "if not hmac.compare_digest(sign(ct), tag):\n    raise SystemExit('forged')\ntry:\n    decrypt(ct)\nexcept PaddingError as e:\n    raise SystemExit('padding')\n", one},
+		{"node top level, check in a function", "src/a.js", "function same(a, b) {\n  return crypto.timingSafeEqual(a, b)\n}\ntry {\n  decrypt(ct)\n} catch (err) {\n  if (err.message.includes('bad decrypt')) {\n    throw new Error('padding')\n  }\n}\n", both},
+		{"a check inside the try", "a.py", "def open_token(ct, tag):\n    try:\n        log(ct)\n        check_mac(ct, tag)\n        return decrypt(ct)\n    except PaddingError as e:\n        return error(422)\n", one},
+		{"a check inside a long try", "a.py", "def open_token(ct, tag):\n    try:\n" + strings.Repeat("        step()\n", 40) + "        check_mac(ct, tag)\n        return decrypt(ct)\n    except PaddingError as e:\n        return error(422)\n", both},
+		{"node top level, check in an arrow function", "src/a.js", "const same = (a, b) => {\n  return crypto.timingSafeEqual(a, b)\n}\ntry {\n  decrypt(ct)\n} catch (err) {\n  if (err.message.includes('bad decrypt')) {\n    throw new Error('padding')\n  }\n}\n", both},
+		{"a check in a callback", "src/a.js", js("  const known = keys.some((k) => {\n    log(k)\n    return crypto.timingSafeEqual(mac(k, ct), tag)\n  })\n  if (!known) return res.sendStatus(400)\n"), both},
+		{"a check in a nested function that is never the clause's", "a.py", "def open_token(ct):\n    def same(a, b):\n        return hmac.compare_digest(a, b)\n    try:\n        return decrypt(ct)\n    except PaddingError as e:\n        return error(422)\n", both},
+		// Classes and modules hold functions the clause does not run.
+		{"ruby class above top-level code", "a.rb", "class Mac\n  def same(a, b)\n    OpenSSL.secure_compare(a, b)\n  end\nend\nbegin\n  decrypt(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n", both},
+		{"ruby class between two methods", "a.rb", "module Tokens\n  def self.same(a, b)\n    OpenSSL.secure_compare(a, b)\n  end\n  class Box\n    LIMIT = 3\n  end\n  def self.open(ct)\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", both},
+		{"clause in a class body, check in the method above the class", "a.py", "def outer(a, b):\n    hmac.compare_digest(a, b)\n    class Box:\n        try:\n            decrypt(ct)\n        except PaddingError as e:\n            raise SystemExit('padding')\n", both},
+		{"java method with a header on several lines", "src/T.java", "class T {\n  boolean same(byte[] a, byte[] b) { return MessageDigest.isEqual(a, b); }\n  boolean also(byte[] a, byte[] b) {\n    return MessageDigest.isEqual(a, b);\n  }\n  String open(\n      byte[] ct,\n      int n) throws Exception {\n    try {\n      return new String(cipher.doFinal(ct));\n    } catch (BadPaddingException e) {\n      return \"padding\";\n    }\n  }\n}\n", both},
+		{"ruby begin in a method, its own check", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\ndef open(ct, tag)\n  return unless OpenSSL.secure_compare(mac(ct), tag)\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", one},
+		{"ruby begin in a method, check in the method above", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\ndef open(ct)\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", both},
+		{"ruby begin with the check in it", "a.rb", "def open(ct, tag)\n  begin\n    check_mac(ct, tag)\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", one},
+		{"ruby block with the check in it", "a.rb", "def open(all)\n  all.each do |ct, tag|\n    check_mac(ct, tag)\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", one},
+		{"ruby block, check in a method beside it", "a.rb", "def same(a, b)\n  OpenSSL.secure_compare(a, b)\nend\nall.each do |ct|\n  decrypt(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n", both},
+		{"a helper with a name that does not say", "a.py", "def ensure(ct, tag):\n    if not hmac.compare_digest(sign(ct), tag):\n        raise Forged()\n\ndef open_token(ct, tag):\n    ensure(ct, tag)\n    try:\n        return decrypt(ct)\n    except PaddingError as e:\n        return error(422)\n", both},
+		{"a check in a condition on several lines", "src/a.js", js("  if (\n    !crypto.timingSafeEqual(mac(iv, ct), tag)\n  ) {\n    return res.sendStatus(400)\n  }\n"), one},
+		{"a check assigned on the next line", "src/a.js", js("  const same =\n    crypto.timingSafeEqual(mac(iv, ct), tag)\n  if (!same) return res.sendStatus(400)\n"), one},
+		{"a check in an arrow passed to a call on one line", "src/a.js", js("  if (!keys.some((k) => crypto.timingSafeEqual(mac(k, ct), tag))) return res.sendStatus(400)\n"), one},
+		{"a one-line function beside top-level code", "src/a.js", "function same(a, b) { return crypto.timingSafeEqual(a, b) }\ntry {\n  decrypt(ct)\n} catch (err) {\n  if (err.message.includes('bad decrypt')) {\n    throw new Error('padding')\n  }\n}\n", both},
+		{"a condition above a function with a check", "a.py", "if DEBUG:\n    log()\ndef same(a, b):\n    return hmac.compare_digest(a, b)\ntry:\n    decrypt(ct)\nexcept PaddingError as e:\n    raise SystemExit('padding')\n", both},
+		{"a check where the route is set up", "src/a.js", "checkSignature(library)\nrouter.post('/open', (req, res) => {\n\n  try {\n    decrypt(req.body.ct)\n  } catch (err) {\n    if (err.message.includes('bad decrypt')) {\n      return res.sendStatus(422)\n    }\n  }\n})\n", both},
+		{"a check where a lambda is set up", "src/A.kt", "checkSignature(library)\nhandlers.add { ct ->\n  try {\n    decrypt(ct)\n  } catch (e: BadPaddingException) {\n    return bad(422)\n  }\n}\n", both},
+		{"a check in a field above the method", "src/T.java", "class T {\n  static final boolean OK = checkSignature(LIBRARY);\n  String open(byte[] ct) throws Exception {\n    try {\n      return new String(cipher.doFinal(ct));\n    } catch (BadPaddingException e) {\n      return \"padding\";\n    }\n  }\n}\n", both},
+		{"a check above the module", "a.rb", "check_signature(LIBRARY)\nmodule Tokens\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", both},
+		{"a one-line arrow function beside top-level code", "src/a.js", "const same = (a, b) => crypto.timingSafeEqual(a, b)\ntry {\n  decrypt(ct)\n} catch (err) {\n  if (err.message.includes('bad decrypt')) {\n    throw new Error('padding')\n  }\n}\n", both},
 		// Not checks of this ciphertext.
 		{"a check in the python function above", "a.py", "def same(a, b):\n    return hmac.compare_digest(a, b)\n" + py(""), both},
 		{"a check in the function above, blank line between", "src/a.js", "function other(a, b) {\n  return crypto.timingSafeEqual(a, b)\n}\n" + js("\n"), both},

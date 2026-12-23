@@ -22,10 +22,21 @@ var (
 		`|\bArrays\.equals\s*\([^\n]*(?:[Mm]ac|MAC)` +
 		`|\b(?:\w*mac)\.verify\s*\(` +
 		`|\b\w*(?:[Vv]erif|[Cc]heck|[Vv]alid)\w*(?:mac|Mac|MAC|[Ss]ignature)(?:[A-Z_]\w*)?\s*\(`)
-	// methodRe: the first line of a method in a language with no keyword for
-	// it; blockRe: a statement that looks like one.
-	methodRe = regexp.MustCompile(`^\s*[\w<>\[\], @.?]+\([^;]*\{\s*$`)
+	// methodRe: the start of a method in a language with no keyword for it;
+	// blockRe: a statement that looks like one.
+	methodRe = regexp.MustCompile(`^\s*[\w<>\[\], @.?]+\([^;{}]*\)[^(){};]*\{`)
 	blockRe  = regexp.MustCompile(`\b(?:if|else|for|foreach|while|switch|try|catch|using|synchronized|lock|with|new)\b`)
+	// declaredRe: a function with a name, not one passed to a call. typeRe: a
+	// class or another body that holds functions.
+	declaredRe = regexp.MustCompile(`^\s*(?:[\w@]+\s+)*(?:def|func|fun|fn|function)\b|=\s*(?:async\s+)?(?:function\b|\([^()]*\)[^=()]*=>|\w+\s*=>)`)
+	typeRe     = regexp.MustCompile(`^\s*(?:[\w@]+\s+)*(?:class|module|struct|trait|impl|interface|object|namespace|extension|enum)(?:\s+[\w<]|\s*\{)`)
+	// guardRe: a line whose block runs in place: a condition, a loop, a try, or
+	// an assignment continued on the next line.
+	guardRe = regexp.MustCompile(`^[\s}]*(?:if|elif|elsif|else|unless|guard|for|foreach|while|try|with|using|synchronized|lock)\b|=\s*$`)
+	// rescueRe, blockStartRe: a Ruby clause, and a block it may belong to that
+	// is not a method.
+	rescueRe     = regexp.MustCompile(`^\s*rescue\b`)
+	blockStartRe = regexp.MustCompile(`\bbegin\s*$|\bdo\b\s*(?:\|[^|]*\|)?\s*$`)
 )
 
 // macCheckLines returns the lines of code that verify a MAC. It is read once a
@@ -38,19 +49,64 @@ func macCheckLines(code string) map[int]bool {
 	return lineNumbers(code, at)
 }
 
-// paddingCWEs is what the rule claims for the clause at lines[i].
+// paddingCWEs is what the rule claims for the clause at lines[i]. It walks up
+// to the start of the function or class the clause is in, and leaves CWE-649 out
+// only for a check that plainly runs before the clause: one at the clause's own
+// depth or further out, or one in a block that runs in place. Where that is not
+// clear it claims both.
 func paddingCWEs(lines []string, macChecks map[int]bool, i int) string {
 	level := indentOf(lines[i])
+	// A Ruby method's own rescue stands at the indentation of its def.
+	ownRescue := rescueRe.MatchString(lines[i])
+	inner := false // a check in the block being passed, whose opener is not known
 	for j := i - 1; j >= max(0, i-clauseLookback); j-- {
-		if macChecks[j] {
+		line, indent := lines[j], indentOf(lines[j])
+		if strings.TrimSpace(line) == "" || indent > level {
+			inner = inner || macChecks[j]
+			continue
+		}
+		// The patterns run only where they decide something: files repeat
+		// clauses, and each looks back over the same lines.
+		if macChecks[j] && !declaresFunction(line) || inner && guardRe.MatchString(line) {
 			return paddingAnswerCWE
 		}
-		if indent := indentOf(lines[j]); indent < level && strings.Trim(lines[j], " \t\r{") != "" {
-			level = indent
-			if functionRe.MatchString(lines[j]) || methodRe.MatchString(lines[j]) && !blockRe.MatchString(lines[j]) {
-				break
+		if ownRescue {
+			switch {
+			case declaresFunction(line):
+				return claim(inner)
+			case blockStartRe.MatchString(line):
+				if inner {
+					return paddingAnswerCWE
+				}
+				ownRescue = false
 			}
+		}
+		inner = false
+		if indent < level {
+			if opensScope(line) {
+				return paddingOracleCWEs
+			}
+			level, ownRescue = indent, rescueRe.MatchString(line)
 		}
 	}
 	return paddingOracleCWEs
+}
+
+func claim(checked bool) string {
+	if checked {
+		return paddingAnswerCWE
+	}
+	return paddingOracleCWEs
+}
+
+// opensScope reports whether line starts a function, named or not, or a class.
+// A clause does not, though its arrow may look it: `rescue E => e`,
+// `.catch((e) => {`.
+func opensScope(line string) bool {
+	return functionRe.MatchString(line) && !clauseRe.MatchString(line) || declaresFunction(line) || typeRe.MatchString(line)
+}
+
+// declaresFunction reports whether line starts a function with a name.
+func declaresFunction(line string) bool {
+	return declaredRe.MatchString(line) || methodRe.MatchString(line) && !blockRe.MatchString(line[:strings.IndexByte(line, '{')])
 }
