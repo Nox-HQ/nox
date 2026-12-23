@@ -88,9 +88,15 @@ func matchLines(re *regexp.Regexp, code string) map[int]bool {
 }
 
 // checkedInLine reports whether the clause on line i stands behind its whole
-// try, and that try always verifies a MAC before it decrypts.
+// try, and that try always verifies a MAC before it decrypts. A line with more
+// than one try is not clear: any of them may own the clause.
 func (o *checkOrder) checkedInLine(i int) bool {
-	body := tryBody(o.lines[i])
+	line := o.lines[i]
+	try, clause := tryRe.FindAllStringIndex(line, 2), clauseRe.FindStringIndex(line)
+	if len(try) != 1 || len(clause) == 0 || clause[0] < try[0][1] {
+		return false
+	}
+	body := line[try[0][1]:clause[0]]
 	if !checksFirst(body) {
 		return false
 	}
@@ -103,34 +109,6 @@ func (o *checkOrder) checkedInLine(i int) bool {
 	since := before[branch[len(branch)-1][1]:]
 	return strings.Count(since, "(") > strings.Count(since, ")") ||
 		strings.ContainsAny(since, ";}") && strings.Count(since, "{") <= strings.Count(since, "}")
-}
-
-// tryBody returns what stands on line between the try that owns its padding
-// clause and that try's first clause, or "" if they are not both there. Tries
-// that were closed before the clause, or are inside it, are not the owner.
-func tryBody(line string) string {
-	clauses := clauseRe.FindAllStringIndex(line, -1)
-	for i, c := range clauses {
-		next := len(line)
-		if i+1 < len(clauses) {
-			next = clauses[i+1][0]
-		}
-		head, _, _ := strings.Cut(line[c[1]:next], "{")
-		if !typedPaddingRe.MatchString(head) {
-			continue
-		}
-		tries, open, end := tryRe.FindAllStringIndex(line[:c[0]], -1), 0, c[0]
-		for k := len(tries) - 1; k >= 0; k-- {
-			from := tries[k][1]
-			open += strings.Count(line[from:end], "{") - strings.Count(line[from:end], "}")
-			end = from
-			if open == 0 {
-				return line[from : from+clauseRe.FindStringIndex(line[from:])[0]]
-			}
-		}
-		return ""
-	}
-	return ""
 }
 
 // paddingCWEs is what the rule claims for the clause at lines[i]. It walks up
