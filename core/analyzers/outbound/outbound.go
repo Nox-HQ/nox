@@ -114,7 +114,7 @@ func operatorPath(path string) bool {
 // or a variable named for an address a user supplies.
 var urlField = regexp.MustCompile(`^(?:` +
 	`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.(?:get)?[A-Za-z]*(?:[Uu]rl|URL|[Uu]ri)(?:\(\))?` +
-	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
+	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|photo|logo|asset|media|file|document|attachment|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
 	`(?:Url|URL|Uri|_url|_uri)` + `)$`)
 
 // urlKey is a request parameter's name that names a URL or its host: url,
@@ -206,8 +206,11 @@ func unwrap(e string) string {
 // assigned from one of these in the window above (up to three hops).
 func userURL(expr, window string, depth int) bool {
 	e := unwrap(expr)
-	if configured.MatchString(e) {
+	if configured.MatchString(e) && !configRecord(e, window) {
 		return false
+	}
+	if m := nullDefault.FindStringSubmatch(e); m != nil && depth < 3 {
+		return userURL(m[1]+m[2], window, depth+1)
 	}
 	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
@@ -238,6 +241,41 @@ func userURL(expr, window string, depth int) bool {
 // environment, a base URL, a constant-style name, or the URL a connection
 // already opened (http.getURL(), the base of a redirect).
 var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\.env|properties|props|conf|options|cfg)\b|baseurl|base_url|api_?url|apiurl|^this\.|^self\.|^(?:http|conn|connection|urlConnection|con|response|resp)\.getURL\(\))|^[A-Z][A-Z0-9_]*$`)
+
+// configRecord reports whether e is the URL of a user's record that is only
+// called config: WebhookConfig config, passed to this method or taken from a
+// list. Settings of the operator arrive as a field, or are passed to a
+// constructor or a @Bean method.
+func configRecord(e, window string) bool {
+	name, field, ok := strings.Cut(e, ".")
+	if !ok || !configName.MatchString(name) || configured.MatchString(field) {
+		return false
+	}
+	const kind = `(?:Webhook|Hook|Callback|Feed|Subscription|Endpoint)\w*`
+	decls := regexp.MustCompile(`\b`+kind+`\s+`+name+`\s*[,):]|[(,]\s*`+name+`\s*:\s*`+kind).FindAllStringIndex(window, -1)
+	if decls == nil {
+		return false
+	}
+	at := decls[len(decls)-1][0]
+	if window[at] == '(' {
+		at++
+	}
+	open := openBefore(window, at)
+	if open < 0 {
+		return false
+	}
+	header := window[strings.LastIndexAny(window[:open], ";{}")+1 : open]
+	return !settingsHeader.MatchString(header)
+}
+
+var (
+	// settingsHeader is a method that receives the operator's settings: a @Bean,
+	// or a constructor, which has no return type.
+	settingsHeader = regexp.MustCompile(`@Bean\b|(?:^|\n)\s*(?:(?:public|protected|private)\s+)?[A-Z]\w*\s*$|\bclass\s+\w+\s*$|\bconstructor\s*$`)
+	configName     = regexp.MustCompile(`^(?:config|cfg|conf|settings|properties|props|options)$`)
+	// nullDefault gives a missing value a default: u == null ? "" : u.trim().
+	nullDefault = regexp.MustCompile(`^[\w$.()]+\s*(?:==\s*null\s*\?[^:?]*:\s*([^:?]+)|!=\s*null\s*\?\s*([^:?]+):[^:?]*)$`)
+)
 
 // destinationCheck is a validation of the destination before the request.
 //
@@ -1144,6 +1182,8 @@ var javaCalls = []callSpec{
 	{re: regexp.MustCompile(`\bnew\s+URL\s*\(`), parse: true},
 	{re: regexp.MustCompile(`\b(?:restTemplate|RT|rest|template)\.(?:getForObject|getForEntity|postForObject|postForEntity|exchange|put|delete)\s*\(`)},
 	{re: regexp.MustCompile(`\.target\s*\(`)},
+	// OkHttp: new Request.Builder().header(…).url(u).
+	{re: regexp.MustCompile(`\bRequest\.Builder\s*\(\s*\)(?:\s*\.\w+\s*\([^()]*\))*\s*\.url\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.(?:GET|POST|PUT|DELETE)\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.newBuilder\s*\(`)},
 }
