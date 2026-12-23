@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/internal/testtiming"
 )
@@ -146,8 +147,10 @@ func TestNeutralizedValues(t *testing.T) {
 	}
 }
 
-// Every call looks back for its values, over lines and over one long line.
-func TestNeutralizedTiming(t *testing.T) {
+// Every call looks back for its values, over lines and over one long line. The
+// work is counted, not timed: it must grow with the file, not with its square.
+func TestNeutralizedWork(t *testing.T) {
+	const size = 10_000
 	for name, tc := range map[string]struct{ head, unit string }{
 		"lines":          {"def a(x):\n", "    n = int(x)\n    os.system('kill ' + str(n))\n"},
 		"calls in a row": {"def a(x):\n    n = int(x)\n", "    os.system('kill ' + str(n))\n"},
@@ -158,16 +161,36 @@ func TestNeutralizedTiming(t *testing.T) {
 		"nesting":        {"def a(x):\n    n = int(x)\n", "    f(((((((((((((((((((((((((((((((((n,n,n\n    os.system('kill ' + n)\n"},
 		"one use a word": {"def a(x):\n    n = int(x)\n    g(", "n, n, [n], "},
 		"brackets":       {"def a(x):\n    n = int(x)\n", "    f([n, (n, [n, (n\n    while n: os.system('kill ' + n)\n"},
+		"in one list":    {"def a(x):\n    n = int(x)\n    f([\n", "    os.system('kill ' + n),\n"},
+		"quote":          {"from shlex import quote\n", "os.system('kill ' + quote(x)); f(quote, x)\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			testtiming.Growth{Small: 30_000, Large: 120_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
+			work := func(size int) workcount.Counts {
 				src := []byte(tc.head + strings.Repeat(tc.unit, size/len(tc.unit)))
-				start := time.Now()
+				stop := workcount.Start()
 				ScanFile("a.py", lexctx.LangPython, src)
-				return time.Since(start)
-			})
+				return stop()
+			}
+			small, large := work(size), work(4*size)
+			for _, k := range workcount.Kinds() {
+				// Four times the bytes: linear is 4 times the work, quadratic 16.
+				if large[k] > 6*max(small[k], size) {
+					t.Errorf("%v: %d for %d KB, %d for %d KB", k, small[k], size/1000, large[k], 4*size/1000)
+				}
+			}
 		})
 	}
+}
+
+// The clock sees what the counters do not count, once, over ordinary calls.
+func TestNeutralizedTiming(t *testing.T) {
+	const unit = "    n = int(x)\n    if n:\n        os.system('kill ' + str(n) + x)\n"
+	testtiming.Growth{Small: 20_000, Large: 80_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
+		src := []byte("def a(x):\n" + strings.Repeat(unit, size/len(unit)))
+		start := time.Now()
+		ScanFile("a.py", lexctx.LangPython, src)
+		return time.Since(start)
+	})
 }
 
 // A conversion outside a function says nothing about a parameter of the same

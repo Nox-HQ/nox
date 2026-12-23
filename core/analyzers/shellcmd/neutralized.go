@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -178,11 +179,20 @@ func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool)
 	return names, true
 }
 
+// bindingRe matches an assignment to name.
+func (c code) bindingRe(name string) *regexp.Regexp {
+	re := c.bindings[name]
+	if re == nil {
+		re = regexp.MustCompile(`(?:^|[^\w.$@])` + regexp.QuoteMeta(name) + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
+		c.bindings[name] = re
+	}
+	return re
+}
+
 // boundToConversion reports whether name's nearest binding above the call is a
 // conversion, by the rule above.
 func (c code) boundToConversion(at int, name string) bool {
-	bound := `(?:^|[^\w.$@])` + regexp.QuoteMeta(name)
-	bindRe := regexp.MustCompile(bound + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
+	bindRe := c.bindingRe(name)
 	start, short := lineStart(c.mask, at)
 	callLine := c.mask[start:at]
 	if !short || functionRe.MatchString(callLine) {
@@ -216,6 +226,7 @@ func (c code) boundToConversion(at int, name string) bool {
 			return false
 		}
 		line := c.mask[start:end]
+		workcount.Add(workcount.ValueScan, len(line))
 		if strings.TrimSpace(line) == "" {
 			continue
 		}

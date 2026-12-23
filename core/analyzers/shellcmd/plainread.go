@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -57,11 +58,12 @@ func wordSet(words string) map[string]bool {
 type code struct {
 	lang       lexctx.Lang
 	mask, text string
-	shellQuote bool // Python: quote is the one from shlex or pipes
+	bindings   map[string]*regexp.Regexp // bindingRe by name
+	shellQuote bool                      // Python: quote is the one from shlex or pipes
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
-	c := code{lang: lang, mask: mask, text: text}
+	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
 }
@@ -99,6 +101,7 @@ func (c code) importsShellQuote() bool {
 // onlyCalled reports whether every use of name between from and to calls it or
 // plainly only reads it.
 func (c code) onlyCalled(name string, from, to int) bool {
+	workcount.Add(workcount.ValueScan, to-from)
 	reads := 0
 	for i := from; ; i += len(name) {
 		next := strings.Index(c.mask[i:to], name)
@@ -126,6 +129,7 @@ func (c code) onlyCalled(name string, from, to int) bool {
 // onlyRead reports whether every use of name between from and to plainly only
 // reads it.
 func (c code) onlyRead(name string, from, to int) bool {
+	workcount.Add(workcount.ValueScan, to-from)
 	uses := 0
 	for i := from; ; i += len(name) {
 		next := strings.Index(c.mask[i:to], name)
@@ -259,6 +263,7 @@ func (c code) bracketReads(open int) (reads, climb bool) {
 			return false, false // a block
 		}
 	}
+	workcount.Add(workcount.ValueScan, maxBracket)
 	end := matchClose([]byte(c.mask[open:min(len(c.mask), open+maxBracket)]), 0)
 	if end < 0 {
 		return false, false
@@ -320,8 +325,9 @@ func (c code) pythonCase(open int) bool {
 
 // opener returns the offset of the innermost bracket open at at, or -1.
 func (c code) opener(at int) int {
-	depth := 0
-	for i := at - 1; i >= 0 && i > at-maxBracket; i-- {
+	depth, i := 0, at-1
+	defer func() { workcount.Add(workcount.ValueScan, at-i) }()
+	for ; i >= 0 && i > at-maxBracket; i-- {
 		switch c.mask[i] {
 		case ')', ']', '}':
 			depth++
@@ -348,8 +354,9 @@ func (c code) statementEnd(at int) (end int, ok bool) {
 			return 0, false
 		}
 	}
-	depth := around
-	for i := at; i < len(c.mask); i++ {
+	depth, i := around, at
+	defer func() { workcount.Add(workcount.ValueScan, i-at) }()
+	for ; i < len(c.mask); i++ {
 		if i-at > maxStatement {
 			return 0, false
 		}
@@ -377,6 +384,7 @@ func (c code) loopEnd(at, indent int) (end int, ok bool) {
 	for n := 0; next >= 0; n++ {
 		end = at + next
 		line, _, _ := strings.Cut(c.mask[end+1:min(len(c.mask), end+1+maxLine)], "\n")
+		workcount.Add(workcount.ValueScan, len(line))
 		blank := strings.TrimSpace(line) == ""
 		if !blank && lineIndent(line) <= indent {
 			if strings.HasPrefix(strings.TrimSpace(line), "}") {

@@ -188,6 +188,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if specs == nil {
 		return nil
 	}
+	defer lexctx.Pin(content)() // each finding asks for its line
 	mask := lexctx.MaskNonCode(lang, content)
 	masked, text := string(mask), string(content)
 	src := newCode(lang, masked, text)
