@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CRYPTO-005 (padding oracle) leaves CWE-649 out only when the integrity check always runs before the decryption ([#1403](https://github.com/Nox-HQ/nox/issues/1403)). A check after the decryption in the same `try` no longer counts, as a padding error skips it, nor does one in a condition's branch, such as `if tag: check_mac(ct, tag)`. A `try` that checks, decrypts and catches on one line is now read as checked. Which code is reported does not change, and all 68 findings on RealVuln dev keep both CWEs.
+
 ## [1.74.0] - 2026-12-23
 
 ### Added
