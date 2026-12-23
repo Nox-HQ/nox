@@ -51,6 +51,8 @@ var (
 	hiddenRe      = regexp.MustCompile(`^(?:\$([A-Za-z_]\w*)|\$?\{(\w+)(?::[^{}]*)?\})`)
 
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
+	// goesOnRe: the next line starts with an operator that brings in another value.
+	goesOnRe  = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
 	controlRe = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
 	loopRe    = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
 	// headerRe: a block header that can bind a name without a "=".
@@ -196,7 +198,7 @@ func conversionBinding(lang lexctx.Lang, mask, text string, start, end int, b []
 			return false
 		}
 		value = value[:semi]
-	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || continuesOnNextLine(mask[end:]) {
+	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || goesOnRe.MatchString(mask[end:]) || strings.Count(t, "(") != strings.Count(t, ")") {
 		return false // goes on below
 	}
 	names, converted := unconverted(lang, value, text[start+from:start+from+len(value)])
