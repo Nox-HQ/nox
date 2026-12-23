@@ -36,42 +36,94 @@ var (
 	// guardRe: a line whose block runs in place: a condition, a loop, a try, or
 	// an assignment continued on the next line.
 	guardRe = regexp.MustCompile(`^[\s}]*(?:if|elif|elsif|else|unless|guard|for|foreach|while|try|with|using|synchronized|lock)\b|=\s*$`)
+	// optionalRe: a line whose block may be skipped, unless the line breaks off
+	// inside its condition.
+	optionalRe = regexp.MustCompile(`^[\s}]*(?:if|elif|elsif|else|unless|guard)\b`)
+	unendedRe  = regexp.MustCompile(`(?:\(|&&|\|\||,|\b(?:and|or|not|if|elif|elsif|unless|guard))\s*\\?\s*$`)
+	// decryptCallRe: a call that decrypts, not one that makes a decryptor.
+	decryptCallRe = regexp.MustCompile(`\b\w*[Dd]ecrypt(?:[A-Z_]\w*)?\s*\(|(?i:cipher)\w*\.(?:doFinal|final|finalize)\s*\(`)
+	tryRe         = regexp.MustCompile(`\b(?:try|begin)\b`)
 	// rescueRe, blockStartRe: a Ruby clause, and a block it may belong to that
 	// is not a method.
 	rescueRe     = regexp.MustCompile(`^\s*rescue\b`)
 	blockStartRe = regexp.MustCompile(`\bbegin\s*$|\bdo\b\s*(?:\|[^|]*\|)?\s*$`)
 )
 
-// macCheckLines returns the lines of code that verify a MAC. code has its
-// comments and strings blanked: a log message may name a check. It is read once
-// a file, as neighbouring clauses look back over the same lines.
-func macCheckLines(code string) map[int]bool {
+// checkOrder is what the claim reads of a file: the lines that verify a MAC and
+// the lines that decrypt. It is read once, as neighbouring clauses look back
+// over the same lines.
+type checkOrder struct {
+	lines            []string
+	checks, decrypts map[int]bool
+}
+
+// readCheckOrder reads code that has its comments and strings blanked: a log
+// message may name a check.
+func readCheckOrder(code string) *checkOrder {
+	return &checkOrder{strings.Split(code, "\n"), matchLines(macCheckRe, code), matchLines(decryptCallRe, code)}
+}
+
+func matchLines(re *regexp.Regexp, code string) map[int]bool {
 	var at []int
-	for _, m := range macCheckRe.FindAllStringIndex(code, -1) {
+	for _, m := range re.FindAllStringIndex(code, -1) {
 		at = append(at, m[0])
 	}
 	return lineNumbers(code, at)
 }
 
+// checkedInLine reports whether the clause on line i stands behind its whole
+// try, and that try verifies a MAC before it decrypts.
+func (o *checkOrder) checkedInLine(i int) bool {
+	line := o.lines[i]
+	try := tryRe.FindAllStringIndex(line, -1)
+	if len(try) == 0 {
+		return false
+	}
+	body := line[try[len(try)-1][1]:]
+	clause := clauseRe.FindStringIndex(body)
+	if clause == nil {
+		return false
+	}
+	check := macCheckRe.FindStringIndex(body[:clause[0]])
+	if len(check) == 0 {
+		return false
+	}
+	return !decryptCallRe.MatchString(body[:check[0]])
+}
+
 // paddingCWEs is what the rule claims for the clause at lines[i]. It walks up
 // to the start of the function or class the clause is in, and leaves CWE-649 out
 // only for a check that plainly runs before the clause: one at the clause's own
-// depth or further out, or one in a block that runs in place. Where that is not
-// clear it claims both.
-func paddingCWEs(lines []string, macChecks map[int]bool, i int) string {
+// depth or further out, or one in a block that runs in place. A check that comes
+// after the decryption in its block, where the padding error skips it, does not
+// count, nor does one in a condition's branch. Where that is not clear it claims
+// both.
+func paddingCWEs(lines []string, order *checkOrder, i int) string {
+	if order.checkedInLine(i) {
+		return paddingAnswerCWE
+	}
 	level := indentOf(lines[i])
 	// A Ruby method's own rescue stands at the indentation of its def.
 	ownRescue := rescueRe.MatchString(lines[i])
-	inner := false // a check in the block being passed, whose opener is not known
+	// A check in the block being passed, whose opener is not known, and the
+	// indentation of the outermost line seen so far that leads to it.
+	inner, innerAt := false, 0
 	for j := i - 1; j >= max(0, i-clauseLookback); j-- {
 		line, indent := lines[j], indentOf(lines[j])
 		if strings.TrimSpace(line) == "" || indent > level {
-			inner = inner || macChecks[j]
+			switch {
+			case order.checks[j]:
+				inner, innerAt = true, indent
+			case order.decrypts[j]:
+				inner = false
+			case inner && indent < innerAt && strings.TrimSpace(line) != "":
+				inner, innerAt = !skippable(line), indent
+			}
 			continue
 		}
 		// The patterns run only where they decide something: files repeat
 		// clauses, and each looks back over the same lines.
-		if macChecks[j] && !declaresFunction(line) || inner && guardRe.MatchString(line) {
+		if order.checks[j] && !declaresFunction(line) || inner && guardRe.MatchString(line) && !skippable(line) {
 			return paddingAnswerCWE
 		}
 		if ownRescue {
@@ -94,6 +146,13 @@ func paddingCWEs(lines []string, macChecks map[int]bool, i int) string {
 		}
 	}
 	return paddingOracleCWEs
+}
+
+// skippable reports whether line opens a block that may not run. A line that
+// breaks off inside its condition does not open one yet: what follows is the
+// condition, which is read either way.
+func skippable(line string) bool {
+	return optionalRe.MatchString(line) && !unendedRe.MatchString(line)
 }
 
 func claim(checked bool) string {
