@@ -260,8 +260,9 @@ func calleeName(mask []byte, open int) string {
 	return string(mask[start:end])
 }
 
+// isIdent takes every byte outside ASCII for part of a name.
 func isIdent(c byte) bool {
-	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return c >= 0x80 || c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // ownFunction reports whether a bare JS call names a function this file

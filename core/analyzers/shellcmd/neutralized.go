@@ -20,12 +20,22 @@ const (
 )
 
 var (
-	// conversionRe: a call that coerces a value to a number or escapes it, by
-	// its whole name. It ends at the opening parenthesis.
-	conversionRe = regexp.MustCompile(`(?:^|[^\w$.])(?:parseInt|parseFloat|Number|int|float|Integer|Float|intval|floatval|` +
-		`shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote|quote|` +
+	// numberRe and escapeRe: a call that coerces a value to a number, or escapes
+	// it for the shell, by its whole name. It ends at the opening parenthesis.
+	numberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:parseInt|parseFloat|Number|int|float|Integer|Float|intval|floatval|` +
 		`(?:Number|Integer|Long|Double)\.(?:parseInt|parseFloat|parseLong|parseDouble|valueOf)|UUID\.fromString|` +
 		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
+	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
+		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
+	// escapePyRe: from shlex import quote. Elsewhere the bare name says nothing
+	// about a shell.
+	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
+	// asTextRe: a method that writes a value out, behind a conversion.
+	asTextRe = regexp.MustCompile(`^\s*\.\s*(?:to(?:String|Fixed)|ToString)\s*\(\s*\d*\s*\)|^\s*\.to_s\b`)
+	// indexRe: an index or a slice, which may take an escape off again.
+	indexRe = regexp.MustCompile("[\\w)\\]\"'`\\x{80}-\\x{10ffff}]\\s*\\[\\s*[^\\]\\s]")
+	// listRe: the start of an array, whose type is no value.
+	listRe = regexp.MustCompile(`\bnew\s+[Ss]tring\s*\[\s*\d*\s*\]`)
 	// castRe: a cast to a number, up to the value. PHP's dot joins strings, so
 	// there it ends the value. toNumberRe and toNumberRubyRe: a conversion
 	// written after the value.
@@ -44,11 +54,11 @@ var (
 	// prefixRe: the letters before a Python or C# string.
 	prefixRe = regexp.MustCompile("(^|[^\\w$])[fFrRbBuU]{1,2}([\"'])")
 	// nameRe: a name, with the signs that are part of it.
-	nameRe = regexp.MustCompile(`[$@]*[A-Za-z_][\w$]*`)
+	nameRe = regexp.MustCompile(`[$@]*[A-Za-z_\x{80}-\x{10ffff}][\w$\x{80}-\x{10ffff}]*`)
 
 	// hiddenRe: a value inside a string that the mask blanks.
-	kotlinValueRe = regexp.MustCompile(`^\$[{A-Za-z_]`)
-	hiddenRe      = regexp.MustCompile(`^(?:\$([A-Za-z_]\w*)|\$?\{(\w+)(?::[^{}]*)?\})`)
+	kotlinValueRe = regexp.MustCompile(`^\$[{A-Za-z_\x{80}-\x{10ffff}]`)
+	hiddenRe      = regexp.MustCompile(`^(?:\$([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\$?\{(\w+)(?::[^{}]*)?\})`)
 
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
 	// goesOnRe: the next line starts with an operator that brings in another value.
@@ -92,24 +102,24 @@ func unconverted(lang lexctx.Lang, expr, text string) (names []string, converted
 	if !ok {
 		return nil, false
 	}
-	rest := prefixRe.ReplaceAllString(expr, "$1$2")
-	for {
-		loc := conversionRe.FindStringIndex(rest)
-		if loc == nil {
-			break
-		}
-		end := matchClose([]byte(rest), loc[1]-1)
-		if end < 0 {
+	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
+	rest, numbers, ok := takeOut(numberRe, rest)
+	if !ok {
+		return nil, false
+	}
+	rest, escapes, ok := takeOut(escapeRe, rest)
+	if !ok {
+		return nil, false
+	}
+	if lang == lexctx.LangPython {
+		var quoted bool
+		if rest, quoted, ok = takeOut(escapePyRe, rest); !ok {
 			return nil, false
 		}
-		start := loc[0]
-		if !isIdent(rest[start]) {
-			start++
-		}
-		rest, converted = rest[:start]+"0"+rest[end+1:], true
+		escapes = escapes || quoted
 	}
 	if re := afterValue[lang]; re != nil && re.MatchString(rest) {
-		rest, converted = re.ReplaceAllString(rest, "0"), true
+		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
 		if isIdent(m[0]) {
@@ -117,7 +127,31 @@ func unconverted(lang lexctx.Lang, expr, text string) (names []string, converted
 		}
 		return m[:1] + "("
 	})
-	return append(names, nameRe.FindAllString(rest, -1)...), converted
+	names = append(names, nameRe.FindAllString(rest, -1)...)
+	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
+		return nil, false
+	}
+	return names, numbers || escapes
+}
+
+// takeOut replaces the calls re finds with a constant, with a method behind them
+// that only writes the value out. It is not ok when a call does not end.
+func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
+	for {
+		loc := re.FindStringIndex(expr)
+		if loc == nil {
+			return expr, found, true
+		}
+		end := matchClose([]byte(expr), loc[1]-1)
+		if end < 0 {
+			return "", false, false
+		}
+		start := loc[0]
+		if !isIdent(expr[start]) {
+			start++
+		}
+		expr, found = expr[:start]+"0"+asTextRe.ReplaceAllString(expr[end+1:], ""), true
+	}
 }
 
 // hiddenValues returns the names a string interpolates where the mask does not
@@ -166,6 +200,11 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		until = max(until, end)
 	}
 	closed := 0 // blocks that end between the line read and the call
+	if semi := strings.LastIndexByte(callLine, ';'); semi >= 0 {
+		if found, safe := boundOnLine(src, text, start, start+semi, at, until, bindRe, name); found {
+			return safe
+		}
+	}
 	if header := blockHeader(callLine, &closed); header != "" && !isPlain(lang, header) {
 		return false
 	}
@@ -217,6 +256,20 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		level = indent
 	}
 	return false
+}
+
+// boundOnLine looks for the binding in the statements from start to end, before
+// the call at at on its own line.
+func boundOnLine(src code, text string, start, end, at, until int, bindRe *regexp.Regexp, name string) (found, safe bool) {
+	for end > start {
+		from := start + strings.LastIndexByte(src.mask[start:end], ';') + 1
+		if b := bindRe.FindStringSubmatchIndex(src.mask[from:end]); len(b) > 0 {
+			return true, !strings.Contains(src.mask[from:at], "}") &&
+				conversionBinding(src.lang, src.mask, text, from, end, b, name) && src.onlyRead(name, end, until)
+		}
+		end = from - 1
+	}
+	return false, false
 }
 
 // blockHeader returns the part of line up to a brace that is still open at the

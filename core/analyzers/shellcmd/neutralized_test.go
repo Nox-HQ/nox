@@ -429,3 +429,60 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		})
 	}
 }
+
+// Names in any script, an escape that is taken off again, and conversions
+// written in one line with the call.
+func TestNeutralizedShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		{"py name in another script", "a.py", "def a(x, req):\n    os.system('ping -c ' + str(int(x)) + ' ' + 主机)\n", true},
+		{"js name in another script", "a.js", "function a(x, req) {\n  execSync('ping -c ' + parseInt(x) + ' ' + größe)\n}\n", true},
+		{"kotlin name in another script, in the string", "A.kt", "fun a(raw: String, größe: String) {\n    val id = raw.toInt()\n    Runtime.getRuntime().exec(\"job $größe \" + raw.toInt())\n}\n", true},
+		{"kotlin name that goes on in another script", "A.kt", "fun a(raw: String, idß: String) {\n    val id = raw.toInt()\n    Runtime.getRuntime().exec(\"job $idß $id\")\n}\n", true},
+		{"py name that ends like the converted one", "a.py", "def a(x, req):\n    n = req\n    ßn = int(x)\n    os.system('kill ' + n)\n", true},
+		{"py converted name in another script", "a.py", "def a(x, req):\n    größe = int(x)\n    os.system('kill ' + str(größe))\n", false},
+		{"py escaped, then sliced", "a.py", "def a(x, req):\n    os.system('echo ' + shlex.quote(x)[1:-1])\n", true},
+		{"py bound escaped and sliced", "a.py", "def a(x, req):\n    q = shlex.quote(x)[1:-1]\n    os.system('echo ' + q)\n", true},
+		{"py bound escaped, then sliced", "a.py", "def a(x, req):\n    q = shlex.quote(x)\n    os.system('echo ' + q[1:-1])\n", true},
+		{"py escaped, as text, then sliced", "a.py", "def a(x, req):\n    os.system('echo ' + str(shlex.quote(x))[1:-1])\n", true},
+		{"py escaped, then stripped", "a.py", "def a(x, req):\n    os.system('echo ' + shlex.quote(x).strip(\"'\"))\n", true},
+		{"ruby escaped, then sliced", "a.rb", "def a(x)\n  system(\"echo #{Shellwords.escape(x)[1..]}\")\nend\n", true},
+		{"php escaped, then sliced", "a.php", "<?php\nfunction a($x) {\n  system('echo ' . escapeshellarg($x)[1]);\n}\n", true},
+		{"php escaped, then joined", "a.php", "<?php\nfunction a($x) {\n  system('echo ' . escapeshellarg($x) . ' done');\n}\n", false},
+		{"py number, then sliced", "a.py", "def a(x, req):\n    os.system('echo ' + str(int(x))[0:3])\n", false},
+		{"js own quote", "a.js", "function quote(s) { return '\"' + s + '\"' }\nfunction a(x, req) {\n  execSync('echo ' + quote(x))\n}\n", true},
+		{"js shellQuote", "a.js", "function a(x, req) {\n  execSync('echo ' + shellQuote(x))\n}\n", false},
+		{"py quote", "a.py", "from shlex import quote\ndef a(x, req):\n    os.system('echo ' + quote(x))\n", false},
+		{"java array of arguments", "A.java", "class A {\n  void a(String x, String raw) {\n    new ProcessBuilder(new String[]{\"sh\", \"-c\", \"kill \" + Integer.parseInt(x)}).start();\n  }\n}\n", false},
+		{"java array of arguments, one raw", "A.java", "class A {\n  void a(String x, String raw) {\n    new ProcessBuilder(new String[]{\"sh\", \"-c\", \"kill \" + Integer.parseInt(x) + raw}).start();\n  }\n}\n", true},
+		{"java list of arguments", "A.java", "class A {\n  void a(String x, String raw) {\n    new ProcessBuilder(List.of(\"sh\", \"-c\", \"kill \" + Integer.parseInt(x))).start();\n  }\n}\n", false},
+		{"java asList", "A.java", "class A {\n  void a(String x, String raw) {\n    new ProcessBuilder(Arrays.asList(\"sh\", \"-c\", \"kill \" + Integer.parseInt(x))).start();\n  }\n}\n", false},
+		{"java exec with an array", "A.java", "class A {\n  void a(String x, String raw) {\n    Runtime.getRuntime().exec(new String[] {\"sh\", \"-c\", \"kill \" + Integer.parseInt(x)});\n  }\n}\n", false},
+		{"kotlin listOf", "A.kt", "fun a(x: String) {\n    ProcessBuilder(listOf(\"sh\", \"-c\", \"kill \" + x.toInt())).start()\n}\n", false},
+		{"kotlin arrayOf", "A.kt", "fun a(x: String) {\n    Runtime.getRuntime().exec(arrayOf(\"sh\", \"-c\", \"kill \" + x.toInt()))\n}\n", false},
+		{"go list", "a.go", "package a\n\nfunc a(x string) {\n	n, _ := strconv.Atoi(x)\n	exec.Command(\"sh\", []string{\"-c\", \"kill \" + strconv.Itoa(n)}...)\n}\n", false},
+		{"java another constructor", "A.java", "class A {\n  void a(String x, String raw) {\n    new ProcessBuilder(\"sh\", \"-c\", new Job(raw) + \" \" + Integer.parseInt(x)).start();\n  }\n}\n", true},
+		{"js bound on the call's line", "a.js", "function a(x, req) {\n  const n = parseInt(x); execSync('kill ' + n);\n}\n", false},
+		{"py bound on the call's line", "a.py", "def a(x, req):\n    n = int(x); os.system('kill ' + str(n))\n", false},
+		{"js bound and set again on the call's line", "a.js", "function a(x, req) {\n  let n = parseInt(x); n = req.query.n; execSync('kill ' + n);\n}\n", true},
+		{"js bound and unpacked on the call's line", "a.js", "function a(x, req) {\n  let n = parseInt(x); [n] = req.list; execSync('kill ' + n);\n}\n", true},
+		{"js bound raw on the call's line", "a.js", "function a(x, req) {\n  let n = parseInt(x);\n  n = req.query.n; execSync('kill ' + n);\n}\n", true},
+		{"js bound in a block that has ended, on the call's line", "a.js", "function a(x, req) {\n  let n = x; if (ok) { log(); n = parseInt(x); } execSync('kill ' + n);\n}\n", true},
+		{"py bound in a condition on the line", "a.py", "def a(x, req):\n    n = x\n    if req: n = int(x); os.system('kill ' + n)\n", true},
+		{"js bound in a loop on one line", "a.js", "function a(x, req) {\n  while (x) { let n = parseInt(x); execSync('kill ' + n); }\n}\n", true},
+		{"js number as text", "a.js", "function a(x, req) {\n  execSync('kill ' + parseInt(x, 10).toString());\n}\n", false},
+		{"js number as text, bound", "a.js", "function a(x, req) {\n  const n = Number(x).toFixed(0);\n  execSync('kill ' + n);\n}\n", false},
+		{"js number as text, then changed", "a.js", "function a(x, req) {\n  execSync('kill ' + parseInt(x, 10).toString().replace('1', req.query.n));\n}\n", true},
+		{"csharp number as text", "a.cs", "class A {\n  void B(string x) {\n    Process.Start(\"cmd.exe\", \"/c\", \"kill \" + int.Parse(x).ToString());\n  }\n}\n", false},
+		{"ruby number as text", "a.rb", "def a(x)\n  system('kill ' + Integer(x).to_s)\nend\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
