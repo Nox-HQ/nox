@@ -58,7 +58,12 @@ var (
 	// headerRe: a block header that can bind a name without a "=".
 	headerRe   = regexp.MustCompile(`^[\s}]*(?:for|foreach|with|using|catch|except|rescue)\b|\|[^|]*\|\s*$`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
-	methodRe   = regexp.MustCompile(`^\s*(?:[\w<>\[\],.@?]+\s+)+\w+\s*\([^;{}]*\)[^(){};=]*\{?\s*$`)
+	// plainRe: a block header that is no function: its block sees the values
+	// bound above it.
+	plainRe = regexp.MustCompile(`^[\s}]*(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|default|switch|select|` +
+		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock|synchronized)\b`)
+	// literalRe: what stands before the brace of an object, not of a block.
+	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
 
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
@@ -150,6 +155,11 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		return false // the value is bound, or passed on, on the call's own line
 	}
 	level, callEnd := lineIndent(callLine+"x"), at
+	closed := 0 // blocks that end between the line read and the call
+	if header := blockHeader(callLine, &closed); header != "" && !isPlain(header) {
+		return false
+	}
+	braceAlone := false // the header stands above its brace
 	for n := 0; n < bindingLookback && start > 0; n++ {
 		end := start - 1
 		if start, short = lineStart(mask, end); !short {
@@ -159,9 +169,9 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		indent, opens := lineIndent(line), functionRe.MatchString(line) || methodRe.MatchString(line) && !controlRe.MatchString(line)
+		indent := lineIndent(line)
 		if binds := bindRe.FindAllStringSubmatchIndex(line, -1); binds != nil {
-			if indent > level {
+			if indent > level || closed > 0 { // in a block that has ended
 				return false
 			}
 			return conversionBinding(lang, mask, text, start, end, binds[0], name)
@@ -169,15 +179,50 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		if headerRe.MatchString(line) && namedRe.MatchString(line) {
 			return false // for n in hosts: the header may bind the name again
 		}
-		if indent >= level {
+		header := blockHeader(line, &closed)
+		if braceAlone {
+			header = line
+		}
+		if braceAlone = header != "" && strings.TrimSpace(header) == "{"; braceAlone {
 			continue
 		}
-		if opens || loopRe.MatchString(line) && boundBelow(mask, callEnd, indent, bindRe) {
+		if header != "" && !isPlain(header) {
+			return false
+		}
+		if indent >= level && header == "" {
+			continue
+		}
+		if functionRe.MatchString(line) || loopRe.MatchString(line) && boundBelow(mask, callEnd, indent, bindRe) {
 			return false
 		}
 		level = indent
 	}
 	return false
+}
+
+// blockHeader returns the part of line up to a brace that is still open at the
+// call, or "" when there is none. closed counts the blocks that end below; an
+// object's brace is no block.
+func blockHeader(line string, closed *int) (header string) {
+	for i := len(line) - 1; i >= 0; i-- {
+		switch line[i] {
+		case '}':
+			*closed++
+		case '{':
+			if *closed > 0 {
+				*closed--
+			} else if header == "" && !literalRe.MatchString(line[:i]) {
+				header = line[:i+1]
+			}
+		}
+	}
+	return header
+}
+
+// isPlain reports whether a header opens a block that is no function by its
+// first word, or a loop. A callback in it is looked for apart.
+func isPlain(header string) bool {
+	return plainRe.MatchString(header) || loopRe.MatchString(header)
 }
 
 // conversionBinding reports whether the binding at b, on the line from start to

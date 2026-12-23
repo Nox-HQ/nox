@@ -164,3 +164,73 @@ func TestNeutralizedTiming(t *testing.T) {
 		})
 	}
 }
+
+// A conversion outside a function says nothing about a parameter of the same
+// name, so the search for a binding stops at the function's header, however it
+// is written. It goes on only past a block that plainly is no function.
+func TestNeutralizedStopsAtAFunction(t *testing.T) {
+	js := func(header string) string {
+		return "const n = parseInt(x);\nclass A {\n  " + header + "\n    execSync('kill ' + n);\n  }\n}\n"
+	}
+	inside := func(header string) string {
+		return "function a(x) {\n  const n = parseInt(x);\n  " + header + "\n    execSync('kill ' + n);\n  }\n}\n"
+	}
+	cs := func(header string) string {
+		return "class A\n{\n    static int n = int.Parse(X);\n    " + header + "\n    {\n        Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n    }\n}\n"
+	}
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		{"method", "a.js", js("run(n) {"), true},
+		{"method on one line", "a.js", "const n = parseInt(x);\nclass A {\n  run(n) { execSync('kill ' + n) }\n}\n", true},
+		{"typed method", "a.ts", js("run(n: string): void {"), true},
+		{"method returning an object type", "a.ts", js("run(n: string): { ok: boolean } {"), true},
+		{"generic method", "a.ts", js("run<T>(n: T) {"), true},
+		{"async method", "a.js", js("async run(n) {"), true},
+		{"static method", "a.js", js("static run(n) {"), true},
+		{"constructor", "a.js", js("constructor(n) {"), true},
+		{"setter", "a.js", js("set pid(n) {"), true},
+		{"private method", "a.js", js("#run(n) {"), true},
+		{"generator", "a.js", js("*run(n) {"), true},
+		{"computed name", "a.js", js("[key](n) {"), true},
+		{"quoted name", "a.js", js("'run it'(n) {"), true},
+		{"default value with a call", "a.js", js("run(n, o = opts()) {"), true},
+		{"destructured", "a.js", js("run({ n }) {"), true},
+		{"method of an object", "a.js", "const n = parseInt(x);\nmodule.exports = {\n  run(n) {\n    execSync('kill ' + n);\n  },\n};\n", true},
+		{"parameters over lines", "a.js", js("run(\n    n,\n  ) {"), true},
+		{"parameters over lines, brace behind the last", "a.js", js("run(o,\n      n) {"), true},
+		{"not indented", "a.js", "const n = parseInt(x);\nfunction run(n) {\nexecSync('kill ' + n);\n}\n", true},
+		{"brace on its own line", "a.js", js("run(n)\n  {"), true},
+		{"csharp method", "a.cs", cs("void B(string n)"), true},
+		{"csharp method, parameters over lines", "a.cs", cs("void B(string o,\n           string n)"), true},
+		{"csharp constructor", "a.cs", cs("A(string n)"), true},
+		{"java constructor", "A.java", "class A {\n  static int n = Integer.parseInt(X);\n  A(String n) {\n    Runtime.getRuntime().exec(\"kill \" + n);\n  }\n}\n", true},
+		{"method on one line in an object", "a.js", "const n = parseInt(x);\nmodule.exports = {\n  run(n) { execSync('kill ' + n) },\n};\n", true},
+		{"callback, not indented", "a.js", "function a(x) {\nconst n = parseInt(x);\nhosts.forEach(function (n) {\nexecSync('kill ' + n);\n});\n}\n", true},
+		{"converted in a block that has ended", "a.js", "function a(x) {\nlet n = x;\nif (ok) {\nn = parseInt(x);\n}\nexecSync('kill ' + n);\n}\n", true},
+		{"callback in a condition", "a.js", inside("if (ok) hosts.forEach(function (n) {"), true},
+
+		{"if", "a.js", inside("if (ok(n)) {"), false},
+		{"if on one line", "a.js", "function a(x) {\n  const n = parseInt(x);\n  if (ok(n)) { execSync('kill ' + n) }\n}\n", false},
+		{"else", "a.js", "function a(x) {\n  const n = parseInt(x);\n  if (no(n)) {\n    log();\n  } else {\n    execSync('kill ' + n);\n  }\n}\n", false},
+		{"try", "a.js", inside("try {"), false},
+		{"switch", "a.js", "function a(x) {\n  const n = parseInt(x);\n  switch (x) {\n    case 'a': {\n      execSync('kill ' + n);\n    }\n  }\n}\n", false},
+		{"in an object", "a.js", "function a(x) {\n  const n = parseInt(x);\n  return {\n    out: execSync('kill ' + n),\n  };\n}\n", false},
+		{"in a call over lines", "a.js", "function a(x) {\n  const n = parseInt(x);\n  log(\n    execSync('kill ' + n),\n  );\n}\n", false},
+		{"behind another method", "a.js", "class A {\n  run(x) {\n    const n = parseInt(x);\n    const o = { a: 1 };\n    execSync('kill ' + n);\n  }\n}\n", false},
+		{"behind a function that has ended", "a.js", "function a(x) {\n  const n = parseInt(x);\n  function log(m) {\n    write(m);\n  }\n  execSync('kill ' + n);\n}\n", false},
+		{"kotlin forEach", "A.kt", "fun a(raw: String) {\n    val id = raw.toInt()\n    hosts.forEach {\n        Runtime.getRuntime().exec(\"job $id\")\n    }\n}\n", false},
+		{"csharp if, brace on its own line", "a.cs", "class A\n{\n    void B(string x)\n    {\n        var n = int.Parse(x);\n        if (n > 1)\n        {\n            Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n        }\n    }\n}\n", false},
+		{"csharp using", "a.cs", "class A\n{\n    void B(string x)\n    {\n        var n = int.Parse(x);\n        using (var p = Open())\n        {\n            Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n        }\n    }\n}\n", false},
+		{"ruby block", "a.rb", "def a(x)\n  n = Integer(x)\n  Dir.chdir('/tmp') do\n    system(\"kill #{n}\")\n  end\nend\n", false},
+		{"python with", "a.py", "def a(x):\n    n = int(x)\n    with lock:\n        os.system('kill ' + str(n))\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
