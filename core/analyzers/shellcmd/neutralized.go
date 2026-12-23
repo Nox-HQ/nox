@@ -70,6 +70,7 @@ var (
 	rubyDoRe = regexp.MustCompile(`\bdo(?:\s*\||\s*$)`)
 	// rubyRetryRe: runs a block again from its start.
 	rubyRetryRe = regexp.MustCompile(`\b(?:retry|redo|end\s+(?:while|until))\b`)
+	rubyDefRe   = regexp.MustCompile(`\n[ \t]*(?:private[ \t]+)?def\b`)
 	// onceRe: a Ruby block that plainly runs once.
 	onceRe     = regexp.MustCompile(`^\s*(?:if|elsif|else|unless|case|when|in|begin|ensure|rescue)\b`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
@@ -215,8 +216,14 @@ func (c code) boundToConversion(at int, name string) bool {
 		}
 		until = max(until, end)
 	}
-	if behind := c.mask[at:min(len(c.mask), at+maxStatement)]; c.lang == lexctx.LangRuby && rubyRetryRe.MatchString(behind) {
-		until = max(until, at+len(behind))
+	if c.lang == lexctx.LangRuby {
+		end, ok := c.methodEnd(at)
+		if !ok {
+			return false
+		}
+		if rubyRetryRe.MatchString(c.mask[at:end]) {
+			until = max(until, end)
+		}
 	}
 	closed := 0 // blocks that end between the line read and the call
 	if semi := strings.LastIndexByte(callLine, ';'); semi >= 0 {
@@ -276,6 +283,17 @@ func (c code) boundToConversion(at int, name string) bool {
 		level = indent
 	}
 	return false
+}
+
+// methodEnd returns where the next Ruby method begins behind at, or the end of
+// the file. It is not ok when neither is near.
+func (c code) methodEnd(at int) (end int, ok bool) {
+	behind := c.mask[at:min(len(c.mask), at+maxStatement)]
+	workcount.Add(workcount.ValueScan, len(behind))
+	if def := rubyDefRe.FindStringIndex(behind); def != nil {
+		return at + def[0], true
+	}
+	return at + len(behind), at+len(behind) == len(c.mask)
 }
 
 // loops reports whether line opens a loop.
