@@ -31,6 +31,9 @@ const (
 	// DedupVisit is findings visited while deduplicating a file's findings:
 	// one per candidate an anchor is compared with.
 	DedupVisit
+	// ValueScan is bytes read to follow a value from a shell command back to
+	// where it is bound, and to see that nothing sets it again.
+	ValueScan
 	numKinds
 )
 
@@ -86,6 +89,8 @@ func (k Kind) String() string {
 		return "data: URI search bytes"
 	case DedupVisit:
 		return "dedup visits"
+	case ValueScan:
+		return "value scan bytes"
 	}
 	return "unknown"
 }
