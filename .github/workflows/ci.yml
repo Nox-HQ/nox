@@ -172,7 +172,9 @@ jobs:
   build:
     name: Build & Scan
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    # Not test: a failed job here skips this one, and a skipped required check
+    # counts as passed. A missing macOS runner did that.
+    needs: lint
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -429,7 +431,7 @@ jobs:
   pr-gate:
     name: Nox PR Gate (high/critical)
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    needs: lint # not test, as for Build & Scan
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
