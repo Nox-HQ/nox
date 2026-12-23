@@ -2478,6 +2478,9 @@ pull request did contain it, GitHub marks it fixed on that pull request only.
 This can happen on pull requests that are open when you update the action or
 change this setting.
 
+A `pull_request_target` run counts as a branch in `auto`: its upload goes to the
+base branch, where leaving alerts out would close them.
+
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
 an OSV outage, a required plugin that failed to install, or a lockfile nox
 cannot parse produces a green step that proves nothing — a scan that could not
