@@ -206,6 +206,9 @@ func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree [
 			for root := range localModuleRoots(art.Path) {
 				local[root] = struct{}{}
 			}
+			if module, ok := strings.CutSuffix(filepath.ToSlash(art.Path), ".py"); ok {
+				local[strings.TrimSuffix(module, "/__init__")] = struct{}{}
+			}
 			if base == "__init__.py" {
 				pkgDirs[filepath.ToSlash(filepath.Dir(art.Path))] = struct{}{}
 			}
@@ -268,7 +271,12 @@ func (a *Analyzer) scanFile(fs *findings.FindingSet, eco ecosystem, path string,
 			continue
 		}
 		if eco == ecoPyPI {
-			if _, isLocal := local[pkg]; isLocal {
+			// Python searches the directory of the script it runs first, so a
+			// module beside this file is local too. Modules are held by path. The
+			// file itself is no neighbour: contrib/socks.py imports the real socks.
+			_, isLocal := local[pkg]
+			_, isSibling := local[filepath.ToSlash(filepath.Join(filepath.Dir(path), pkg))]
+			if isLocal || isSibling && filepath.Base(path) != pkg+".py" {
 				a.refute(path, imp.line, "\""+pkg+"\" is a first-party module in this "+
 					"repository, not a package anybody could squat")
 				continue
