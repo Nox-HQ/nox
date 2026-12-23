@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ func extractGo(content []byte) []unitDraft {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			u := &unitDraft{funcName: d.Name.Name, params: ex.funcParams(d)}
+			u := &unitDraft{funcName: d.Name.Name, params: ex.funcParams(d), textless: goTextless(d)}
 			ex.roles.enterFunc(d)
 			ex.consts = goFuncConsts(d.Body, fileConsts)
 			ex.body = d.Body
@@ -57,6 +58,7 @@ func extractGo(content []byte) []unitDraft {
 
 	out := make([]unitDraft, 0, len(units))
 	for _, u := range units {
+		markTextless(u)
 		out = append(out, *u)
 	}
 	return out
@@ -134,6 +136,30 @@ func (ex *goExtractor) funcParams(d *ast.FuncDecl) []string {
 		}
 	}
 	return params
+}
+
+// goTextless are a function's parameters that hold no text.
+func goTextless(d *ast.FuncDecl) map[string]bool {
+	names := map[string]bool{}
+	if d.Type != nil && d.Type.Params != nil {
+		for _, f := range d.Type.Params.List {
+			typ := ""
+			switch t := f.Type.(type) {
+			case *ast.Ident:
+				typ = t.Name
+			case *ast.SelectorExpr:
+				if pkg, ok := t.X.(*ast.Ident); ok {
+					typ = pkg.Name + "." + t.Sel.Name
+				}
+			}
+			if goTextlessTypes[typ] {
+				for _, n := range f.Names {
+					names[n.Name] = true
+				}
+			}
+		}
+	}
+	return names
 }
 
 // fieldNames returns the identifier names of a field (one field may declare
@@ -660,6 +686,7 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 		info.argCount++
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
+		info.goArgs = append(info.goArgs, types.ExprString(arg))
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))
 		for _, v := range vars {
 			if _, dup := seen[v]; !dup {

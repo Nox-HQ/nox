@@ -53,7 +53,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		// `return ...;` line is never a header (`return new Foo(x)`).
 		if !strings.HasPrefix(trimmed, "return") {
 			if name, params, ok := csharpMethodHeader(trimmed); ok {
-				u := &unitDraft{funcName: name, params: params, headerLine: ll.line}
+				u := &unitDraft{funcName: name, params: params, headerLine: ll.line,
+					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(trimmed)))}
 				units = append(units, u)
 				cur = u
 				methodDepth = depth
@@ -112,6 +113,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 
 	out := make([]unitDraft, 0, len(units))
 	for _, u := range units {
+		markTextless(u)
 		out = append(out, *u)
 	}
 	return out

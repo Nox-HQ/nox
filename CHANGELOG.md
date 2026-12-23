@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The taint rules no longer report a value declared as a number, a date or a UUID in Java, Kotlin, C# and Go ([#1413](https://github.com/Nox-HQ/nox/issues/1413)). `@RequestParam Long id` in a log line or a URL holds no text that could inject anything. When unsafe text stands beside such a value, the finding now names the text. A record looked up with the number is followed as before, as it may hold any text; so are `Object`, `var` and types nox does not know.
 - CRYPTO-005 (padding oracle) leaves CWE-649 out only when the integrity check always runs before the decryption ([#1403](https://github.com/Nox-HQ/nox/issues/1403)). A check after the decryption in the same `try` no longer counts, as a padding error skips it, nor does one in a condition's branch, such as `if tag: check_mac(ct, tag)`. A `try` that checks, decrypts and catches on one line is now read as checked. Which code is reported does not change, and all 68 findings on RealVuln dev keep both CWEs.
 
 ## [1.74.0] - 2026-12-23
