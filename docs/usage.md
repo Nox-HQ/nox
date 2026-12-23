@@ -2466,12 +2466,14 @@ jobs:
 GitHub opens a review thread for every finding a pull request uploads. If the
 branch requires resolved conversations, each one blocks the merge, also when nox
 itself passed. That is why `results.sarif` holds only the findings that fail the
-scan on a pull request: those your `policy` or `severity-threshold` gates on. The
+scan on a pull request: those your `policy`, or without one `severity-threshold`, gates on. The
 job summary counts the others, and `results.full.sarif` (output
 `sarif-full-file`) holds all of them. With neither setting nearly every finding
-fails the scan, so little is left out. Code Scanning may list an existing alert
-as fixed on the pull request because it was left out; the next upload from the
-branch still contains it.
+fails the scan, so little is left out.
+
+Leaving an alert out of a pull request does not close it. GitHub tracks alerts
+per branch: one that is open on the default branch stays open there until an
+upload from that branch no longer contains it.
 
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
 an OSV outage, a required plugin that failed to install, or a lockfile nox

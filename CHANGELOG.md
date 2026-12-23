@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The GitHub action's `results.sarif` holds only the findings that fail the scan when it runs on a pull request ([#1401](https://github.com/Nox-HQ/nox/issues/1401)). GitHub opens a review thread for every finding a pull request uploads, so a repository that requires resolved conversations refused merges over findings nox itself let pass. The rest are counted in the job summary and kept in `results.full.sarif` (output `sarif-full-file`). Runs on a branch are unchanged. `sarif-findings: all` uploads everything on pull requests too, and `gating` limits every run.
+- **Changed default:** on a pull request, the GitHub action's `results.sarif` holds only the findings that fail the scan ([#1401](https://github.com/Nox-HQ/nox/issues/1401)). Set `sarif-findings: all` to upload everything, as before. GitHub opens a review thread for every finding a pull request uploads, so a repository that requires resolved conversations refused merges over findings nox itself let pass. The rest are counted in the job summary and kept in `results.full.sarif` (output `sarif-full-file`). Runs on a branch are unchanged. `sarif-findings: gating` limits every run.
 
 ### Fixed
 
