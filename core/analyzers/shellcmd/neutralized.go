@@ -1,0 +1,223 @@
+package shellcmd
+
+import (
+	"regexp"
+	"strings"
+)
+
+// A value that went through a conversion to a number, or was escaped for the
+// shell, carries no shell syntax. The claim is narrow: a value counts as safe
+// only if its nearest binding above, in the same function and at the same depth
+// or further out, consists of conversions and constants. Whatever is not
+// plainly that is reported.
+
+const (
+	bindingLookback = 40
+	// maxLine is the longest line read: a longer one is data, not clear code.
+	maxLine = 4000
+)
+
+var (
+	// conversionRe: a call that coerces a value to a number or escapes it, by
+	// its whole name. It ends at the opening parenthesis.
+	conversionRe = regexp.MustCompile(`(?:^|[^\w$.])(?:parseInt|parseFloat|Number|int|float|Integer|Float|intval|floatval|` +
+		`shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote|quote|` +
+		`(?:Number|Integer|Long|Double)\.(?:parseInt|parseFloat|parseLong|parseDouble|valueOf)|UUID\.fromString|` +
+		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
+	// castRe: a cast to a number, up to the value. toNumberRe: a conversion
+	// written after the value.
+	castRe     = regexp.MustCompile(`\(\s*(?:int|integer|long|float|double)\s*\)\s*[$@]?\w+(?:(?:->|\.)\w+|\[[^\[\]]*\])*`)
+	toNumberRe = regexp.MustCompile(`[$@]?\w+(?:\??\.\w+|\([^()]*\)|\[[^\[\]]*\])*\??\.(?:(?:toInt|toLong|toDouble)(?:OrNull)?\s*\(\s*\)|to_[if]\b)`)
+	// formatRe: a call that writes a number out, and no more.
+	formatRe = regexp.MustCompile(`(?:^|[^\w$.])(?:str|String|strval|String\.valueOf|Integer\.toString|strconv\.Itoa)\s*\(`)
+	// prefixRe: the letters before a Python or C# string.
+	prefixRe = regexp.MustCompile("(^|[^\\w$])[fFrRbBuU]{1,2}([\"'])")
+	wordRe   = regexp.MustCompile(`[A-Za-z_]\w*`)
+
+	// hiddenRe: a value inside a string that the mask blanks, as it does with
+	// Kotlin's $id and C#'s $"{id}".
+	hiddenRe = regexp.MustCompile(`^(?:\$([A-Za-z_]\w*)|\$?\{(\w+)(?::[^{}]*)?\})`)
+
+	declareRe  = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*[$@]?$`)
+	controlRe  = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
+	loopRe     = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
+	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
+	methodRe   = regexp.MustCompile(`^\s*(?:[\w<>\[\],.@?]+\s+)+\w+\s*\([^;{}]*\)[^(){};=]*\{?\s*$`)
+)
+
+// neutralized reports whether every value in the command from cmdAt to cmdEnd, in
+// the call at at, is converted or escaped, inline or where it is bound.
+func neutralized(mask, text string, at, cmdAt, cmdEnd int) bool {
+	names, converted := unconverted(mask[cmdAt:cmdEnd], text[cmdAt:cmdEnd])
+	if len(names) == 0 && !converted {
+		return false
+	}
+	for _, name := range names {
+		if !boundToConversion(mask, text, at, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// unconverted takes the conversions out of a masked expression, in which a
+// string shows only the values it interpolates. It returns the names left in it,
+// and whether it held a conversion: neither when it holds something it
+// cannot read.
+func unconverted(expr, text string) (names []string, converted bool) {
+	names, ok := hiddenValues(expr, text)
+	if !ok {
+		return nil, false
+	}
+	rest := prefixRe.ReplaceAllString(expr, "$1$2")
+	for {
+		loc := conversionRe.FindStringIndex(rest)
+		if loc == nil {
+			break
+		}
+		end := matchClose([]byte(rest), loc[1]-1)
+		if end < 0 {
+			return nil, false
+		}
+		start := loc[0]
+		if !isIdent(rest[start]) {
+			start++
+		}
+		rest, converted = rest[:start]+"0"+rest[end+1:], true
+	}
+	for _, re := range []*regexp.Regexp{toNumberRe, castRe} {
+		if re.MatchString(rest) {
+			rest, converted = re.ReplaceAllString(rest, "0"), true
+		}
+	}
+	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
+		if isIdent(m[0]) {
+			return "("
+		}
+		return m[:1] + "("
+	})
+	return append(names, wordRe.FindAllString(rest, -1)...), converted
+}
+
+// hiddenValues returns the names a string interpolates where the mask does not
+// show it. It is not ok when one is more than a name.
+func hiddenValues(mask, text string) (names []string, ok bool) {
+	for i := range mask {
+		if mask[i] == text[i] || text[i] != '$' && text[i] != '{' {
+			continue
+		}
+		if text[i] == '{' && !strings.Contains(text[:i], `$"`) && !strings.Contains(text[:i], `$@"`) {
+			continue // a brace that is text
+		}
+		if text[i] == '$' && (i+1 == len(text) || text[i+1] != '{' && !wordRe.MatchString(text[i+1:i+2])) {
+			continue // $5, or a plain sign
+		}
+		m := hiddenRe.FindStringSubmatch(text[i:])
+		if m == nil {
+			return nil, false
+		}
+		names = append(names, m[1]+m[2])
+	}
+	return names, true
+}
+
+// boundToConversion reports whether name's nearest binding above the call is a
+// conversion, by the rule above.
+func boundToConversion(mask, text string, at int, name string) bool {
+	bindRe := regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(name) + `(?:\s*,\s*\w+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
+	start, short := lineStart(mask, at)
+	callLine := mask[start:at]
+	if !short || functionRe.MatchString(callLine) {
+		return false
+	}
+	if bindRe.MatchString(callLine) {
+		return false // the value is bound, or passed on, on the call's own line
+	}
+	level, callEnd := lineIndent(callLine+"x"), at
+	for n := 0; n < bindingLookback && start > 0; n++ {
+		end := start - 1
+		if start, short = lineStart(mask, end); !short {
+			return false
+		}
+		line := mask[start:end]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent, opens := lineIndent(line), functionRe.MatchString(line) || methodRe.MatchString(line) && !controlRe.MatchString(line)
+		if binds := bindRe.FindAllStringSubmatchIndex(line, -1); binds != nil {
+			if indent > level {
+				return false
+			}
+			return conversionBinding(mask, text, start, end, binds[0], name)
+		}
+		if indent >= level {
+			continue
+		}
+		if opens || loopRe.MatchString(line) && boundBelow(mask, callEnd, indent, bindRe) {
+			return false
+		}
+		level = indent
+	}
+	return false
+}
+
+// conversionBinding reports whether the binding at b, on the line from start to
+// end, always runs and consists of conversions and constants.
+func conversionBinding(mask, text string, start, end int, b []int, name string) bool {
+	line := mask[start:end]
+	at := b[0] + strings.Index(line[b[0]:b[1]], name)
+	if op := line[b[2]:b[3]]; op != "" && op != ":" {
+		return false // appended to
+	}
+	if before := line[:at]; !declareRe.MatchString(before) || controlRe.MatchString(before) {
+		return false
+	}
+	from := strings.IndexByte(line[b[3]:], '=') + b[3] + 1
+	value := line[from:]
+	if semi := strings.IndexByte(value, ';'); semi >= 0 {
+		if strings.TrimSpace(value[semi+1:]) != "" {
+			return false
+		}
+		value = value[:semi]
+	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || continuesOnNextLine(mask[end:]) {
+		return false // goes on below
+	}
+	names, converted := unconverted(value, text[start+from:start+from+len(value)])
+	return converted && len(names) == 0
+}
+
+// boundBelow reports whether the loop around the call, whose header stands at
+// indent, binds the value again after it.
+func boundBelow(mask string, at, indent int, bindRe *regexp.Regexp) bool {
+	rest := mask[at:]
+	for n := 0; n < bindingLookback; n++ {
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			return false
+		}
+		rest = rest[nl+1:]
+		line, _, _ := strings.Cut(rest[:min(len(rest), maxLine)], "\n")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if lineIndent(line) <= indent {
+			return false
+		}
+		if bindRe.MatchString(line) {
+			return true
+		}
+	}
+	return true
+}
+
+// lineStart returns where the line that holds at starts, and whether that is
+// within maxLine.
+func lineStart(mask string, at int) (int, bool) {
+	from := max(0, at-maxLine)
+	nl := strings.LastIndexByte(mask[from:at], '\n')
+	return from + nl + 1, nl >= 0 || from == 0
+}
+
+func lineIndent(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " \t"))
+}

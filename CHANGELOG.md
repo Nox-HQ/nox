@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CMDI-001 (command injection) no longer misses commands built from raw values because something nearby looked like a conversion ([#1363](https://github.com/Nox-HQ/nox/issues/1363)). nox 1.74.0 and earlier stay silent on `cmd := fmt.Sprintf("soffice %s", name)` run through `sh -c`, as "int" in `Sprintf` was read as a conversion to a number; the same goes for a comment that says `print`. A conversion also counted when it stood in another function, when the variable was set to a raw value afterwards, or when it covered only one of several values. A value now counts as safe only if its nearest binding above, in the same function and at the same depth or further out, consists of conversions and constants. On RealVuln dev this adds two findings, both real command injections, and loses none.
+
 ## [1.74.0] - 2026-12-23
 
 ### Added
