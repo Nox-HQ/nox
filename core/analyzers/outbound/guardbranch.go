@@ -15,31 +15,34 @@ import (
 // counts too.
 func branchDecides(w string, depth []int, kw, reqStart int) bool {
 	indent := lineIndent(w, kw)
+	if !isIdentByte(w[reqStart]) {
+		reqStart++ // the match starts at the byte before the call
+	}
 	first := true
 	for plain := false; ; {
 		body := kw
 		if !plain {
 			body = conditionEnd(w, kw)
 		}
-		from, to := branchBody(w, depth, body, indent)
+		from, to, next := branchBody(w, depth, body, indent)
 		if from < 0 {
 			return false
 		}
 		if reqStart >= from && reqStart < to || (first || plain) && leaves(w, depth, from, to) {
 			return true
 		}
-		m := elseWord.FindStringSubmatchIndex(w[to:])
-		if len(m) < 4 || lineIndent(w, to+m[2]) != indent {
+		m := elseWord.FindStringSubmatchIndex(w[next:])
+		if len(m) < 4 || lineIndent(w, next+m[2]) != indent {
 			return false
 		}
-		kw = to + m[3]
-		first, plain = false, strings.HasSuffix(w[to+m[2]:kw], "else")
+		kw = next + m[3]
+		first, plain = false, strings.HasSuffix(w[next+m[2]:kw], "else")
 	}
 }
 
 var (
 	// elseWord is what goes on after a branch, up to the next condition.
-	elseWord = regexp.MustCompile(`^[\s;}]*(else\s+if|elif|else)\b`)
+	elseWord = regexp.MustCompile(`^[\s;]*(else\s+if|elif|else)\b`)
 	// moreCondition follows a parenthesis that closes only part of a condition.
 	moreCondition = regexp.MustCompile(`^(?:&&|\|\||[=!<>]=|[<>.?+*/%-]|(?:and|or|is|in|not)\b)`)
 	// leavesRe is a statement that leaves the handler or the loop.
@@ -79,21 +82,24 @@ func conditionEnd(w string, i int) int {
 }
 
 // branchBody is the span of the branch at i, whose if stands at indent: a {…}
-// block, the lines indented under a colon, or one statement.
-func branchBody(w string, depth []int, i, indent int) (from, to int) {
+// block, the lines indented under a colon, or one statement. An else of the same
+// if stands at next: behind the block's own brace.
+func branchBody(w string, depth []int, i, indent int) (from, to, next int) {
 	i = skipSpace(w, i)
 	switch {
 	case i == len(w):
-		return -1, -1
+		return -1, -1, -1
 	case w[i] == '{':
 		if end := matchBrace(w, i); end >= 0 {
-			return i + 1, end
+			return i + 1, end, end + 1
 		}
-		return i + 1, len(w)
+		return i + 1, len(w), len(w)
 	case w[i] == ':':
-		return i + 1, indentedEnd(w, i+strings.IndexByte(w[i:]+"\n", '\n'), indent)
+		to = indentedEnd(w, i+strings.IndexByte(w[i:]+"\n", '\n'), indent)
+		return i + 1, to, to
 	}
-	return i, stmtEnd(w, depth, i)
+	to = stmtEnd(w, depth, i)
+	return i, to, to
 }
 
 func skipSpace(w string, i int) int {
