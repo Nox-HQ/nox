@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/internal/testtiming"
 )
 
 func identityCookieLines(path, src string) []int {
@@ -205,20 +206,13 @@ func TestIdentityCookieTiming(t *testing.T) {
 		"nested receivers": "new Cookie(\"ws\", " + strings.Repeat("a(b).", 300) + "encode(c));\n",
 		"open braces":      "{ v = w; new Cookie(\"ws\", v);\n",
 	} {
-		run := func(n int) time.Duration {
-			src := []byte("class C {\n" + strings.Repeat(unit, n/len(unit)))
-			best := time.Hour
-			for range 2 {
+		t.Run(name, func(t *testing.T) {
+			testtiming.Growth{Small: 25_000, Large: 100_000, MaxRatio: 10, Floor: 200 * time.Millisecond}.Check(t, func(size int) time.Duration {
+				src := []byte("class C {\n" + strings.Repeat(unit, size/len(unit)))
 				start := time.Now()
 				scanIdentityCookies("C.java", src)
-				best = min(best, time.Since(start))
-			}
-			return best
-		}
-		small, large := run(25_000), run(100_000)
-		t.Logf("%s: 25 KB %v, 100 KB %v", name, small, large)
-		if large > 10*small && large > 200*time.Millisecond {
-			t.Errorf("%s: 25 KB took %v, 100 KB took %v", name, small, large)
-		}
+				return time.Since(start)
+			})
+		})
 	}
 }
