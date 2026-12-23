@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - CMDI-001 (command injection) no longer misses commands built from raw values because something nearby looked like a conversion ([#1363](https://github.com/Nox-HQ/nox/issues/1363)). nox 1.74.0 and earlier stay silent on `cmd := fmt.Sprintf("soffice %s", name)` run through `sh -c`, as "int" in `Sprintf` was read as a conversion to a number; the same goes for a comment that says `print`. A conversion also counted when it stood in another function, when the variable was set to a raw value afterwards, or when it covered only one of several values. A value now counts as safe only if its nearest binding above, in the same function and at the same depth or further out, consists of conversions and constants. On RealVuln dev this adds two findings, both real command injections, and loses none.
+- CRYPTO-005 (padding oracle) leaves CWE-649 out only when the integrity check always runs before the decryption ([#1403](https://github.com/Nox-HQ/nox/issues/1403)). A check after the decryption in the same `try` no longer counts, as a padding error skips it, nor does one in a condition's branch, such as `if tag: check_mac(ct, tag)`. A `try` that checks, decrypts and catches on one line is now read as checked. Which code is reported does not change, and all 68 findings on RealVuln dev keep both CWEs.
 
 ## [1.74.0] - 2026-12-23
 

@@ -91,7 +91,7 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 	answered, judged := typedPaddingFailures(code, masked)
 	typed, done := lineNumbers(code, answered), lineNumbers(code, judged)
 	lines := strings.Split(code, "\n")
-	macChecks := sync.OnceValue(func() map[int]bool { return macCheckLines(masked) })
+	macOrder := sync.OnceValue(func() *checkOrder { return readCheckOrder(masked) })
 	var out []findings.Finding
 	for i, line := range lines {
 		cond := typedPaddingRe.FindString(line)
@@ -117,7 +117,7 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 			Location:   findings.Location{FilePath: path, StartLine: i + 1, EndLine: i + 1},
 			Message: fmt.Sprintf("Padding oracle: %s is answered on its own, so a client can tell a padding failure from any other decryption failure and decrypt CBC ciphertext byte by byte. Use authenticated encryption, or verify a MAC before decrypting and answer every failure the same way.",
 				strings.TrimSpace(cond)),
-			Metadata: map[string]string{"cwe": paddingCWEs(lines, macChecks(), i)},
+			Metadata: map[string]string{"cwe": paddingCWEs(lines, macOrder(), i)},
 		})
 	}
 	return out
