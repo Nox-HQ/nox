@@ -187,7 +187,8 @@ func (c code) reads(start, end int) bool {
 	word := lastWord(before)
 	switch last := before[len(before)-1]; {
 	case word != "":
-		return readWord[word]
+		// On the line above, the word ends a statement: a bare return.
+		return readWord[word] && !strings.Contains(c.mask[max(0, start-maxBracket)+len(before):start], "\n")
 	case last == '=':
 		return !strings.HasPrefix(after, ",") || c.inBrackets(start, after)
 	case last == '>' && strings.HasSuffix(before, "=>"):

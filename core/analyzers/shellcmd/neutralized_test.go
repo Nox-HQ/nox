@@ -456,6 +456,8 @@ func TestNeutralizedLoops(t *testing.T) {
 		{"js bound and set again in a loop on one line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); for (const h of hs) { execSync(\"kill \" + n); n = h; }\n}\n", true},
 		{"js loop behind a brace on the line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); if (ok) { for (const h of hs) { execSync(\"kill \" + n); n = h; } }\n}\n", true},
 		{"js bound and used in a loop on one line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); for (const h of hs) { execSync(\"kill \" + n); log(h); }\n}\n", false},
+		{"py unpacked behind a bare return", "a.py", "def a(x, hs):\n    n = int(x)\n    for h in hs:\n        os.system('kill ' + str(n))\n        if h:\n            return\n        n, h = h.split(' ', 1)\n", true},
+		{"py unpacked behind a bare yield", "a.py", "def a(x, hs):\n    n = int(x)\n    for h in hs:\n        os.system('kill ' + str(n))\n        if h:\n            yield\n        n, h = h.split(' ', 1)\n", true},
 		{"js long call over lines", "a.js", "function a(x) {\n  const n = parseInt(x);\n  log(\n    execSync('kill ' + n),\n" + strings.Repeat("    1,\n", 45) + "  );\n}\n", false},
 		{"py async for", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts:\n        os.system('kill ' + str(n))\n        n = h\n", true},
 		{"py async for on one line", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts: os.system('kill ' + str(n)); n = h\n", true},
