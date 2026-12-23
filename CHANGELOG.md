@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The GitHub action's job summary said "No findings detected" whenever the check passed, also when findings below the threshold were reported. It now counts them.
 - The GitHub action no longer stops with `extra_args[@]: unbound variable` on macOS runners when none of its optional inputs is set.
 
 ## [1.74.0] - 2026-12-23
