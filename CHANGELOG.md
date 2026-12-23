@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.74.0] - 2026-12-23
+
 ### Added
 
 - APPCFG-015 reports a cookie that states its holder's role or user id, or an organisation together with either, without a signature (CWE-565). The browser holds the cookie, so the user can change what it says, and Base64 or JSON does not prevent that. It covers JavaScript/TypeScript, Python, Java, Kotlin, Scala, Go, C#, PHP, Ruby, Rust, Swift and Set-Cookie values written out as strings, and follows the value through the function's locals and plain encoders. It does not report a signed or encrypted value, including one encoded by a signer object such as itsdangerous' or by an object the file does not place, nor an opaque reference, an organisation on its own, or a user name remembered for the sign-in form. It reads at most 200 cookie writes in one file.
