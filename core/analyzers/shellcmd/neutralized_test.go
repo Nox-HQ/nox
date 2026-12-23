@@ -68,7 +68,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"js nullish, on the next line", "a.js", "function a(req) {\n  const n = parseInt(req.query.n)\n\n    ?? req.query.n\n  execSync('kill ' + n)\n}\n", true},
 		{"js and, on the next line", "a.js", "function a(req) {\n  const n = parseInt(req.query.n)\n    && req.query.n\n  execSync('kill ' + n)\n}\n", true},
 		{"js after a comment", "a.js", "function a(req) {\n  const n = parseInt(req.query.n) // or as it came\n    || req.query.n\n  execSync('kill ' + n)\n}\n", true},
-		{"ruby or, on the next line", "a.rb", "def a(x)\n  n = Integer(x)\n    or x\n  system('kill ' + n)\nend\n", true},
 		{"py choice in an open bracket", "a.py", "def a(x, host, ok):\n    cmd = (str(int(x))\n           if ok else host)\n    os.system(cmd)\n", true},
 		{"py or in an open bracket", "a.py", "def a(x):\n    cmd = (str(int(x))\n           or x)\n    os.system(cmd)\n", true},
 		{"py whole in brackets", "a.py", "def a(x):\n    cmd = (str(int(x)))\n    if x:\n        log(1)\n    os.system(cmd)\n", false},
@@ -79,7 +78,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"js in an else on one line", "a.js", "function a(n, ok) {\n  if (ok) log(n)\n  else n = parseInt(n)\n  execSync('kill ' + n)\n}\n", true},
 		{"js inside an expression", "a.js", "function a(n, ok) {\n  ok && (n = parseInt(n))\n  execSync('kill ' + n)\n}\n", true},
 		{"py the other branch", "a.py", "def a(n, ok):\n    if ok:\n        n = int(n)\n    else:\n        os.system('kill ' + n)\n", true},
-		{"ruby with a trailing condition", "a.rb", "def a(n, ok)\n  n = Integer(n) if ok\n  system('kill ' + n)\nend\n", true},
 		{"py call in the same branch", "a.py", "def a(n, ok):\n    if ok:\n        n = int(n)\n        os.system('kill ' + str(n))\n", false},
 		{"py call deeper than the conversion", "a.py", "def a(n, ok):\n    n = int(n)\n    if ok:\n        for i in range(3):\n            os.system('kill ' + str(n))\n", false},
 		// A block header binds the name again, without a "=".
@@ -89,7 +87,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"py with", "a.py", "def a(x):\n    n = int(x)\n    with open(x) as n:\n        os.system('kill ' + n)\n", true},
 		{"py except", "a.py", "def a(x):\n    n = int(x)\n    try:\n        b()\n    except E as n:\n        os.system('kill ' + n)\n", true},
 		{"php foreach", "a.php", "<?php\nfunction a($x, $hosts) {\n  $n = intval($x);\n  foreach ($hosts as $n) {\n    system('kill ' . $n);\n  }\n}\n", true},
-		{"ruby each", "a.rb", "def a(x, hosts)\n  n = x.to_i\n  hosts.each do |i, n|\n    system('kill ' + n)\n  end\nend\n", true},
 		{"js for of", "a.js", "function a(x, hosts) {\n  let n = parseInt(x)\n  for (n of hosts) {\n    execSync('kill ' + n)\n  }\n}\n", true},
 		{"py loop over something else", "a.py", "def a(x, names):\n    n = int(x)\n    for name in names:\n        os.system('kill ' + str(n))\n", false},
 		// What reads as a conversion or a value depends on the language.
@@ -100,7 +97,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"js names with a dollar", "a.js", "function a($host, x) {\n  const host = parseInt(x)\n  execSync('kill ' + $host)\n}\n", true},
 		{"js converted name with a dollar", "a.js", "function a(x) {\n  const $n = parseInt(x)\n  execSync(`kill ${$n}`)\n}\n", false},
 		{"js name inside one with a dollar", "a.js", "function a(host, x) {\n  const $host = parseInt(x)\n  execSync('kill ' + host)\n}\n", true},
-		{"ruby field and local", "a.rb", "def a(x)\n  n = x.to_i\n  system('kill ' + @n)\nend\n", true},
 		{"py shell variable in the text", "a.py", "def a(x):\n    n = int(x)\n    os.system('echo $HOME ${USER} ' + str(n))\n", false},
 		{"js shell variable in the text", "a.js", "function a(x) {\n  const n = parseInt(x)\n  execSync('echo $HOME ' + n)\n}\n", false},
 		{"csharp verbatim interpolated", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", @$\"kill {n}\");\n  }\n}\n", false},
@@ -123,7 +119,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"csharp int.Parse", "A.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n  }\n}\n", false},
 		{"php intval", "a.php", "<?php\nfunction a($x) {\n  $n = intval($x);\n  system(\"kill $n\");\n}\n", false},
 		{"php cast", "a.php", "<?php\nfunction a($x) {\n  $n = (int) $_GET['n'];\n  system(\"kill {$n}\");\n}\n", false},
-		{"ruby to_i", "a.rb", "def a(x)\n  n = params[:n].to_i\n  system(\"kill #{n}\")\nend\n", false},
 		{"csharp interpolated", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", $\"kill {n}\");\n  }\n}\n", false},
 		{"csharp interpolated, one raw", "a.cs", "class A {\n  void B(string x, string s) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", $\"kill {n} {s}\");\n  }\n}\n", true},
 		{"kotlin interpolated, one raw", "A.kt", "fun a(raw: String, s: String) {\n    val id = raw.toInt()\n    Runtime.getRuntime().exec(\"job ${id} ${s}\")\n}\n", true},
@@ -132,7 +127,6 @@ func TestNeutralizedValues(t *testing.T) {
 		{"csharp raw in the string, converted beside it", "a.cs", "class A {\n  void B(string x, string s) {\n    var cmd = $\"kill {s} \" + int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", cmd);\n  }\n}\n", true},
 		{"csharp with a format", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", $\"kill {n:D4}\");\n  }\n}\n", false},
 		{"python braces and dollars as text", "a.py", "def a(x):\n    n = int(x)\n    os.system('awk {print} $5 ' + str(n))\n", false},
-		{"ruby interpolated, one raw", "a.rb", "def a(x, s)\n  n = x.to_i\n  system(\"kill #{n} #{s}\")\nend\n", true},
 		{"php interpolated, one raw", "a.php", "<?php\nfunction a($x, $s) {\n  $n = intval($x);\n  system(\"kill $n $s\");\n}\n", true},
 		{"js template", "a.js", "function a(req) {\n  const n = Number(req.query.n)\n  execSync(`kill ${n}`)\n}\n", false},
 		{"js inline", "a.js", "function a(req) {\n  execSync(`kill ${parseInt(req.query.n, 10)}`)\n}\n", false},
@@ -285,7 +279,6 @@ func TestNeutralizedStopsAtAFunction(t *testing.T) {
 		{"kotlin forEach", "A.kt", "fun a(raw: String) {\n    val id = raw.toInt()\n    hosts.forEach {\n        Runtime.getRuntime().exec(\"job $id\")\n    }\n}\n", false},
 		{"csharp if, brace on its own line", "a.cs", "class A\n{\n    void B(string x)\n    {\n        var n = int.Parse(x);\n        if (n > 1)\n        {\n            Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n        }\n    }\n}\n", false},
 		{"csharp using", "a.cs", "class A\n{\n    void B(string x)\n    {\n        var n = int.Parse(x);\n        using (var p = Open())\n        {\n            Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n        }\n    }\n}\n", false},
-		{"ruby block", "a.rb", "def a(x)\n  n = Integer(x)\n  Dir.chdir('/tmp') do\n    system(\"kill #{n}\")\n  end\nend\n", false},
 		{"python with", "a.py", "def a(x):\n    n = int(x)\n    with lock:\n        os.system('kill ' + str(n))\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,7 +323,6 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		{"py into a field too", "a.py", py("n, self.m = req"), true},
 		{"php array", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  [$n, $m] = $r;\n  system(\"kill $n\");\n}\n", true},
 		{"php list", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  list($n) = $r;\n  system(\"kill $n\");\n}\n", true},
-		{"ruby group", "a.rb", "def a(x, r)\n  n = Integer(x)\n  (n, m) = r\n  system(\"kill #{n}\")\nend\n", true},
 
 		{"later on the call's line", "a.py", "def a(x, rest):\n    n = int(x)\n    while n:\n        os.system('kill ' + str(n)); n = rest.pop()\n", true},
 		{"loop on one line", "a.js", jsLoop("while (n) { execSync('kill ' + n); n = next(); }"), true},
@@ -342,7 +334,6 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		{"py comprehension around the call", "a.py", "def a(x, hosts):\n    n = int(x)\n    [os.system('kill ' + n) for n in hosts]\n", true},
 		{"py comprehension over lines", "a.py", "def a(x, hosts):\n    n = int(x)\n    [\n        os.system('kill ' + n)\n        for n in hosts\n    ]\n", true},
 		{"py generator in a call", "a.py", "def a(x, hosts):\n    n = int(x)\n    any(os.system('kill ' + n) for k, n in hosts)\n", true},
-		{"ruby trailing loop", "a.rb", "def a(x)\n  n = Integer(x)\n  system(\"kill #{n}\") while n = gets\nend\n", true},
 		{"walrus in a condition", "a.py", py("if (n := req):\n        pass"), true},
 		{"py global", "a.py", py("global n"), true},
 		{"py nested tuple in a loop", "a.py", py("for i, (k, n) in req: pass"), true},
@@ -373,11 +364,6 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		{"php keyed pattern", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  ['a' => $n] = $r;\n  system(\"kill $n\");\n}\n", true},
 		{"php reference", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  $m = &$n;\n  system(\"kill $n\");\n}\n", true},
 		{"php printed", "a.php", "<?php\nfunction a($x, $r) {\n  $n = intval($x);\n  echo \"pid $n {$n}\"; if (is_numeric($n) && $n > 1) { printf('%d', $n); }\n  system(\"kill $n\");\n}\n", false},
-		{"ruby block", "a.rb", "def a(x, r)\n  n = Integer(x)\n  r.each { |k, n| log(k) }\n  system(\"kill #{n}\")\nend\n", true},
-		{"ruby rescue", "a.rb", "def a(x, r)\n  n = Integer(x)\n  begin; f; rescue E => n; end\n  system(\"kill #{n}\")\nend\n", true},
-		{"ruby rest", "a.rb", "def a(x, r)\n  n = Integer(x)\n  n, *m = r\n  system(\"kill #{n}\")\nend\n", true},
-		{"ruby changed in place", "a.rb", "def a(x, r)\n  n = Integer(x)\n  n.replace(r)\n  system(\"kill #{n}\")\nend\n", true},
-		{"ruby logged", "a.rb", "def a(x, r)\n  n = Integer(x)\n  log(\"pid #{n}\", n.to_s) if n > 1\n  system(\"kill #{n}\")\nend\n", false},
 		{"go again, with the error", "a.go", "package a\n\nfunc f(x string) error {\n	n, err := strconv.Atoi(x)\n	n, err = parse(x)\n	return exec.Command(\"sh\", \"-c\", \"sleep \"+strconv.Itoa(n)).Run()\n}\n", true},
 		{"go address", "a.go", "package a\n\nfunc f(x string) error {\n	n, err := strconv.Atoi(x)\n	fmt.Sscan(x, &n)\n	return exec.Command(\"sh\", \"-c\", \"sleep \"+strconv.Itoa(n)).Run()\n}\n", true},
 		{"go range", "a.go", "package a\n\nfunc f(x string) error {\n	n, err := strconv.Atoi(x)\n	for _, n := range xs { log(n) }\n	return exec.Command(\"sh\", \"-c\", \"sleep \"+strconv.Itoa(n)).Run()\n}\n", true},
@@ -422,7 +408,6 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		{"py chained with an index", "a.py", py("m = n, k[0] = req"), true},
 		{"py match, a class", "a.py", py("match req:\n        case Foo(n): pass"), true},
 		{"py match, a dict", "a.py", py("match req:\n        case {\"a\": n}: pass"), true},
-		{"ruby block without braces", "a.rb", "def a(x, r)\n  n = Integer(x)\n  f(r.map do |a, n, b| a end)\n  system(\"kill #{n}\")\nend\n", true},
 		{"brackets too long to read", "a.js", js("f(n, " + strings.Repeat(strings.Repeat("1, ", 70)+"\n    ", 30) + "1);"), true},
 		{"statement too long to read", "a.py", "def a(x):\n    n = int(x)\n    f([os.system('kill ' + n),\n" + strings.Repeat("1,\n", 4000) + "])\n", true},
 		{"js arrow that returns it, read", "a.js", js("const f = (m) => n;"), false},
@@ -432,7 +417,6 @@ func TestNeutralizedSetAgain(t *testing.T) {
 		{"py call in a condition", "a.py", py("if ok(n): log(1)"), false},
 		{"py index of the same name", "a.py", py("m = [k for k in req]"), false},
 		{"go call in a condition", "a.go", "package a\n\nfunc f(x string) error {\n	n, err := strconv.Atoi(x)\n	if ok(n) {\n		log()\n	}\n	return exec.Command(\"sh\", \"-c\", \"sleep \"+strconv.Itoa(n)).Run()\n}\n", false},
-		{"ruby instance variable", "a.rb", "def a(x, r)\n  n = Integer(x)\n  @n = r\n  system(\"kill #{n}\")\nend\n", false},
 		{"after a block on one line", "a.js", jsLoop("if (ok) { execSync('kill ' + n) }\n  n = next();"), false},
 		{"another name", "a.js", js("({ m } = req.query);"), false},
 		{"another name, over lines", "a.js", js("const {\n    m,\n  } = req.query;"), false},
@@ -461,46 +445,16 @@ func TestNeutralizedLoops(t *testing.T) {
 		name, path, src string
 		reported        bool
 	}{
-		{"ruby hosts.each do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby hosts.each_with_index do |h, i|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_with_index do |h, i|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby hosts.each_pair do |k, h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_pair do |k, h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby hosts.each_slice(2) do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_slice(2) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby 1.upto(3) do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  1.upto(3) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby loop do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  loop do\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby with_retries do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  with_retries do\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby if x then hosts.each_entry do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if x then hosts.each_entry do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby for h in hosts", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  for h in hosts\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby, not set again, hosts.each_with_index do |h, i|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_with_index do |h, i|\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
-		{"ruby, not set again, with_retries do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  with_retries do\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
-		{"ruby, not set again, if ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if ok\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
-		{"ruby, not set again, unless ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  unless ok\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
-		{"ruby, not set again, begin", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
-		{"ruby, set later, runs once, if ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if ok\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", false},
-		{"ruby, set later, runs once, unless ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  unless ok\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", false},
-		{"ruby retry", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    n = h\n    retry\n  end\nend\n", true},
-		{"ruby retry, not set again", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    log(n)\n    retry\n  end\nend\n", false},
-		{"ruby rescue without retry", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    n = h\n  end\nend\n", false},
-		{"ruby chain over lines", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts\n    .each_slice(2) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
-		{"ruby begin, end while", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    n = h\n  end while ok\nend\n", true},
-		{"ruby begin, end until", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    n = h\n  end until ok\nend\n", true},
-		{"ruby block in braces", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each { |h|\n    system(\"kill #{n}\")\n    n = h\n  }\nend\n", true},
-		{"ruby if in a loop, set again after it", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_entry do |h|\n    if h\n      system(\"kill #{n}\")\n    end\n    n = h\n  end\nend\n", true},
 		{"py if in a loop, set again after it", "a.py", "def a(x, hosts):\n    n = int(x)\n    for h in hosts:\n        if h:\n            os.system('kill ' + str(n))\n        n = h\n", true},
 		{"py while with else", "a.py", "def a(x, h):\n    n = int(x)\n    while h:\n        os.system('kill ' + str(n))\n    else:\n        n = h\n", false},
 		{"py function with a value from outside", "a.py", "n = int(x)\ndef f():\n    os.system('kill ' + str(n))\nf()\nn = y\nf()\n", true},
 		{"py lambda with a value from outside", "a.py", "n = int(x)\nf = lambda: os.system('kill ' + str(n))\nn = y\nf()\n", true},
-		{"ruby lambda with a value from outside", "a.rb", "def a(x, y)\n  n = Integer(x)\n  f = -> { system(\"kill #{n}\") }\n  n = y\n  f.call\nend\n", true},
-		{"ruby bound number as text", "a.rb", "def a(x)\n  n = Integer(x)\n  system('kill ' + n.to_s)\nend\n", false},
-		{"ruby raw value as text", "a.rb", "def a(x, h)\n  n = Integer(x)\n  system('kill ' + n.to_s + h.to_s)\nend\n", true},
 		{"js bound number as text", "a.js", "function a(x) {\n  const n = parseInt(x);\n  execSync('kill ' + n.toString());\n}\n", false},
 		{"csharp bound number as text", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n.ToString());\n  }\n}\n", false},
+		{"js bound and set again in a loop on one line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); for (const h of hs) { execSync(\"kill \" + n); n = h; }\n}\n", true},
+		{"js loop behind a brace on the line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); if (ok) { for (const h of hs) { execSync(\"kill \" + n); n = h; } }\n}\n", true},
+		{"js bound and used in a loop on one line", "a.js", "function a(x, hs) {\n  let n = parseInt(x); for (const h of hs) { execSync(\"kill \" + n); log(h); }\n}\n", false},
 		{"js long call over lines", "a.js", "function a(x) {\n  const n = parseInt(x);\n  log(\n    execSync('kill ' + n),\n" + strings.Repeat("    1,\n", 45) + "  );\n}\n", false},
-		{"ruby retry 60 lines further down", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n" + strings.Repeat("    log(h)\n", 60) + "  rescue E\n    n = h\n    retry\n  end\nend\n", true},
-		{"ruby retry 60 long lines further down", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n" + strings.Repeat("    log(\""+strings.Repeat("x", 190)+"\")\n", 60) + "  rescue E\n    n = h\n    retry\n  end\nend\n", true},
-		{"ruby 60 lines, no retry", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n" + strings.Repeat("    log(h)\n", 60) + "  end\nend\n", false},
-		{"ruby retry in the next method", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n" + strings.Repeat("    log(h)\n", 60) + "  end\nend\n\ndef b(h)\n  n = h\n  f\nrescue E\n  retry\nend\n", false},
-		{"ruby long file, short method", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n" + strings.Repeat("", 0) + "  end\nend\n\ndef b(h)\n" + strings.Repeat("  log(h)\n", 2000) + "end\n", false},
-		{"ruby loop on one line", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_entry do |h| system(\"kill #{n}\"); n = h end\nend\n", true},
 		{"py async for", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts:\n        os.system('kill ' + str(n))\n        n = h\n", true},
 		{"py async for on one line", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts: os.system('kill ' + str(n)); n = h\n", true},
 		{"py async with", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async with lock:\n        os.system('kill ' + str(n))\n        n = hosts\n", false},
@@ -513,6 +467,37 @@ func TestNeutralizedLoops(t *testing.T) {
 				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
 			}
 		})
+	}
+}
+
+// Where a block ends with a word, as in Ruby and in PHP's if: ... endif, only a
+// conversion in the command itself counts, and no value that was bound before.
+func TestNeutralizedWordBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		path, src string
+		reported  bool
+	}{
+		{"a.rb", "n = Integer(x)\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = x.to_i\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = Shellwords.escape(x)\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = Integer(x); system(\"kill #{n}\")\n", true},
+		{"a.rb", "if ok\n  n = Integer(x)\nend\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = Integer(x)\nhs.each do |h|\n  system(\"kill #{n}\")\n  n = h\nend\n", true},
+		{"a.rb", "system(\"kill #{Integer(x)}\")\n", false},
+		{"a.rb", "system(\"kill #{x.to_i}\")\n", false},
+		{"a.rb", "system(\"kill \" + Integer(x).to_s)\n", false},
+		{"a.rb", "system(\"kill \" + Shellwords.escape(x))\n", false},
+		{"a.rb", "system(\"kill #{Integer(x)} #{y}\")\n", true},
+		{"a.rb", "hs.each do |h|\n  system(\"kill #{Integer(h)}\")\nend\n", false},
+		{"a.php", "<?php\n$n = intval($x);\nif ($ok):\n  log(1);\nendif;\nsystem(\"kill $n\");\n", true},
+		{"a.php", "<?php\nif ($ok):\n$n = intval($x);\nendif;\nsystem(\"kill $n\");\n", true},
+		{"a.php", "<?php\nforeach ($hs as $h):\n  $n = intval($x);\nendforeach;\nsystem(\"kill $n\");\n", true},
+		{"a.php", "<?php\nwhile ($ok):\n  log(1);\nENDWHILE;\nsystem(\"kill \" . intval($x));\n", false},
+		{"a.php", "<?php\n$n = intval($x);\nif ($ok) {\n  log(1);\n} elseif ($no) {\n  system(\"kill $n\");\n}\n", false},
+	} {
+		if got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src)); (len(got) > 0) != tc.reported {
+			t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+		}
 	}
 }
 

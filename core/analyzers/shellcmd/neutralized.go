@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/internal/workcount"
@@ -63,26 +64,20 @@ var (
 
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
 	// goesOnRe: the next line starts with an operator that brings in another value.
-	goesOnRe  = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
-	controlRe = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
-	loopRe    = regexp.MustCompile(`^[\s}]*(?:for|async\s+for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
-	// rubyDoRe: a Ruby block, which any method may run again.
-	rubyDoRe = regexp.MustCompile(`\bdo(?:\s*\||\s*$)`)
-	// rubyRetryRe: runs a block again from its start.
-	rubyRetryRe = regexp.MustCompile(`\b(?:retry|redo|end\s+(?:while|until))\b`)
-	rubyDefRe   = regexp.MustCompile(`\n[ \t]*(?:private[ \t]+)?def\b`)
-	// onceRe: a Ruby block that plainly runs once.
-	onceRe     = regexp.MustCompile(`^\s*(?:if|elsif|else|unless|case|when|in|begin|ensure|rescue)\b`)
+	goesOnRe   = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
+	controlRe  = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
+	loopRe     = regexp.MustCompile(`^[\s}]*(?:for|async\s+for|foreach|while|do)\b|\.forEach\b`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
 	// plainRe: a block header that is no function: its block sees the values
 	// bound above it. Some of the words also begin a method: Java's default and
 	// synchronized are modifiers too, and JavaScript names a method lock or do
 	// without a word before it.
-	plainRe = regexp.MustCompile(`^[\s}]*(?:(?:if|elif|elsif|else|unless|for|foreach|while|until|loop|when|case|switch|select|` +
-		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock)\b|default\s*(?::|->)|synchronized\s*\()|` +
-		`\.(?:each|forEach|times|map)\s*\{$`)
+	plainRe = regexp.MustCompile(`^[\s}]*(?:(?:if|elif|else|elseif|for|foreach|while|when|case|switch|select|` +
+		`try|do|finally|catch|except|with|using|lock)\b|default\s*(?::|->)|synchronized\s*\()|` +
+		`\.forEach\s*\{$`)
 	plainJSRe = regexp.MustCompile(`^[\s}]*(?:(?:if|for|while|switch|case|catch|with)(?:[^\w$\x{80}-\x{10ffff}]|$)|` +
 		`(?:else|do|try|finally|default)(?:\s*(?:[{:]|$)|\s+[^\s(]))`)
+	phpEndRe = regexp.MustCompile(`(?i)\bend(?:if|while|for|foreach|switch)\s*;`)
 	// literalRe: what stands before the brace of an object, not of a block.
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
@@ -94,12 +89,22 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 	if len(names) == 0 && !converted {
 		return false
 	}
+	if len(names) > 0 && c.wordBlocks() {
+		return false
+	}
 	for _, name := range names {
 		if !c.boundToConversion(at, name) {
 			return false
 		}
 	}
 	return true
+}
+
+// wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
+// if: ... endif. Neither braces nor indentation then show whether a binding ran
+// before the call, so only a conversion in the command itself counts.
+func (c code) wordBlocks() bool {
+	return c.lang == lexctx.LangRuby || c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
 }
 
 // unconverted takes the conversions out of the expression from from to to. On the
@@ -209,21 +214,12 @@ func (c code) boundToConversion(at int, name string) bool {
 		return false
 	}
 	level := lineIndent(callLine + "x")
-	if c.loops(callLine) {
+	if loops(callLine) {
 		end, ok := c.loopEnd(at, level)
 		if !ok {
 			return false
 		}
 		until = max(until, end)
-	}
-	if c.lang == lexctx.LangRuby {
-		end, ok := c.methodEnd(at)
-		if !ok {
-			return false
-		}
-		if rubyRetryRe.MatchString(c.mask[at:end]) {
-			until = max(until, end)
-		}
 	}
 	closed := 0 // blocks that end between the line read and the call
 	if semi := strings.LastIndexByte(callLine, ';'); semi >= 0 {
@@ -269,7 +265,7 @@ func (c code) boundToConversion(at int, name string) bool {
 		if functionRe.MatchString(line) {
 			return false
 		}
-		if c.loops(line) || c.lang == lexctx.LangRuby && !onceRe.MatchString(line) {
+		if loopRe.MatchString(line) {
 			loop := indent
 			if indent >= level {
 				loop = -1 // not indented: nothing shows where the loop ends
@@ -285,20 +281,10 @@ func (c code) boundToConversion(at int, name string) bool {
 	return false
 }
 
-// methodEnd returns where the next Ruby method begins behind at, or the end of
-// the file. It is not ok when neither is near.
-func (c code) methodEnd(at int) (end int, ok bool) {
-	behind := c.mask[at:min(len(c.mask), at+maxStatement)]
-	workcount.Add(workcount.ValueScan, len(behind))
-	if def := rubyDefRe.FindStringIndex(behind); def != nil {
-		return at + def[0], true
-	}
-	return at + len(behind), at+len(behind) == len(c.mask)
-}
-
-// loops reports whether line opens a loop.
-func (c code) loops(line string) bool {
-	return loopRe.MatchString(line) || c.lang == lexctx.LangRuby && rubyDoRe.MatchString(line)
+// loops reports whether a statement on the call's own line, before it, opens a
+// loop.
+func loops(callLine string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(callLine, func(r rune) bool { return strings.ContainsRune(";{}", r) }), loopRe.MatchString)
 }
 
 // boundOnLine looks for the binding in the statements from start to end, before

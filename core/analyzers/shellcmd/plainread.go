@@ -32,13 +32,12 @@ var (
 	// an import that may bring any name.
 	shellImportRe = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+(?:shlex|pipes)[ \t]+import\b[ \t]*(\([^()]*\)|(?:[^\n;\\]|\\\r?\n)*)`)
 	starImportRe  = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t]*\*`)
-	rubyReadRe    = regexp.MustCompile(`^\.(?:to_\w+|times|zero\?|positive\?|negative\?|nil\?)`)
 	// readWord: a word that reads the value or the brackets behind it.
-	readWord = wordSet("if elif elsif while until unless switch when return and or not in await typeof print puts echo assert throw raise yield")
+	readWord = wordSet("if elif elseif while switch when return and or not in await typeof print echo assert throw raise yield")
 	// callWord: a word that may stand before the name of a function it calls.
-	callWord = wordSet("if elif elsif else while until unless when return and or not in await typeof print puts echo assert throw raise yield new go defer do then case")
+	callWord = wordSet("if elif elseif else while when return and or not in await typeof print echo assert throw raise yield new go defer do then case")
 	// bindWord: a word whose brackets may bind the names in them.
-	bindWord = wordSet("for foreach catch except rescue function func fun fn def lambda async with using as of var let const val import del case list")
+	bindWord = wordSet("for foreach catch except function func fun fn def lambda async with using as of var let const val import del case list")
 	// phpByValue: PHP functions that leave their arguments alone. Any other may
 	// take them by reference.
 	phpByValue = wordSet("system exec shell_exec passthru popen proc_open isset empty is_numeric is_int is_string is_null intval floatval strval " +
@@ -176,7 +175,7 @@ func (c code) reads(start, end int) bool {
 		return true
 	}
 	if strings.HasPrefix(after, ".") {
-		return c.lang != lexctx.LangRuby || rubyReadRe.MatchString(after)
+		return true
 	}
 	before := strings.TrimRight(c.mask[max(0, start-maxBracket):start], " \t\r\n")
 	if before == "" {
@@ -285,7 +284,7 @@ func (c code) bracketReads(open int) (reads, climb bool) {
 	word, last := lastWord(before), before[len(before)-1]
 	switch {
 	case word != "":
-		return readWord[word] && (kind == '(' || word != "in" || c.lang != lexctx.LangRuby), false
+		return readWord[word], false
 	case strings.IndexByte("=+-*/%!<>?&|", last) >= 0:
 		return true, false
 	}
