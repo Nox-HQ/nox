@@ -10,8 +10,8 @@ import (
 // A value that went through a conversion to a number, or was escaped for the
 // shell, carries no shell syntax. The claim is narrow: a value counts as safe
 // only if its nearest binding above, in the same function and at the same depth
-// or further out, consists of conversions and constants. Whatever is not
-// plainly that is reported.
+// or further out, consists of conversions and constants, and every use since
+// plainly only reads it (plainread.go). Whatever is not plainly that is reported.
 
 const (
 	bindingLookback = 40
@@ -52,11 +52,9 @@ var (
 
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
 	// goesOnRe: the next line starts with an operator that brings in another value.
-	goesOnRe  = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
-	controlRe = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
-	loopRe    = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
-	// headerRe: a block header that can bind a name without a "=".
-	headerRe   = regexp.MustCompile(`^[\s}]*(?:for|foreach|with|using|catch|except|rescue)\b|\|[^|]*\|\s*$`)
+	goesOnRe   = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
+	controlRe  = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
+	loopRe     = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
 	// plainRe: a block header that is no function: its block sees the values
 	// bound above it. Some of the words also begin a method: Java's default and
@@ -66,10 +64,6 @@ var (
 		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock)\b|default\s*(?::|->)|synchronized\s*\()|` +
 		`\.(?:each|forEach|times|map)\s*\{$`)
 	plainJSRe = regexp.MustCompile(`^[\s}]*(?:(?:if|for|while|switch|case|catch|with)\b|(?:else|do|try|finally|default)\b\s*(?:[^\s(]|$))`)
-	// patternEndRe and patternStartRe: the last and the first line of a pattern
-	// that is assigned to and spans several lines.
-	patternEndRe   = regexp.MustCompile(`^\s*[\])}]+\s*=[^=>~]`)
-	patternStartRe = regexp.MustCompile(`[\[({]\s*$`)
 	// literalRe: what stands before the brace of an object, not of a block.
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
@@ -152,25 +146,26 @@ func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool)
 // conversion, by the rule above.
 func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string) bool {
 	bound := `(?:^|[^\w.$@])` + regexp.QuoteMeta(name)
-	namedRe := regexp.MustCompile(bound + `(?:[^\w$]|$)`)
 	bindRe := regexp.MustCompile(bound + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
-	// unpackRe: the name inside a pattern that is assigned to, as in [a, n] = v.
-	unpackRe := regexp.MustCompile(`(?:^|[^\w$)\]]|\blist)[\[({](?:[^;]*[^\w.$@;])?` + regexp.QuoteMeta(name) + `(?:[^\w$;][^;]*)?[\])}]\s*=[^=>~]`)
-	binds := func(line string) bool { return bindRe.MatchString(line) || unpackRe.MatchString(line) }
+	src := code{lang, mask}
 	start, short := lineStart(mask, at)
 	callLine := mask[start:at]
 	if !short || functionRe.MatchString(callLine) {
 		return false
 	}
-	if binds(callLine) || headerRe.MatchString(callLine) && namedRe.MatchString(callLine) {
-		return false // the value is bound, or passed on, on the call's own line
-	}
-	level, callEnd := lineIndent(callLine+"x"), at
-	if loopRe.MatchString(callLine) && boundBelow(mask, callEnd, level, binds) {
+	until, ok := src.statementEnd(at) // the name may only be read up to here
+	if !ok {
 		return false
 	}
-	pattern := false // between the brackets of a pattern over several lines
-	closed := 0      // blocks that end between the line read and the call
+	level := lineIndent(callLine + "x")
+	if loopRe.MatchString(callLine) {
+		end, ok := src.loopEnd(at, level)
+		if !ok {
+			return false
+		}
+		until = max(until, end)
+	}
+	closed := 0 // blocks that end between the line read and the call
 	if header := blockHeader(callLine, &closed); header != "" && !isPlain(lang, header) {
 		return false
 	}
@@ -185,19 +180,12 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 			continue
 		}
 		indent := lineIndent(line)
-		pattern = pattern || patternEndRe.MatchString(line)
-		if unpackRe.MatchString(line) || pattern && namedRe.MatchString(line) {
-			return false
-		}
-		pattern = pattern && !patternStartRe.MatchString(line)
-		if b := bindRe.FindStringSubmatchIndex(line); b != nil {
+		b := bindRe.FindStringSubmatchIndex(line)
+		if len(b) > 0 && !src.label(start+b[0]+strings.Index(line[b[0]:b[1]], name), len(name)) {
 			if indent > level || closed > 0 { // in a block that has ended
 				return false
 			}
-			return conversionBinding(lang, mask, text, start, end, b, name)
-		}
-		if headerRe.MatchString(line) && namedRe.MatchString(line) {
-			return false // for n in hosts: the header may bind the name again
+			return conversionBinding(lang, mask, text, start, end, b, name) && src.onlyRead(name, end, until)
 		}
 		header := blockHeader(line, &closed)
 		if braceAlone {
@@ -212,12 +200,19 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		if indent >= level && header == "" {
 			continue
 		}
-		loop := indent
-		if indent >= level {
-			loop = -1 // not indented: nothing shows where the loop ends
-		}
-		if functionRe.MatchString(line) || loopRe.MatchString(line) && boundBelow(mask, callEnd, loop, binds) {
+		if functionRe.MatchString(line) {
 			return false
+		}
+		if loopRe.MatchString(line) {
+			loop := indent
+			if indent >= level {
+				loop = -1 // not indented: nothing shows where the loop ends
+			}
+			end, ok := src.loopEnd(at, loop)
+			if !ok {
+				return false
+			}
+			until = max(until, end)
 		}
 		level = indent
 	}
@@ -275,31 +270,6 @@ func conversionBinding(lang lexctx.Lang, mask, text string, start, end int, b []
 	}
 	names, converted := unconverted(lang, value, text[start+from:start+from+len(value)])
 	return converted && len(names) == 0
-}
-
-// boundBelow reports whether the loop around the call, whose header stands at
-// indent, binds the value again from the call on.
-func boundBelow(mask string, at, indent int, binds func(string) bool) bool {
-	line, rest, more := strings.Cut(mask[at:min(len(mask), at+bindingLookback*maxLine)], "\n")
-	if len(line) > maxLine || binds(line) {
-		return true
-	}
-	for n := 0; n < bindingLookback; n++ {
-		if !more {
-			return false
-		}
-		line, rest, more = strings.Cut(rest, "\n")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		if lineIndent(line) <= indent {
-			return strings.HasPrefix(strings.TrimSpace(line), "}") && binds(line)
-		}
-		if len(line) > maxLine || binds(line) || patternEndRe.MatchString(line) {
-			return true
-		}
-	}
-	return true
 }
 
 func lineStart(mask string, at int) (int, bool) {
