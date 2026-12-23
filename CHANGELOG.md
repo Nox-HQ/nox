@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSRF-001 (request to a URL a user controls) no longer takes any exit between a check and the request for the check's own ([#1379](https://github.com/Nox-HQ/nox/issues/1379)). A check that only logs, or leaves only under a further condition, silenced the rule when a later, unrelated `return` stood before the request. A request inside a checked branch, below other statements or in the `else`, is no longer reported. `req.headers['host']` and `req.headers['x-forwarded-host']` in Express now count as the user's host.
 - CRYPTO-005 (padding oracle) leaves CWE-649 out only when the integrity check always runs before the decryption ([#1403](https://github.com/Nox-HQ/nox/issues/1403)). A check after the decryption in the same `try` no longer counts, as a padding error skips it, nor does one in a condition's branch, such as `if tag: check_mac(ct, tag)`. A `try` that checks, decrypts and catches on one line is now read as checked. Which code is reported does not change, and all 68 findings on RealVuln dev keep both CWEs.
 
 ## [1.74.0] - 2026-12-23
