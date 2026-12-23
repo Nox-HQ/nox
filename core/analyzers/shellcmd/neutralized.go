@@ -31,8 +31,8 @@ var (
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
 	// Elsewhere the bare name says nothing about a shell.
 	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
-	// asTextRe: a method that writes a value out, behind a conversion.
-	asTextRe = regexp.MustCompile(`^\s*\.\s*(?:to(?:String|Fixed)|ToString)\s*\(\s*\d*\s*\)|^\s*\.to_s\b`)
+	// textRe: a method that only writes a value out.
+	textRe = regexp.MustCompile(`\.\s*(?:to(?:String|Fixed)|ToString)\s*\(\s*\d*\s*\)|\.to_s\b`)
 	// indexRe: an index or a slice, which may take an escape off again.
 	indexRe = regexp.MustCompile("[\\w)\\]\"'`\\x{80}-\\x{10ffff}]\\s*\\[\\s*[^\\]\\s]")
 	// listRe: the start of an array, whose type is no value.
@@ -63,9 +63,15 @@ var (
 
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
 	// goesOnRe: the next line starts with an operator that brings in another value.
-	goesOnRe   = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
-	controlRe  = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
-	loopRe     = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
+	goesOnRe  = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
+	controlRe = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
+	loopRe    = regexp.MustCompile(`^[\s}]*(?:for|async\s+for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
+	// rubyDoRe: a Ruby block, which any method may run again.
+	rubyDoRe = regexp.MustCompile(`\bdo(?:\s*\||\s*$)`)
+	// rubyRetryRe: runs a block again from its start.
+	rubyRetryRe = regexp.MustCompile(`\b(?:retry|redo|end\s+(?:while|until))\b`)
+	// onceRe: a Ruby block that plainly runs once.
+	onceRe     = regexp.MustCompile(`^\s*(?:if|elsif|else|unless|case|when|in|begin|ensure|rescue)\b`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
 	// plainRe: a block header that is no function: its block sees the values
 	// bound above it. Some of the words also begin a method: Java's default and
@@ -130,15 +136,14 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		}
 		return m[:1] + "("
 	})
-	names = append(names, nameRe.FindAllString(rest, -1)...)
+	names = append(names, nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)...)
 	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
 		return nil, false
 	}
 	return names, numbers || escapes
 }
 
-// takeOut replaces the calls re finds with a constant, with a method behind them
-// that only writes the value out. It is not ok when a call does not end.
+// takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
 	for {
 		loc := re.FindStringIndex(expr)
@@ -153,7 +158,7 @@ func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
 		if !isIdent(expr[start]) {
 			start++
 		}
-		expr, found = expr[:start]+"0"+asTextRe.ReplaceAllString(expr[end+1:], ""), true
+		expr, found = expr[:start]+"0"+expr[end+1:], true
 	}
 }
 
@@ -203,12 +208,15 @@ func (c code) boundToConversion(at int, name string) bool {
 		return false
 	}
 	level := lineIndent(callLine + "x")
-	if loopRe.MatchString(callLine) {
+	if c.loops(callLine) {
 		end, ok := c.loopEnd(at, level)
 		if !ok {
 			return false
 		}
 		until = max(until, end)
+	}
+	if behind := c.mask[at:min(len(c.mask), at+maxStatement)]; c.lang == lexctx.LangRuby && rubyRetryRe.MatchString(behind) {
+		until = max(until, at+len(behind))
 	}
 	closed := 0 // blocks that end between the line read and the call
 	if semi := strings.LastIndexByte(callLine, ';'); semi >= 0 {
@@ -254,7 +262,7 @@ func (c code) boundToConversion(at int, name string) bool {
 		if functionRe.MatchString(line) {
 			return false
 		}
-		if loopRe.MatchString(line) {
+		if c.loops(line) || c.lang == lexctx.LangRuby && !onceRe.MatchString(line) {
 			loop := indent
 			if indent >= level {
 				loop = -1 // not indented: nothing shows where the loop ends
@@ -268,6 +276,11 @@ func (c code) boundToConversion(at int, name string) bool {
 		level = indent
 	}
 	return false
+}
+
+// loops reports whether line opens a loop.
+func (c code) loops(line string) bool {
+	return loopRe.MatchString(line) || c.lang == lexctx.LangRuby && rubyDoRe.MatchString(line)
 }
 
 // boundOnLine looks for the binding in the statements from start to end, before

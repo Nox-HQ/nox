@@ -454,6 +454,63 @@ func TestNeutralizedSetAgain(t *testing.T) {
 	}
 }
 
+// A block that may run again takes a value set further down back to the call.
+// In Python and Ruby that is every block that does not plainly run once.
+func TestNeutralizedLoops(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		{"ruby hosts.each do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby hosts.each_with_index do |h, i|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_with_index do |h, i|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby hosts.each_pair do |k, h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_pair do |k, h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby hosts.each_slice(2) do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_slice(2) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby 1.upto(3) do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  1.upto(3) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby loop do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  loop do\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby with_retries do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  with_retries do\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby if x then hosts.each_entry do |h|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if x then hosts.each_entry do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby for h in hosts", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  for h in hosts\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby, not set again, hosts.each_with_index do |h, i|", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_with_index do |h, i|\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
+		{"ruby, not set again, with_retries do", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  with_retries do\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
+		{"ruby, not set again, if ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if ok\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
+		{"ruby, not set again, unless ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  unless ok\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
+		{"ruby, not set again, begin", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    log(h)\n  end\nend\n", false},
+		{"ruby, set later, runs once, if ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  if ok\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", false},
+		{"ruby, set later, runs once, unless ok", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  unless ok\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", false},
+		{"ruby retry", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    n = h\n    retry\n  end\nend\n", true},
+		{"ruby retry, not set again", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    log(n)\n    retry\n  end\nend\n", false},
+		{"ruby rescue without retry", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n  rescue E\n    n = h\n  end\nend\n", false},
+		{"ruby chain over lines", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts\n    .each_slice(2) do |h|\n    system(\"kill #{n}\")\n    n = h\n  end\nend\n", true},
+		{"ruby begin, end while", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    n = h\n  end while ok\nend\n", true},
+		{"ruby begin, end until", "a.rb", "def a(x, h)\n  n = Integer(x)\n  begin\n    system(\"kill #{n}\")\n    n = h\n  end until ok\nend\n", true},
+		{"ruby block in braces", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each { |h|\n    system(\"kill #{n}\")\n    n = h\n  }\nend\n", true},
+		{"ruby if in a loop, set again after it", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_entry do |h|\n    if h\n      system(\"kill #{n}\")\n    end\n    n = h\n  end\nend\n", true},
+		{"py if in a loop, set again after it", "a.py", "def a(x, hosts):\n    n = int(x)\n    for h in hosts:\n        if h:\n            os.system('kill ' + str(n))\n        n = h\n", true},
+		{"py while with else", "a.py", "def a(x, h):\n    n = int(x)\n    while h:\n        os.system('kill ' + str(n))\n    else:\n        n = h\n", false},
+		{"py function with a value from outside", "a.py", "n = int(x)\ndef f():\n    os.system('kill ' + str(n))\nf()\nn = y\nf()\n", true},
+		{"py lambda with a value from outside", "a.py", "n = int(x)\nf = lambda: os.system('kill ' + str(n))\nn = y\nf()\n", true},
+		{"ruby lambda with a value from outside", "a.rb", "def a(x, y)\n  n = Integer(x)\n  f = -> { system(\"kill #{n}\") }\n  n = y\n  f.call\nend\n", true},
+		{"ruby bound number as text", "a.rb", "def a(x)\n  n = Integer(x)\n  system('kill ' + n.to_s)\nend\n", false},
+		{"ruby raw value as text", "a.rb", "def a(x, h)\n  n = Integer(x)\n  system('kill ' + n.to_s + h.to_s)\nend\n", true},
+		{"js bound number as text", "a.js", "function a(x) {\n  const n = parseInt(x);\n  execSync('kill ' + n.toString());\n}\n", false},
+		{"csharp bound number as text", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n.ToString());\n  }\n}\n", false},
+		{"js long call over lines", "a.js", "function a(x) {\n  const n = parseInt(x);\n  log(\n    execSync('kill ' + n),\n" + strings.Repeat("    1,\n", 45) + "  );\n}\n", false},
+		{"ruby loop on one line", "a.rb", "def a(x, hosts)\n  n = Integer(x)\n  hosts.each_entry do |h| system(\"kill #{n}\"); n = h end\nend\n", true},
+		{"py async for", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts:\n        os.system('kill ' + str(n))\n        n = h\n", true},
+		{"py async for on one line", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async for h in hosts: os.system('kill ' + str(n)); n = h\n", true},
+		{"py async with", "a.py", "async def a(x, hosts):\n    n = int(x)\n    async with lock:\n        os.system('kill ' + str(n))\n        n = hosts\n", false},
+		{"py try", "a.py", "def a(x, hosts):\n    n = int(x)\n    try:\n        os.system('kill ' + str(n))\n        n = hosts\n    except E:\n        pass\n", false},
+		{"py match", "a.py", "def a(x, hosts):\n    n = int(x)\n    match x:\n        case 1:\n            os.system('kill ' + str(n))\n            n = hosts\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
+
 // Names in any script, an escape that is taken off again, and conversions
 // written in one line with the call.
 func TestNeutralizedShapes(t *testing.T) {
