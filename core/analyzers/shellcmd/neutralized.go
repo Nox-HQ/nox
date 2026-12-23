@@ -3,6 +3,8 @@ package shellcmd
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -24,36 +26,48 @@ var (
 		`shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote|quote|` +
 		`(?:Number|Integer|Long|Double)\.(?:parseInt|parseFloat|parseLong|parseDouble|valueOf)|UUID\.fromString|` +
 		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
-	// castRe: a cast to a number, up to the value. toNumberRe: a conversion
+	// castRe: a cast to a number, up to the value. PHP's dot joins strings, so
+	// there it ends the value. toNumberRe and toNumberRubyRe: a conversion
 	// written after the value.
-	castRe     = regexp.MustCompile(`\(\s*(?:int|integer|long|float|double)\s*\)\s*[$@]?\w+(?:(?:->|\.)\w+|\[[^\[\]]*\])*`)
-	toNumberRe = regexp.MustCompile(`[$@]?\w+(?:\??\.\w+|\([^()]*\)|\[[^\[\]]*\])*\??\.(?:(?:toInt|toLong|toDouble)(?:OrNull)?\s*\(\s*\)|to_[if]\b)`)
+	castRe     = regexp.MustCompile(`\(\s*(?:int|integer|long|float|double)\s*\)\s*\w+(?:\.\w+|\[[^\[\]]*\])*`)
+	castPHPRe  = regexp.MustCompile(`\(\s*(?:int|integer|float|double)\s*\)\s*\$\w+(?:->\w+|\[[^\[\]]*\])*`)
+	toNumberRe = regexp.MustCompile(`\w+(?:\??\.\w+|\([^()]*\)|\[[^\[\]]*\])*\??\.(?:toInt|toLong|toDouble)(?:OrNull)?\s*\(\s*\)`)
+
+	toNumberRubyRe = regexp.MustCompile(`[$@]*\w+(?:&?\.\w+|\([^()]*\)|\[[^\[\]]*\])*&?\.to_[if]\b`)
+	// afterValue holds the conversions around a value, by language.
+	afterValue = map[lexctx.Lang]*regexp.Regexp{
+		lexctx.LangKotlin: toNumberRe, lexctx.LangRuby: toNumberRubyRe, lexctx.LangPHP: castPHPRe,
+		lexctx.LangJava: castRe, lexctx.LangCSharp: castRe,
+	}
 	// formatRe: a call that writes a number out, and no more.
 	formatRe = regexp.MustCompile(`(?:^|[^\w$.])(?:str|String|strval|String\.valueOf|Integer\.toString|strconv\.Itoa)\s*\(`)
 	// prefixRe: the letters before a Python or C# string.
 	prefixRe = regexp.MustCompile("(^|[^\\w$])[fFrRbBuU]{1,2}([\"'])")
-	wordRe   = regexp.MustCompile(`[A-Za-z_]\w*`)
+	// nameRe: a name, with the signs that are part of it.
+	nameRe = regexp.MustCompile(`[$@]*[A-Za-z_][\w$]*`)
 
-	// hiddenRe: a value inside a string that the mask blanks, as it does with
-	// Kotlin's $id and C#'s $"{id}".
-	hiddenRe = regexp.MustCompile(`^(?:\$([A-Za-z_]\w*)|\$?\{(\w+)(?::[^{}]*)?\})`)
+	// hiddenRe: a value inside a string that the mask blanks.
+	kotlinValueRe = regexp.MustCompile(`^\$[{A-Za-z_]`)
+	hiddenRe      = regexp.MustCompile(`^(?:\$([A-Za-z_]\w*)|\$?\{(\w+)(?::[^{}]*)?\})`)
 
-	declareRe  = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*[$@]?$`)
-	controlRe  = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
-	loopRe     = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
+	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
+	controlRe = regexp.MustCompile(`\b(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|switch|return|and|or)\b`)
+	loopRe    = regexp.MustCompile(`^[\s}]*(?:for|foreach|while|until|do|loop)\b|\.(?:each|forEach|times|map)\b`)
+	// headerRe: a block header that can bind a name without a "=".
+	headerRe   = regexp.MustCompile(`^[\s}]*(?:for|foreach|with|using|catch|except|rescue)\b|\|[^|]*\|\s*$`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
 	methodRe   = regexp.MustCompile(`^\s*(?:[\w<>\[\],.@?]+\s+)+\w+\s*\([^;{}]*\)[^(){};=]*\{?\s*$`)
 )
 
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
-func neutralized(mask, text string, at, cmdAt, cmdEnd int) bool {
-	names, converted := unconverted(mask[cmdAt:cmdEnd], text[cmdAt:cmdEnd])
+func neutralized(lang lexctx.Lang, mask, text string, at, cmdAt, cmdEnd int) bool {
+	names, converted := unconverted(lang, mask[cmdAt:cmdEnd], text[cmdAt:cmdEnd])
 	if len(names) == 0 && !converted {
 		return false
 	}
 	for _, name := range names {
-		if !boundToConversion(mask, text, at, name) {
+		if !boundToConversion(lang, mask, text, at, name) {
 			return false
 		}
 	}
@@ -64,8 +78,8 @@ func neutralized(mask, text string, at, cmdAt, cmdEnd int) bool {
 // string shows only the values it interpolates. It returns the names left in it,
 // and whether it held a conversion: neither when it holds something it
 // cannot read.
-func unconverted(expr, text string) (names []string, converted bool) {
-	names, ok := hiddenValues(expr, text)
+func unconverted(lang lexctx.Lang, expr, text string) (names []string, converted bool) {
+	names, ok := hiddenValues(lang, expr, text)
 	if !ok {
 		return nil, false
 	}
@@ -85,10 +99,8 @@ func unconverted(expr, text string) (names []string, converted bool) {
 		}
 		rest, converted = rest[:start]+"0"+rest[end+1:], true
 	}
-	for _, re := range []*regexp.Regexp{toNumberRe, castRe} {
-		if re.MatchString(rest) {
-			rest, converted = re.ReplaceAllString(rest, "0"), true
-		}
+	if re := afterValue[lang]; re != nil && re.MatchString(rest) {
+		rest, converted = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
 		if isIdent(m[0]) {
@@ -96,21 +108,21 @@ func unconverted(expr, text string) (names []string, converted bool) {
 		}
 		return m[:1] + "("
 	})
-	return append(names, wordRe.FindAllString(rest, -1)...), converted
+	return append(names, nameRe.FindAllString(rest, -1)...), converted
 }
 
 // hiddenValues returns the names a string interpolates where the mask does not
-// show it. It is not ok when one is more than a name.
-func hiddenValues(mask, text string) (names []string, ok bool) {
+// show it: Kotlin's $id and C#'s {id}. It is not ok when one is more than a name.
+func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool) {
 	for i := range mask {
-		if mask[i] == text[i] || text[i] != '$' && text[i] != '{' {
+		if mask[i] == text[i] {
 			continue
 		}
-		if text[i] == '{' && !strings.Contains(text[:i], `$"`) && !strings.Contains(text[:i], `$@"`) {
-			continue // a brace that is text
-		}
-		if text[i] == '$' && (i+1 == len(text) || text[i+1] != '{' && !wordRe.MatchString(text[i+1:i+2])) {
-			continue // $5, or a plain sign
+		switch {
+		case lang == lexctx.LangKotlin && text[i] == '$' && kotlinValueRe.MatchString(text[i:]):
+		case lang == lexctx.LangCSharp && text[i] == '{' && (strings.Contains(text[:i], `$"`) || strings.Contains(text[:i], `$@"`)):
+		default:
+			continue
 		}
 		m := hiddenRe.FindStringSubmatch(text[i:])
 		if m == nil {
@@ -123,14 +135,16 @@ func hiddenValues(mask, text string) (names []string, ok bool) {
 
 // boundToConversion reports whether name's nearest binding above the call is a
 // conversion, by the rule above.
-func boundToConversion(mask, text string, at int, name string) bool {
-	bindRe := regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(name) + `(?:\s*,\s*\w+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
+func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string) bool {
+	bound := `(?:^|[^\w.$@])` + regexp.QuoteMeta(name)
+	namedRe := regexp.MustCompile(bound + `(?:[^\w$]|$)`)
+	bindRe := regexp.MustCompile(bound + `(?:\s*,\s*\w+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
 	start, short := lineStart(mask, at)
 	callLine := mask[start:at]
 	if !short || functionRe.MatchString(callLine) {
 		return false
 	}
-	if bindRe.MatchString(callLine) {
+	if bindRe.MatchString(callLine) || headerRe.MatchString(callLine) && namedRe.MatchString(callLine) {
 		return false // the value is bound, or passed on, on the call's own line
 	}
 	level, callEnd := lineIndent(callLine+"x"), at
@@ -148,7 +162,10 @@ func boundToConversion(mask, text string, at int, name string) bool {
 			if indent > level {
 				return false
 			}
-			return conversionBinding(mask, text, start, end, binds[0], name)
+			return conversionBinding(lang, mask, text, start, end, binds[0], name)
+		}
+		if headerRe.MatchString(line) && namedRe.MatchString(line) {
+			return false // for n in hosts: the header may bind the name again
 		}
 		if indent >= level {
 			continue
@@ -163,7 +180,7 @@ func boundToConversion(mask, text string, at int, name string) bool {
 
 // conversionBinding reports whether the binding at b, on the line from start to
 // end, always runs and consists of conversions and constants.
-func conversionBinding(mask, text string, start, end int, b []int, name string) bool {
+func conversionBinding(lang lexctx.Lang, mask, text string, start, end int, b []int, name string) bool {
 	line := mask[start:end]
 	at := b[0] + strings.Index(line[b[0]:b[1]], name)
 	if op := line[b[2]:b[3]]; op != "" && op != ":" {
@@ -182,7 +199,7 @@ func conversionBinding(mask, text string, start, end int, b []int, name string) 
 	} else if t := strings.TrimSpace(value); t == "" || strings.ContainsAny(t[len(t)-1:], `\+.,([{?:&|`) || continuesOnNextLine(mask[end:]) {
 		return false // goes on below
 	}
-	names, converted := unconverted(value, text[start+from:start+from+len(value)])
+	names, converted := unconverted(lang, value, text[start+from:start+from+len(value)])
 	return converted && len(names) == 0
 }
 
