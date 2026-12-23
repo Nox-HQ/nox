@@ -34,6 +34,9 @@ const (
 	// ValueScan is bytes read to follow a value from a shell command back to
 	// where it is bound, and to see that nothing sets it again.
 	ValueScan
+	// UseScan is bytes read to find where a random value or a digest object is
+	// used, plus one per name such a search compares.
+	UseScan
 	numKinds
 )
 

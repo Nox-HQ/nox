@@ -43,6 +43,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 )
@@ -242,10 +243,37 @@ func digestStarts(fam pwFamily, code string) []int {
 		}
 	}
 	if ctor := digestCtor[fam]; ctor != nil {
+		held := map[string]bool{} // names that hold a digest object
 		for _, m := range ctor.FindAllStringSubmatch(code, -1) {
-			use := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*\.\s*(?:update|digest)\s*\(`)
-			for _, loc := range use.FindAllStringIndex(code, -1) {
-				starts = append(starts, loc[0])
+			held[m[1]] = true
+		}
+		if len(held) > 0 {
+			starts = append(starts, digestUses(code, held)...)
+		}
+	}
+	return starts
+}
+
+// digestUseRe: what stands behind the name of a digest object that is used.
+var digestUseRe = regexp.MustCompile(`\.\s*(?:update|digest)\s*\(`)
+
+// digestUses returns where a name in held is used as a digest object. It reads
+// the code once, however many names there are.
+func digestUses(code string, held map[string]bool) []int {
+	workcount.Add(workcount.UseScan, len(code))
+	var starts []int
+	for _, loc := range digestUseRe.FindAllStringIndex(code, -1) {
+		end := len(strings.TrimRight(code[:loc[0]], " \t\n\f\r"))
+		at := end
+		for at > 0 && isIdentByte(code[at-1]) {
+			at--
+		}
+		workcount.Add(workcount.UseScan, end-at)
+		for ; at < end; at++ {
+			// A name starts at a word boundary, and $ is no word character.
+			boundary := at == 0 || !isPyWordByte(code[at-1])
+			if boundary == isPyWordByte(code[at]) && held[code[at:end]] {
+				starts = append(starts, at)
 			}
 		}
 	}
