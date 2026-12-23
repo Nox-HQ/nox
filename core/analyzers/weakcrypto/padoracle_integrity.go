@@ -43,6 +43,7 @@ var (
 	// decryptCallRe: a call that decrypts, not one that makes a decryptor.
 	decryptCallRe = regexp.MustCompile(`\b\w*[Dd]ecrypt(?:[A-Z_]\w*)?\s*\(|(?i:cipher)\w*\.(?:doFinal|final|finalize)\s*\(`)
 	tryRe         = regexp.MustCompile(`\b(?:try|begin)\b`)
+	branchRe      = regexp.MustCompile(`\b(?:if|else|unless)\b`)
 	// rescueRe, blockStartRe: a Ruby clause, and a block it may belong to that
 	// is not a method.
 	rescueRe     = regexp.MustCompile(`^\s*rescue\b`)
@@ -60,7 +61,22 @@ type checkOrder struct {
 // readCheckOrder reads code that has its comments and strings blanked: a log
 // message may name a check.
 func readCheckOrder(code string) *checkOrder {
-	return &checkOrder{strings.Split(code, "\n"), matchLines(macCheckRe, code), matchLines(decryptCallRe, code)}
+	o := &checkOrder{strings.Split(code, "\n"), matchLines(macCheckRe, code), matchLines(decryptCallRe, code)}
+	for i := range o.checks {
+		if o.decrypts[i] && !checksFirst(o.lines[i]) {
+			delete(o.checks, i)
+		}
+	}
+	return o
+}
+
+// checksFirst reports whether line verifies a MAC, before anything it decrypts.
+func checksFirst(line string) bool {
+	check := macCheckRe.FindStringIndex(line)
+	if len(check) == 0 {
+		return false
+	}
+	return !decryptCallRe.MatchString(line[:check[0]])
 }
 
 func matchLines(re *regexp.Regexp, code string) map[int]bool {
@@ -72,23 +88,49 @@ func matchLines(re *regexp.Regexp, code string) map[int]bool {
 }
 
 // checkedInLine reports whether the clause on line i stands behind its whole
-// try, and that try verifies a MAC before it decrypts.
+// try, and that try always verifies a MAC before it decrypts.
 func (o *checkOrder) checkedInLine(i int) bool {
-	line := o.lines[i]
-	try := tryRe.FindAllStringIndex(line, -1)
-	if len(try) == 0 {
+	body := tryBody(o.lines[i])
+	if !checksFirst(body) {
 		return false
 	}
-	body := line[try[len(try)-1][1]:]
-	clause := clauseRe.FindStringIndex(body)
-	if clause == nil {
-		return false
+	before := body[:macCheckRe.FindStringIndex(body)[0]]
+	branch := branchRe.FindAllStringIndex(before, -1)
+	if len(branch) == 0 {
+		return true
 	}
-	check := macCheckRe.FindStringIndex(body[:clause[0]])
-	if len(check) == 0 {
-		return false
+	// In the condition itself, or after its branch, the check always runs.
+	since := before[branch[len(branch)-1][1]:]
+	return strings.Count(since, "(") > strings.Count(since, ")") ||
+		strings.ContainsAny(since, ";}") && strings.Count(since, "{") <= strings.Count(since, "}")
+}
+
+// tryBody returns what stands on line between the try that owns its padding
+// clause and that try's first clause, or "" if they are not both there. Tries
+// that were closed before the clause, or are inside it, are not the owner.
+func tryBody(line string) string {
+	clauses := clauseRe.FindAllStringIndex(line, -1)
+	for i, c := range clauses {
+		next := len(line)
+		if i+1 < len(clauses) {
+			next = clauses[i+1][0]
+		}
+		head, _, _ := strings.Cut(line[c[1]:next], "{")
+		if !typedPaddingRe.MatchString(head) {
+			continue
+		}
+		tries, open, end := tryRe.FindAllStringIndex(line[:c[0]], -1), 0, c[0]
+		for k := len(tries) - 1; k >= 0; k-- {
+			from := tries[k][1]
+			open += strings.Count(line[from:end], "{") - strings.Count(line[from:end], "}")
+			end = from
+			if open == 0 {
+				return line[from : from+clauseRe.FindStringIndex(line[from:])[0]]
+			}
+		}
+		return ""
 	}
-	return !decryptCallRe.MatchString(body[:check[0]])
+	return ""
 }
 
 // paddingCWEs is what the rule claims for the clause at lines[i]. It walks up
