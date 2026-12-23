@@ -17,9 +17,11 @@
 package shellcmd
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -137,9 +139,12 @@ type callSpec struct {
 
 var (
 	jsShellOpt = regexp.MustCompile(`\bshell\s*:\s*(?:true|[A-Za-z_$][\w$.]*)`)
-	pyShellOpt = regexp.MustCompile(`\bshell\s*=\s*True\b`)
-	shellNames = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
-	shellFlag  = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
+	// jsShellEntry: the option in an object, with its value, if it has one.
+	jsShellEntry = regexp.MustCompile(`^(?:shell|'shell'|"shell")\s*(?::\s*([\s\S]*))?$`)
+	jsShellOff   = map[string]bool{"false": true, "null": true, "undefined": true, "''": true, `""`: true}
+	pyShellOpt   = regexp.MustCompile(`\bshell\s*=\s*True\b`)
+	shellNames   = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
+	shellFlag    = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
 )
 
 var calls = map[lexctx.Lang][]callSpec{
@@ -301,6 +306,35 @@ func argvVariable(before, name string) bool {
 	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
 }
 
+// spawnsShell reports whether the options of a spawn call run its command
+// through a shell. In an object, the last shell entry decides; a spread after it
+// may turn the shell on. Any value that is not plainly off counts as on.
+func spawnsShell(options string) bool {
+	mask := lexctx.MaskNonCode(lexctx.LangJavaScript, []byte(options))
+	code := strings.TrimSpace(string(mask))
+	if !strings.HasPrefix(code, "{") || !strings.HasSuffix(code, "}") {
+		return jsShellOpt.Match(mask)
+	}
+	from, to := bytes.IndexByte(mask, '{')+1, bytes.LastIndexByte(mask, '}')
+	on, set := false, false
+	for _, masked := range splitTop(mask, string(mask), from, to) {
+		// The entry without the comments around it, which the mask blanks.
+		start := from + len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
+		end := from + len(strings.TrimRight(masked, " \t\r\n"))
+		from += len(masked) + 1
+		if start > end {
+			continue
+		}
+		entry := options[start:end]
+		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
+			on, set = !jsShellOff[m[1]], true
+		} else if set && strings.HasPrefix(entry, "...") {
+			on = true
+		}
+	}
+	return on
+}
+
 // reported decides a matched call from its arguments.
 func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 	switch sp.kind {
@@ -314,7 +348,11 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 		}
 		return !literal(lang, a)
 	case shellOption:
-		if !sp.option.MatchString(strings.Join(args[1:], ",")) {
+		if lang == lexctx.LangJavaScript {
+			if !slices.ContainsFunc(args[1:], spawnsShell) {
+				return false
+			}
+		} else if !sp.option.MatchString(strings.Join(args[1:], ",")) {
 			return false
 		}
 		a := strings.TrimSpace(args[0])
