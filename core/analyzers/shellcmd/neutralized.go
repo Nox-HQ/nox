@@ -59,9 +59,13 @@ var (
 	headerRe   = regexp.MustCompile(`^[\s}]*(?:for|foreach|with|using|catch|except|rescue)\b|\|[^|]*\|\s*$`)
 	functionRe = regexp.MustCompile(`\bfunction\b|=>|->\s*\{?\s*$|\b(?:def|func|fun|fn|lambda)\b|\{\s*\w+(?:\s*,\s*\w+)*\s*->`)
 	// plainRe: a block header that is no function: its block sees the values
-	// bound above it.
-	plainRe = regexp.MustCompile(`^[\s}]*(?:if|elif|elsif|else|unless|for|foreach|while|until|when|case|default|switch|select|` +
-		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock|synchronized)\b`)
+	// bound above it. Some of the words also begin a method: Java's default and
+	// synchronized are modifiers too, and JavaScript names a method lock or do
+	// without a word before it.
+	plainRe = regexp.MustCompile(`^[\s}]*(?:(?:if|elif|elsif|else|unless|for|foreach|while|until|loop|when|case|switch|select|` +
+		`try|do|begin|finally|ensure|catch|except|rescue|with|using|lock)\b|default\s*(?::|->)|synchronized\s*\()|` +
+		`\.(?:each|forEach|times|map)\s*\{$`)
+	plainJSRe = regexp.MustCompile(`^[\s}]*(?:(?:if|for|while|switch|case|catch|with)\b|(?:else|do|try|finally|default)\b\s*(?:[^\s(]|$))`)
 	// literalRe: what stands before the brace of an object, not of a block.
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
@@ -156,7 +160,7 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 	}
 	level, callEnd := lineIndent(callLine+"x"), at
 	closed := 0 // blocks that end between the line read and the call
-	if header := blockHeader(callLine, &closed); header != "" && !isPlain(header) {
+	if header := blockHeader(callLine, &closed); header != "" && !isPlain(lang, header) {
 		return false
 	}
 	braceAlone := false // the header stands above its brace
@@ -186,13 +190,17 @@ func boundToConversion(lang lexctx.Lang, mask, text string, at int, name string)
 		if braceAlone = header != "" && strings.TrimSpace(header) == "{"; braceAlone {
 			continue
 		}
-		if header != "" && !isPlain(header) {
+		if header != "" && !isPlain(lang, header) {
 			return false
 		}
 		if indent >= level && header == "" {
 			continue
 		}
-		if functionRe.MatchString(line) || loopRe.MatchString(line) && boundBelow(mask, callEnd, indent, bindRe) {
+		loop := indent
+		if indent >= level {
+			loop = -1 // not indented: nothing shows where the loop ends
+		}
+		if functionRe.MatchString(line) || loopRe.MatchString(line) && boundBelow(mask, callEnd, loop, bindRe) {
 			return false
 		}
 		level = indent
@@ -219,10 +227,13 @@ func blockHeader(line string, closed *int) (header string) {
 	return header
 }
 
-// isPlain reports whether a header opens a block that is no function by its
-// first word, or a loop. A callback in it is looked for apart.
-func isPlain(header string) bool {
-	return plainRe.MatchString(header) || loopRe.MatchString(header)
+// isPlain reports whether a header opens a block that is no function. A
+// callback in it is looked for apart.
+func isPlain(lang lexctx.Lang, header string) bool {
+	if lang == lexctx.LangJavaScript {
+		return plainJSRe.MatchString(header)
+	}
+	return plainRe.MatchString(header)
 }
 
 // conversionBinding reports whether the binding at b, on the line from start to

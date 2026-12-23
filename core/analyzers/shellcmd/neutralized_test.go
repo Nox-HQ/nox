@@ -172,6 +172,9 @@ func TestNeutralizedStopsAtAFunction(t *testing.T) {
 	js := func(header string) string {
 		return "const n = parseInt(x);\nclass A {\n  " + header + "\n    execSync('kill ' + n);\n  }\n}\n"
 	}
+	object := func(header string) string {
+		return "const n = parseInt(x);\nmodule.exports = {\n  " + header + "\n    execSync('kill ' + n);\n  },\n};\n"
+	}
 	inside := func(header string) string {
 		return "function a(x) {\n  const n = parseInt(x);\n  " + header + "\n    execSync('kill ' + n);\n  }\n}\n"
 	}
@@ -209,6 +212,22 @@ func TestNeutralizedStopsAtAFunction(t *testing.T) {
 		{"method on one line in an object", "a.js", "const n = parseInt(x);\nmodule.exports = {\n  run(n) { execSync('kill ' + n) },\n};\n", true},
 		{"callback, not indented", "a.js", "function a(x) {\nconst n = parseInt(x);\nhosts.forEach(function (n) {\nexecSync('kill ' + n);\n});\n}\n", true},
 		{"converted in a block that has ended", "a.js", "function a(x) {\nlet n = x;\nif (ok) {\nn = parseInt(x);\n}\nexecSync('kill ' + n);\n}\n", true},
+		{"method named lock", "a.js", object("lock(n) {"), true},
+		{"method named select", "a.js", object("select(n) {"), true},
+		{"method named when", "a.js", object("when(n) {"), true},
+		{"method named begin", "a.js", object("begin(n) {"), true},
+		{"method named loop", "a.js", object("loop(n) {"), true},
+		{"method named until", "a.js", object("until(n) {"), true},
+		{"method named foreach", "a.js", object("foreach(n) {"), true},
+		{"method named synchronized", "a.js", object("synchronized(n) {"), true},
+		{"method named do", "a.js", object("do(n) {"), true},
+		{"method named try", "a.js", object("try(n) {"), true},
+		{"method named default", "a.js", object("default(n) {"), true},
+		{"typed method named lock", "a.ts", object("lock(n: string): void {"), true},
+		{"default value that maps", "a.js", js("run(n, o = xs.map(f)) {"), true},
+		{"java default method", "A.java", "interface A {\n  int n = Integer.parseInt(X);\n  default void run(String n) {\n    Runtime.getRuntime().exec(\"kill \" + n);\n  }\n}\n", true},
+		{"java synchronized method", "A.java", "class A {\n  static int n = Integer.parseInt(X);\n  synchronized void run(String n) {\n    Runtime.getRuntime().exec(\"kill \" + n);\n  }\n}\n", true},
+		{"set again further down in a loop, not indented", "a.js", "function a(x) {\nlet n = parseInt(x);\nfor (const h of hosts) {\nexecSync('kill ' + n);\nn = h;\n}\n}\n", true},
 		{"callback in a condition", "a.js", inside("if (ok) hosts.forEach(function (n) {"), true},
 
 		{"if", "a.js", inside("if (ok(n)) {"), false},
@@ -216,6 +235,21 @@ func TestNeutralizedStopsAtAFunction(t *testing.T) {
 		{"else", "a.js", "function a(x) {\n  const n = parseInt(x);\n  if (no(n)) {\n    log();\n  } else {\n    execSync('kill ' + n);\n  }\n}\n", false},
 		{"try", "a.js", inside("try {"), false},
 		{"switch", "a.js", "function a(x) {\n  const n = parseInt(x);\n  switch (x) {\n    case 'a': {\n      execSync('kill ' + n);\n    }\n  }\n}\n", false},
+		{"else if", "a.js", inside("if (no(x)) {\n  } else if (ok(n)) {"), false},
+		{"do", "a.js", inside("do {"), false},
+		{"finally", "a.js", inside("try {\n    log();\n  } finally {"), false},
+		{"catch", "a.js", inside("try {\n    log();\n  } catch (e) {"), false},
+		{"while", "a.js", inside("while (ok(n)) {"), false},
+		{"for", "a.js", inside("for (const h of hosts) {"), false},
+		{"with", "a.js", inside("with (o) {"), false},
+		{"else, brace on its own line", "a.js", "function a(x)\n{\n  const n = parseInt(x);\n  if (no(n))\n  {\n    log();\n  }\n  else\n  {\n    execSync('kill ' + n);\n  }\n}\n", false},
+		{"switch default", "a.js", "function a(x) {\n  const n = parseInt(x);\n  switch (x) {\n    default: {\n      execSync('kill ' + n);\n    }\n  }\n}\n", false},
+		{"java else", "A.java", "class A {\n  void a(String x) {\n    int n = Integer.parseInt(x);\n    if (n < 0) {\n      log();\n    } else {\n      Runtime.getRuntime().exec(\"kill \" + n);\n    }\n  }\n}\n", false},
+		{"java synchronized block", "A.java", "class A {\n  void a(String x) {\n    int n = Integer.parseInt(x);\n    synchronized (this) {\n      Runtime.getRuntime().exec(\"kill \" + n);\n    }\n  }\n}\n", false},
+		{"java try with a resource", "A.java", "class A {\n  void a(String x) {\n    int n = Integer.parseInt(x);\n    try (Lock l = open()) {\n      Runtime.getRuntime().exec(\"kill \" + n);\n    }\n  }\n}\n", false},
+		{"csharp lock", "a.cs", "class A {\n  void B(string x) {\n    var n = int.Parse(x);\n    lock (this) {\n      Process.Start(\"cmd.exe\", \"/c\", \"kill \" + n);\n    }\n  }\n}\n", false},
+		{"go select", "a.go", "package a\n\nfunc a(x string) {\n\tn, err := strconv.Atoi(x)\n\tselect {\n\tdefault:\n\t\texec.Command(\"sh\", \"-c\", \"sleep \"+strconv.Itoa(n))\n\t}\n}\n", false},
+		{"kotlin try", "A.kt", "fun a(raw: String) {\n    val id = raw.toInt()\n    try {\n        Runtime.getRuntime().exec(\"job $id\")\n    } finally {\n    }\n}\n", false},
 		{"in an object", "a.js", "function a(x) {\n  const n = parseInt(x);\n  return {\n    out: execSync('kill ' + n),\n  };\n}\n", false},
 		{"in a call over lines", "a.js", "function a(x) {\n  const n = parseInt(x);\n  log(\n    execSync('kill ' + n),\n  );\n}\n", false},
 		{"behind another method", "a.js", "class A {\n  run(x) {\n    const n = parseInt(x);\n    const o = { a: 1 };\n    execSync('kill ' + n);\n  }\n}\n", false},
