@@ -1,0 +1,161 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func sarifRuleIDs(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID string `json:"ruleId"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	ids := []string{}
+	for _, r := range doc.Runs[0].Results {
+		ids = append(ids, r.RuleID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// GitHub opens a review thread for every finding a pull request uploads, so an
+// info finding blocked merges that nox itself let pass (#1401).
+func TestScanSarifGatingOnly(t *testing.T) {
+	const both = "DATA-001 TAINT-002"
+	for _, tc := range []struct {
+		name, policy string
+		args         []string
+		code         int
+		want, full   string
+	}{
+		{"below fail_on", "policy:\n  fail_on: critical\n", []string{"--sarif-gating-only"}, 0, "", both},
+		{"one fails", "policy:\n  fail_on: high\n", []string{"--sarif-gating-only"}, 1, "TAINT-002", both},
+		{"no policy, everything fails", "", []string{"--sarif-gating-only"}, 1, both, both},
+		{"no policy, a threshold", "", []string{"--sarif-gating-only", "--severity-threshold", "high"}, 1, "TAINT-002", both},
+		{"without the flag", "policy:\n  fail_on: high\n", nil, 1, both, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, out := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(src, "a.py"), []byte("contact = \"jane.doe@realcompany.org\"\nimport os\nos.system(input())\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.policy != "" {
+				if err := os.WriteFile(filepath.Join(src, ".nox.yaml"), []byte(tc.policy), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, log := captureCLI(t, func() int {
+				return runScan(append([]string{"--offline", src}, tc.args...), "json,sarif", out, "", true, false)
+			})
+			if code != tc.code {
+				t.Fatalf("exit code %d, want %d\n%s", code, tc.code, log)
+			}
+			if got := strings.Join(sarifRuleIDs(t, filepath.Join(out, "results.sarif")), " "); got != tc.want {
+				t.Errorf("results.sarif holds %q, want %q", got, tc.want)
+			}
+			full := filepath.Join(out, "results.full.sarif")
+			if tc.full == "" {
+				if _, err := os.Stat(full); err == nil {
+					t.Error("results.full.sarif written without the flag")
+				}
+				return
+			}
+			if got := strings.Join(sarifRuleIDs(t, full), " "); got != tc.full {
+				t.Errorf("results.full.sarif holds %q, want %q", got, tc.full)
+			}
+			if !strings.Contains(log, "results.full.sarif") {
+				t.Errorf("a quiet scan does not say that results.sarif is partial:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestScanSarifGatingOnly_NeedsSarifFiles(t *testing.T) {
+	for _, tc := range []struct{ format, out string }{{"json", t.TempDir()}, {"sarif", stdoutOutput}} {
+		code, log := captureCLI(t, func() int {
+			return runScan([]string{"--offline", "--sarif-gating-only", t.TempDir()}, tc.format, tc.out, "", true, false)
+		})
+		if code != 2 || !strings.Contains(log, "--sarif-gating-only") {
+			t.Errorf("format %s to %q: exit %d, %q; want a refusal that names the flag", tc.format, tc.out, code, log)
+		}
+	}
+}
+
+// The action's own script, with a stand-in for nox that records its arguments
+// and writes reports.
+func TestActionSarifFindings(t *testing.T) {
+	const pr, branch = "refs/pull/7/merge", "refs/heads/main"
+	for _, tc := range []struct {
+		name, scope, ref, format string
+		oldNox                   bool
+		flag                     bool
+		code                     int
+		says                     string
+	}{
+		{name: "auto on a pull request", scope: "auto", ref: pr, format: "sarif", flag: true, says: "2 more are in"},
+		{name: "unset on a pull request", ref: pr, format: "all", flag: true, says: "2 more are in"},
+		{name: "auto on a branch", scope: "auto", ref: branch, format: "sarif"},
+		{name: "all on a pull request", scope: "all", ref: pr, format: "sarif"},
+		{name: "gating on a branch", scope: "gating", ref: branch, format: "json,sarif", flag: true, says: "2 more are in"},
+		{name: "no sarif asked for", scope: "gating", ref: pr, format: "json"},
+		{name: "an older nox", scope: "auto", ref: pr, format: "sarif", oldNox: true, says: "::warning::"},
+		{name: "a misspelt value", scope: "gate", ref: pr, format: "sarif", code: 2, says: "::error::"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			help := "echo '  -sarif-gating-only' >&2"
+			if tc.oldNox {
+				help = "echo '  -staged' >&2"
+			}
+			nox := `#!/usr/bin/env bash
+if [[ "$*" == "scan -h" ]]; then ` + help + `; exit 0; fi
+echo "$*" > "` + dir + `/args"
+echo '"ruleId"' > "` + dir + `/out/results.sarif"
+if [[ "$*" == *--sarif-gating-only* ]]; then printf '"ruleId"\n"ruleId"\n"ruleId"\n' > "` + dir + `/out/results.full.sarif"; fi
+`
+			if err := os.WriteFile(filepath.Join(dir, "nox"), []byte(nox), 0o700); err != nil { //nolint:gosec // the stand-in has to be executable
+				t.Fatal(err)
+			}
+			script := "set -euo pipefail\n" + extractShellFunc(t, "sarif_gating_only") + "\n" + extractShellFunc(t, "run_scan") +
+				"\nrun_scan . '" + tc.format + "' '" + dir + "/out' true\n"
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(), "GITHUB_ACTION_PATH="+dir, "GITHUB_REF="+tc.ref, "INPUT_SARIF_FINDINGS="+tc.scope,
+				"GITHUB_OUTPUT="+dir+"/output", "GITHUB_STEP_SUMMARY="+dir+"/summary")
+			log, _ := cmd.CombinedOutput()
+			if code := cmd.ProcessState.ExitCode(); code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.code, log)
+			}
+			args, _ := os.ReadFile(filepath.Join(dir, "args"))
+			if got := strings.Contains(string(args), "--sarif-gating-only"); got != tc.flag {
+				t.Errorf("flag passed = %v, want %v (%s)", got, tc.flag, args)
+			}
+			summary, _ := os.ReadFile(filepath.Join(dir, "summary"))
+			output, _ := os.ReadFile(filepath.Join(dir, "output"))
+			if got := strings.Contains(string(output), "sarif-full-file="); got != tc.flag {
+				t.Errorf("sarif-full-file set = %v, want %v", got, tc.flag)
+			}
+			if said := string(log) + string(summary); !strings.Contains(said, tc.says) {
+				t.Errorf("does not say %q:\n%s", tc.says, said)
+			}
+			if !tc.flag && strings.Contains(string(summary), "results.full.sarif") {
+				t.Errorf("the summary names a file that was not written:\n%s", summary)
+			}
+		})
+	}
+}

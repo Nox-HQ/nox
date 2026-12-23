@@ -650,6 +650,7 @@ Scan Flags:
   --no-osv                 Disable OSV.dev vulnerability lookups (offline mode)
   --no-cache               No-op; accepted for compatibility (scans are never cached)
   --changed-since string   Only scan files changed since git ref
+  --sarif-gating-only      Only findings that fail the scan in results.sarif; all in results.full.sarif
 
 Show Flags:
   --severity string        Filter by severity (comma-separated: critical,high,medium,low,info)

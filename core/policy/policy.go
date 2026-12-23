@@ -105,8 +105,12 @@ type Result struct {
 	// Suppressed holds inline-suppressed (nox:ignore) and VEX-cleared findings.
 	// They are excluded from the fail-on gate.
 	Suppressed []findings.Finding
-	Warnings   []string
-	Summary    string
+	// Gating holds the findings that failed the policy: new ones past their
+	// severity's budget and, in strict baseline mode, baselined ones at or above
+	// fail_on. Empty when it passed.
+	Gating   []findings.Finding
+	Warnings []string
+	Summary  string
 }
 
 // Evaluate applies policy rules to the given findings and returns the result.
@@ -134,6 +138,7 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 	// only once its new-finding count exceeds its budget (default 0). With an
 	// empty budget this is identical to the previous "any new finding at/above
 	// fail_on fails" gate.
+	failed := map[findings.Severity]bool{}
 	for sev, n := range findings.CountBySeverity(r.New) {
 		// An unrecognised severity is gated unconditionally.
 		//
@@ -149,12 +154,19 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 		// get to decide the finding is unimportant.
 		gated := cfg.FailOn == "" || !sev.IsValid() || meetsThreshold(sev, cfg.FailOn)
 		if gated && n > cfg.Budget[sev] {
+			failed[sev] = true
 			r.Pass = false
 			r.ExitCode = 1
 			if cfg.Budget[sev] > 0 {
 				r.Warnings = append(r.Warnings, fmt.Sprintf(
 					"%d new %s finding(s) exceed the budget of %d", n, sev, cfg.Budget[sev]))
 			}
+		}
+	}
+
+	for i := range r.New {
+		if failed[r.New[i].Severity] {
+			r.Gating = append(r.Gating, r.New[i])
 		}
 	}
 
@@ -170,6 +182,11 @@ func Evaluate(cfg Config, all []findings.Finding) *Result {
 		} else if len(r.Baselined) > 0 {
 			r.Pass = false
 			r.ExitCode = 1
+		}
+		for i := range r.Baselined {
+			if cfg.FailOn == "" || meetsThreshold(r.Baselined[i].Severity, cfg.FailOn) {
+				r.Gating = append(r.Gating, r.Baselined[i])
+			}
 		}
 	case BaselineModeWarn:
 		if len(r.Baselined) > 0 {

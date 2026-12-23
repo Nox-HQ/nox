@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nox scan --sarif-gating-only` writes only the findings that fail the scan to `results.sarif`, and all of them to `results.full.sarif` ([#1401](https://github.com/Nox-HQ/nox/issues/1401)).
+
+### Changed
+
+- The GitHub action's `results.sarif` holds only the findings that fail the scan when it runs on a pull request ([#1401](https://github.com/Nox-HQ/nox/issues/1401)). GitHub opens a review thread for every finding a pull request uploads, so a repository that requires resolved conversations refused merges over findings nox itself let pass. The rest are counted in the job summary and kept in `results.full.sarif` (output `sarif-full-file`). Runs on a branch are unchanged. `sarif-findings: all` uploads everything on pull requests too, and `gating` limits every run.
+
+### Fixed
+
+- The GitHub action no longer stops with `extra_args[@]: unbound variable` on macOS runners when none of its optional inputs is set.
+
 ## [1.74.0] - 2026-12-23
 
 ### Added
