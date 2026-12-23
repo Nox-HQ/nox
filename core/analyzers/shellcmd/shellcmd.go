@@ -137,6 +137,8 @@ type callSpec struct {
 
 var (
 	jsShellOpt = regexp.MustCompile(`\bshell\s*:\s*(?:true|[A-Za-z_$][\w$.]*)`)
+	// jsShellOff: the option with a value that leaves the shell off.
+	jsShellOff = regexp.MustCompile(`\bshell\s*:\s*(?:false|null|undefined)\s*[,}]`)
 	pyShellOpt = regexp.MustCompile(`\bshell\s*=\s*True\b`)
 	shellNames = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
 	shellFlag  = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
@@ -291,6 +293,13 @@ func argvVariable(before, name string) bool {
 	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
 }
 
+// withoutShellOff takes a shell option that is plainly off out of a spawn
+// call's options. One before a spread stays, as the spread may turn it on.
+func withoutShellOff(options string) string {
+	from := strings.LastIndex(options, "...") + 1
+	return options[:from] + jsShellOff.ReplaceAllString(options[from:], "")
+}
+
 // reported decides a matched call from its arguments.
 func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 	switch sp.kind {
@@ -304,7 +313,11 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 		}
 		return !literal(lang, a)
 	case shellOption:
-		if !sp.option.MatchString(strings.Join(args[1:], ",")) {
+		options := strings.Join(args[1:], ",")
+		if lang == lexctx.LangJavaScript {
+			options = withoutShellOff(options)
+		}
+		if !sp.option.MatchString(options) {
 			return false
 		}
 		a := strings.TrimSpace(args[0])
