@@ -27,7 +27,7 @@ var (
 	readAfterRe = regexp.MustCompile(`^(?:[=!]==?|=~|<=>|[<>]=?(?:[^<>=]|$)|\+|-(?:[^>]|$)|[*/%]|\|\||&&|\?(?:[^:,)=?]|\?)|` +
 		`(?:and|or|is|if|else|unless|instanceof)\b)`)
 	// bindsInsideRe: what may bind a name within brackets that only read.
-	bindsInsideRe = regexp.MustCompile(`\||\b(?:for|lambda)\b`)
+	bindsInsideRe = regexp.MustCompile(`\b(?:for|lambda)\b`)
 	// shellImportRe: Python's import of names from shlex or pipes. starImportRe:
 	// an import that may bring any name.
 	shellImportRe = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+(?:shlex|pipes)[ \t]+import\b[ \t]*(\([^()]*\)|(?:[^\n;\\]|\\\r?\n)*)`)
@@ -156,7 +156,7 @@ func (c code) partOfAnother(i int) bool {
 	if i == 0 {
 		return false
 	}
-	return isIdent(c.mask[i-1]) || c.mask[i-1] == '@' || c.mask[i-1] == '.' && !strings.HasSuffix(c.mask[:i], "..")
+	return isIdent(c.mask[i-1]) || c.mask[i-1] == '.' && !strings.HasSuffix(c.mask[:i], "..")
 }
 
 // reads reports whether the name from start to end is plainly only read.
