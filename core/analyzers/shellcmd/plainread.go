@@ -72,6 +72,9 @@ func newCode(lang lexctx.Lang, mask, text string) code {
 // and the name plainly means nothing else anywhere in it.
 func (c code) importsShellQuote() bool {
 	const name = "quote"
+	if !strings.Contains(c.mask, name) {
+		return false
+	}
 	imports := shellImportRe.FindAllStringSubmatchIndex(c.mask, -1)
 	found, from := false, 0
 	for _, m := range imports {
