@@ -15,6 +15,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/nox-hq/nox-core/evidence"
@@ -207,6 +208,7 @@ func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree [
 				local[root] = struct{}{}
 			}
 			if module, ok := strings.CutSuffix(filepath.ToSlash(art.Path), ".py"); ok {
+				local[module] = struct{}{}
 				local[strings.TrimSuffix(module, "/__init__")] = struct{}{}
 			}
 			if base == "__init__.py" {
@@ -271,12 +273,7 @@ func (a *Analyzer) scanFile(fs *findings.FindingSet, eco ecosystem, path string,
 			continue
 		}
 		if eco == ecoPyPI {
-			// Python searches the directory of the script it runs first, so a
-			// module beside this file is local too. Modules are held by path. The
-			// file itself is no neighbour: contrib/socks.py imports the real socks.
-			_, isLocal := local[pkg]
-			_, isSibling := local[filepath.ToSlash(filepath.Join(filepath.Dir(path), pkg))]
-			if isLocal || isSibling && filepath.Base(path) != pkg+".py" {
+			if _, isLocal := local[pkg]; isLocal || importsNeighbour(path, pkg, content, local) {
 				a.refute(path, imp.line, "\""+pkg+"\" is a first-party module in this "+
 					"repository, not a package anybody could squat")
 				continue
@@ -331,6 +328,24 @@ func (a *Analyzer) scanFile(fs *findings.FindingSet, eco ecosystem, path string,
 			},
 		})
 	}
+}
+
+// scriptGuard marks a Python file that is run directly.
+var scriptGuard = regexp.MustCompile(`(?m)^if\s+__name__\s*==\s*['"]__main__['"]`)
+
+// importsNeighbour reports whether pkg is a Python module beside the importing
+// file, by the paths held in local. Python searches the directory of the script
+// it runs first. In a package (a directory with an __init__.py) that holds only
+// for a file that is run directly: imported as part of the package, a bare
+// import means the installed one. The file itself is no neighbour:
+// contrib/socks.py imports the real socks.
+func importsNeighbour(path, pkg string, content []byte, local map[string]struct{}) bool {
+	dir := filepath.ToSlash(filepath.Dir(path))
+	if _, ok := local[dir+"/"+pkg]; !ok || filepath.Base(path) == pkg+".py" {
+		return false
+	}
+	_, inPackage := local[dir+"/__init__"]
+	return !inPackage || scriptGuard.Match(content)
 }
 
 // emitPredictive raises a SLOP-002 finding when a loaded feed classifies pkg as
