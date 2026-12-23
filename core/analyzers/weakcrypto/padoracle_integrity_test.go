@@ -3,6 +3,9 @@ package weakcrypto
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nox-hq/nox/internal/testtiming"
 )
 
 // The rule claims CWE-649 (encrypted input trusted without an integrity check)
@@ -84,6 +87,25 @@ func TestPaddingOracleIntegrityClaim(t *testing.T) {
 		{"a check in the function above, blank line between", "src/a.js", "function other(a, b) {\n  return crypto.timingSafeEqual(a, b)\n}\n" + js("\n"), both},
 		{"a digest of the key", "src/a.js", js("  const key = crypto.createHash('sha256').update(secret).digest()\n"), both},
 		{"a check named for something else", "src/a.js", js("  checkMachine(ct)\n  validateStage(tag)\n"), both},
+		// Strings are blanked before the checks are read, their line and the call
+		// around them are not.
+		{"a check with string arguments", "src/a.js", js("  if (!crypto.timingSafeEqual(mac('sha256', ct), Buffer.from(tag, 'hex'))) return res.sendStatus(400)\n"), one},
+		{"a verifier with only strings", "a.py", py("    verify_signature('X-Signature', \"X-Body\")\n"), one},
+		{"a check after strings on its line", "src/a.js", js("  assert('forged', `tag ${tag}`, verifyHmac('sha256', ct))\n"), one},
+		{"a check in a template", "src/a.js", js("  log(`tag ok: ${verifyHmac(ct, tag)}`)\n"), one},
+		{"a check after a text of several lines", "a.py", py("    note = \"\"\"é\nverified below\n\"\"\"\n    check_mac(ct, tag)\n"), one},
+		{"a check after a literal with an escaped quote", "src/T.java", java("    char q = '\\''; String s = \"a\\\"b\"; if (!MessageDigest.isEqual(mac(ct, \"HmacSHA256\"), tag)) return null;\n"), one},
+		{"ruby without parentheses", "a.rb", "def open(ct, tag)\n  raise Bad unless secure_compare mac(ct), tag\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", one},
+		{"ruby without parentheses, a string first", "a.rb", "def open(ct, tag)\n  raise Bad unless Rack::Utils.secure_compare \"sha256=#{mac(ct)}\", tag\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", one},
+		{"an optional call", "src/a.js", js("  if (!crypto.timingSafeEqual?.(mac(ct), tag)) return res.sendStatus(400)\n"), one},
+		// The name of a check, which checks nothing.
+		{"a check named in a string", "src/a.js", js("  logger.info(\"verifyHmac(ct, tag)\")\n"), both},
+		{"a check named in a python string", "a.py", py("    log('compare_digest(ct, tag) failed')\n"), both},
+		{"a check stored under another name", "src/a.js", js("  const compare = crypto.timingSafeEqual\n"), both},
+		{"a check imported in the function", "a.py", py("    from hmac import compare_digest\n"), both},
+		{"a java method reference", "src/T.java", java("    var same = Check.of(MessageDigest::isEqual);\n"), both},
+		{"a go function value", "a.go", "package a\nfunc open(ct, tag []byte) (string, error) {\n\tsame := hmac.Equal\n\tp, err := decrypt(ct)\n\tif errors.Is(err, ErrInvalidPadding) {\n\t\treturn \"padding\", nil\n\t}\n\treturn p, same\n}\n", both},
+		{"a ruby method object", "a.rb", "def open(ct, tag)\n  same = method(:secure_compare)\n  begin\n    decrypt(ct)\n  rescue PaddingError => e\n    return 'padding'\n  end\nend\n", both},
 		{"a check in a comment", "src/a.js", js("  // TODO: verifyHmac(ct, tag)\n"), both},
 		{"a check in the function above", "src/a.js", "function other(a, b) {\n  return crypto.timingSafeEqual(a, b)\n}\n" + js(""), both},
 		{"a check in the java method above", "src/T.java", "class U {\n  boolean same(byte[] a, byte[] b) {\n    return MessageDigest.isEqual(a, b);\n  }\n  String open(byte[] ct) throws Exception {\n    try {\n      return new String(cipher.doFinal(ct));\n    } catch (BadPaddingException e) {\n      return \"padding\";\n    }\n  }\n}\n", both},
@@ -98,6 +120,25 @@ func TestPaddingOracleIntegrityClaim(t *testing.T) {
 			if cwe := got[0].Metadata["cwe"]; cwe != tc.cwe {
 				t.Errorf("cwe = %q, want %q", cwe, tc.cwe)
 			}
+		})
+	}
+}
+
+// Checks are read a file at a time, and a line can be as long as the file.
+func TestPaddingOracleIntegrity_LongLine(t *testing.T) {
+	for _, tc := range []struct{ name, path, unit, clause string }{
+		{"array comparisons", "src/T.java", "Arrays.equals( verifySignature( ", "\ntry { d(ct); } catch (BadPaddingException e) { return 1; }\n"},
+		{"ruby calls without parentheses", "a.rb", "secure_compare x verifyMac( ", "\nbegin\n  d(ct)\nrescue PaddingError => e\n  return 'padding'\nend\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testtiming.Growth{Small: 20_000, Large: 80_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
+				src := []byte(strings.Repeat(tc.unit, size/len(tc.unit)) + tc.clause)
+				start := time.Now()
+				if got := scanPaddingOracle(tc.path, src); len(got) != 1 {
+					t.Fatalf("want one finding, got %d", len(got))
+				}
+				return time.Since(start)
+			})
 		})
 	}
 }

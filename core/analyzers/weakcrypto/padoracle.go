@@ -87,10 +87,11 @@ func scanPaddingOracle(path string, content []byte) []findings.Finding {
 	content = bytes.ReplaceAll(content, []byte("NoSuchPaddingException"), []byte("NoSuchScheme_Exception"))
 	code := blankComments(lang, content)
 	decrypts := decryptsRe.MatchString(code)
-	answered, judged := typedPaddingFailures(code, string(lexctx.MaskNonCode(lang, content)))
+	masked := string(lexctx.MaskNonCode(lang, content))
+	answered, judged := typedPaddingFailures(code, masked)
 	typed, done := lineNumbers(code, answered), lineNumbers(code, judged)
 	lines := strings.Split(code, "\n")
-	macChecks := sync.OnceValue(func() map[int]bool { return macCheckLines(code) })
+	macChecks := sync.OnceValue(func() map[int]bool { return macCheckLines(masked) })
 	var out []findings.Finding
 	for i, line := range lines {
 		cond := typedPaddingRe.FindString(line)

@@ -16,10 +16,13 @@ const (
 
 var (
 	// macCheckRe: a constant-time comparison, a MAC library's own check, or a
-	// call named for checking a MAC or signature.
-	macCheckRe = regexp.MustCompile(`\b(?:timingSafeEqual|compare_digest|constant_time_compare|hash_equals|ConstantTimeCompare|FixedTimeEquals|verify_slice|isValidAuthenticationCode)\b` +
-		`|\b\w*secure_compare\b|\bhmac\.Equal\b|\bMessageDigest\.isEqual\b` +
-		`|\bArrays\.equals\s*\([^\n]*(?:[Mm]ac|MAC)` +
+	// call named for checking a MAC or signature. The name alone, imported or
+	// passed on, checks nothing. Ruby calls secure_compare without parentheses
+	// too: `secure_compare a, b`. Arguments are read 200 characters ahead, so
+	// that one long line does not cost its length for each call on it.
+	macCheckRe = regexp.MustCompile(`\b(?:timingSafeEqual|compare_digest|constant_time_compare|hash_equals|ConstantTimeCompare|FixedTimeEquals|verify_slice|isValidAuthenticationCode|hmac\.Equal|MessageDigest\.isEqual)\s*(?:\?\.\s*)?\(` +
+		`|\b\w*secure_compare(?:\s*\(|[ \t][^\n]{0,200},)` +
+		`|\bArrays\.equals\s*\([^\n]{0,200}(?:[Mm]ac|MAC)` +
 		`|\b(?:\w*mac)\.verify\s*\(` +
 		`|\b\w*(?:[Vv]erif|[Cc]heck|[Vv]alid)\w*(?:mac|Mac|MAC|[Ss]ignature)(?:[A-Z_]\w*)?\s*\(`)
 	// methodRe: the start of a method in a language with no keyword for it;
@@ -39,8 +42,9 @@ var (
 	blockStartRe = regexp.MustCompile(`\bbegin\s*$|\bdo\b\s*(?:\|[^|]*\|)?\s*$`)
 )
 
-// macCheckLines returns the lines of code that verify a MAC. It is read once a
-// file, as neighbouring clauses look back over the same lines.
+// macCheckLines returns the lines of code that verify a MAC. code has its
+// comments and strings blanked: a log message may name a check. It is read once
+// a file, as neighbouring clauses look back over the same lines.
 func macCheckLines(code string) map[int]bool {
 	var at []int
 	for _, m := range macCheckRe.FindAllStringIndex(code, -1) {
