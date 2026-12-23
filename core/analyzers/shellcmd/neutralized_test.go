@@ -506,6 +506,53 @@ func TestNeutralizedWordBlocks(t *testing.T) {
 	}
 }
 
+// Outside brackets a line break ends the statement, unless the line plainly goes
+// on. What stands on the next line or the one above says nothing about a name.
+func TestNeutralizedOwnLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		{"py starred name", "a.py", "def a(x, hs):\n    n = int(x)\n    m = 1\n    *n, h = x\n    os.system('kill ' + str(n))\n", true},
+		{"py starred name in a loop", "a.py", "def a(x, hs):\n    n = int(x)\n    for h in hs:\n        os.system('kill ' + str(n))\n        *n, h = h\n", true},
+		{"py starred name in a for", "a.py", "def a(x, hs):\n    n = int(x)\n    for *n, h in x: pass\n    os.system('kill ' + str(n))\n", true},
+		{"py quote rebound with a star", "a.py", "from shlex import quote\nb = 1\n*quote, b = str, 1\ndef a(x):\n    os.system('echo ' + quote(x))\n", true},
+		{"py quote imported again above a parenthesis", "a.py", "from shlex import quote\nimport m.quote as quote\n(1)\ndef a(x):\n    os.system('echo ' + quote(x))\n", true},
+		{"py bound over a backslash", "a.py", "def a(x, hs):\n    n = int(x)\n    m = n \\\n        = x\n    os.system('kill ' + str(n))\n", true},
+		{"py bound in brackets over a backslash", "a.py", "def a(x, hs):\n    n = int(x)\n    m = (n, h) \\\n        = x\n    os.system('kill ' + str(n))\n", true},
+		{"py bound after an open line", "a.py", "def a(x, hs):\n    n = int(x)\n    m = 1 + \\\n        2\n    n, h = x\n    os.system('kill ' + str(n))\n", true},
+		{"js bound after an increment", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  for (const h of hs) {\n    execSync('kill ' + n);\n    i++\n    n ||= x\n    read(i)\n  }\n}\n", true},
+		{"js bound in a chain over lines, outside a function", "a.js", "let n = parseInt(x);\nm = n\n  = x;\nexecSync('kill ' + n);\n", true},
+		{"js bound in a chain over lines", "a.js", "function a(x) {\n  let n = parseInt(x);\n  m = n\n    = x;\n  execSync('kill ' + n);\n}\n", true},
+		{"go bound after an increment", "a.go", "package a\n\nfunc a(x string, hs []string) {\n\tn, _ := strconv.Atoi(x)\n\tfor i := range hs {\n\t\texec.Command(\"sh\", \"-c\", \"kill \"+n).Run()\n\t\ti++\n\t\tn, m = x, x\n\t}\n}\n", true},
+		{"go bound after a decrement", "a.go", "package a\n\nfunc a(x string, hs []string) {\n\tn, _ := strconv.Atoi(x)\n\tfor i := range hs {\n\t\texec.Command(\"sh\", \"-c\", \"kill \"+n).Run()\n\t\ti--\n\t\tn, m = x, x\n\t}\n}\n", true},
+
+		{"py argument on its own line", "a.py", "def a(x, hs):\n    n = int(x)\n    log(\n        n,\n        1,\n    )\n    os.system('kill ' + str(n))\n", false},
+		{"py last argument on its own line", "a.py", "def a(x, hs):\n    n = int(x)\n    log(\n        1,\n        n\n    )\n    os.system('kill ' + str(n))\n", false},
+		{"py product in brackets over lines", "a.py", "def a(x, hs):\n    n = int(x)\n    m = (2\n         * n)\n    os.system('kill ' + str(n))\n", false},
+		{"py sum over a backslash", "a.py", "def a(x, hs):\n    n = int(x)\n    m = 1 + \\\n        n\n    os.system('kill ' + str(n))\n", false},
+		{"py product over a backslash", "a.py", "def a(x, hs):\n    n = int(x)\n    m = 2 \\\n        * n\n    os.system('kill ' + str(n))\n", false},
+		{"py returned over a backslash", "a.py", "def a(x, hs):\n    n = int(x)\n    if hs:\n        return \\\n            n\n    os.system('kill ' + str(n))\n", false},
+		{"py list over lines", "a.py", "def a(x, hs):\n    n = int(x)\n    m = [\n        n,\n    ]\n    os.system('kill ' + str(n))\n", false},
+		{"py product on one line", "a.py", "def a(x, hs):\n    n = int(x)\n    m = 2 * n\n    os.system('kill ' + str(n))\n", false},
+		{"js value on the next line", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const m =\n    n;\n  execSync('kill ' + n);\n}\n", false},
+		{"js product on the next line", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const m = 2\n    * n;\n  execSync('kill ' + n);\n}\n", false},
+		{"js value behind a comment", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const m =\n    // the process\n    n;\n  execSync('kill ' + n);\n}\n", false},
+		{"js condition over lines", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const m = ok ?\n    n : 0;\n  execSync('kill ' + n);\n}\n", false},
+		{"js arrow on the next line", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const f = () =>\n    n;\n  execSync('kill ' + n);\n}\n", false},
+		{"js argument on its own line", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  log(\n    n,\n    1\n  );\n  execSync('kill ' + n);\n}\n", false},
+		{"js object over lines", "a.js", "function a(x, hs) {\n  let n = parseInt(x);\n  const m = {\n    a: 1,\n    n,\n  };\n  execSync('kill ' + n);\n}\n", false},
+		{"php joined over lines", "a.php", "<?php\nfunction a($x) {\n  $n = intval($x);\n  $m = 'a' .\n    $n;\n  system(\"kill $n\");\n}\n", false},
+		{"go sum over lines", "a.go", "package a\n\nfunc a(x string) {\n	n, _ := strconv.Atoi(x)\n	m := 1 +\n		n\n	log(m)\n	exec.Command(\"sh\", \"-c\", \"kill \"+n).Run()\n}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src)); (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v", len(got) > 0, tc.reported)
+			}
+		})
+	}
+}
+
 // Names in any script, an escape that is taken off again, and conversions
 // written in one line with the call.
 func TestNeutralizedShapes(t *testing.T) {

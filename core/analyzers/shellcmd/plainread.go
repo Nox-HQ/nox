@@ -32,6 +32,10 @@ var (
 	// an import that may bring any name.
 	shellImportRe = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+(?:shlex|pipes)[ \t]+import\b[ \t]*(\([^()]*\)|(?:[^\n;\\]|\\\r?\n)*)`)
 	starImportRe  = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t]*\*`)
+	// openLineRe: the end of a line that goes on. leadsOnRe: the start of one that
+	// goes on from the line above.
+	openLineRe = regexp.MustCompile(`(?:=>|[=+\-*/%&|?.])$`)
+	leadsOnRe  = regexp.MustCompile(`^[ \t]*[*/%<>]`)
 	// readWord: a word that reads the value or the brackets behind it.
 	readWord = wordSet("if elif elseif while switch when return and or not in await typeof print echo assert throw raise yield")
 	// callWord: a word that may stand before the name of a function it calls.
@@ -177,7 +181,7 @@ func (c code) reads(start, end int) bool {
 	if strings.HasPrefix(after, ".") {
 		return true
 	}
-	before := strings.TrimRight(c.mask[max(0, start-maxBracket):start], " \t\r\n")
+	before := c.before(start)
 	if before == "" {
 		return false
 	}
@@ -187,8 +191,7 @@ func (c code) reads(start, end int) bool {
 	word := lastWord(before)
 	switch last := before[len(before)-1]; {
 	case word != "":
-		// On the line above, the word ends a statement: a bare return.
-		return readWord[word] && !strings.Contains(c.mask[max(0, start-maxBracket)+len(before):start], "\n")
+		return readWord[word]
 	case last == '=':
 		return !strings.HasPrefix(after, ",") || c.inBrackets(start, after)
 	case last == '>' && strings.HasSuffix(before, "=>"):
@@ -200,7 +203,8 @@ func (c code) reads(start, end int) bool {
 	case strings.IndexByte("+-!~", last) >= 0:
 		return true
 	case strings.IndexByte("*/%<>", last) >= 0:
-		return endsValue(before[:len(before)-1])
+		left := before[:len(before)-1]
+		return endsValue(left) && !bindWord[lastWord(left)] // for *n, m in x
 	case last == '?', strings.HasSuffix(before, "||"), strings.HasSuffix(before, "&&"):
 		return true
 	case strings.IndexByte(",([{:", last) >= 0:
@@ -278,8 +282,7 @@ func (c code) bracketReads(open int) (reads, climb bool) {
 	if kind == '(' && c.isCall(open) {
 		return !c.isHeader(open, behind) && !c.pythonCase(open), false
 	}
-	before = strings.TrimRight(before, " \t\r\n")
-	if before == "" {
+	if before = c.before(open); before == "" {
 		return false, false
 	}
 	word, last := lastWord(before), before[len(before)-1]
@@ -349,7 +352,7 @@ func (c code) opener(at int) int {
 func (c code) statementEnd(at int) (end int, ok bool) {
 	around := 0 // brackets of the same statement around the call
 	for open := c.opener(at); open >= 0; open = c.opener(open) {
-		if c.mask[open] == '{' && c.lang != lexctx.LangPython && !literalRe.MatchString(c.mask[max(0, open-20):open]) {
+		if c.isBlock(open) {
 			break
 		}
 		around++
@@ -405,9 +408,63 @@ func (c code) loopEnd(at, indent int) (end int, ok bool) {
 	return len(c.mask), len(c.mask)-at <= bindingLookback*maxLine
 }
 
-// after returns what stands behind offset at, without the space before it.
+// before returns the part of the statement that stands before offset at. It is
+// the only way to look there: outside brackets, a line above says nothing about
+// a name unless it plainly goes on.
+func (c code) before(at int) string {
+	text := c.mask[max(0, at-maxBracket):at]
+	if open := c.opener(at); open < 0 || c.isBlock(open) {
+		from := strings.LastIndexByte(text, '\n') + 1
+		for from > 0 {
+			above := c.openLine(text[:from-1], text[from:])
+			if above == "" {
+				break
+			}
+			from = strings.LastIndexByte(above, '\n') + 1
+		}
+		text = text[from:]
+	}
+	if c.lang == lexctx.LangPython {
+		text = strings.ReplaceAll(text, "\\", " ") // only joins lines
+	}
+	return strings.TrimRight(text, " \t\r\n")
+}
+
+// openLine returns above, the text that ends in the line above line, if the
+// statement plainly goes on from there, or else "".
+func (c code) openLine(above, line string) string {
+	if c.lang == lexctx.LangPython {
+		if above = strings.TrimRight(above, " \t\r"); strings.HasSuffix(above, "\\") {
+			return above
+		}
+		return ""
+	}
+	above = strings.TrimRight(above, " \t\r\n")
+	if leadsOnRe.MatchString(line) || openLineRe.MatchString(above) && !strings.HasSuffix(above, "++") && !strings.HasSuffix(above, "--") {
+		return above
+	}
+	return ""
+}
+
+// isBlock reports whether the bracket at open is a brace around statements.
+func (c code) isBlock(open int) bool {
+	return c.mask[open] == '{' && c.lang != lexctx.LangPython && !literalRe.MatchString(c.mask[max(0, open-20):open])
+}
+
+// after returns what stands behind offset at, without the space before it. In
+// Python a line break ends the statement, except in brackets.
 func (c code) after(at int) string {
-	return strings.TrimLeft(c.mask[at:min(len(c.mask), at+maxLine)], " \t\r\n")
+	text := c.mask[at:min(len(c.mask), at+maxLine)]
+	if c.lang != lexctx.LangPython {
+		return strings.TrimLeft(text, " \t\r\n")
+	}
+	for text = strings.TrimLeft(text, " \t\r"); strings.HasPrefix(text, "\\"); {
+		text = strings.TrimLeft(text[1:], " \t\r\n")
+	}
+	if strings.HasPrefix(text, "\n") && c.opener(at) < 0 {
+		return ""
+	}
+	return strings.TrimLeft(text, " \t\r\n")
 }
 
 // inString reports whether at stands between double quotes on its line.
