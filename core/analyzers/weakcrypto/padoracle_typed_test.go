@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nox-hq/nox/internal/testtiming"
 )
 
 // Typed padding failures: a catch clause wherever it stands on its line, and
@@ -451,7 +453,8 @@ func TestPaddingOracle_LargeFiles(t *testing.T) {
 			if strings.HasPrefix(name, "scala") {
 				path = "app/T.scala"
 			}
-			scan := func(size int) time.Duration {
+			// Four times the input: about 4x when linear, 16x when quadratic.
+			testtiming.Growth{Small: 100_000, Large: 400_000, MaxRatio: 8, Floor: 2 * time.Second}.Check(t, func(size int) time.Duration {
 				var b strings.Builder
 				b.WriteString("class T {\n")
 				for i := 0; b.Len() < size; i++ {
@@ -460,13 +463,7 @@ func TestPaddingOracle_LargeFiles(t *testing.T) {
 				start := time.Now()
 				scanPaddingOracle(path, []byte(b.String()))
 				return time.Since(start)
-			}
-			// Four times the input: about 4x when linear, 16x when quadratic.
-			small, large := scan(100_000), scan(400_000)
-			t.Logf("100 KB %s, 400 KB %s", small, large)
-			if large > 2*time.Second && large > 8*small {
-				t.Fatalf("400 KB took %s, 100 KB %s", large, small)
-			}
+			})
 		})
 	}
 }
