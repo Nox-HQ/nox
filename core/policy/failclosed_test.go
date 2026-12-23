@@ -207,44 +207,32 @@ func TestFailClosed_UnsetFailOnGatesEveryNewFinding(t *testing.T) {
 	}
 }
 
-// TestFailClosed_MaxSeverityNeverElectsAnUnknown guards the baseline-strict
-// path, whose fail decision hangs entirely on maxSeverity.
-//
-// An undefined severity must not be returned as "most severe": were it, the
-// baseline gate would then compare that unknown against fail_on, meetsThreshold
-// would answer false, and a baseline holding a real critical would be reported
-// as clean because a junk value out-ranked it.
-func TestFailClosed_MaxSeverityNeverElectsAnUnknown(t *testing.T) {
+// TestFailClosed_StrictBaselineSeesPastAnUnknown guards the baseline-strict
+// path. A baselined finding with an undefined severity must not hide a real
+// critical beside it, whichever comes first: a baseline holding one would be
+// reported as clean.
+func TestFailClosed_StrictBaselineSeesPastAnUnknown(t *testing.T) {
 	t.Parallel()
 
+	baselined := func(sev findings.Severity) findings.Finding {
+		f := failClosedFinding(sev)
+		f.Status = findings.StatusBaselined
+		return f
+	}
 	for _, unknown := range failClosedUndefinedSeverities {
-		if got := maxSeverity([]findings.Finding{failClosedFinding(unknown)}); got != "" {
-			t.Errorf("maxSeverity([%q]) = %q, want \"\" — an unrecognised severity is not a severity", unknown, got)
-		}
-
 		for _, sev := range findings.SeverityOrder {
-			ff := []findings.Finding{failClosedFinding(unknown), failClosedFinding(sev)}
-			if got := maxSeverity(ff); got != sev {
-				t.Errorf("maxSeverity([%q, %q]) = %q, want %q — the unknown must never outrank a real level", unknown, sev, got, sev)
-			}
-			// Order must not matter either.
-			ff = []findings.Finding{failClosedFinding(sev), failClosedFinding(unknown)}
-			if got := maxSeverity(ff); got != sev {
-				t.Errorf("maxSeverity([%q, %q]) = %q, want %q", sev, unknown, got, sev)
+			for _, in := range [][]findings.Finding{
+				{baselined(unknown), baselined(sev)},
+				{baselined(sev), baselined(unknown)},
+			} {
+				if r := Evaluate(Config{FailOn: sev, BaselineMode: BaselineModeStrict}, in); r.Pass || r.ExitCode != 1 {
+					t.Errorf("a baselined %q beside a baselined %q passed a strict gate at %q", unknown, sev, sev)
+				}
 			}
 		}
 	}
-
-	// Over the full ladder the answer is the top of it, whatever the input order.
-	all := make([]findings.Finding, 0, len(findings.SeverityOrder))
-	for i := len(findings.SeverityOrder) - 1; i >= 0; i-- {
-		all = append(all, failClosedFinding(findings.SeverityOrder[i]))
-	}
-	if got := maxSeverity(all); got != findings.SeverityCritical {
-		t.Errorf("maxSeverity(all severities) = %q, want critical", got)
-	}
-	if got := maxSeverity(nil); got != "" {
-		t.Errorf("maxSeverity(nil) = %q, want \"\"", got)
+	if r := Evaluate(Config{FailOn: findings.SeverityHigh, BaselineMode: BaselineModeStrict}, nil); !r.Pass {
+		t.Error("an empty baseline failed the strict gate")
 	}
 }
 
