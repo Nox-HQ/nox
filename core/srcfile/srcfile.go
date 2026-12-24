@@ -18,7 +18,7 @@ import (
 // belongs to one goroutine: files scanned in parallel take one each.
 type Reader struct {
 	last func()   // releases the file Next read
-	kept []func() // release the files Keep read
+	kept []func() // release the files Keep kept
 }
 
 // Next reads a file and releases the one Next read before: for an analyzer
@@ -36,15 +36,13 @@ func (r *Reader) Next(path string) ([]byte, error) {
 	return content, nil
 }
 
-// Keep reads a file that stays pinned until Close: for an analyzer that
+// Keep leaves the file Next read last pinned until Close: for an analyzer that
 // collects its files first and reports on them afterwards.
-func (r *Reader) Keep(path string) ([]byte, error) {
-	content, err := os.ReadFile(path) //nolint:gosec // the path came from the scan's own discovery walk
-	if err != nil {
-		return nil, err
+func (r *Reader) Keep() {
+	if r.last != nil {
+		r.kept = append(r.kept, r.last)
+		r.last = nil
 	}
-	r.kept = append(r.kept, lexctx.Pin(content))
-	return content, nil
 }
 
 // Close releases every file still pinned. The contents stay valid.

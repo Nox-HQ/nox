@@ -169,28 +169,40 @@ type file struct {
 // read before any is judged.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
-	var files []*file
 	var reader srcfile.Reader
 	defer reader.Close()
-	for _, art := range artifacts {
-		if err := ctx.Err(); err != nil {
-			return fs, err
-		}
-		if k, _ := kindOf(art.Path); k == kNone || skipPath(art.Path) {
-			continue
-		}
-		content, err := reader.Keep(art.AbsPath)
-		if err != nil {
-			continue
-		}
-		if f := readable(art.Path, content); f != nil {
-			files = append(files, f)
-		}
+	files, err := collect(ctx, artifacts, &reader)
+	if err != nil {
+		return fs, err
 	}
 	for _, f := range Scan(files) {
 		fs.Add(f)
 	}
 	return fs, nil
+}
+
+// collect reads every file the rule judges. A file it turns down is let go
+// when the next one is read, so a repository's bundles and dumps are never in
+// memory together.
+func collect(ctx context.Context, artifacts []discovery.Artifact, reader *srcfile.Reader) ([]*file, error) {
+	var files []*file
+	for _, art := range artifacts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if k, _ := kindOf(art.Path); k == kNone || skipPath(art.Path) {
+			continue
+		}
+		content, err := reader.Next(art.AbsPath)
+		if err != nil {
+			continue
+		}
+		if f := readable(art.Path, content); f != nil {
+			reader.Keep()
+			files = append(files, f)
+		}
+	}
+	return files, nil
 }
 
 // sqlDumpRe marks a database dump: another product's schema exported for a
