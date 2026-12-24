@@ -88,8 +88,10 @@ func TestMemoComputesOncePerPin(t *testing.T) {
 		t.Error("without a pin every call computes")
 	}
 	release := Pin(content)
-	if Memo(content, memoKey{}, count) != 3 || Memo(content, memoKey{}, count) != 3 {
-		t.Error("a pinned file computes once")
+	for range 2 {
+		if Memo(content, memoKey{}, count) != 3 {
+			t.Error("a pinned file computes once")
+		}
 	}
 	if Memo(content, "another key", count) != 4 {
 		t.Error("another key has its own answer")
