@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
@@ -278,7 +279,7 @@ func isIdent(c byte) bool {
 }
 
 // declared answers what a file declares. Functions are searched once per name,
-// of which the call patterns allow a handful; variables are all read at once.
+// of which the call patterns allow six; variables are all read at once.
 type declared struct {
 	text      string
 	mask      []byte
@@ -304,6 +305,9 @@ func (d *declared) ownFunction(open int) bool {
 	}
 	if before := strings.TrimRight(string(mask[max(0, open-len(name)-40):open-len(name)]), " \t"); strings.HasSuffix(before, ".") {
 		return false // child_process.exec(...): the handle names the module
+	}
+	if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		return true // éexec is a name of its own: the call pattern sees only its ASCII end
 	}
 	if own, ok := d.functions[name]; ok {
 		return own
@@ -654,7 +658,7 @@ func passedWhole(cmd, above string) bool {
 	if !wholeValue.MatchString(cmd) || requestValue.MatchString(cmd) || requestBound(cmd, above) {
 		return false
 	}
-	name := regexp.QuoteMeta(cmd)
+	name := quoteName(cmd)
 	bindRe := regexp.MustCompile(`(?m)(?:^|[^\w$.])` + name + `\s*(?::\s*[\w.\[\]<>?]+\s*)?(:=|\+=|\.=|=)(?:([^=\n][^\n]*))?$`)
 	binds := bindRe.FindAllStringSubmatchIndex(above, -1)
 	if len(binds) == 0 {

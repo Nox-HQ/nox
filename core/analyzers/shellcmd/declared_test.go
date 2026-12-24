@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // slowOwnFunction and slowArgvVariable are the definitions: both search the
@@ -22,6 +24,28 @@ func slowArgvVariable(before, name string) bool {
 	}
 	last := all[len(all)-1]
 	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
+}
+
+// éexec is not exec. In a Latin-1 file its name is no valid UTF-8, which
+// stopped the whole scan: a pattern was built from it.
+func TestNameOutsideASCII(t *testing.T) {
+	for _, name := range []string{"éexec", "\xe9exec"} {
+		if got := ScanFile("src/a.js", lexctx.LangJavaScript, []byte(name+"('ls ' + n);\nexec('ls ' + n);\n")); len(got) != 1 || got[0].Location.StartLine != 2 {
+			t.Errorf("%q: findings = %v, want the call to exec alone", name, got)
+		}
+	}
+	// In the command itself such a name is followed like any other.
+	for src, want := range map[string]int{
+		"<?php\n$donn\xe9es = $_GET['f'];\nsystem($donn\xe9es);\n":      1,
+		"<?php\n$donn\xe9es = (int)$_GET['f'];\nsystem($donn\xe9es);\n": 0,
+		"<?php\nsystem($config['cl\xe9']);\n":                           1,
+	} {
+		for _, src := range []string{src, strings.ReplaceAll(src, "\xe9", "é")} {
+			if got := ScanFile("src/a.php", lexctx.LangPHP, []byte(src)); len(got) != want {
+				t.Errorf("%q: %d findings, want %d", src, len(got), want)
+			}
+		}
+	}
 }
 
 func TestDeclaredAnswersAsASearchPerCallDoes(t *testing.T) {
