@@ -260,7 +260,7 @@ install_plugins() {
 # posted, or uploaded by a later step as the result for this commit (#1432).
 # Reports of other formats stay: another step may have written them.
 remove_older_reports() {
-  local format="$1" output_dir="$2" name
+  local format="$1" output_dir="$2" name failed=0
   local names=(findings.json ai.inventory.json)
   [[ "${format}" != *sarif* && "${format}" != *all* ]] || names+=(results.sarif results.full.sarif)
   [[ "${format}" != *cdx* && "${format}" != *all* ]] || names+=(sbom.cdx.json)
@@ -270,9 +270,10 @@ remove_older_reports() {
   for name in "${names[@]}"; do
     if ! rm -f "${output_dir}/${name}"; then
       echo "::error::Cannot remove ${output_dir}/${name}, left by an earlier run. It could be taken for the result of this scan."
-      exit 2
+      failed=1
     fi
   done
+  [[ "${failed}" -eq 0 ]] || exit 2
 }
 
 # --- SARIF scope ---

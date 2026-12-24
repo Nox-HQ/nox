@@ -98,12 +98,25 @@ func TestActionOlderReportStays(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "nox"), []byte("#!/usr/bin/env bash\necho ran\n"), 0o700); err != nil { //nolint:gosec // the stand-in has to be executable
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "out", "findings.json", "x"), 0o750); err != nil {
-		t.Fatal(err)
+	out := filepath.Join(dir, "out")
+	for _, name := range []string{"findings.json", "results.full.sarif"} {
+		if err := os.MkdirAll(filepath.Join(out, name, "x"), 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
-	code, log := runAction(t, dir, "INPUT_PATH=.", "INPUT_FORMAT=json")
-	if code != 2 || !strings.Contains(log, "::error::") || strings.Contains(log, "ran\n") {
-		t.Errorf("exit %d, want 2, an error and no scan\n%s", code, log)
+	writeOlderReports(t, out, []string{"results.sarif", "sbom.cdx.json"})
+	code, log := runAction(t, dir, "INPUT_PATH=.", "INPUT_FORMAT=sarif,cdx")
+	if code != 2 || strings.Contains(log, "ran\n") {
+		t.Errorf("exit %d, want 2 and no scan\n%s", code, log)
+	}
+	// The others go all the same: a later step may upload them.
+	if left := strings.Join(dirNames(t, out), " "); left != "findings.json results.full.sarif" {
+		t.Errorf("reports left: %s", left)
+	}
+	for _, name := range []string{"findings.json", "results.full.sarif"} {
+		if !strings.Contains(log, "::error::Cannot remove "+filepath.Join(out, name)) {
+			t.Errorf("no error names %s:\n%s", name, log)
+		}
 	}
 }
 
