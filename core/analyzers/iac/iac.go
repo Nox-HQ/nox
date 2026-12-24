@@ -6,7 +6,6 @@ package iac
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/rules/structural"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer wraps a rules.Engine pre-loaded with IaC security rules.
@@ -140,6 +140,7 @@ func (a *Analyzer) recordStructuralClaims(path string, fs []findings.Finding) {
 // ScanFile delegates to the underlying rules engine to scan the given file
 // content and returns any IaC-related findings.
 func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, error) {
+	defer lexctx.Pin(content)() // the filters below ask about lines and comments per finding
 	results, err := a.engine.ScanFile(path, content)
 	if err != nil {
 		return nil, err
@@ -463,8 +464,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		results   []findings.Finding
 	}
 	perFile, err := parallel.Map(ctx, len(artifacts), func(i int) (scanned, error) {
+		var files srcfile.Reader
+		defer files.Close()
 		artifact := artifacts[i]
-		content, err := os.ReadFile(artifact.AbsPath)
+		content, err := files.Next(artifact.AbsPath)
 		if err != nil {
 			return scanned{}, fmt.Errorf("reading artifact %s: %w", artifact.Path, err)
 		}

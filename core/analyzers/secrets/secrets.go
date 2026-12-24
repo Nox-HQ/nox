@@ -7,7 +7,6 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/nox-hq/nox/core/parallel"
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // isGeneratedSecretsPath reports whether a path is a lock file, checksum,
@@ -197,6 +197,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 // scanArtifact scans one file and returns the findings that survive the
 // refiners, in the order they are to be added.
 func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding, error) {
+	var files srcfile.Reader
+	defer files.Close()
 	var out []findings.Finding
 	// Skip lock files, checksums, minified bundles and tool state dirs
 	// wholesale: their content-addressed hashes match both the entropy
@@ -206,7 +208,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 		return nil, nil
 	}
 
-	content, err := os.ReadFile(artifact.AbsPath)
+	content, err := files.Next(artifact.AbsPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading artifact %s: %w", artifact.Path, err)
 	}

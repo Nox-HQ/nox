@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -90,11 +91,18 @@ func (ix *Index) addPyUses(file string, content []byte) {
 	record := func(module, name string, off int) {
 		ix.recordPyUse(module, name, JSUse{File: file, Line: lineOf(lines, off)})
 	}
+	names, seen := map[string]bool{}, map[pyBind]bool{}
 	for _, b := range binds {
-		for _, at := range identOccurrences(m, b.local) {
-			if inSpans(skip, at) {
-				continue
-			}
+		names[b.local] = true
+	}
+	places := placesOf(names, m, skip)
+	for _, b := range binds {
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		workcount.Add(workcount.UseScan, len(places[b.local]))
+		for _, at := range places[b.local] {
 			if b.member != "" {
 				record(b.owner, b.member, at)
 			}

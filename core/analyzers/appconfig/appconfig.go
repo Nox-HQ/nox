@@ -13,7 +13,6 @@ package appconfig
 import (
 	"bytes"
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,6 +24,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Rule IDs.
@@ -258,6 +258,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// judged against the registrations of every file, so they wait here.
 	var registry jwtRegistry
 	var pending []pendingJWT
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -278,7 +280,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if !ok && !extraOK && !configExt[ext] && !credFile && sessFile == sessNone && !idOnly {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			continue
 		}

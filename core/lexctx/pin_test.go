@@ -62,3 +62,18 @@ func TestPinServesOnlyTheExactSlice(t *testing.T) {
 		t.Fatal("a subslice was served from the pin")
 	}
 }
+
+// An analyzer's reader pins a file, and a function it calls may pin the same
+// content again. Releasing the inner pin must leave the outer one in place.
+func TestNestedPinLeavesTheOuterOne(t *testing.T) {
+	content := []byte("a\nb\n")
+	outer := Pin(content)
+	Pin(content)()
+	if pinnedFor(content) == nil {
+		t.Error("releasing the inner pin dropped the outer one")
+	}
+	outer()
+	if pinnedFor(content) != nil {
+		t.Error("the content is still pinned after the outer release")
+	}
+}

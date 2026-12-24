@@ -25,14 +25,17 @@ import (
 // copy, another file) takes the ordinary path, so the answer is the function's
 // definition in every case; the index merely computes it faster. The pinned
 // bytes must not be modified until release; release must be called (defer it)
-// so the content can be freed.
+// so the content can be freed. Pinning content that is pinned already changes
+// nothing: the first pin stays until its own release.
 func Pin(content []byte) (release func()) {
 	if len(content) == 0 {
 		return func() {}
 	}
 	k := keyOf(content)
 	p := &pinned{content: content}
-	pins.Store(k, p)
+	if _, nested := pins.LoadOrStore(k, p); nested {
+		return func() {} // the outer pin serves this one too, and outlives it
+	}
 	return func() { pins.CompareAndDelete(k, p) }
 }
 

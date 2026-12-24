@@ -34,7 +34,6 @@ import (
 	"context"
 	"go/ast"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -44,6 +43,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Rule IDs emitted by this analyzer. HARDEN-* is a new namespace: these are
@@ -183,6 +183,8 @@ var triggers = [][]byte{
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -195,7 +197,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if source.IsTestPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			// Unreadable file is not a finding; discovery already surfaced it.
 			continue

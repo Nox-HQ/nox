@@ -144,6 +144,7 @@ func scanInsecureRandomLang(fs *findings.FindingSet, art discovery.Artifact, con
 	if len(vars) > 0 && l.rngCall != nil {
 		rngCall = l.rngCall(strings.Join(vars, "|"))
 	}
+	uses := newUses(content, masked, stmts, false)
 	reported := map[int]bool{}
 	for si, st := range stmts {
 		if st.header {
@@ -193,7 +194,7 @@ func scanInsecureRandomLang(fs *findings.FindingSet, art discovery.Artifact, con
 				}
 			}
 			if target != "" {
-				names = append(names, forwardUses(content, masked, stmts, si, target, false)...)
+				names = append(names, uses.of(target, si, st.depth)...)
 			}
 			names = append(names, randEnclosing(masked, stmts, si, l, text[:d.at])...)
 			shape := shapeOf(args, tail)

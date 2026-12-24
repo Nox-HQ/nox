@@ -132,6 +132,7 @@ func scanInsecureRandomPython(fs *findings.FindingSet, art discovery.Artifact, c
 	if b.empty() {
 		return
 	}
+	uses := newUses(content, masked, pyStatements(lines), false)
 	reported := map[int]bool{}
 	for li, ln := range lines {
 		text := string(masked[ln.start:ln.end])
@@ -150,7 +151,7 @@ func scanInsecureRandomPython(fs *findings.FindingSet, art discovery.Artifact, c
 			}
 			names, enclosing, target := contextAt(content, masked, ln.start, at)
 			if target != "" {
-				names = append(names, pyForwardUses(content, masked, lines, li, target)...)
+				names = append(names, pyForwardUses(uses, masked, lines, li, target)...)
 			}
 			if fn := pyEnclosingFunc(masked, lines, li); fn != "" {
 				names = append(names, ctxName{name: funcContext(fn), role: roleFunc})
@@ -389,36 +390,12 @@ func contextAtLang(content, masked []byte, lineStart, at int, js bool) (names []
 
 // pyForwardUses gathers the context of each later use of `name` in the same
 // function, up to its next reassignment. See FINDING THE NAMES above.
-func pyForwardUses(content, masked []byte, lines []pyLine, from int, name string) []ctxName {
+func pyForwardUses(uses *uses, masked []byte, lines []pyLine, from int, name string) []ctxName {
 	def := pyEnclosingDef(masked, lines, from)
 	if def < 0 {
 		return nil // module level: no bounded scope to follow the name through
 	}
-	useRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
-	var out []ctxName
-	for li := from + 1; li < len(lines); li++ {
-		ln := lines[li]
-		if ln.indent <= lines[def].indent {
-			break
-		}
-		text := string(masked[ln.start:ln.end])
-		if eq := topLevelAssign(text); eq >= 0 && strings.TrimSpace(text[:eq]) == name {
-			break
-		}
-		for _, loc := range useRe.FindAllStringIndex(text, -1) {
-			if loc[0] > 0 && text[loc[0]-1] == '.' {
-				continue
-			}
-			names, enclosing, _ := contextAt(content, masked, ln.start, ln.start+loc[0])
-			if anyLookup(enclosing) {
-				// `csrf = get_csrf_token(value)`: the value selects what the
-				// call returns; the result's name says nothing about the value.
-				continue
-			}
-			out = append(out, names...)
-		}
-	}
-	return out
+	return uses.of(name, from, lines[def].indent+1)
 }
 
 func anyLookup(calls []string) bool {

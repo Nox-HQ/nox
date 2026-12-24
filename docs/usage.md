@@ -2461,6 +2461,25 @@ jobs:
 | `pr-comment` | `false` | Also post a summary comment counting every finding by severity, and bound the inline comments |
 | `max-comments` | `25` | With `pr-comment`, the most inline comments to post, most severe first |
 | `min-severity` | `low` | With `pr-comment`, the lowest severity posted inline |
+| `sarif-findings` | `auto` | Which findings `results.sarif` holds: `gating` (only those that fail the scan), `all`, or `auto` (`gating` on a pull request, `all` elsewhere) |
+
+GitHub opens a review thread for every finding a pull request uploads. If the
+branch requires resolved conversations, each one blocks the merge, also when nox
+itself passed. That is why `results.sarif` holds only the findings that fail the
+scan on a pull request: those your `policy`, or without one `severity-threshold`, gates on. The
+job summary counts the others, and `results.full.sarif` (output
+`sarif-full-file`) holds all of them. With neither setting nearly every finding
+fails the scan, so little is left out.
+
+Leaving an alert out of a pull request does not close it. GitHub tracks alerts
+per branch: one that is open on the default branch stays open there until an
+upload from that branch no longer contains it. If an earlier upload on the same
+pull request did contain it, GitHub marks it fixed on that pull request only.
+This can happen on pull requests that are open when you update the action or
+change this setting.
+
+A `pull_request_target` run counts as a branch in `auto`: its upload goes to the
+base branch, where leaving alerts out would close them.
 
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
 an OSV outage, a required plugin that failed to install, or a lockfile nox

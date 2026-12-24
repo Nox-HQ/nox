@@ -253,6 +253,45 @@ install_plugins() {
   fi
 }
 
+# --- SARIF scope ---
+
+# check_sarif_findings stops the step on a misspelt setting before anything
+# runs, so no report from an earlier run is posted in its place.
+check_sarif_findings() {
+  case "$1" in
+    auto|gating|all) ;;
+    *)
+      echo "::error::sarif-findings must be auto, gating or all, not '$1'"
+      exit 2
+      ;;
+  esac
+}
+
+# sarif_gating_only succeeds when results.sarif should hold only the findings
+# that fail the scan. GitHub opens a review thread for every finding a pull
+# request uploads, and a repository that requires resolved conversations then
+# refuses the merge although nox passed (#1401).
+sarif_gating_only() {
+  local scope="$1" format="$2" install_dir="$3"
+
+  case "${scope}" in
+    all) return 1 ;;
+    gating) ;;
+    *) [[ "${GITHUB_REF:-}" == refs/pull/* ]] || return 1 ;;
+  esac
+  [[ "${format}" == *sarif* || "${format}" == *all* ]] || return 1
+
+  # The version input may name a release from before the flag. -h exits 2, so
+  # its output is read first: in a pipeline, pipefail would call every release
+  # too old.
+  local help
+  help=$("${install_dir}/nox" scan -h 2>&1 || true)
+  if [[ "${help}" != *-sarif-gating-only* ]]; then
+    echo "::warning::This nox release cannot limit results.sarif to the findings that fail the scan; it holds all of them."
+    return 1
+  fi
+}
+
 # --- Run scan ---
 
 run_scan() {
@@ -290,7 +329,13 @@ run_scan() {
   if [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
     extra_args+=(--fail-on-degraded)
   fi
-  "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" "${extra_args[@]}" || exit_code=$?
+  local gating_only=false
+  if sarif_gating_only "${INPUT_SARIF_FINDINGS:-auto}" "${format}" "${install_dir}"; then
+    gating_only=true
+    extra_args+=(--sarif-gating-only)
+  fi
+  # ${extra_args[@]+...}: an empty array under set -u, even in bash 3.2 (macOS).
+  "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" ${extra_args[@]+"${extra_args[@]}"} || exit_code=$?
 
   # Set outputs.
   echo "exit-code=${exit_code}" >> "${GITHUB_OUTPUT}"
@@ -317,11 +362,23 @@ run_scan() {
     echo "sarif-file=${output_dir}/results.sarif" >> "${GITHUB_OUTPUT}"
   fi
 
+  # What results.sarif leaves out is counted in the job summary.
+  local sarif_left_out=0
+  if [[ "${gating_only}" == "true" && -f "${output_dir}/results.full.sarif" ]]; then
+    local in_full in_sarif
+    in_full=$(grep -c '"ruleId"' "${output_dir}/results.full.sarif" || true)
+    in_sarif=$(grep -c '"ruleId"' "${output_dir}/results.sarif" || true)
+    sarif_left_out=$((${in_full:-0} - ${in_sarif:-0}))
+    echo "sarif-full-file=${output_dir}/results.full.sarif" >> "${GITHUB_OUTPUT}"
+  fi
+
   # Job summary.
   {
     echo "### Nox Security Scan"
     echo ""
-    if [[ "${exit_code}" -eq 0 ]]; then
+    if [[ "${exit_code}" -eq 0 && "${findings_count}" -gt 0 ]]; then
+      echo ":white_check_mark: **${findings_count} finding(s), none of which fail the scan**"
+    elif [[ "${exit_code}" -eq 0 ]]; then
       echo ":white_check_mark: **No findings detected**"
     else
       echo ":warning: **${findings_count} finding(s) detected**"
@@ -333,12 +390,16 @@ run_scan() {
     echo "| **Format** | ${format} |"
     echo "| **Output** | \`${output_dir}/\` |"
     echo "| **Findings** | ${findings_count} |"
+    if [[ "${sarif_left_out}" -gt 0 ]]; then
+      echo ""
+      echo "\`results.sarif\` holds only the findings that fail the scan. ${sarif_left_out} more are in \`results.full.sarif\`. Set \`sarif-findings: all\` to upload everything."
+    fi
   } >> "${GITHUB_STEP_SUMMARY}"
 
   # Handle exit code.
   case "${exit_code}" in
     0)
-      echo "Scan completed — no findings."
+      echo "Scan completed — ${findings_count} finding(s), none of which fail the scan."
       ;;
     1)
       echo "Scan completed — ${findings_count} finding(s) detected."
@@ -395,6 +456,8 @@ annotate_pr() {
 
 main() {
   local platform version
+
+  check_sarif_findings "${INPUT_SARIF_FINDINGS:-auto}"
 
   platform="$(detect_platform)"
   version="$(resolve_version "${INPUT_VERSION}")"
