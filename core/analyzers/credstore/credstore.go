@@ -43,7 +43,6 @@ package credstore
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -54,6 +53,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is CRYPTO-004.
@@ -170,6 +170,8 @@ type file struct {
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	var files []*file
+	var reader srcfile.Reader
+	defer reader.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -177,7 +179,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if k, _ := kindOf(art.Path); k == kNone || skipPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := reader.Keep(art.AbsPath)
 		if err != nil {
 			continue
 		}
