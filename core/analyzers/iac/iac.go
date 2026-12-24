@@ -140,6 +140,7 @@ func (a *Analyzer) recordStructuralClaims(path string, fs []findings.Finding) {
 // ScanFile delegates to the underlying rules engine to scan the given file
 // content and returns any IaC-related findings.
 func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, error) {
+	defer lexctx.Pin(content)() // the filters below ask about lines and comments per finding
 	results, err := a.engine.ScanFile(path, content)
 	if err != nil {
 		return nil, err
