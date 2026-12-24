@@ -73,16 +73,16 @@ inputs:
 
 outputs:
   findings-count:
-    description: 'Number of findings detected'
+    description: 'Number of findings detected. Empty if the scan stopped without a report'
     value: ${{ steps.scan.outputs.findings-count }}
   sarif-file:
-    description: 'Path to results.sarif (if generated)'
+    description: 'Path to results.sarif. Empty if this scan did not write it'
     value: ${{ steps.scan.outputs.sarif-file }}
   sarif-full-file:
     description: 'Path to results.full.sarif, if results.sarif holds only the findings that fail the scan'
     value: ${{ steps.scan.outputs.sarif-full-file }}
   findings-file:
-    description: 'Path to findings.json (if generated)'
+    description: 'Path to findings.json. Empty if the scan stopped without a report'
     value: ${{ steps.scan.outputs.findings-file }}
   exit-code:
     description: 'Raw nox exit code (0 = no findings, 1 = findings, 2 = error, or an incomplete check under fail-on-degraded)'

@@ -253,10 +253,32 @@ install_plugins() {
   fi
 }
 
+# --- Reports of an earlier run ---
+
+# remove_older_reports deletes the reports this scan is asked to write. A scan
+# that stops leaves them out, and an older one in their place would be counted,
+# posted, or uploaded by a later step as the result for this commit (#1432).
+# Reports of other formats stay: another step may have written them.
+remove_older_reports() {
+  local format="$1" output_dir="$2" name
+  local names=(findings.json ai.inventory.json)
+  [[ "${format}" != *sarif* && "${format}" != *all* ]] || names+=(results.sarif results.full.sarif)
+  [[ "${format}" != *cdx* && "${format}" != *all* ]] || names+=(sbom.cdx.json)
+  [[ "${format}" != *spdx* && "${format}" != *all* ]] || names+=(sbom.spdx.json)
+  [[ "${format}" != *html* && "${format}" != *all* ]] || names+=(report.html)
+
+  for name in "${names[@]}"; do
+    if ! rm -f "${output_dir}/${name}"; then
+      echo "::error::Cannot remove ${output_dir}/${name}, left by an earlier run. It could be taken for the result of this scan."
+      exit 2
+    fi
+  done
+}
+
 # --- SARIF scope ---
 
 # check_sarif_findings stops the step on a misspelt setting before anything
-# runs, so no report from an earlier run is posted in its place.
+# runs.
 check_sarif_findings() {
   case "$1" in
     auto|gating|all) ;;
@@ -340,7 +362,8 @@ run_scan() {
   # Set outputs.
   echo "exit-code=${exit_code}" >> "${GITHUB_OUTPUT}"
 
-  # Count findings from findings.json if it exists.
+  # Count findings from findings.json if this scan wrote it. Without it the
+  # count stays empty: 0 is the count of a clean scan.
   #
   # grep -c prints the count but EXITS 1 when there are zero matches, so a
   # `|| echo "0"` fallback would fire on top of grep's own "0" and make
@@ -348,17 +371,16 @@ run_scan() {
   # emits a bare second line and fails the whole step with
   # "Unable to process file command 'output' ... Invalid format '0'" — i.e. the
   # action broke on every repository whose scan produced no findings. Swallow
-  # grep's exit status instead and default an empty result (unreadable file) to
-  # 0, so findings_count is always a single clean integer.
-  local findings_count=0
+  # grep's exit status instead, so findings_count is one clean integer, or empty
+  # if the file cannot be read.
+  local findings_count=""
   if [[ -f "${output_dir}/findings.json" ]]; then
     findings_count=$(grep -c '"RuleID"' "${output_dir}/findings.json" 2>/dev/null || true)
-    findings_count=${findings_count:-0}
     echo "findings-file=${output_dir}/findings.json" >> "${GITHUB_OUTPUT}"
   fi
   echo "findings-count=${findings_count}" >> "${GITHUB_OUTPUT}"
 
-  if [[ -f "${output_dir}/results.sarif" ]]; then
+  if [[ "${format}" == *sarif* || "${format}" == *all* ]] && [[ -f "${output_dir}/results.sarif" ]]; then
     echo "sarif-file=${output_dir}/results.sarif" >> "${GITHUB_OUTPUT}"
   fi
 
@@ -376,7 +398,9 @@ run_scan() {
   {
     echo "### Nox Security Scan"
     echo ""
-    if [[ "${exit_code}" -eq 0 && "${findings_count}" -gt 0 ]]; then
+    if [[ -z "${findings_count}" ]]; then
+      echo ":x: **No report: the scan stopped with exit code ${exit_code}, so its findings are unknown**"
+    elif [[ "${exit_code}" -eq 0 && "${findings_count}" -gt 0 ]]; then
       echo ":white_check_mark: **${findings_count} finding(s), none of which fail the scan**"
     elif [[ "${exit_code}" -eq 0 ]]; then
       echo ":white_check_mark: **No findings detected**"
@@ -389,7 +413,7 @@ run_scan() {
     echo "| **Path** | \`${scan_path}\` |"
     echo "| **Format** | ${format} |"
     echo "| **Output** | \`${output_dir}/\` |"
-    echo "| **Findings** | ${findings_count} |"
+    echo "| **Findings** | ${findings_count:-unknown} |"
     if [[ "${sarif_left_out}" -gt 0 ]]; then
       echo ""
       echo "\`results.sarif\` holds only the findings that fail the scan. ${sarif_left_out} more are in \`results.full.sarif\`. Set \`sarif-findings: all\` to upload everything."
@@ -399,10 +423,10 @@ run_scan() {
   # Handle exit code.
   case "${exit_code}" in
     0)
-      echo "Scan completed — ${findings_count} finding(s), none of which fail the scan."
+      echo "Scan completed — ${findings_count:-unknown} finding(s), none of which fail the scan."
       ;;
     1)
-      echo "Scan completed — ${findings_count} finding(s) detected."
+      echo "Scan completed — ${findings_count:-unknown} finding(s) detected."
       if [[ "${fail_on_findings}" != "true" ]]; then
         exit_code=0
       fi
@@ -457,6 +481,7 @@ annotate_pr() {
 main() {
   local platform version
 
+  remove_older_reports "${INPUT_FORMAT}" "${INPUT_OUTPUT}"
   check_sarif_findings "${INPUT_SARIF_FINDINGS:-auto}"
 
   platform="$(detect_platform)"

@@ -229,6 +229,13 @@ func TestActionSarifFindings_RealNox(t *testing.T) {
 	}
 	run("policy:\n  fail_on: high\n", 1, "TAINT-002", "2 finding(s) detected|1 more are in")
 	run("policy:\n  fail_on: critical\n", 0, "", "2 finding(s), none of which fail the scan|2 more are in")
+
+	// A run that stops leaves neither a count nor the reports of the run above.
+	_ = os.Remove(filepath.Join(dir, "output"))
+	code, log := runAction(t, dir, "INPUT_PATH="+src, "INPUT_FORMAT=sarif", "INPUT_OFFLINE=true", "INPUT_SEVERITY_THRESHOLD=bogus")
+	if got := actionOutputs(t, dir); code != 2 || got["findings-count"] != "" || got["findings-file"] != "" || got["sarif-file"] != "" {
+		t.Errorf("a stopped scan: exit %d, outputs %v\n%s", code, got, log)
+	}
 }
 
 // A misspelt setting stops the step before nox runs: a findings.json left from
