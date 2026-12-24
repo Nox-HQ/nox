@@ -28,7 +28,7 @@ func TestDeclaredAnswersAsASearchPerCallDoes(t *testing.T) {
 	r := rand.New(rand.NewPCG(1407, 3))
 	pieces := []string{
 		"function exec(c) {}\n", "const run = (a) => a;\n", "let sh = x => x;\n", "var exec = 1;\n", "exec(c);\n", "run(c);\n", "sh(c);\n",
-		"String[] a = {};\n", "String a = b;\n", "List<String> a = l;\n", "String... b\n", "String b = c;\n", "val b = listOf(1)\n", "rt.exec(a);\n", "rt.exec(b);\n",
+		"String[] a = {};\n", "String a = b;\n", "List<String> a = l;\n", "String... b\n", "String b = c;\n", "val b = listOf(1)\n", "val a = b\n", "String ", "String[] ", "List<String> ", "val ", "rt.exec(a);\n", "rt.exec(String);\n", "rt.exec(b);\n",
 	}
 	yes := map[bool]int{}
 	for range 3000 {
@@ -38,7 +38,7 @@ func TestDeclaredAnswersAsASearchPerCallDoes(t *testing.T) {
 		}
 		src := b.String()
 		d := declared{text: src, mask: []byte(src)}
-		for _, m := range regexp.MustCompile(`\b(exec|run|sh)\(([abc])\)`).FindAllStringSubmatchIndex(src, -1) {
+		for _, m := range regexp.MustCompile(`\b(exec|run|sh)\(([abc]|String)\)`).FindAllStringSubmatchIndex(src, -1) {
 			if m[0] == 0 || src[m[0]-1] != '.' && src[m[0]-1] != ' ' {
 				got, want := d.ownFunction(m[3]), slowOwnFunction(src, src[m[2]:m[3]])
 				if got != want {

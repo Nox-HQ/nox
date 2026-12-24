@@ -101,3 +101,18 @@ func TestMemoComputesOncePerPin(t *testing.T) {
 		t.Error("the answer outlived the pin")
 	}
 }
+
+// An answer of nil is an answer too, also for an interface type.
+func TestMemoKeepsNil(t *testing.T) {
+	content := []byte("a\n")
+	defer Pin(content)()
+	calls := 0
+	for range 2 {
+		if err := Memo(content, "nil", func() error { calls++; return nil }); err != nil {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("computed %d times", calls)
+	}
+}

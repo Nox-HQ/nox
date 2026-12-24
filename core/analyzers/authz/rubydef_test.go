@@ -4,6 +4,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // slowRubyDef is the definition: it reads the file up to at each time (#1407).
@@ -61,6 +63,19 @@ func TestRubyDefFindsWhatReadingUpToThePlaceFinds(t *testing.T) {
 	}
 	if inside < 1000 {
 		t.Errorf("only %d places inside a def: the texts are too thin", inside)
+	}
+}
+
+// Netrun's case: every def looked for an end that is not there, 2.6 s for one
+// question about 20,000 of them.
+func TestRubyDefReadsTheFileOnceWithoutAnEnd(t *testing.T) {
+	for _, line := range []string{"def a\n", "def a; end\n", "  def a\n end\n"} {
+		s := &cvScan{view: strings.Repeat(line, 5000)}
+		stop := workcount.Start()
+		s.rubyDef(len(s.view))
+		if work := stop()[workcount.Rescan]; work == 0 || work > 3*int64(len(s.view)) {
+			t.Errorf("%q: read %d bytes for a file of %d", line, work, len(s.view))
+		}
 	}
 }
 

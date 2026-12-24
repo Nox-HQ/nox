@@ -73,10 +73,11 @@ func pinnedFor(content []byte) *pinned {
 	return v.(*pinned)
 }
 
-// Memo returns what compute answers for content, computed once per key while
-// content is pinned and on every call when it is not. The key's type should be
-// private to the caller, as with context.WithValue. The answer is shared: it
-// must not be modified.
+// Memo returns what compute answers for content and keeps the answer per key
+// while content is pinned; when it is not, every call computes. Two goroutines
+// that ask at the same time may both compute, so compute must depend on nothing
+// but content and key. The key's type should be private to the caller, as with
+// context.WithValue. The answer is shared: it must not be modified.
 func Memo[T any](content []byte, key any, compute func() T) T {
 	p := pinnedFor(content)
 	if p == nil {
@@ -86,7 +87,8 @@ func Memo[T any](content []byte, key any, compute func() T) T {
 	v, ok := p.memo[key]
 	p.mu.Unlock()
 	if ok {
-		return v.(T)
+		out, _ := v.(T) // a nil answer of an interface type is not a T
+		return out
 	}
 	// Outside the lock, because compute may ask this package about content.
 	out := compute()

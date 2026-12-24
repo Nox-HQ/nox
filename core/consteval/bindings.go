@@ -127,7 +127,7 @@ func supportedByBindings(lang lexctx.Lang) bool {
 // scope analysis. Over-counting costs a finding that stays reported;
 // under-counting would drop one.
 //
-// The answer is computed once for a pinned file, however many calls ask.
+// The answer is kept for a pinned file, however many calls ask.
 func constantBindings(lang lexctx.Lang, content []byte) (map[string]Basis, bool) {
 	syn, ok := syntax[lang]
 	if !ok {

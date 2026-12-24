@@ -478,10 +478,7 @@ func (s *cvScan) topBlock(at int) (start, end int) {
 func (s *cvScan) rubyDef(at int) (name string, end int, ok bool) {
 	if !s.rbRead {
 		s.rbRead = true
-		workcount.Add(workcount.Rescan, len(s.view))
-		for _, m := range cvRbDefRe.FindAllStringSubmatchIndex(s.view, -1) {
-			s.rbDefs = append(s.rbDefs, rbDef{match: m, end: s.rubyEnd(m)})
-		}
+		s.rbDefs = readRubyDefs(s.view)
 	}
 	i := sort.Search(len(s.rbDefs), func(i int) bool { return s.rbDefs[i].match[1] > at })
 	if i == 0 {
@@ -498,28 +495,34 @@ func (s *cvScan) rubyDef(at int) (name string, end int, ok bool) {
 	return "", 0, false
 }
 
-// rubyEnd is the start of the `end` line that closes the def matched by m: the
-// first one indented like it. It is -1 without one.
-func (s *cvScan) rubyEnd(m []int) int {
-	indent := m[3] - m[2]
-	for pos := m[1]; pos < len(s.view); {
-		nl := strings.IndexByte(s.view[pos:], '\n')
-		if nl < 0 {
-			break
+// readRubyDefs returns every def of a file with the line that closes it: the
+// first `end` line below it with the same indent. It reads the lines once,
+// from the last one up, and remembers the nearest `end` of each indent.
+func readRubyDefs(view string) []rbDef {
+	matches := cvRbDefRe.FindAllStringSubmatchIndex(view, -1)
+	workcount.Add(workcount.Rescan, len(view))
+	defs := make([]rbDef, len(matches))
+	ends := map[int]int{}
+	next := len(matches) - 1
+	for stop := len(view); next >= 0; {
+		start := strings.LastIndexByte(view[:stop], '\n') + 1
+		// the defs whose name ends on this line are closed by a line below it
+		for ; next >= 0 && matches[next][1] >= start; next-- {
+			m := matches[next]
+			end, ok := ends[m[3]-m[2]]
+			if !ok {
+				end = -1
+			}
+			defs[next] = rbDef{match: m, end: end}
 		}
-		pos += nl + 1
-		lineEnd := strings.IndexByte(s.view[pos:], '\n')
-		if lineEnd < 0 {
-			lineEnd = len(s.view) - pos
+		line := view[start:stop]
+		workcount.Add(workcount.Rescan, len(line)+1)
+		if indent := leadingSpace(line); strings.HasPrefix(strings.TrimSpace(line), "end") {
+			ends[indent] = start
 		}
-		line := s.view[pos : pos+lineEnd]
-		if strings.HasPrefix(strings.TrimSpace(line), "end") && leadingSpace(line) == indent {
-			workcount.Add(workcount.Rescan, pos-m[1])
-			return pos
-		}
+		stop = start - 1
 	}
-	workcount.Add(workcount.Rescan, len(s.view)-m[1])
-	return -1
+	return defs
 }
 
 // paramScopeEnd is the end of the body of the method a parameter belongs to.

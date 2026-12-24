@@ -237,9 +237,17 @@ func nearestBefore(s string, ts []taint, sink int) (taint, bool) {
 	if i < 0 {
 		return taint{}, false
 	}
-	workcount.Add(workcount.Rescan, sink-ts[i].at)
-	if strings.Count(s[ts[i].at:sink], "\n") > window {
-		return taint{}, false // every other one is farther still
+	for at, lines := ts[i].at, 0; ; lines++ {
+		nl := strings.IndexByte(s[at:sink], '\n')
+		if nl < 0 {
+			workcount.Add(workcount.Rescan, sink-at)
+			break
+		}
+		workcount.Add(workcount.Rescan, nl+1)
+		at += nl + 1
+		if lines == window {
+			return taint{}, false // every other one is farther still
+		}
 	}
 	for i > 0 && ts[i-1].at == ts[i].at {
 		i-- // the first of those read by the same statement
@@ -371,19 +379,50 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 
 var (
 	zodField = regexp.MustCompile(`([\w$]+)\s*:\s*z\s*\.`)
-	// zodCap is a limit on a field, read from its `z.` on.
-	zodCap = regexp.MustCompile(`^z\s*\.[^,}\n]*\.\s*(?:max|lte|lt)\s*\(`)
-	word   = regexp.MustCompile(`[\w$]+`)
+	zodCap   = regexp.MustCompile(`\.\s*(?:max|lte|lt)\s*\(`)
+	word     = regexp.MustCompile(`[\w$]+`)
 )
 
-// zodCapped returns the fields a zod schema in the file limits:
-// `count: z.number().max(100)`.
+// maxFieldName is the longest field name of which the ends count too.
+const maxFieldName = 256
+
+// zodCapped returns the names a zod schema in the file limits:
+// `count: z.number().max(100)`. The limit has to follow before the next comma,
+// brace or line. Fields, limits and those three are walked side by side, so a
+// long line with many fields is read once.
 func zodCapped(s string) map[string]bool {
-	workcount.Add(workcount.Rescan, len(s))
 	capped := map[string]bool{}
-	for _, m := range zodField.FindAllStringSubmatchIndex(s, -1) {
-		if name := s[m[2]:m[3]]; zodCap.MatchString(s[strings.LastIndexByte(s[:m[1]], 'z'):]) {
-			capped[name[strings.LastIndexByte(name, '$')+1:]] = true
+	fields := zodField.FindAllStringSubmatchIndex(s, -1)
+	if len(fields) == 0 {
+		return capped
+	}
+	workcount.Add(workcount.Rescan, 2*len(s))
+	limits, stop := zodCap.FindAllStringIndex(s, -1), 0
+	for _, m := range fields {
+		for len(limits) > 0 && limits[0][0] < m[1] {
+			limits = limits[1:]
+		}
+		if len(limits) == 0 {
+			return capped
+		}
+		from := max(stop, m[1])
+		for stop = from; stop < limits[0][0] && s[stop] != ',' && s[stop] != '}' && s[stop] != '\n'; {
+			stop++
+		}
+		workcount.Add(workcount.Rescan, stop-from)
+		if stop < limits[0][0] {
+			continue
+		}
+		// `a$count` limits count as well, at every place a name can start.
+		name := s[m[2]:m[3]]
+		for i := range name {
+			if (i > 0 && name[i-1] != '$') != (name[i] != '$') {
+				workcount.Add(workcount.Rescan, len(name)-i)
+				capped[name[i:]] = true
+			}
+			if len(name) > maxFieldName {
+				break
+			}
 		}
 	}
 	return capped

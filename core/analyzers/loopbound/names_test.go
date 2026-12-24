@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -48,15 +49,19 @@ func text(r *rand.Rand, pieces []string, n int) string {
 
 func TestNamesAreFoundAsASearchPerNameFindsThem(t *testing.T) {
 	r := rand.New(rand.NewPCG(1407, 4))
-	yes := map[bool]int{}
-	for range 5000 {
-		s := text(r, []string{"n", "m", "$", ": ", "z", ".", "z.number()", ".max(", ".\nlt(", ",", "}", "\n", " ", "n: z", "m: z."}, 14)
+	yes, dollar := map[bool]int{}, 0
+	for range 20000 {
+		s := text(r, []string{"n", "m", "$", "é", "n$: z.", "a$n: z.", ": ", "z", ".", "z.number()", ".max(", ".\nlt(", ",", "}", "\n", " ", "n: z", "m: z."}, 14)
 		capped := zodCapped(s)
-		for _, name := range []string{"n", "m", "z"} {
-			if got, want := capped[name], slowZodCapped(s, name); got != want {
+		for _, name := range []string{"n", "m", "z", "n$", "a$n", "$n", "$", "n$m"} {
+			got, want := capped[name], slowZodCapped(s, name)
+			if got != want {
 				t.Fatalf("%q: %s capped = %v, want %v", s, name, got, want)
 			}
-			yes[capped[name]]++
+			yes[got]++
+			if got && strings.Contains(name, "$") {
+				dollar++
+			}
 		}
 		code := text(r, []string{"n", "m", "k", " ", "(", "+", ".", " $"}, 5)
 		names := map[string]bool{"n": true, "nm": true}
@@ -64,8 +69,26 @@ func TestNamesAreFoundAsASearchPerNameFindsThem(t *testing.T) {
 			t.Fatalf("%q uses one of the names = %v, want %v", code, got, want)
 		}
 	}
-	if yes[true] < 300 {
-		t.Errorf("only %d fields capped: the texts are too thin", yes[true])
+	if yes[true] < 300 || dollar < 100 {
+		t.Errorf("only %d fields capped, %d with a $: the texts are too thin", yes[true], dollar)
+	}
+}
+
+// One long line with many fields and no limit is read once, not once per field.
+func TestZodCappedReadsALineOnce(t *testing.T) {
+	for _, c := range [][2]string{
+		{"a ? b : z.x ", ""},
+		{"a:z.b.c.d ", ""},
+		{"a:z.b.max x ", ""},
+		{"a:z.b ", ".max(9)"},
+		{"a$", ":z.b.max(9)"},
+	} {
+		field, s := c[0], strings.Repeat(c[0], 5000)+c[1]
+		stop := workcount.Start()
+		zodCapped(s)
+		if work := stop()[workcount.Rescan]; work == 0 || work > 4*int64(len(s)) {
+			t.Errorf("%q: read %d bytes of a line of %d", field, work, len(s))
+		}
 	}
 }
 

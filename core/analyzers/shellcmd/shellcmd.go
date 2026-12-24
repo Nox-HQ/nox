@@ -277,7 +277,8 @@ func isIdent(c byte) bool {
 	return c >= 0x80 || c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// declared answers what a file declares, searching it once per name.
+// declared answers what a file declares. Functions are searched once per name,
+// of which the call patterns allow a handful; variables are all read at once.
 type declared struct {
 	text      string
 	mask      []byte
@@ -324,27 +325,38 @@ func (d *declared) argvVariable(at int, name string) bool {
 	if !regexp.MustCompile(`^[A-Za-z_]\w*$`).MatchString(name) {
 		return false
 	}
-	all, ok := d.variables[name]
-	if !ok {
-		all = d.readVariables(name)
+	if d.variables == nil {
+		d.variables = readVariables(d.text)
 	}
+	all := d.variables[name]
 	i := sort.Search(len(all), func(i int) bool { return all[i].end > at })
 	return i > 0 && all[i-1].argv
 }
 
-func (d *declared) readVariables(name string) []variable {
-	workcount.Add(workcount.Rescan, len(d.text))
-	q := regexp.QuoteMeta(name)
-	decl := regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>|\bArray<String>)\s+` + q + `\b|\bval\s+` + q + `\s*=\s*(arrayOf|listOf)\(`)
-	var all []variable
-	for _, m := range decl.FindAllStringSubmatchIndex(d.text, -1) {
-		all = append(all, variable{end: m[1], argv: m[3] > m[2] || m[5] > m[4] || strings.Contains(d.text[m[0]:m[1]], "<String>")})
+var variableRe = regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>)\s+([A-Za-z_]\w*)|\bval\s+([A-Za-z_]\w*)\s*=\s*(arrayOf|listOf)\(`)
+
+// readVariables returns the String, array and list declarations of a file by
+// name, in order.
+func readVariables(text string) map[string][]variable {
+	workcount.Add(workcount.Rescan, len(text))
+	out := map[string][]variable{}
+	for from := 0; ; {
+		m := variableRe.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			return out
+		}
+		name := m[4:6]
+		if name[0] < 0 {
+			name = m[6:8]
+		}
+		v := variable{end: from + m[1], argv: m[3] > m[2] || m[9] > m[8] || strings.Contains(text[from+m[0]:from+name[0]], "<String>")}
+		key := text[from+name[0] : from+name[1]]
+		if all := out[key]; len(all) == 0 || from+m[0] >= all[len(all)-1].end {
+			out[key] = append(all, v)
+		}
+		// A name can start the next declaration: `String String a`.
+		from += name[0]
 	}
-	if d.variables == nil {
-		d.variables = map[string][]variable{}
-	}
-	d.variables[name] = all
-	return all
 }
 
 // spawnsShell reports whether the options of a spawn call run its command
