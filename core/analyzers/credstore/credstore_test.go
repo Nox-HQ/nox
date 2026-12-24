@@ -1,15 +1,18 @@
 package credstore
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"testing"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // scan runs the rule over an in-memory repository and returns "path:line:name"
@@ -329,4 +332,40 @@ func TestScanArtifactsReadsTheRepository(t *testing.T) {
 	if n := len(fs.Findings()); n != 0 {
 		t.Fatalf("a hasher in another file of the repository clears the column; got %d findings", n)
 	}
+}
+
+// A file the rule turns down must not stay in memory while the others are
+// read: 40 dumps of 2 MB each would otherwise all be there at once.
+func TestCollectLetsRejectedFilesGo(t *testing.T) {
+	const size = 2 << 20
+	dir := t.TempDir()
+	dump := append([]byte("-- MySQL dump 10.13\n-- mysqldump\n"), bytes.Repeat([]byte("select 1;\n"), size/10)...)
+	arts := []discovery.Artifact{{Path: "app/schema.sql", AbsPath: filepath.Join(dir, "schema.sql")}}
+	if err := os.WriteFile(arts[0].AbsPath, []byte("create table users (id int, password text);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.Join(dir, "dump.sql")
+	if err := os.WriteFile(abs, dump, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		arts = append(arts, discovery.Artifact{Path: "db/" + strconv.Itoa(i) + ".sql", AbsPath: abs})
+	}
+	inUse := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	var reader srcfile.Reader
+	defer reader.Close()
+	before := inUse()
+	files, err := collect(context.Background(), arts, &reader)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files = %d, %v; want the schema alone", len(files), err)
+	}
+	if grown := inUse() - before; grown > 5*size {
+		t.Errorf("%d MB still in use after 40 rejected files of 2 MB", grown>>20)
+	}
+	runtime.KeepAlive(files)
 }

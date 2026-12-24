@@ -36,7 +36,12 @@ func TestReader(t *testing.T) {
 		return content
 	}
 	var r srcfile.Reader
-	k1, k2 := read(r.Keep(path("k1"))), read(r.Keep(path("k2")))
+	r.Keep() // nothing read yet
+	k1 := read(r.Next(path("k1")))
+	r.Keep()
+	k2 := read(r.Next(path("k2")))
+	r.Keep()
+	r.Keep() // twice does no harm
 	n1 := read(r.Next(path("n1")))
 	if !pinned(n1) {
 		t.Error("the file read last is not pinned")
@@ -46,9 +51,6 @@ func TestReader(t *testing.T) {
 		t.Error("Next must release the file before and pin the new one")
 	}
 	if _, err := r.Next(filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Error("no error for a missing file")
-	}
-	if _, err := r.Keep(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Error("no error for a missing file")
 	}
 	if pinned(n2) {
