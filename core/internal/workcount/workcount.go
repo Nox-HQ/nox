@@ -95,6 +95,8 @@ func (k Kind) String() string {
 		return "dedup visits"
 	case ValueScan:
 		return "value scan bytes"
+	case UseScan:
+		return "use scan bytes"
 	}
 	return "unknown"
 }
