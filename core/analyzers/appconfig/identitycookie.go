@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
 )
@@ -342,12 +343,18 @@ func (c *cookieReader) inside(s byteRange) (byteRange, bool) {
 
 // closing is the bracket closing the one at open, within maxCookieCall.
 func (c *cookieReader) closing(open int) int {
-	end := closeParen(c.masked[:min(len(c.masked), open+maxCookieCall)], open)
+	limit := min(len(c.masked), open+maxCookieCall)
+	end := closeParen(c.masked[:limit], open)
+	if end >= 0 {
+		limit = end
+	}
+	workcount.Add(workcount.CookieScan, limit-open)
 	return end
 }
 
 // split cuts s at its top-level commas.
 func (c *cookieReader) split(s byteRange) []byteRange {
+	workcount.Add(workcount.CookieScan, s.to-s.from)
 	var out []byteRange
 	depth, start := 0, s.from
 	for i := s.from; i < s.to; i++ {
@@ -372,7 +379,8 @@ func (c *cookieReader) split(s byteRange) []byteRange {
 // expression is the expression starting at from: to the `;`, the closing
 // bracket or the comma of what holds it, or the end of a line that does not
 // continue.
-func (c *cookieReader) expression(from int) byteRange {
+func (c *cookieReader) expression(from int) (s byteRange) {
+	defer func() { workcount.Add(workcount.CookieScan, s.to-s.from) }()
 	limit := min(len(c.masked), from+maxCookieExpr)
 	depth := 0
 	for i := from; i < limit; i++ {
@@ -404,6 +412,7 @@ func (c *cookieReader) lineEnds(from, nl int) bool {
 	case lexctx.LangJava, lexctx.LangCSharp, lexctx.LangPHP, lexctx.LangRust:
 		return false // a `;` ends the statement
 	}
+	workcount.Add(workcount.CookieScan, nl-from)
 	before := bytes.TrimSpace(c.masked[from:nl])
 	if len(before) == 0 || bytes.IndexByte([]byte("+=?:|&.\\"), before[len(before)-1]) >= 0 {
 		return false
@@ -443,6 +452,7 @@ func (c *cookieReader) locals(at int) map[string]byteRange {
 			from += defs[len(defs)-1][0]
 		}
 	}
+	workcount.Add(workcount.CookieScan, at-from)
 	closed := make([]bool, at-from)
 	depth := 0
 	for i := at - 1; i >= from; i-- {
@@ -470,6 +480,7 @@ func (c *cookieReader) locals(at int) map[string]byteRange {
 // code is the expression with its literals blanked and what its strings
 // interpolate kept.
 func (c *cookieReader) code(s byteRange) string {
+	workcount.Add(workcount.CookieScan, s.to-s.from)
 	raw := c.text(s)
 	out := constField.ReplaceAllString(string(c.masked[s.from:s.to]), `$1"`)
 	add := func(re *regexp.Regexp, text string) {
@@ -629,6 +640,7 @@ func (c *cookieReader) disguised(code string, at int) bool {
 // a local, a field or a module variable is judged by what it was given.
 func (c *cookieReader) plainVerb(name, owner string, at int) bool {
 	if owner == "" {
+		workcount.Add(workcount.CookieScan, len(c.content))
 		return (c.lang == lexctx.LangPHP && strings.EqualFold(name, "serialize")) ||
 			(name == "dumps" && importedDumps.Match(c.content))
 	}
@@ -660,6 +672,7 @@ func receiver(code string, end int) string {
 		return ""
 	}
 	stop, depth := i, 0
+	defer func() { workcount.Add(workcount.CookieScan, stop-i) }()
 	for ; i > 0; i-- {
 		switch b := code[i-1]; {
 		case b == ')':
@@ -692,6 +705,7 @@ func (c *cookieReader) definitions(name string, at int) []string {
 		return []string{c.code(c.expression(def.from))}
 	}
 	if c.file == nil {
+		workcount.Add(workcount.CookieScan, len(c.masked))
 		c.file = map[string][]int{}
 		for _, m := range localAssign.FindAllSubmatchIndex(c.masked, -1) {
 			if m[1] < len(c.masked) && c.masked[m[1]] != '=' && c.masked[m[1]] != '>' {

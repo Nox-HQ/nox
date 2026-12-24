@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/discovery"
-	"github.com/nox-hq/nox/internal/testtiming"
+	"github.com/nox-hq/nox/core/internal/workcount"
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 func identityCookieLines(path, src string) []int {
@@ -193,9 +193,14 @@ func TestIdentityCookieReachesFiles(t *testing.T) {
 	}
 }
 
-// Work grows with the file, not with its square: four times the text may cost
-// at most ten times the time, on many lines and on one.
-func TestIdentityCookieTiming(t *testing.T) {
+// The rule reads a bounded amount around each cookie, so its work grows with
+// the file and not with its square, on many lines and on one. The work is
+// counted, not timed: on a slow runner the clock said otherwise (#1426). The
+// second limit sees what the first cannot, because only so many cookies are read
+// per file: work repeated for each of them.
+//
+// It is not parallel: workcount counts for the whole process.
+func TestIdentityCookieWork(t *testing.T) {
 	for name, unit := range map[string]string{
 		"writes":           "response.addCookie(new Cookie(\"ws\", value));\n",
 		"one line":         "response.addCookie(new Cookie(\"ws\", value)); ",
@@ -205,14 +210,20 @@ func TestIdentityCookieTiming(t *testing.T) {
 		"distinct owners":  "s1 = Base64.x(s2); s2 = Base64.y(s1); response.addCookie(new Cookie(\"ws\", s1.encode(s2.encode(role + s1.encode(s2)))));\n",
 		"nested receivers": "new Cookie(\"ws\", " + strings.Repeat("a(b).", 300) + "encode(c));\n",
 		"open braces":      "{ v = w; new Cookie(\"ws\", v);\n",
+		"no end in sight":  "v = a + b\nnew Cookie(\"ws\", v)\n",
+		"one field, often": "{ s = Json.x(a); } new Cookie(\"ws\", s.encode(role));\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			testtiming.Growth{Small: 25_000, Large: 100_000, MaxRatio: 10, Floor: 200 * time.Millisecond}.Check(t, func(size int) time.Duration {
+			work := func(size int) int64 {
 				src := []byte("class C {\n" + strings.Repeat(unit, size/len(unit)))
-				start := time.Now()
-				scanIdentityCookies("C.java", src)
-				return time.Since(start)
-			})
+				stop := workcount.Start()
+				identityCookies(lexctx.LangJava, src)
+				return stop()[workcount.CookieScan]
+			}
+			small, large := work(25_000), work(100_000)
+			if small == 0 || large > 5*small || small > 50*25_000 {
+				t.Errorf("%d bytes read for 25 KB and %d for 100 KB", small, large)
+			}
 		})
 	}
 }
