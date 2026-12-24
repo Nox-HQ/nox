@@ -38,7 +38,6 @@ package filectl
 
 import (
 	"context"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -49,6 +48,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is FILEPATH-001.
@@ -91,6 +91,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts reports files written under a handed-in name.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -99,7 +101,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if specFor(lang) == nil || strings.HasSuffix(art.Path, ".d.ts") || source.IsTestPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}

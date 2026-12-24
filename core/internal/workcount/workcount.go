@@ -38,6 +38,9 @@ const (
 	// digest object, an import -- plus one per name or place such a search
 	// compares.
 	UseScan
+	// CookieScan is bytes read to follow the value of a cookie back through
+	// brackets, statements and locals to what it states.
+	CookieScan
 	numKinds
 )
 
@@ -97,6 +100,8 @@ func (k Kind) String() string {
 		return "value scan bytes"
 	case UseScan:
 		return "use scan bytes"
+	case CookieScan:
+		return "cookie scan bytes"
 	}
 	return "unknown"
 }

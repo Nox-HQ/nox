@@ -24,7 +24,6 @@ package csvinject
 
 import (
 	"context"
-	"os"
 	"regexp"
 	"strings"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is CSVINJ-001.
@@ -84,6 +84,8 @@ var (
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	p := &project{called: map[nameKey][]*file{}}
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -92,7 +94,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if writersFor(lang) == nil || source.IsTestPath(art.Path) {
 			continue
 		}
-		raw, err := os.ReadFile(art.AbsPath)
+		raw, err := files.Next(art.AbsPath)
 		if err != nil || (!csvRe.Match(raw) && !listsFormulaChars(string(raw))) || source.IsGenerated(raw) {
 			continue
 		}

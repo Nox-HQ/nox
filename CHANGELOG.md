@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Files full of findings no longer take time with the square of their size to count the lines of those findings, in any analyzer ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.
 - Files full of imports, and Dockerfiles or manifests full of findings, no longer take time with the square of their size ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.
 - Files full of password hashes or `Math.random` draws no longer take time with the square of their size in CRYPTO-002 and CRYPTO-003 ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.
 - SSRF-001 (request to a URL a user controls) no longer takes any exit between a check and the request for the check's own ([#1379](https://github.com/Nox-HQ/nox/issues/1379)). A check that only logs, or leaves only under a further condition, silenced the rule when a later, unrelated `return` stood before the request. A request inside a checked branch, below other statements or in the `else`, is no longer reported. `req.headers['host']` and `req.headers['x-forwarded-host']` in Express now count as the user's host.

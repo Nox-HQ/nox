@@ -8,7 +8,6 @@ package data
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/parallel"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer wraps a rules.Engine pre-loaded with data sensitivity detection rules.
@@ -250,8 +250,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// Files are scanned on every core and collected in artifact order; see
 	// core/parallel. parallel.Map also honours cancellation between artifacts.
 	perFile, err := parallel.Map(ctx, len(artifacts), func(i int) ([]findings.Finding, error) {
+		var files srcfile.Reader
+		defer files.Close()
 		artifact := artifacts[i]
-		content, err := os.ReadFile(artifact.AbsPath)
+		content, err := files.Next(artifact.AbsPath)
 		if err != nil {
 			return nil, fmt.Errorf("reading artifact %s: %w", artifact.Path, err)
 		}

@@ -27,7 +27,6 @@ package protopollution
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,6 +36,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer reports unguarded recursive merges in JavaScript and TypeScript.
@@ -78,6 +78,8 @@ var jsExts = map[string]bool{".js": true, ".mjs": true, ".cjs": true, ".jsx": tr
 // ScanArtifacts reports unguarded recursive merges across JS/TS sources.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -85,7 +87,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if !jsExts[strings.ToLower(filepath.Ext(art.Path))] || strings.HasSuffix(art.Path, ".d.ts") || source.IsTestPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}

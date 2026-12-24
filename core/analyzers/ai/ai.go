@@ -25,6 +25,7 @@ import (
 	"github.com/nox-hq/nox/core/mcpconfig"
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Component represents a single AI component discovered in the workspace.
@@ -331,8 +332,10 @@ type fileScan struct {
 
 // scanArtifact scans one file. It returns nil for a file it skips.
 func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) {
+	var files srcfile.Reader
+	defer files.Close()
 	out := &fileScan{}
-	content, err := os.ReadFile(artifact.AbsPath)
+	content, err := files.Next(artifact.AbsPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading artifact %s: %w", artifact.Path, err)
 	}

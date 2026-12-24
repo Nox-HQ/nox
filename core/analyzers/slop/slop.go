@@ -24,6 +24,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer performs phantom-import detection and, when a predictive feed is
@@ -220,6 +221,8 @@ func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree [
 		local[root] = struct{}{}
 	}
 
+	var files srcfile.Reader
+	defer files.Close()
 	for i := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -232,7 +235,7 @@ func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree [
 		if eco == "" {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			continue
 		}
