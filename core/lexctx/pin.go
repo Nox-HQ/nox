@@ -52,6 +52,7 @@ type pinned struct {
 
 	mu      sync.Mutex
 	regions map[Lang][]Region
+	memo    map[any]any
 }
 
 var pins sync.Map // pinKey -> *pinned
@@ -70,6 +71,32 @@ func pinnedFor(content []byte) *pinned {
 		return nil
 	}
 	return v.(*pinned)
+}
+
+// Memo returns what compute answers for content, computed once per key while
+// content is pinned and on every call when it is not. The key's type should be
+// private to the caller, as with context.WithValue. The answer is shared: it
+// must not be modified.
+func Memo[T any](content []byte, key any, compute func() T) T {
+	p := pinnedFor(content)
+	if p == nil {
+		return compute()
+	}
+	p.mu.Lock()
+	v, ok := p.memo[key]
+	p.mu.Unlock()
+	if ok {
+		return v.(T)
+	}
+	// Outside the lock, because compute may ask this package about content.
+	out := compute()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.memo == nil {
+		p.memo = map[any]any{}
+	}
+	p.memo[key] = out
+	return out
 }
 
 func (p *pinned) lineStarts() []int {

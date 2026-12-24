@@ -77,6 +77,7 @@ var crowded = []struct {
 	{"errleak", func() scanner { return errleak.NewAnalyzer() }, "src/routes.ts", "", "try { run(); } catch (err) {\n  res.status(500).json({ error: err.message, stack: err.stack });\n}\n"},
 	{"filectl", func() scanner { return filectl.NewAnalyzer() }, "src/reports.service.ts", "import * as fs from 'fs';\nimport * as path from 'path';\nconst DIR = path.join(process.cwd(), 'snapshots');\n", "export async function save#(label: string, body: string) {\n  const p = path.join(DIR, `${label}.json`);\n  fs.writeFileSync(p, body);\n}\n"},
 	{"fileperms", func() scanner { return fileperms.NewAnalyzer() }, "a/a.go", "package a\n\nimport \"os\"\n", "func f#(p string, b []byte) { _ = os.WriteFile(p, b, 0666) }\n"},
+	{"authz ruby", func() scanner { return authz.NewAnalyzer() }, "app/controllers/a_controller.rb", "", "def show#\n  role = cookies[:role]\n  if role == 'admin'\n    render json: secrets\n  end\nend\n"},
 	{"hardening cookie", func() scanner { return hardening.NewAnalyzer() }, "app/a.py", "", "resp.set_cookie('sid', v, secure=False, httponly=True)\n"},
 	{"hardening tls", func() scanner { return hardening.NewAnalyzer() }, "app/b.py", "import requests\n", "requests.get(u, verify=False)\n"},
 	{"iac docker", func() scanner { return iac.NewAnalyzer() }, "Dockerfile", "FROM alpine\n", "RUN curl http://x | sh\n"},
@@ -89,6 +90,8 @@ var crowded = []struct {
 	{"respleak", func() scanner { return respleak.NewAnalyzer() }, "src/a.js", "", "app.get('/u#', async (req, res) => {\n  res.json({ id: user.id, password: user.password });\n});\n"},
 	{"secrets", func() scanner { return secrets.NewAnalyzer() }, "app/a.py", "", "aws# = 'AKIA%IOSFODNN7QZXA'\n"},
 	{"shellcmd", func() scanner { return shellcmd.NewAnalyzer() }, "app/a.py", "import subprocess\n", "def f#(name):\n    subprocess.run(f'tar {name}', shell=True)\n"},
+	{"shellcmd js", func() scanner { return shellcmd.NewAnalyzer() }, "src/a.js", "const { execSync } = require('child_process');\n", "function f#(n) { execSync('kill ' + n); }\n"},
+	{"shellcmd java", func() scanner { return shellcmd.NewAnalyzer() }, "src/A.java", "", "void f#(String n) { Runtime.getRuntime().exec(n); }\n"},
 	{"slop", func() scanner { return slop.NewAnalyzer() }, "app/a.py", "", "import notapkg#\n"},
 	{"sqltext", func() scanner { return sqltext.NewAnalyzer() }, "app/db.py", "", "cursor.execute(f\"SELECT * FROM users WHERE username = '{username}'\")\n"},
 	{"taintflow", func() scanner { return taintflow.NewAnalyzer() }, "app/a.py", "", "def f#():\n    q = request.args.get('id')\n    cursor.execute('SELECT * FROM t WHERE id = ' + q)\n"},
@@ -117,7 +120,7 @@ func TestAnalyzersCountLinesOnce(t *testing.T) {
 			if few < n || many < 4*n {
 				t.Fatalf("the file is not full of findings: %d and %d for %d and %d places", few, many, n, 4*n)
 			}
-			for _, k := range []workcount.Kind{workcount.OffsetWalk, workcount.Lex} {
+			for _, k := range []workcount.Kind{workcount.OffsetWalk, workcount.Lex, workcount.Rescan} {
 				if large[k] > 5*small[k] {
 					t.Errorf("%s: %d for %d findings, %d for %d: more than linear", k, small[k], few, large[k], many)
 				}

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -125,11 +126,23 @@ func supportedByBindings(lang lexctx.Lang) bool {
 // resolver will vouch for, and counting is the only way to see that without
 // scope analysis. Over-counting costs a finding that stays reported;
 // under-counting would drop one.
+//
+// The answer is computed once for a pinned file, however many calls ask.
 func constantBindings(lang lexctx.Lang, content []byte) (map[string]Basis, bool) {
 	syn, ok := syntax[lang]
 	if !ok {
 		return nil, false
 	}
+	return lexctx.Memo(content, bindingsKey(lang), func() map[string]Basis {
+		return readBindings(lang, syn, content)
+	}), true
+}
+
+// bindingsKey is the key of a file's bindings in lexctx.Memo.
+type bindingsKey lexctx.Lang
+
+func readBindings(lang lexctx.Lang, syn bindingSyntax, content []byte) map[string]Basis {
+	workcount.Add(workcount.Rescan, len(content))
 	masked := maskNonCode(lang, content)
 
 	bindings := make(map[string]Basis)
@@ -160,7 +173,7 @@ func constantBindings(lang lexctx.Lang, content []byte) (map[string]Basis, bool)
 			delete(bindings, name)
 		}
 	}
-	return bindings, true
+	return bindings
 }
 
 // splitBinding pulls `[keyword] NAME = RHS` out of one masked line.

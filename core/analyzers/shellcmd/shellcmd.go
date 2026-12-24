@@ -21,10 +21,12 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
@@ -199,6 +201,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	mask := lexctx.MaskNonCode(lang, content)
 	masked, text := string(mask), string(content)
 	src := newCode(lang, masked, text)
+	decls := declared{text: text, mask: mask}
 	seen := map[int]bool{}
 	var out []findings.Finding
 	for _, sp := range specs {
@@ -211,7 +214,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if methodCall(mask, m[0]+leadingSkip(mask, m[0])) {
 				continue // query.find()\n  .exec(cb): a method of the line above
 			}
-			if lang == lexctx.LangJavaScript && ownFunction(text, mask, m[0], open) {
+			if lang == lexctx.LangJavaScript && decls.ownFunction(open) {
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
@@ -225,7 +228,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
 				continue
 			}
-			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {
+			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && decls.argvVariable(m[0], strings.TrimSpace(args[0])) {
 				continue // Runtime.exec(String[]) runs the program directly, with no shell
 			}
 			line := lexctx.LineForOffset(content, m[0]+leadingSkip(mask, m[0]))
@@ -274,11 +277,26 @@ func isIdent(c byte) bool {
 	return c >= 0x80 || c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
+// declared answers what a file declares, searching it once per name.
+type declared struct {
+	text      string
+	mask      []byte
+	functions map[string]bool
+	variables map[string][]variable
+}
+
+// variable is one declaration that argvVariable reads.
+type variable struct {
+	end  int
+	argv bool
+}
+
 // ownFunction reports whether a bare JS call names a function this file
 // declares rather than child_process's: the file defines a function of that
 // name (which also covers the match being that declaration) and the call is
 // not made through a child_process handle.
-func ownFunction(text string, mask []byte, at, open int) bool {
+func (d *declared) ownFunction(open int) bool {
+	mask := d.mask
 	name := calleeName(mask, open)
 	if name == "" {
 		return false
@@ -286,26 +304,47 @@ func ownFunction(text string, mask []byte, at, open int) bool {
 	if before := strings.TrimRight(string(mask[max(0, open-len(name)-40):open-len(name)]), " \t"); strings.HasSuffix(before, ".") {
 		return false // child_process.exec(...): the handle names the module
 	}
+	if own, ok := d.functions[name]; ok {
+		return own
+	}
+	workcount.Add(workcount.Rescan, len(mask))
 	q := regexp.QuoteMeta(name)
 	defined := regexp.MustCompile(`\bfunction\s*\*?\s*` + q + `\s*\(|\b(?:const|let|var)\s+` + q + `\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`)
-	return defined.MatchString(string(mask))
+	if d.functions == nil {
+		d.functions = map[string]bool{}
+	}
+	d.functions[name] = defined.Match(mask)
+	return d.functions[name]
 }
 
 // argvVariable reports whether the nearest declaration of name before the
-// call gives it an array or list type: Runtime.exec(String[]) and
+// call at at gives it an array or list type: Runtime.exec(String[]) and
 // exec(List) run a program with arguments, not a shell.
-func argvVariable(before, name string) bool {
+func (d *declared) argvVariable(at int, name string) bool {
 	if !regexp.MustCompile(`^[A-Za-z_]\w*$`).MatchString(name) {
 		return false
 	}
+	all, ok := d.variables[name]
+	if !ok {
+		all = d.readVariables(name)
+	}
+	i := sort.Search(len(all), func(i int) bool { return all[i].end > at })
+	return i > 0 && all[i-1].argv
+}
+
+func (d *declared) readVariables(name string) []variable {
+	workcount.Add(workcount.Rescan, len(d.text))
 	q := regexp.QuoteMeta(name)
 	decl := regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>|\bArray<String>)\s+` + q + `\b|\bval\s+` + q + `\s*=\s*(arrayOf|listOf)\(`)
-	all := decl.FindAllStringSubmatch(before, -1)
-	if len(all) == 0 {
-		return false
+	var all []variable
+	for _, m := range decl.FindAllStringSubmatchIndex(d.text, -1) {
+		all = append(all, variable{end: m[1], argv: m[3] > m[2] || m[5] > m[4] || strings.Contains(d.text[m[0]:m[1]], "<String>")})
 	}
-	last := all[len(all)-1]
-	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
+	if d.variables == nil {
+		d.variables = map[string][]variable{}
+	}
+	d.variables[name] = all
+	return all
 }
 
 // spawnsShell reports whether the options of a spawn call run its command

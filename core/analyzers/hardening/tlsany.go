@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -132,7 +133,6 @@ var (
 	// Python's verify= keyword, and requests' session.verify attribute.
 	pyVerifyKwRe   = regexp.MustCompile(`\b(?:verify|verify_ssl|ssl)\s*=\s*False\b`)
 	pyVerifyAttrRe = regexp.MustCompile(`\b(\w+)\.verify\s*=\s*False\b`)
-	pyCalleeRe     = regexp.MustCompile(`([\w.]+)\s*$`)
 	pyHTTPCalleeRe = regexp.MustCompile(`(?i)requests|httpx|aiohttp|urllib3|session|client|http|connector`)
 	pyHTTPVerbRe   = regexp.MustCompile(`\.(?:get|post|put|patch|delete|head|options|request|stream|send|urlopen)$`)
 	pyNotHTTPRe    = regexp.MustCompile(`(?i)jwt|decode`)
@@ -150,7 +150,7 @@ func scanTLSOff(path string, content []byte) []findings.Finding {
 	var out []findings.Finding
 	seen := map[int]bool{}
 	add := func(off int, what string, conf findings.Confidence) {
-		line := 1 + strings.Count(code[:off], "\n")
+		line := lexctx.LineForOffset(content, off) // code keeps the offsets
 		if seen[line] {
 			return
 		}
@@ -163,8 +163,9 @@ func scanTLSOff(path string, content []byte) []findings.Finding {
 		}
 	}
 	if lang == lexctx.LangPython {
+		calls := callees{code: code}
 		for _, m := range pyVerifyKwRe.FindAllStringIndex(code, -1) {
-			if callee, ok := enclosingCallee(code, m[0]); ok && isPyHTTPCallee(callee) {
+			if callee, ok := calls.enclosing(m[0]); ok && isPyHTTPCallee(callee) {
 				add(m[0], code[m[0]:m[1]]+" on "+callee+"()", findings.ConfidenceMedium)
 			}
 		}
@@ -218,33 +219,45 @@ func blankCodeComments(lang lexctx.Lang, raw []byte) string {
 	return string(out)
 }
 
-// enclosingCallee returns the dotted name called by the innermost unclosed
+// callees finds the calls around offsets that only grow, reading the code once.
+type callees struct {
+	code string
+	at   int   // read up to here
+	open []int // the brackets still open there
+}
+
+// enclosing returns the dotted name called by the innermost unclosed
 // parenthesis before off: for `requests.get(url,\n verify=False)` it is
-// "requests.get".
-func enclosingCallee(code string, off int) (string, bool) {
-	depth := 0
-	for i := off - 1; i >= 0; i-- {
-		switch code[i] {
+// "requests.get". Offsets must not go backwards.
+func (c *callees) enclosing(off int) (string, bool) {
+	workcount.Add(workcount.Rescan, off-c.at)
+	for ; c.at < off; c.at++ {
+		switch c.code[c.at] {
+		case '(', '[', '{':
+			c.open = append(c.open, c.at)
 		case ')', ']', '}':
-			depth++
-		case '[', '{':
-			if depth == 0 {
-				return "", false
+			if len(c.open) > 0 {
+				c.open = c.open[:len(c.open)-1]
 			}
-			depth--
-		case '(':
-			if depth > 0 {
-				depth--
-				continue
-			}
-			m := pyCalleeRe.FindStringSubmatch(code[:i])
-			if m == nil {
-				return "", false
-			}
-			return m[1], true
 		}
 	}
-	return "", false
+	if len(c.open) == 0 {
+		return "", false
+	}
+	i := c.open[len(c.open)-1]
+	if c.code[i] != '(' {
+		return "", false
+	}
+	end := len(strings.TrimRight(c.code[:i], " \t\n\f\r"))
+	start := end
+	for start > 0 && (c.code[start-1] == '.' || isWordByte(c.code[start-1])) {
+		start--
+	}
+	return c.code[start:end], start < end
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 func isPyHTTPCallee(callee string) bool {

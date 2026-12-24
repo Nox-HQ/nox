@@ -34,6 +34,7 @@ import (
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
@@ -125,6 +126,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	}
 	if len(byName) == 0 {
 		return nil
+	}
+	for _, ts := range byName {
+		sort.SliceStable(ts, func(i, j int) bool { return ts[i].at < ts[j].at })
 	}
 
 	type hit struct {
@@ -229,17 +233,18 @@ func loopHeader(s string, start, end int) string {
 // nearestBefore returns the latest read of the name that precedes the sink
 // within the window.
 func nearestBefore(s string, ts []taint, sink int) (taint, bool) {
-	var best taint
-	found := false
-	for _, t := range ts {
-		if t.at >= sink || strings.Count(s[t.at:sink], "\n") > window {
-			continue
-		}
-		if !found || t.at > best.at {
-			best, found = t, true
-		}
+	i := sort.Search(len(ts), func(i int) bool { return ts[i].at >= sink }) - 1
+	if i < 0 {
+		return taint{}, false
 	}
-	return best, found
+	workcount.Add(workcount.Rescan, sink-ts[i].at)
+	if strings.Count(s[ts[i].at:sink], "\n") > window {
+		return taint{}, false // every other one is farther still
+	}
+	for i > 0 && ts[i-1].at == ts[i].at {
+		i-- // the first of those read by the same statement
+	}
+	return ts[i], true
 }
 
 // capped reports whether the text between the read and the sink limits the
@@ -290,11 +295,15 @@ func statementEnd(lang lexctx.Lang, s string, i int) int {
 // request, uncapped at the read.
 func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 	var out []taint
+	var zod map[string]bool
+	if lang == lexctx.LangJavaScript {
+		zod = zodCapped(s)
+	}
 	addSpan := func(name string, at, end int) {
 		if name == "_" || stopName[name] || capInStatement.MatchString(s[at:end]) {
 			return
 		}
-		if lang == lexctx.LangJavaScript && regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\s*:\s*z\s*\.[^,}\n]*\.\s*(?:max|lte|lt)\s*\(`).MatchString(s) {
+		if zod[name] {
 			return // zod schema caps the field
 		}
 		out = append(out, taint{name: name, at: at, end: end})
@@ -339,11 +348,8 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 			if directAt[m[0]] || strings.HasPrefix(rhs, "=") || !convert.MatchString(rhs) {
 				continue
 			}
-			for src := range direct {
-				if regexp.MustCompile(`(?:^|[^\w$])\$?` + regexp.QuoteMeta(src) + `\b`).MatchString(rhs) {
-					add(name, m[0])
-					break
-				}
+			if namesOneOf(rhs, direct) {
+				add(name, m[0])
 			}
 		}
 	}
@@ -361,6 +367,37 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 		fastAPIParams(s, addSpan)
 	}
 	return out
+}
+
+var (
+	zodField = regexp.MustCompile(`([\w$]+)\s*:\s*z\s*\.`)
+	// zodCap is a limit on a field, read from its `z.` on.
+	zodCap = regexp.MustCompile(`^z\s*\.[^,}\n]*\.\s*(?:max|lte|lt)\s*\(`)
+	word   = regexp.MustCompile(`[\w$]+`)
+)
+
+// zodCapped returns the fields a zod schema in the file limits:
+// `count: z.number().max(100)`.
+func zodCapped(s string) map[string]bool {
+	workcount.Add(workcount.Rescan, len(s))
+	capped := map[string]bool{}
+	for _, m := range zodField.FindAllStringSubmatchIndex(s, -1) {
+		if name := s[m[2]:m[3]]; zodCap.MatchString(s[strings.LastIndexByte(s[:m[1]], 'z'):]) {
+			capped[name[strings.LastIndexByte(name, '$')+1:]] = true
+		}
+	}
+	return capped
+}
+
+// namesOneOf reports whether code uses one of names, a `$` before it or not.
+func namesOneOf(code string, names map[string]bool) bool {
+	workcount.Add(workcount.Rescan, len(code))
+	for _, w := range word.FindAllString(code, -1) {
+		if names[w] || names[strings.TrimPrefix(w, "$")] {
+			return true
+		}
+	}
+	return false
 }
 
 // fastAPIParams taints the int parameters of a function registered as a

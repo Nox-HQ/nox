@@ -77,3 +77,25 @@ func TestNestedPinLeavesTheOuterOne(t *testing.T) {
 		t.Error("the content is still pinned after the outer release")
 	}
 }
+
+type memoKey struct{}
+
+func TestMemoComputesOncePerPin(t *testing.T) {
+	content := []byte("a\nb\n")
+	n := 0
+	count := func() int { n++; return n }
+	if Memo(content, memoKey{}, count) != 1 || Memo(content, memoKey{}, count) != 2 {
+		t.Error("without a pin every call computes")
+	}
+	release := Pin(content)
+	if Memo(content, memoKey{}, count) != 3 || Memo(content, memoKey{}, count) != 3 {
+		t.Error("a pinned file computes once")
+	}
+	if Memo(content, "another key", count) != 4 {
+		t.Error("another key has its own answer")
+	}
+	release()
+	if Memo(content, memoKey{}, count) != 5 {
+		t.Error("the answer outlived the pin")
+	}
+}

@@ -1,0 +1,59 @@
+package shellcmd
+
+import (
+	"math/rand/v2"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// slowOwnFunction and slowArgvVariable are the definitions: both search the
+// file again for every call (#1407).
+func slowOwnFunction(mask, name string) bool {
+	q := regexp.QuoteMeta(name)
+	return regexp.MustCompile(`\bfunction\s*\*?\s*` + q + `\s*\(|\b(?:const|let|var)\s+` + q + `\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`).MatchString(mask)
+}
+
+func slowArgvVariable(before, name string) bool {
+	q := regexp.QuoteMeta(name)
+	all := regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>|\bArray<String>)\s+`+q+`\b|\bval\s+`+q+`\s*=\s*(arrayOf|listOf)\(`).FindAllStringSubmatch(before, -1)
+	if len(all) == 0 {
+		return false
+	}
+	last := all[len(all)-1]
+	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
+}
+
+func TestDeclaredAnswersAsASearchPerCallDoes(t *testing.T) {
+	r := rand.New(rand.NewPCG(1407, 3))
+	pieces := []string{
+		"function exec(c) {}\n", "const run = (a) => a;\n", "let sh = x => x;\n", "var exec = 1;\n", "exec(c);\n", "run(c);\n", "sh(c);\n",
+		"String[] a = {};\n", "String a = b;\n", "List<String> a = l;\n", "String... b\n", "String b = c;\n", "val b = listOf(1)\n", "rt.exec(a);\n", "rt.exec(b);\n",
+	}
+	yes := map[bool]int{}
+	for range 3000 {
+		var b strings.Builder
+		for range 10 {
+			b.WriteString(pieces[r.IntN(len(pieces))])
+		}
+		src := b.String()
+		d := declared{text: src, mask: []byte(src)}
+		for _, m := range regexp.MustCompile(`\b(exec|run|sh)\(([abc])\)`).FindAllStringSubmatchIndex(src, -1) {
+			if m[0] == 0 || src[m[0]-1] != '.' && src[m[0]-1] != ' ' {
+				got, want := d.ownFunction(m[3]), slowOwnFunction(src, src[m[2]:m[3]])
+				if got != want {
+					t.Fatalf("%q: ownFunction(%s) = %v, want %v", src, src[m[2]:m[3]], got, want)
+				}
+				yes[got]++
+			}
+			got, want := d.argvVariable(m[0], src[m[4]:m[5]]), slowArgvVariable(src[:m[0]], src[m[4]:m[5]])
+			if got != want {
+				t.Fatalf("%q at %d: argvVariable = %v, want %v", src, m[0], got, want)
+			}
+			yes[got]++
+		}
+	}
+	if yes[true] < 1000 || yes[false] < 1000 {
+		t.Errorf("too few of one answer: %v", yes)
+	}
+}
