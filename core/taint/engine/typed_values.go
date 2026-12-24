@@ -132,37 +132,32 @@ func markTextless(u *unitDraft) {
 	if len(clean) == 0 {
 		return
 	}
-	names := slices.Sorted(maps.Keys(clean))
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			for _, name := range names {
-				if passedItself(info, name) {
-					info.textless = append(info.textless, name)
-				}
-			}
+			info.textless = passedItself(info, clean)
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}
 }
 
-// passedItself reports whether a call receives the value of name, and not what
-// another call makes of it.
-func passedItself(info sinkArgDraft, name string) bool {
-	found := false
+// passedItself are the names among clean whose value a call receives, and not
+// what another call makes of it.
+func passedItself(info sinkArgDraft, clean map[string]bool) map[string]bool {
+	itself, handedOn := map[string]bool{}, map[string]bool{}
 	for _, arg := range slices.Concat(slices.Collect(maps.Values(info.keywordArgs)), info.positionalArgs, info.goArgs) {
-		here, passed := namedIn(arg, name)
-		if passed {
-			return false
-		}
-		found = found || here
+		namesIn(arg, clean, itself, handedOn)
 	}
-	return found
+	for name := range handedOn {
+		delete(itself, name)
+	}
+	return itself
 }
 
-// namedIn reports whether arg names the value, and whether it hands it to
-// another call, whose result is then what arg holds.
-func namedIn(arg, name string) (here, passed bool) {
+// namesIn adds each name of clean that arg holds to itself, or to handedOn if
+// arg hands it to another call, whose result is then what arg holds.
+func namesIn(arg string, clean, itself, handedOn map[string]bool) {
 	var calls []bool // for each open parenthesis, whether it is such a call
+	inside := 0      // how many of them are
 	for i := 0; i < len(arg); i++ {
 		switch c := arg[i]; {
 		case c == '(':
@@ -171,19 +166,29 @@ func namedIn(arg, name string) (here, passed bool) {
 				start--
 			}
 			callee := arg[start:i]
-			calls = append(calls, callee != "" && !writesOut[callee])
+			call := callee != "" && !writesOut[callee]
+			calls = append(calls, call)
+			if call {
+				inside++
+			}
 		case c == ')' && len(calls) > 0:
+			if calls[len(calls)-1] {
+				inside--
+			}
 			calls = calls[:len(calls)-1]
 		case isIdentByte(c):
 			end := i
 			for end < len(arg) && isIdentByte(arg[end]) {
 				end++
 			}
-			if arg[i:end] == name {
-				here, passed = true, passed || slices.Contains(calls, true)
+			if name := arg[i:end]; clean[name] {
+				if inside > 0 {
+					handedOn[name] = true
+				} else {
+					itself[name] = true
+				}
 			}
 			i = end - 1
 		}
 	}
-	return here, passed
 }

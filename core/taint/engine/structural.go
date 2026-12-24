@@ -493,7 +493,7 @@ func (e *StructuralEngine) forwardPass(
 				argVars = kwVars
 			}
 			for _, v := range argVars {
-				if slices.Contains(info.Textless, v) {
+				if info.Textless[v] {
 					continue // a number, a date or a UUID
 				}
 				ti, isTainted := tainted[v]

@@ -80,7 +80,7 @@ type SinkArgInfo struct {
 	TaintedArgVars []string
 	// Textless are the names passed as they are that hold no text, by their
 	// declared type: a number, a date or a UUID (Java, Kotlin, C#, Go).
-	Textless []string
+	Textless map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
 	// ShellTrue records that a shell=True / shell:true keyword was passed —

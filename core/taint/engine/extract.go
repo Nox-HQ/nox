@@ -87,7 +87,7 @@ type stmtDraft struct {
 // sink call site so the engine can apply the catalog's argument notes.
 type sinkArgDraft struct {
 	taintedArgVars []string
-	textless       []string // see taint.SinkArgInfo.Textless
+	textless       map[string]bool // see taint.SinkArgInfo.Textless
 	// goArgs is the text of each argument of a Go call, for textless.
 	goArgs          []string
 	argCount        int
