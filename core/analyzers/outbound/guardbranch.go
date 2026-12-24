@@ -66,9 +66,8 @@ func conditionEnd(w string, i int) int {
 				}
 			}
 		case '{':
-			if open == 0 {
-				return i
-			}
+			// A set, a dict or an object. The brace of a branch follows a condition
+			// in parentheses, which returned above.
 			if i = matchBrace(w, i); i < 0 {
 				return len(w)
 			}
