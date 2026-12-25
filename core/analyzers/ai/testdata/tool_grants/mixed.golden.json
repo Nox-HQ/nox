@@ -1,0 +1,142 @@
+{
+  "schema_version": "2.1.0",
+  "components": [
+    {
+      "name": "broad",
+      "type": "mcp_server",
+      "path": ".mcp.json",
+      "details": {
+        "args": "--tools=*",
+        "command": "mcp-fs",
+        "server": "broad"
+      }
+    },
+    {
+      "name": "broken",
+      "type": "mcp_server",
+      "path": ".mcp.json",
+      "details": {
+        "server": "broken"
+      }
+    },
+    {
+      "name": "named",
+      "type": "mcp_server",
+      "path": ".mcp.json",
+      "details": {
+        "args": "--tools read_file,list_dir",
+        "command": "mcp-fs",
+        "server": "named"
+      }
+    },
+    {
+      "name": "remote",
+      "type": "mcp_server",
+      "path": ".mcp.json",
+      "details": {
+        "server": "remote",
+        "transport": "remote"
+      }
+    },
+    {
+      "name": "silent",
+      "type": "mcp_server",
+      "path": ".mcp.json",
+      "details": {
+        "args": "-y my-tool-server@1.2.3",
+        "command": "npx",
+        "server": "silent"
+      }
+    }
+  ],
+  "connection_graph": [
+    {
+      "from": "mcp_client",
+      "to": "broad",
+      "type": "tool_access"
+    },
+    {
+      "from": "mcp_client",
+      "to": "broken",
+      "type": "tool_access"
+    },
+    {
+      "from": "mcp_client",
+      "to": "named",
+      "type": "tool_access"
+    },
+    {
+      "from": "mcp_client",
+      "to": "remote",
+      "type": "tool_access"
+    },
+    {
+      "from": "mcp_client",
+      "to": "silent",
+      "type": "tool_access"
+    }
+  ],
+  "tool_permission_matrix": [
+    {
+      "agent": "mcp_client",
+      "server": "broad",
+      "tools": [
+        "--tools=*"
+      ],
+      "path": ".mcp.json",
+      "transport": "stdio"
+    },
+    {
+      "agent": "mcp_client",
+      "server": "broken",
+      "tools": [
+        "*"
+      ],
+      "path": ".mcp.json"
+    },
+    {
+      "agent": "mcp_client",
+      "server": "named",
+      "tools": [
+        "--tools"
+      ],
+      "path": ".mcp.json",
+      "transport": "stdio"
+    },
+    {
+      "agent": "mcp_client",
+      "server": "remote",
+      "tools": [
+        "*"
+      ],
+      "path": ".mcp.json",
+      "capabilities": {
+        "*": [
+          "http_request"
+        ]
+      },
+      "transport": "remote",
+      "endpoint": "https://mcp.example.com/v1"
+    },
+    {
+      "agent": "mcp_client",
+      "server": "silent",
+      "tools": [
+        "my-tool-server@1.2.3"
+      ],
+      "path": ".mcp.json",
+      "transport": "stdio"
+    }
+  ],
+  "checks": [
+    "ai_security_rules",
+    "agent_tool_lattice",
+    "mcp_config",
+    "prompt_and_agent_files",
+    "model_references",
+    "sdk_invocations",
+    "prompt_templates",
+    "tool_permissions",
+    "agent_frameworks"
+  ]
+}
