@@ -539,7 +539,7 @@ func (e *StructuralEngine) forwardPass(
 							string(sink.VulnClass)))
 					continue
 				}
-				if e.helperClears(lang, st, info, v, sink.VulnClass, summaries) {
+				if helperClears(info, v, sink.VulnClass, summaries) {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
 						"a local function the value is passed through at the call cleared it for "+
 							string(sink.VulnClass)))
@@ -876,8 +876,8 @@ func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnC
 //
 // What is done with the result may undo it (unquote(quoted(p)), quoted(p)[1:]), so
 // the call has to be the argument itself, or stand in something that only puts text
-// together.
-func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info taint.SinkArgInfo, v string, class taint.VulnClass, summaries map[string]*funcSummary) bool {
+// together. What nox can't be sure of clears nothing: this takes findings away.
+func helperClears(info taint.SinkArgInfo, v string, class taint.VulnClass, summaries map[string]*funcSummary) bool {
 	if len(summaries) == 0 {
 		return false
 	}
@@ -889,19 +889,24 @@ func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info t
 			return false
 		}
 		for _, c := range calls {
+			if containsWord(c.callee, v) {
+				return false // p.strip() + quoted(p)
+			}
 			if !containsWord(c.codeArgs, v) {
 				continue
 			}
 			if !onlyJoined(code[c.end:]) {
 				return false
 			}
-			sum := resolveLocalCallee(c.callee, summaries)
-			if sum == nil && !textJoiners[c.callee[strings.LastIndexByte(c.callee, '.')+1:]] || sum != nil && !jvmCallIsOwnMethod(lang, st, c.callee) {
+			sum := ownFunction(code[:c.start], c.callee, summaries)
+			if sum == nil && !joinsText(code[:c.start], c.callee) {
 				return false
 			}
 			for i, arg := range splitTopLevelArgs(c.codeArgs) {
 				switch {
 				case !containsWord(arg, v):
+				case strings.HasPrefix(strings.TrimSpace(arg), "*") || strings.Contains(arg, "..."):
+					return false // unpacked: which parameter gets it is unknown
 				case sum == nil:
 					if !clears(arg) {
 						return false
@@ -928,14 +933,46 @@ func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info t
 	return found
 }
 
-// textJoiners put texts together and leave each as it is, by their last name.
-var textJoiners = map[string]bool{"format": true, "join": true, "concat": true, "Sprintf": true, "sprintf": true}
+// ownFunction is the summary of the local function called by callee behind before,
+// or nil: a bare name or a method of the same object. other.quoted(p) is another
+// object's.
+func ownFunction(before, callee string, summaries map[string]*funcSummary) *funcSummary {
+	if strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), ".") {
+		return nil // a method of a result: other().quoted(p)
+	}
+	if dot := strings.LastIndexByte(callee, '.'); dot >= 0 && !ownObject[callee[:dot]] {
+		return nil
+	}
+	return resolveLocalCallee(callee, summaries)
+}
+
+var ownObject = map[string]bool{"self": true, "this": true, "cls": true}
+
+// textJoiners put texts together and leave each as it is.
+var textJoiners = map[string]bool{
+	"os.path.join": true, "path.join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
+}
+
+// joinsText reports whether the call puts texts together: a known function, or format
+// or join of a text, which is blank here: 'ls {}'.format(quoted(p)).
+func joinsText(before, callee string) bool {
+	if textJoiners[callee] {
+		return true
+	}
+	of, isMethod := strings.CutSuffix(strings.TrimRight(before, " \t\r\n"), ".")
+	of = strings.TrimRight(of, " \t\r\n")
+	return isMethod && (callee == "format" || callee == "join") && (of == "" || strings.IndexByte("+(", of[len(of)-1]) >= 0)
+}
 
 // onlyJoined reports whether after, the code behind a call, leaves its result as it
-// is: the end, or text put behind it.
+// is: the end, or text put behind it, also behind the brackets around it.
 func onlyJoined(after string) bool {
-	after = strings.TrimLeft(after, " \t\r\n")
-	return after == "" || strings.IndexByte("+)}", after[0]) >= 0
+	after = strings.TrimLeft(after, " \t\r\n)")
+	if strings.HasPrefix(after, "}") { // in an f-string, before its next part
+		after = strings.TrimLeft(after, " \t\r\n)}")
+		return after == "" || after[0] == '+' || after[0] == '{'
+	}
+	return after == "" || after[0] == '+'
 }
 
 // namedArg is an argument passed by name: raw=p, raw: p.
@@ -1782,7 +1819,7 @@ func topLevelCallsRest(code string) (calls []callChain, rest string) {
 		}
 		codeArgs, end := balancedArgs(code, j)
 		if callee := normalizeCallee(chain); callee != "" {
-			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs, end: end})
+			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs, start: start, end: end})
 		}
 		for k := start; k < end; k++ {
 			blanked[k] = ' '

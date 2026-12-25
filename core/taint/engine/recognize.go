@@ -420,7 +420,8 @@ type callChain struct {
 	callee   string
 	codeArgs string
 	rawArgs  string
-	end      int // where the call ends, from topLevelCalls
+	// start and end are where the call stands, from topLevelCalls.
+	start, end int
 }
 
 // extractCalls finds every `chain(args)` in code and returns the normalized
