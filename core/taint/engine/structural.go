@@ -508,6 +508,9 @@ func (e *StructuralEngine) forwardPass(
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
 				}
+				if onlyBesidePath(&sink, info, v) {
+					continue // the name offered for a download, its type
+				}
 				ti, isTainted := tainted[v]
 				sourceVar := v
 				if !isTainted {
@@ -2348,6 +2351,40 @@ var sinkValueKeyword = map[string][]string{
 	"httpx.delete": {"url"}, "httpx.head": {"url"}, "httpx.request": {"url"},
 	"urllib.request.urlopen": {"url"}, "urlopen": {"url"}, "aiohttp.ClientSession.get": {"url"},
 	"axios": {"url", "baseURL"}, "axios.request": {"url", "baseURL"},
+}
+
+// besidePath are the named arguments of a call that sends a file which don't choose
+// the file: the name offered for the download, its type and how it is shown, in Flask's
+// send_file. An argument not listed here still counts.
+var besidePath = map[string]map[string]bool{
+	"send_file": {
+		"download_name": true, "attachment_filename": true, "mimetype": true, "as_attachment": true,
+	},
+}
+
+// onlyBesidePath reports a variable that the call reads in such arguments and
+// nowhere else. A variable the call reads in no argument nox could place still counts;
+// no such input is known, so no test shows it.
+func onlyBesidePath(sink *taint.Sink, info taint.SinkArgInfo, name string) bool {
+	beside := besidePath[sink.Call]
+	if beside == nil {
+		return false
+	}
+	for _, slot := range info.PositionalVars {
+		if slices.Contains(slot, name) {
+			return false
+		}
+	}
+	found := false
+	for kw, vars := range info.KeywordVars {
+		if slices.Contains(vars, name) {
+			if !beside[kw] {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // keywordValue reports whether the call passes the sink's value slot by name,
