@@ -50,7 +50,7 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 		// before statements so its name is not mistaken for a call and its
 		// parameters become the unit's.
 		if name, params, ok := kotlinFunHeader(trimmed); ok {
-			u := &unitDraft{funcName: name, params: params, requestBound: kotlinRequestBound(trimmed), headerLine: ll.line}
+			u := &unitDraft{funcName: name, params: params, requestBound: kotlinRequestBound(trimmed), textless: kotlinTextless(trimmed), headerLine: ll.line}
 			units = append(units, u)
 			cur = u
 			funDepth = depth
@@ -58,6 +58,7 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 			continue
 		}
 
+		cur.lines = append(cur.lines, ll.code)
 		before := depth
 		depth += braceDelta(trimmed)
 		// If this line closes the current function body (depth falls back to the
@@ -97,7 +98,9 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
+		markTextless(langKotlin, u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}
@@ -328,6 +331,12 @@ func kotlinRequestBound(header string) map[string]string {
 		return nil
 	}
 	return requestBoundParams(headerParamList(header[i:]), splitKotlinParamList, kotlinParamName)
+}
+
+// kotlinTextless are a Kotlin function header's parameters that hold no text.
+func kotlinTextless(header string) map[string]string {
+	_, rest, _ := strings.Cut(header, "fun ")
+	return textlessParams(langKotlin, splitKotlinParamList(headerParamList(rest)))
 }
 
 // kotlinParamName is the binding name of an annotation-free Kotlin parameter

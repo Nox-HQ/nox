@@ -58,7 +58,7 @@ func extractJava(lines []logicalLine) []unitDraft {
 			if strings.HasPrefix(trimmed, "throws ") || trimmed == "{" {
 				joined := sig + " " + trimmed
 				if name, params, ok := javaMethodHeader(joined); ok {
-					u := &unitDraft{funcName: name, params: params, requestBound: javaRequestBound(joined), headerLine: pendingSigLine}
+					u := &unitDraft{funcName: name, params: params, requestBound: javaRequestBound(joined), textless: javaTextless(joined), headerLine: pendingSigLine}
 					units = append(units, u)
 					cur = u
 					methodDepth = depth
@@ -76,7 +76,7 @@ func extractJava(lines []logicalLine) []unitDraft {
 		// A method header opens a new unit. Recognize it before statements so its
 		// name is not mistaken for a call and its parameters become the unit's.
 		if name, params, ok := javaMethodHeader(trimmed); ok {
-			u := &unitDraft{funcName: name, params: params, requestBound: javaRequestBound(trimmed), headerLine: ll.line}
+			u := &unitDraft{funcName: name, params: params, requestBound: javaRequestBound(trimmed), textless: javaTextless(trimmed), headerLine: ll.line}
 			units = append(units, u)
 			cur = u
 			methodDepth = depth
@@ -84,6 +84,7 @@ func extractJava(lines []logicalLine) []unitDraft {
 			continue
 		}
 
+		cur.lines = append(cur.lines, ll.code)
 		before := depth
 		depth += braceDelta(trimmed)
 		// If this line closes the current method body (depth falls back to the
@@ -157,7 +158,9 @@ func extractJava(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
+		markTextless(langJava, u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}
@@ -462,6 +465,12 @@ func javaRequestBound(header string) map[string]string {
 	// opens the first parenthesis; the parameter list follows it.
 	_, rest := leadingAnnotations(header)
 	return requestBoundParams(headerParamList(rest), splitJavaParamList, lastIdentifier)
+}
+
+// javaTextless are a Java method header's parameters that hold no text.
+func javaTextless(header string) map[string]string {
+	_, rest := leadingAnnotations(header)
+	return textlessParams(langJava, splitJavaParamList(headerParamList(rest)))
 }
 
 // javaForEachStatement returns the binding an enhanced for header carries,

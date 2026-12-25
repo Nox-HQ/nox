@@ -143,6 +143,9 @@ func toStatement(d *stmtDraft) taint.Statement {
 		for call, a := range d.sinkArgs {
 			st.SinkArgs[call] = taint.SinkArgInfo{
 				TaintedArgVars:        append([]string(nil), a.taintedArgVars...),
+				Textless:              a.textless,
+				InHost:                a.inHost,
+				AfterMinus:            a.afterMinus,
 				ArgCount:              a.argCount,
 				ShellTrue:             a.shellTrue,
 				FirstArgTainted:       a.firstArgTainted,
@@ -494,6 +497,9 @@ func (e *StructuralEngine) forwardPass(
 				argVars = kwVars
 			}
 			for _, v := range argVars {
+				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
+					continue // a number, a date or a UUID
+				}
 				ti, isTainted := tainted[v]
 				sourceVar := v
 				if !isTainted {
@@ -2253,4 +2259,16 @@ func handsOn(calls []string) bool {
 		}
 	}
 	return true
+}
+
+// numberMatters reports whether name, a number, can do harm as one: as the port of a
+// request, or below zero behind a minus, where SQL starts a comment.
+func numberMatters(class taint.VulnClass, info taint.SinkArgInfo, name string) bool {
+	switch class {
+	case taint.VulnSSRF:
+		return info.InHost[name]
+	case taint.VulnSQLInjection:
+		return info.AfterMinus[name]
+	}
+	return false
 }

@@ -53,7 +53,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		// `return ...;` line is never a header (`return new Foo(x)`).
 		if !strings.HasPrefix(trimmed, "return") {
 			if name, params, ok := csharpMethodHeader(trimmed); ok {
-				u := &unitDraft{funcName: name, params: params, headerLine: ll.line}
+				u := &unitDraft{funcName: name, params: params, headerLine: ll.line,
+					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(trimmed)))}
 				units = append(units, u)
 				cur = u
 				methodDepth = depth
@@ -61,6 +62,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 				continue
 			}
 		}
+		cur.lines = append(cur.lines, ll.code)
 		depth += braceDelta(trimmed)
 
 		// A case label in a switch body: resolve it, then treat any statement
@@ -111,7 +113,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
+		markTextless(langCSharp, u, types.holdsNoText)
 		out = append(out, *u)
 	}
 	return out
