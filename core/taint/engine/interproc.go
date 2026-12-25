@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/nox-hq/nox/core/taint"
@@ -455,6 +456,11 @@ func summaryEqual(a, b *funcSummary) bool {
 		if b.returnsTaintedIf[k] != v || a.returnsParsed[k] != b.returnsParsed[k] {
 			return false
 		}
+	}
+	// What a function clears can shrink from one round to the next: a return is
+	// found raw only once the function it goes through is known (#1408).
+	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) {
+		return false
 	}
 	if len(a.sinksArg) != len(b.sinksArg) {
 		return false

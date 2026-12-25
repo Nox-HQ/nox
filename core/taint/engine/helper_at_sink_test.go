@@ -119,6 +119,8 @@ func TestHelperWithSeveralReturns(t *testing.T) {
 		{"checked before it was set", "def f(p, strict):\n    real = ''\n    if os.path.commonpath([real, '/srv']) != '/srv':\n        raise SystemExit('outside')\n    real = os.path.realpath(p)\n    return real\n", true},
 		{"empty at the end", "def f(p, strict):\n    real = os.path.realpath(p)\n    if os.path.commonpath([real, '/srv']) != '/srv':\n        raise SystemExit('outside')\n    if strict:\n        return real\n    real = ''\n    return real\n", false},
 		{"raw in the next round", "def f(p, strict):\n    out = str(int(p))\n    while strict:\n        if done(strict):\n            return out\n        out = p\n    return ''\n", true},
+		{"raw through a function further down", "def f(p, strict):\n    if not strict:\n        raw = same(p)\n        return raw\n" + check + "    return real\n\ndef same(s):\n    t = s\n    return t\n", true},
+		{"checked through a function further down", "def f(p, strict):\n    if not strict:\n        out = inside(p)\n        return out\n" + check + "    return real\n\ndef inside(p):\n" + check + "    return real\n", false},
 		{"raw beside it in one return", "def f(p, strict):\n" + check + "    return real + p\n", true},
 	} {
 		for form, use := range map[string]string{"kept": "    path = f(p, strict)\n    open(path)\n", "given": "    open(f(p, strict))\n"} {
