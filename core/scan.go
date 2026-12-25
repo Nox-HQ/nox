@@ -104,9 +104,12 @@ func filterArtifactsByType(artifacts []discovery.Artifact, excludeTypes []string
 
 // ScanResult holds the complete output of a scan pipeline run.
 type ScanResult struct {
-	Findings    *findings.FindingSet
-	Inventory   *deps.PackageInventory
-	AIInventory *ai.Inventory
+	// DepsIncomplete is set when the dependency analyzer stopped on a file (see
+	// Stopped): Inventory then lacks what that file declares.
+	DepsIncomplete bool
+	Findings       *findings.FindingSet
+	Inventory      *deps.PackageInventory
+	AIInventory    *ai.Inventory
 	// Infrastructure is the deployment resources read from infrastructure as
 	// code, hardened ones included. Nil when the scan read none (or did not run
 	// the IaC checks). It is context for `nox model` and for change-over-time,
@@ -1222,6 +1225,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	if aiInventory == nil {
 		aiInventory = &ai.Inventory{}
 	}
+	aiInventory.Incomplete = strings.Join(panics.of("ai"), "; ")
 	if inventory == nil {
 		inventory = &deps.PackageInventory{}
 	}
@@ -1509,6 +1513,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Graphs:             pluginGraphs,
 		Inventory:          inventory,
 		AIInventory:        aiInventory,
+		DepsIncomplete:     len(panics.of("deps")) > 0,
 		Scope:              opts.Scopes,
 		PolicyResult:       policyResult,
 		Rules:              allRules,

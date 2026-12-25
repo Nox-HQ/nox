@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -31,23 +30,18 @@ func runAgentGraph(args []string) int {
 		return 2
 	}
 
-	raw, err := os.ReadFile(inputPath)
+	inv, err := loadInventory(inputPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", inputPath, err)
-		return 2
-	}
-	var inv ai.Inventory
-	if err := json.Unmarshal(raw, &inv); err != nil {
-		fmt.Fprintf(os.Stderr, "error: parsing %s: %v\n", inputPath, err)
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 2
 	}
 
 	var rendered string
 	switch format {
 	case "mermaid":
-		rendered = ai.RenderMermaid(&inv)
+		rendered = ai.RenderMermaid(inv)
 	case "dot":
-		rendered = ai.RenderDot(&inv)
+		rendered = ai.RenderDot(inv)
 	default:
 		fmt.Fprintf(os.Stderr, "error: unknown format %q (use mermaid or dot)\n", format)
 		return 2

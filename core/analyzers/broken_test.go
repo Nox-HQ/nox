@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -84,11 +83,9 @@ func TestAnalyzersOnBrokenCode(t *testing.T) {
 	silent := core.Analyzers()
 	hear := func(res *core.ScanResult) (heard bool) {
 		for _, f := range res.Findings.Findings() {
-			for name, patterns := range silent {
-				if slices.ContainsFunc(patterns, func(p string) bool { ok, _ := path.Match(p, f.RuleID); return ok }) {
-					delete(silent, name)
-					heard = true
-				}
+			if name := analyzerOf(f.RuleID); silent[name] != nil {
+				delete(silent, name)
+				heard = true
 			}
 		}
 		return heard
@@ -135,6 +132,31 @@ func TestAnalyzersOnBrokenCode(t *testing.T) {
 				}
 			}
 			t.Errorf("%s%s", d.Detail, input)
+		}
+	}
+}
+
+// analyzerOf is the analyzer that reports a rule. One that names the rule itself goes
+// before one that names the family: CRYPTO-004 is not weakcrypto's.
+func analyzerOf(rule string) string {
+	family := ""
+	for name, patterns := range core.Analyzers() {
+		for _, p := range patterns {
+			if p == rule {
+				return name
+			}
+			if ok, _ := path.Match(p, rule); ok {
+				family = name
+			}
+		}
+	}
+	return family
+}
+
+func TestAnalyzerOf(t *testing.T) {
+	for rule, want := range map[string]string{"CRYPTO-004": "credstore", "CRYPTO-002": "weakcrypto", "DOS-002": "unboundedread", "NONE-001": ""} {
+		if got := analyzerOf(rule); got != want {
+			t.Errorf("%s: %q, want %q", rule, got, want)
 		}
 	}
 }

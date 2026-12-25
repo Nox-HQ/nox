@@ -238,6 +238,49 @@ func TestAnalyzerPanicOfAnotherPlace(t *testing.T) {
 	}
 }
 
+// The search costs about two runs over everything, not one for each halving.
+func TestAnalyzerPanicSearch(t *testing.T) {
+	const files = 256
+	arts := make([]discovery.Artifact, files)
+	for i := range arts {
+		arts[i].Path = strconv.Itoa(i)
+	}
+	stop := &srcfile.Panic{At: "here"}
+	for _, c := range []struct {
+		name string
+		odd  []string // the files it takes, all of them
+		want int
+		most int // files read, at most
+	}{
+		{"first", []string{"0"}, 0, 2 * files},
+		{"in the middle", []string{"100"}, 100, 2 * files},
+		{"last", []string{"255"}, 255, 2 * files},
+		{"two together", []string{"70", "200"}, 200, 9 * files},
+		{"none", []string{"300"}, -1, 9 * files},
+	} {
+		read := 0
+		got := searchFor(context.Background(), arts, stop, func(_ context.Context, some []discovery.Artifact, _ func(*findings.FindingSet)) error {
+			read += len(some)
+			found := 0
+			for _, a := range some {
+				if slices.Contains(c.odd, a.Path) {
+					found++
+				}
+			}
+			if found == len(c.odd) {
+				panic(stop)
+			}
+			return nil
+		})
+		if got != c.want || read > c.most {
+			t.Errorf("%s: %d, want %d, with %d files read, want at most %d", c.name, got, c.want, read, c.most)
+		}
+	}
+	if got := searchFor(context.Background(), nil, stop, func(context.Context, []discovery.Artifact, func(*findings.FindingSet)) error { return nil }); got != -1 {
+		t.Errorf("no files: %d", got)
+	}
+}
+
 // Given up, an analyzer leaves nothing in the scan: what an attempt collected is of
 // some files only and would pass for all of them.
 func TestAnalyzerPanicGivesUpClean(t *testing.T) {
@@ -334,6 +377,29 @@ func TestStoppedInReports(t *testing.T) {
 	}
 	if got := r.HTMLReporter("1").Stopped; !slices.Equal(got, want) {
 		t.Errorf("HTML: %v", got)
+	}
+}
+
+// The analyzers stop in any order, and the report is the same each time.
+func TestPanicsInOrder(t *testing.T) {
+	all := []analyzerPanic{
+		{analyzer: "ai", path: "b.go", reason: "panic"}, {analyzer: "ai", path: "a.go", reason: "panic"},
+		{analyzer: "authz", reason: "panic", gaveUp: true}, {analyzer: "secrets", path: "a.go", reason: "panic"},
+	}
+	var first []Degradation
+	for i := range all {
+		p := analyzerPanics{all: append(slices.Clone(all[i:]), all[:i]...)}
+		var d degrade.Degradations
+		p.record(&d)
+		if i == 0 {
+			first = d.Items()
+		}
+		if !slices.Equal(d.Items(), first) {
+			t.Errorf("%v, and before %v", d.Items(), first)
+		}
+		if got := p.of("ai"); len(got) != 2 || !strings.Contains(got[0], "a.go") || !strings.Contains(got[1], "b.go") {
+			t.Errorf("of the ai analyzer: %v", got)
+		}
 	}
 }
 

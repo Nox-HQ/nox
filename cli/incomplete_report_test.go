@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/analyzers/ai"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/report"
 )
@@ -76,6 +77,21 @@ func TestCommandsRefuseIncompleteReport(t *testing.T) {
 				t.Errorf("refuses a complete report:\n%s", log)
 			}
 		})
+	}
+}
+
+func TestAgentGraphRefusesIncompleteInventory(t *testing.T) {
+	for incomplete, want := range map[string]int{"": 0, "the ai analyzer stopped on a.go: panic": 2} {
+		inv := ai.NewInventory()
+		inv.Incomplete = incomplete
+		in := filepath.Join(t.TempDir(), "ai.inventory.json")
+		if err := inv.WriteFile(in); err != nil {
+			t.Fatal(err)
+		}
+		code, log := captureCLI(t, func() int { return run([]string{"agent-graph", "--input", in}) })
+		if code != want || !strings.Contains(log, incomplete) {
+			t.Errorf("exit %d, want %d\n%s", code, want, log)
+		}
 	}
 }
 

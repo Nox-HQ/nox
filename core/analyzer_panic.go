@@ -26,8 +26,7 @@ const DegradeAnalyzerPanic = degrade.Kind(report.AnalyzerPanic)
 // maxPanics is on how many files an analyzer may panic before it is given up.
 const maxPanics = 10
 
-// maxSearches is how often the file is searched for. A search runs the analyzer over
-// a part of the files some twenty times.
+// maxSearches is how often the file is searched for, if it is not the one read last.
 const maxSearches = 3
 
 // analyzerPanics collects the panics of a scan's analyzers.
@@ -131,17 +130,35 @@ func suspectOf(ctx context.Context, artifacts []discovery.Artifact, stop *srcfil
 	return i
 }
 
-// searchFor is the index of the artifact without which run does not panic, or -1.
+// searchFor is the index of the artifact without which run does not panic, or -1. It
+// tries each half on its own, then the halves of the one that panics, which costs
+// about two runs over everything.
 func searchFor(ctx context.Context, artifacts []discovery.Artifact, stop *srcfile.Panic, run analyzerRun) int {
 	if again(ctx, nil, stop, run) {
 		return -1 // it needs no file for it
 	}
-	// The shortest beginning that panics ends with the file.
-	n := sort.Search(len(artifacts), func(n int) bool { return again(ctx, artifacts[:n+1], stop, run) })
-	if n == len(artifacts) {
-		return -1 // it did not happen again
+	from, to := 0, len(artifacts)
+	for to-from > 1 {
+		mid := from + (to-from)/2
+		switch {
+		case again(ctx, artifacts[from:mid], stop, run):
+			to = mid
+		case again(ctx, artifacts[mid:to], stop, run):
+			from = mid
+		default:
+			// It takes a file of each half, or did not happen again. The shortest
+			// beginning that panics ends with the file.
+			n := sort.Search(to-from, func(n int) bool { return again(ctx, artifacts[from:from+n+1], stop, run) })
+			if n == to-from {
+				return -1
+			}
+			return from + n
+		}
 	}
-	return n
+	if to == from || !again(ctx, artifacts[from:to], stop, run) {
+		return -1
+	}
+	return from
 }
 
 func recovered(run func() error) (stop *srcfile.Panic, err error) {
@@ -203,6 +220,19 @@ func (p *analyzerPanics) settle(partial bool, to *degrade.Degradations) error {
 	}
 	p.record(to)
 	return nil
+}
+
+// of are the details of one analyzer's panics.
+func (p *analyzerPanics) of(name string) []string {
+	one := analyzerPanics{}
+	for _, f := range p.all {
+		if f.analyzer == name {
+			one.all = append(one.all, f)
+		}
+	}
+	var d degrade.Degradations
+	one.record(&d)
+	return (&ScanResult{Degradations: d.Items()}).Stopped()
 }
 
 // Stopped are the details of the analyzers that panicked. With any, the report is

@@ -2056,8 +2056,8 @@ signal without the gate.
 
 Worth knowing what this does *not* cover: `require_capabilities` speaks about
 analyses, not about every check completing. For "fail if any part of the scan
-did not finish", use `--fail-on-degraded`. A rule that crashes on a file needs no
-flag: `nox scan` names the rule and the file (`analyzer_panic` in
+did not finish", use `--fail-on-degraded`. A check that crashes on a file needs no
+flag: `nox scan` names the check and the file (`analyzer_panic` in
 `meta.degradations`), reports everything else and exits 2.
 
 ### Explain Defaults
@@ -2483,8 +2483,8 @@ change this setting.
 A `pull_request_target` run counts as a branch in `auto`: its upload goes to the
 base branch, where leaving alerts out would close them.
 
-If a rule crashes on a file, which is a defect in nox, the step always fails with
-exit code 2. The reports hold what the other rules found, and `findings-count` and
+If a check crashes on a file, which is a defect in nox, the step always fails with
+exit code 2. The reports hold what the others found, and `findings-count` and
 the file outputs stay empty, so no later step takes the result for a complete one.
 
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
@@ -2505,10 +2505,10 @@ still uploads its SARIF:
 
 | Output | Description |
 |--------|-------------|
-| `findings-count` | Number of findings detected. Empty if the scan stopped without a report or a rule crashed |
-| `sarif-file` | Path to `results.sarif`. Empty if this scan did not write it or a rule crashed |
-| `findings-file` | Path to `findings.json`. Empty if the scan stopped without a report or a rule crashed |
-| `exit-code` | Raw nox exit code (`0` no findings, `1` findings, `2` error, a rule that crashed, or an incomplete check under `fail-on-degraded`) |
+| `findings-count` | Number of findings detected. Empty if the scan stopped without a report or a check crashed |
+| `sarif-file` | Path to `results.sarif`. Empty if this scan did not write it or a check crashed |
+| `findings-file` | Path to `findings.json`. Empty if the scan stopped without a report or a check crashed |
+| `exit-code` | Raw nox exit code (`0` no findings, `1` findings, `2` error, a check that crashed, or an incomplete check under `fail-on-degraded`) |
 
 A scan that stops with an error has no count, which is not the same as `0`. In an
 expression, compare with the text `'0'`: GitHub reads an empty value as equal to the

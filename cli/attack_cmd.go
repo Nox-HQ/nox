@@ -969,6 +969,9 @@ func loadInventory(path string) (*ai.Inventory, error) {
 	if err := json.Unmarshal(data, &inv); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
+	if inv.Incomplete != "" {
+		return nil, fmt.Errorf("%s: %w", path, report.Incomplete([]string{inv.Incomplete}))
+	}
 	return &inv, nil
 }
 

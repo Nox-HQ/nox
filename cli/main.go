@@ -990,6 +990,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
 				continue
 			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
+				continue
+			}
 			r := result.CycloneDX(version)
 			if err := r.WriteToFile(result.Inventory, path); err != nil {
 				fmt.Fprintf(os.Stderr, "error: writing %s: %v\n", path, err)
@@ -1009,6 +1013,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 					return 2
 				}
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
+				continue
+			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
 				continue
 			}
 			r := sbom.NewSPDXReporter(version)
