@@ -631,7 +631,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// Load project config for output defaults.
 	cfg, err := nox.LoadScanConfig(target)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: loading .nox.yaml: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: loading .nox.yaml: %s\n", report.Visible(err.Error()))
 		return 2
 	}
 
@@ -780,7 +780,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 		result, err = nox.RunScanWithOptions(target, opts)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: scan failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: scan failed: %s\n", report.Visible(err.Error()))
 		return 2
 	}
 
@@ -911,7 +911,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// collect and had nothing to upload. The exit is applied after reports are
 	// written; see below.
 	for _, d := range degradationsToPrint(result.Degradations, assessmentShown(quiet, stagedFlag, historyFlag), verbose) {
-		fmt.Fprintf(os.Stderr, "[degraded] %s\n  impact: %s\n", d.Detail, d.Impact)
+		fmt.Fprintf(os.Stderr, "[degraded] %s\n  impact: %s\n", report.Visible(d.Detail), report.Visible(d.Impact))
 	}
 
 	// Config nox does not act on used to be printed here, by this adapter only.
@@ -1059,7 +1059,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	if result.PolicyResult != nil {
 		if !quiet {
 			for _, w := range result.PolicyResult.Warnings {
-				fmt.Printf("[warn] %s\n", w)
+				fmt.Printf("[warn] %s\n", report.Visible(w))
 			}
 			fmt.Printf("[policy] %s\n", result.PolicyResult.Summary)
 		}

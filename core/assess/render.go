@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/nox-hq/nox/core/report"
 )
 
 // DefaultLimit is how many issues the assessment lists before summarising the
@@ -26,13 +28,13 @@ func Render(w io.Writer, r Report, opts RenderOptions) error {
 	if len(r.Undetermined) > 0 {
 		b.WriteString("\nNot determined by this scan:\n")
 		for _, u := range r.Undetermined {
-			fmt.Fprintf(b, "  - %s\n", u)
+			writef(b, "  - %s\n", u)
 		}
 	}
 	if len(r.Verify) > 0 || len(r.Leads) > 0 {
 		b.WriteString("\nAdditional verification recommended:\n")
 		for _, v := range r.Verify {
-			fmt.Fprintf(b, "  - Runtime testing for %s: %s (%s), e.g. %s.\n",
+			writef(b, "  - Runtime testing for %s: %s (%s), e.g. %s.\n",
 				v.Where, plural(v.Hypotheses, "attack hypothesis", "attack hypotheses"),
 				strings.Join(v.Scenarios, ", "), v.Objective)
 		}
@@ -41,7 +43,7 @@ func Render(w io.Writer, r Report, opts RenderOptions) error {
 	if len(r.NextSteps) > 0 {
 		b.WriteString("\nNext steps:\n")
 		for _, s := range r.NextSteps {
-			fmt.Fprintf(b, "  - %s\n", s)
+			writef(b, "  - %s\n", s)
 		}
 	}
 	_, err := io.WriteString(w, b.String())
@@ -55,11 +57,11 @@ func renderLeads(b *strings.Builder, r Report, limit int) {
 		shown = shown[:limit]
 	}
 	for _, l := range shown {
-		fmt.Fprintf(b, "  - %s: %s (%s:%d) %s. %s\n",
+		writef(b, "  - %s: %s (%s:%d) %s. %s\n",
 			capitalize(l.Category), l.Route, l.FilePath, l.Line, l.Statement, l.Test)
 	}
 	if rest := len(r.Leads) - len(shown); rest > 0 {
-		fmt.Fprintf(b, "  ...and %s; run with --verbose to list every one.\n",
+		writef(b, "  ...and %s; run with --verbose to list every one.\n",
 			plural(rest, "more route to test", "more routes to test"))
 	}
 }
@@ -92,15 +94,15 @@ func renderIssues(b *strings.Builder, r Report, limit int) {
 	obsFindings := r.FindingCount - r.AttentionFindings
 	label := plural(len(observations), "lower-priority observation", "lower-priority observations")
 	if limit > 0 {
-		fmt.Fprintf(b, "\nPlus %s (%s): low severity, or a check that is unsure of the finding. "+
+		writef(b, "\nPlus %s (%s): low severity, or a check that is unsure of the finding. "+
 			"Run with --verbose to list them; nothing is hidden from findings.json or results.sarif.\n",
 			label, plural(obsFindings, "finding", "findings"))
 		return
 	}
-	fmt.Fprintf(b, "\n%s (%s): low severity, or a check that is unsure of the finding.\n",
+	writef(b, "\n%s (%s): low severity, or a check that is unsure of the finding.\n",
 		capitalize(label), plural(obsFindings, "finding", "findings"))
 	for i, is := range observations {
-		fmt.Fprintf(b, "  %d. %s\n", len(attention)+i+1, is.Summary)
+		writef(b, "  %d. %s\n", len(attention)+i+1, is.Summary)
 	}
 }
 
@@ -113,17 +115,17 @@ func renderAttention(b *strings.Builder, r Report, attention []Issue, limit int)
 	if len(attention) == 1 {
 		verb = "needs"
 	}
-	fmt.Fprintf(b, "%s %s attention (%s).\n",
+	writef(b, "%s %s attention (%s).\n",
 		plural(len(attention), "issue", "issues"), verb, plural(r.AttentionFindings, "finding", "findings"))
 	shown := attention
 	if limit > 0 && len(shown) > limit {
 		shown = shown[:limit]
 	}
 	for i, is := range shown {
-		fmt.Fprintf(b, "  %d. %s\n", i+1, is.Summary)
+		writef(b, "  %d. %s\n", i+1, is.Summary)
 	}
 	if rest := len(attention) - len(shown); rest > 0 {
-		fmt.Fprintf(b, "  ...and %s; run with --verbose to list every issue.\n",
+		writef(b, "  ...and %s; run with --verbose to list every issue.\n",
 			plural(rest, "more issue", "more issues"))
 	}
 }
@@ -131,7 +133,7 @@ func renderAttention(b *strings.Builder, r Report, attention []Issue, limit int)
 func renderCoverage(b *strings.Builder, r Report) {
 	b.WriteString("\n")
 	if len(r.Checked) > 0 {
-		fmt.Fprintf(b, "Checks completed: %s.\n", joinWords(r.Checked))
+		writef(b, "Checks completed: %s.\n", joinWords(r.Checked))
 	} else {
 		b.WriteString("Checks completed: none.\n")
 	}
@@ -156,10 +158,10 @@ func renderCoverage(b *strings.Builder, r Report) {
 func renderLimits(b *strings.Builder, ls []Limit) {
 	for _, l := range ls {
 		if l.Action == "" {
-			fmt.Fprintf(b, "  - %s\n", l.Summary)
+			writef(b, "  - %s\n", l.Summary)
 			continue
 		}
-		fmt.Fprintf(b, "  - %s To enable: %s.\n", l.Summary, l.Action)
+		writef(b, "  - %s To enable: %s.\n", l.Summary, l.Action)
 	}
 }
 
@@ -172,4 +174,15 @@ func joinWords(ss []string) string {
 		return ss[0]
 	}
 	return strings.Join(ss[:len(ss)-1], ", ") + " and " + ss[len(ss)-1]
+}
+
+// writef is fmt.Fprintf with every text made visible: many of them name a file of the
+// scanned repository.
+func writef(w io.Writer, format string, args ...any) {
+	for i, a := range args {
+		if text, ok := a.(string); ok {
+			args[i] = report.Visible(text)
+		}
+	}
+	fmt.Fprintf(w, format, args...) //nolint:errcheck // w keeps its first error, see Render
 }
