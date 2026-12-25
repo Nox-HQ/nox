@@ -40,6 +40,8 @@ func TestAnUnsettledHelperClearsNothing(t *testing.T) {
 		{"far beyond the bound, raw", chainedHelper(3*maxFixpointIterations, rawEnd) + use, true},
 		{"beyond the bound, opened in a caller further up", inner + chainedHelper(maxFixpointIterations+20, rawEnd), true},
 		{"beyond the bound, a check that calls none of them", chainedHelper(maxFixpointIterations+20, rawEnd) + other, false},
+		{"two of one name, the last checks", "def f(p, strict):\n    return None\n\ndef f(p, strict):\n" + checkedPath + use, false},
+		{"two of one name, the last is raw", "def f(p, strict):\n" + checkedPath + "\ndef f(p, strict):\n    return p\n" + use, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flows := NewStructuralEngine(nil).AnalyzeFile(ExtractUnits("a.py", lexctx.LangPython, []byte(tc.src)))

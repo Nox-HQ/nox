@@ -339,6 +339,13 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 // refine recomputes the summaries until none changes, or up to the bound, and
 // returns the functions that changed in its last round. Those in unsure clear nothing.
 func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map[string]*funcSummary, unsure map[string]bool) map[string]bool {
+	// Two functions may share a name (overloads, methods of two classes), and the
+	// last one's summary is kept. Each is compared with its own answer of the round
+	// before: compared with its namesake's, the two would never settle.
+	last := make([]*funcSummary, len(units))
+	for i := range units {
+		last[i] = summaries[units[i].FuncName]
+	}
 	var changing map[string]bool
 	for iter := 0; iter < maxFixpointIterations; iter++ {
 		changing = map[string]bool{}
@@ -351,9 +358,12 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 			if unsure[u.FuncName] {
 				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
 			}
+			if !summaryEqual(last[i], next) {
+				changing[u.FuncName] = true
+			}
+			last[i] = next
 			if !summaryEqual(summaries[u.FuncName], next) {
 				summaries[u.FuncName] = next
-				changing[u.FuncName] = true
 			}
 		}
 		if len(changing) == 0 {
