@@ -183,7 +183,7 @@ func destructuredFromRequest(name, window string) bool {
 // where it points: URI.create(x), new URL(x), x.trim().
 var (
 	wrappedCall  = regexp.MustCompile(`^(?:(?:java\.net\.)?URI\.create|new\s+(?:java\.net\.)?(?:URL|URI))\s*\(([\s\S]*)\)$`)
-	wrappedTrail = regexp.MustCompile(`\.(?:trim|strip|toString)\(\)$`)
+	wrappedTrail = regexp.MustCompile(`\.(?:trim|strip|toString|toExternalForm|toASCIIString|toURI|toURL)\(\)$`)
 	identRe      = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 )
 
@@ -264,7 +264,7 @@ func configRecord(e, window string) bool {
 			at++
 		}
 		open := openBefore(window, at)
-		if open < 0 || !stillOpen(window, open) {
+		if open < 0 || !stillOpen(window, open, e) {
 			continue
 		}
 		header := window[strings.LastIndexAny(window[:open], ";{}")+1 : open]
@@ -275,9 +275,9 @@ func configRecord(e, window string) bool {
 	return false
 }
 
-// stillOpen reports whether the end of the window is in the method or the loop
-// whose header has its parenthesis at open.
-func stillOpen(window string, open int) bool {
+// stillOpen reports whether e, on the window's last line, is in the method or the
+// loop whose header has its parenthesis at open.
+func stillOpen(window string, open int, e string) bool {
 	shut := closeParen(window, open)
 	if shut < 0 {
 		return true // the header itself holds the request
@@ -286,7 +286,12 @@ func stillOpen(window string, open int) bool {
 	if body < 0 {
 		return true // an expression, over the window's last line
 	}
-	return window[shut+body] == '{' && matchBrace(window, shut+body) < 0
+	body += shut
+	if window[body] != '{' {
+		return false
+	}
+	end := matchBrace(window, body)
+	return end < 0 || end >= lineStart(window, len(window)) && strings.Contains(window[body:end], e)
 }
 
 var (
@@ -1178,8 +1183,9 @@ type requests struct {
 
 // request is a call at at that is given url.
 type request struct {
-	at  int
-	url string
+	at       int
+	url      string
+	from, to int // of url
 }
 
 // requestedLater reports whether the URL built by the parse call at
@@ -1197,9 +1203,7 @@ func (r *requests) requestedLater(at, end int) bool {
 	// it, and the same name in another method is another variable (#1343
 	// review). A reassignment of a local declared further out errs toward
 	// keeping the parse as the finding.
-	if r.code == "" {
-		r.read()
-	}
+	r.read()
 	limit := len(mask)
 	if o := enclosingBrace(r.code, at); o >= 0 {
 		if c := matchBrace(r.code, o); c > end {
@@ -1210,7 +1214,9 @@ func (r *requests) requestedLater(at, end int) bool {
 		if q.at >= limit {
 			break
 		}
-		if local.MatchString(q.url) {
+		// Only where that request is the one to judge. If it is given something
+		// made of the URL, the parse stays the finding.
+		if local.MatchString(q.url) && userURL(q.url, windowAbove(r.text, q.at, 40), 0) {
 			return true
 		}
 	}
@@ -1218,6 +1224,9 @@ func (r *requests) requestedLater(at, end int) bool {
 }
 
 func (r *requests) read() {
+	if r.code != "" {
+		return
+	}
 	r.code = string(r.mask)
 	for _, sp := range r.specs {
 		if sp.parse {
@@ -1229,11 +1238,28 @@ func (r *requests) read() {
 				continue
 			}
 			if args := splitTop(r.mask, r.text, m[1], shut); len(args) > sp.arg {
-				r.all = append(r.all, request{m[0], args[sp.arg]})
+				from := m[1]
+				for _, a := range args[:sp.arg] {
+					from += len(a) + 1
+				}
+				r.all = append(r.all, request{m[0], args[sp.arg], from, from + len(args[sp.arg])})
 			}
 		}
 	}
 	sort.Slice(r.all, func(i, j int) bool { return r.all[i].at < r.all[j].at })
+}
+
+// inURL reports whether at is in what a request is given as its URL.
+func (r *requests) inURL(at int) bool {
+	r.read()
+	for i := sort.Search(len(r.all), func(i int) bool { return r.all[i].at > at }) - 1; i >= 0; i-- {
+		if q := r.all[i]; at >= q.from && at < q.to {
+			return true
+		} else if at-q.from > matchLimit {
+			return false // no call reaches further
+		}
+	}
+	return false
 }
 
 // skipped is code this rule does not read: tests, operator and vendored
@@ -1279,7 +1305,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
-			if sp.parse && (later.requestedLater(m[0], end) || readForHost(mask, end) || notRequested(mask, text, m[0], end)) {
+			if sp.parse && (later.requestedLater(m[0], end) || !later.inURL(m[0]) && readForHost(mask, end) || later.notRequested(m[0], end)) {
 				continue
 			}
 			window := windowAbove(text, m[0], 40)
@@ -1288,7 +1314,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			}
 			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
 			raw := text[m[0]-reqStart : m[0]-reqStart+len(w)]
-			if checksDestination(w, raw, url, reqStart, reqEnd) {
+			if checksDestination(w, raw, unwrap(url), reqStart, reqEnd) {
 				continue
 			}
 			if fixedHost(lang, mask, text, m[0], end, unwrap(url)) {
@@ -1343,9 +1369,12 @@ func windowAbove(text string, at, n int) string {
 	return text[start : at+end]
 }
 
+// matchLimit is how long a call may be.
+const matchLimit = 4000
+
 func matchClose(mask []byte, open int) int {
 	depth := 0
-	for i := open; i < len(mask) && i < open+4000; i++ {
+	for i := open; i < len(mask) && i < open+matchLimit; i++ {
 		switch mask[i] {
 		case '(', '[', '{':
 			depth++

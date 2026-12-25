@@ -35,8 +35,8 @@ var (
 // notRequested reports whether nothing requests the URL built by the parse call
 // at [at, end]: it is the argument of a redirect, or a local of which only parts
 // are read.
-func notRequested(mask []byte, text string, at, end int) bool {
-	code, near, shift, _ := around(mask, text, at, end)
+func (r *requests) notRequested(at, end int) bool {
+	code, near, shift, _ := around(r.mask, r.text, at, end)
 	at, end = at-shift, end-shift
 	before := code[strings.LastIndexAny(code[:at], ";{}\n")+1 : at]
 	if redirectCall.MatchString(before) && argumentEnd.MatchString(code[end+1:]) {
@@ -47,12 +47,12 @@ func notRequested(mask []byte, text string, at, end int) bool {
 		return false
 	}
 	_, shut, ok := localBlock(code, at)
-	if !ok {
-		return false
+	if !ok || shut <= end {
+		return false // brackets that do not match
 	}
 	uses := mentions(near[end+1:shut], m[1])
 	for _, u := range uses {
-		if !pathRead.MatchString(near[end+1+u+len(m[1]):]) {
+		if !pathRead.MatchString(near[end+1+u+len(m[1]):]) || r.inURL(shift+end+1+u) {
 			return false
 		}
 	}
@@ -194,7 +194,7 @@ func (f fixedReader) fixed(name string, from, places int) bool {
 		lo, hi, ok = localBlock(f.code, set)
 		ok = ok && declaration.MatchString(before)
 	}
-	if !ok || len(f.named(name, lo, hi)) != places {
+	if !ok || hi <= from || len(f.named(name, lo, hi)) != places {
 		return false
 	}
 	eq := assigned.FindStringIndex(f.code[set+len(name):])

@@ -9,16 +9,46 @@ import (
 
 // An address that is built, but not requested at a host the user picks (#1415).
 func TestSSRFNoRequest(t *testing.T) {
+	for _, tc := range noRequestCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
+			}
+		})
+	}
+}
+
+// The function is longer than what is read of it, so the name may be set again.
+func TestSSRFFixedHostInALongFunction(t *testing.T) {
+	head := "def load(body):\n    image_url = 'https://img.example.com/none.png'\n    while True:\n        r = requests.get(image_url)\n"
+	for _, tc := range []struct {
+		lines    int
+		reported bool
+	}{{10, false}, {scopeLimit / 10, true}} {
+		src := head + strings.Repeat("        x = 1\n", tc.lines)
+		if got := ScanFile("a.py", lexctx.LangPython, []byte(src)); (len(got) > 0) != tc.reported {
+			t.Errorf("%d lines: reported = %v, want %v", tc.lines, len(got) > 0, tc.reported)
+		}
+	}
+}
+
+// A parsed URL that a later request is given is reported there, once.
+func TestSSRFReportsTheRequestOnce(t *testing.T) {
+	src := "class A {\n  void a() {\n    client.target(fixed);\n  }\n  void c(@RequestParam String redirectUrl) {\n    URI uri = URI.create(redirectUrl);\n    b.uri(uri);\n  }\n}\n"
+	if got := ScanFile("A.java", lexctx.LangJava, []byte(src)); len(got) != 1 || got[0].Location.StartLine != 7 {
+		t.Errorf("findings = %+v, want one on line 7", got)
+	}
+}
+
+func noRequestCases() []ssrfCase {
 	java := func(body string) string {
 		return "class A {\n  Object send(@RequestParam String redirectUrl) {\n" + body + "  }\n}\n"
 	}
 	py := func(params, body string) string {
 		return "def load(" + params + "):\n" + body + "    return requests.get(image_url)\n"
 	}
-	for _, tc := range []struct {
-		name, path, src string
-		reported        bool
-	}{
+	return []ssrfCase{
 		// A redirect sends the browser there, not the server.
 		{"redirect", "A.java", java("    return HttpResponse.seeOther(URI.create(redirectUrl == null ? \"/\" : redirectUrl));\n"), false},
 		{"location header", "A.java", java("    return ResponseEntity.status(302).location(URI.create(redirectUrl)).build();\n"), false},
@@ -27,6 +57,13 @@ func TestSSRFNoRequest(t *testing.T) {
 		{"own method called redirect", "A.java", java("    return redirect(URI.create(redirectUrl));\n"), true},
 		{"requested before the redirect", "A.java", java("    response.redirect(new URL(redirectUrl).openStream().toString());\n"), true},
 		{"redirect with a status", "A.java", java("    return Response.redirect(URI.create(redirectUrl), 302);\n"), false},
+		{"parsed, then given to OkHttp", "A.java", java("    URL u = new URL(redirectUrl);\n    return new Request.Builder().url(u.toExternalForm()).build();\n"), true},
+		{"parsed, then given to a request as a URI", "A.java", java("    URL u = new URL(redirectUrl);\n    return b.uri(u.toURI());\n"), true},
+		{"parsed, checked, then given to OkHttp", "A.java", java("    URL u = new URL(redirectUrl);\n    if (!ALLOWED_HOSTS.contains(u.getHost())) throw new X();\n    return new Request.Builder().url(u.toExternalForm()).build();\n"), false},
+		{"parsed, then given to a request with more", "A.java", java("    URL u = new URL(redirectUrl);\n    return new Request.Builder().url(u + \"/x\").build();\n"), true},
+		{"a part that is the address requested", "A.java", java("    return restTemplate.getForObject(new URL(redirectUrl).getQuery(), String.class);\n"), true},
+		{"a part of the local that is the address requested", "A.java", java("    URL u = new URL(redirectUrl);\n    return restTemplate.getForObject(u.getQuery(), String.class);\n"), true},
+		{"a part in a request's other argument", "A.java", java("    return restTemplate.postForObject(FIXED, new URL(redirectUrl).getQuery(), String.class);\n"), false},
 		// A parsed address of which only parts are read.
 		{"part of it read at once", "A.java", java("    return new URL(redirectUrl).getPath();\n"), false},
 		{"opened at once", "A.java", java("    return new URL(redirectUrl).openStream();\n"), true},
@@ -89,6 +126,8 @@ func TestSSRFNoRequest(t *testing.T) {
 		{"fixed, then set in a template", "server/a.ts", "async function load(body) {\n  let imageUrl = 'https://img.example.com/none.png';\n  console.log(`now ${imageUrl = body.url}`);\n  return fetch(imageUrl);\n}\n", true},
 		{"fixed, then set in a message", "a.py", "def f(n):\n    image_url = 'https://img.example.com/none.png'\n    log(f'now {(image_url := n)}')\n    return requests.get(image_url)\n", true},
 		{"fixed root of a root", "a.py", py("name", "    base = 'https://example.com/a'\n    root = f'{base}/b'\n    image_url = f'{root}/{name}.zip'\n"), false},
+		{"root fixed in another function", "a.py", "def a():\n    root = 'https://example.com/a'\n\ndef b(root):\n    image_url = f'{root}/x'\n    return requests.get(image_url)\n", true},
+		{"root fixed in another function, a global here", "a.py", "def a():\n    root = 'https://example.com/a'\n\ndef b():\n    image_url = f'{root}/x'\n    return requests.get(image_url)\n", true},
 		{"fixed in a field of a Kotlin class", "A.kt", "class A(val x: Int) {\n  var imageUrl = \"https://img.example.com/none.png\"\n  val r = b.uri(imageUrl)\n}\n", true},
 		{"fixed in a field of an enum constant", "A.java", "enum A {\n  RED(1) {\n    String imageUrl = \"https://img.example.com/none.png\";\n    Object go() { return b.uri(imageUrl); }\n  };\n}\n", true},
 		{"fixed in a field of an enum constant without arguments", "A.java", "enum A {\n  RED {\n    String imageUrl = \"https://img.example.com/none.png\";\n    Object go() { return b.uri(imageUrl); }\n  };\n}\n", true},
@@ -105,34 +144,5 @@ func TestSSRFNoRequest(t *testing.T) {
 		{"unfinished code after a literal", "a.py", "def f():\n    image_url = 'https://img.example.com/' + g(\n    requests.get(image_url)\n", true},
 		{"root set in one place of two", "a.py", py("body", "    root = 'https://example.com/a'\n    if body:\n        root = body.host\n    image_url = f'{root}/x'\n"), true},
 		{"root is a parameter", "a.py", py("root='https://example.com/a'", "    image_url = f'{root}/x'\n"), true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
-			if (len(got) > 0) != tc.reported {
-				t.Errorf("reported = %v, want %v\n%s", len(got) > 0, tc.reported, tc.src)
-			}
-		})
-	}
-}
-
-// The function is longer than what is read of it, so the name may be set again.
-func TestSSRFFixedHostInALongFunction(t *testing.T) {
-	head := "def load(body):\n    image_url = 'https://img.example.com/none.png'\n    while True:\n        r = requests.get(image_url)\n"
-	for _, tc := range []struct {
-		lines    int
-		reported bool
-	}{{10, false}, {scopeLimit / 10, true}} {
-		src := head + strings.Repeat("        x = 1\n", tc.lines)
-		if got := ScanFile("a.py", lexctx.LangPython, []byte(src)); (len(got) > 0) != tc.reported {
-			t.Errorf("%d lines: reported = %v, want %v", tc.lines, len(got) > 0, tc.reported)
-		}
-	}
-}
-
-// A parsed URL that a later request is given is reported there, once.
-func TestSSRFReportsTheRequestOnce(t *testing.T) {
-	src := "class A {\n  void a() {\n    client.target(fixed);\n  }\n  void c(@RequestParam String redirectUrl) {\n    URI uri = URI.create(redirectUrl);\n    b.uri(uri);\n  }\n}\n"
-	if got := ScanFile("A.java", lexctx.LangJava, []byte(src)); len(got) != 1 || got[0].Location.StartLine != 7 {
-		t.Errorf("findings = %+v, want one on line 7", got)
 	}
 }
