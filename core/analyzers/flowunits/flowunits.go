@@ -12,12 +12,12 @@ package flowunits
 
 import (
 	"context"
-	"os"
 	"sort"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 	"github.com/nox-hq/nox/core/taint"
 	"github.com/nox-hq/nox/core/taint/engine"
 )
@@ -43,6 +43,8 @@ func WalkContent(ctx context.Context, artifacts []discovery.Artifact, fn func(pa
 	copy(ordered, artifacts)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
 
+	var files srcfile.Reader
+	defer files.Close()
 	for i := range ordered {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -55,7 +57,7 @@ func WalkContent(ctx context.Context, artifacts []discovery.Artifact, fn func(pa
 		if lang == lexctx.LangUnknown {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			continue
 		}

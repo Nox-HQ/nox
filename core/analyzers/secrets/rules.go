@@ -4686,6 +4686,7 @@ var generatedFileIgnorePatterns = []string{
 	"vex.json",
 	".vex/*",
 	"results.sarif",
+	"results.full.sarif",
 	"sbom.cdx.json",
 	"sbom.spdx.json",
 	"findings.json",

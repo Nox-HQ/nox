@@ -3500,6 +3500,7 @@ func recordFlowIdentity(store *reasoning.Store, fs *findings.FindingSet) {
 var outputArtifactNames = []string{
 	"findings.json",
 	"results.sarif",
+	"results.full.sarif",
 	"sbom.cdx.json",
 	"sbom.spdx.json",
 	"ai.inventory.json",

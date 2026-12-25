@@ -17,16 +17,21 @@
 package shellcmd
 
 import (
+	"bytes"
 	"context"
-	"os"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is CMDI-001.
@@ -68,6 +73,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts reports shell commands built from non-constant values.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -76,7 +83,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if calls[lang] == nil || strings.HasSuffix(art.Path, ".d.ts") || source.IsTestPath(art.Path) || operatorPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
@@ -137,9 +144,12 @@ type callSpec struct {
 
 var (
 	jsShellOpt = regexp.MustCompile(`\bshell\s*:\s*(?:true|[A-Za-z_$][\w$.]*)`)
-	pyShellOpt = regexp.MustCompile(`\bshell\s*=\s*True\b`)
-	shellNames = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
-	shellFlag  = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
+	// jsShellEntry: the option in an object, with its value, if it has one.
+	jsShellEntry = regexp.MustCompile(`^(?:shell|'shell'|"shell")\s*(?::\s*([\s\S]*))?$`)
+	jsShellOff   = map[string]bool{"false": true, "null": true, "undefined": true, "''": true, `""`: true}
+	pyShellOpt   = regexp.MustCompile(`\bshell\s*=\s*True\b`)
+	shellNames   = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
+	shellFlag    = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
 )
 
 var calls = map[lexctx.Lang][]callSpec{
@@ -188,8 +198,11 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if specs == nil {
 		return nil
 	}
+	defer lexctx.Pin(content)() // each finding asks for its line
 	mask := lexctx.MaskNonCode(lang, content)
-	text := string(content)
+	masked, text := string(mask), string(content)
+	src := newCode(lang, masked, text)
+	decls := declared{text: text, mask: mask}
 	seen := map[int]bool{}
 	var out []findings.Finding
 	for _, sp := range specs {
@@ -202,14 +215,21 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if methodCall(mask, m[0]+leadingSkip(mask, m[0])) {
 				continue // query.find()\n  .exec(cb): a method of the line above
 			}
-			if lang == lexctx.LangJavaScript && ownFunction(text, mask, m[0], open) {
+			if lang == lexctx.LangJavaScript && decls.ownFunction(open) {
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) || neutralized(text, m[0], args[cmdIndex(sp, lang, args)]) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) {
 				continue
 			}
-			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && argvVariable(text[:m[0]], strings.TrimSpace(args[0])) {
+			cmdAt := open + 1
+			for _, arg := range args[:cmdIndex(sp, lang, args)] {
+				cmdAt += len(arg) + 1
+			}
+			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
+				continue
+			}
+			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && decls.argvVariable(m[0], strings.TrimSpace(args[0])) {
 				continue // Runtime.exec(String[]) runs the program directly, with no shell
 			}
 			line := lexctx.LineForOffset(content, m[0]+leadingSkip(mask, m[0]))
@@ -253,15 +273,32 @@ func calleeName(mask []byte, open int) string {
 	return string(mask[start:end])
 }
 
+// isIdent takes every byte outside ASCII for part of a name.
 func isIdent(c byte) bool {
-	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return c >= 0x80 || c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// declared answers what a file declares. Functions are searched once per name,
+// of which the call patterns allow six; variables are all read at once.
+type declared struct {
+	text      string
+	mask      []byte
+	functions map[string]bool
+	variables map[string][]variable
+}
+
+// variable is one declaration that argvVariable reads.
+type variable struct {
+	end  int
+	argv bool
 }
 
 // ownFunction reports whether a bare JS call names a function this file
 // declares rather than child_process's: the file defines a function of that
 // name (which also covers the match being that declaration) and the call is
 // not made through a child_process handle.
-func ownFunction(text string, mask []byte, at, open int) bool {
+func (d *declared) ownFunction(open int) bool {
+	mask := d.mask
 	name := calleeName(mask, open)
 	if name == "" {
 		return false
@@ -269,26 +306,90 @@ func ownFunction(text string, mask []byte, at, open int) bool {
 	if before := strings.TrimRight(string(mask[max(0, open-len(name)-40):open-len(name)]), " \t"); strings.HasSuffix(before, ".") {
 		return false // child_process.exec(...): the handle names the module
 	}
+	if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		return true // éexec is a name of its own: the call pattern sees only its ASCII end
+	}
+	if own, ok := d.functions[name]; ok {
+		return own
+	}
+	workcount.Add(workcount.Rescan, len(mask))
 	q := regexp.QuoteMeta(name)
 	defined := regexp.MustCompile(`\bfunction\s*\*?\s*` + q + `\s*\(|\b(?:const|let|var)\s+` + q + `\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`)
-	return defined.MatchString(string(mask))
+	if d.functions == nil {
+		d.functions = map[string]bool{}
+	}
+	d.functions[name] = defined.Match(mask)
+	return d.functions[name]
 }
 
 // argvVariable reports whether the nearest declaration of name before the
-// call gives it an array or list type: Runtime.exec(String[]) and
+// call at at gives it an array or list type: Runtime.exec(String[]) and
 // exec(List) run a program with arguments, not a shell.
-func argvVariable(before, name string) bool {
+func (d *declared) argvVariable(at int, name string) bool {
 	if !regexp.MustCompile(`^[A-Za-z_]\w*$`).MatchString(name) {
 		return false
 	}
-	q := regexp.QuoteMeta(name)
-	decl := regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>|\bArray<String>)\s+` + q + `\b|\bval\s+` + q + `\s*=\s*(arrayOf|listOf)\(`)
-	all := decl.FindAllStringSubmatch(before, -1)
-	if len(all) == 0 {
-		return false
+	if d.variables == nil {
+		d.variables = readVariables(d.text)
 	}
-	last := all[len(all)-1]
-	return last[1] != "" || last[2] != "" || strings.Contains(last[0], "<String>")
+	all := d.variables[name]
+	i := sort.Search(len(all), func(i int) bool { return all[i].end > at })
+	return i > 0 && all[i-1].argv
+}
+
+var variableRe = regexp.MustCompile(`(?:\bString\s*(\[\s*\]|\.\.\.)?|\b(?:List|ArrayList|Array)<String>)\s+([A-Za-z_]\w*)|\bval\s+([A-Za-z_]\w*)\s*=\s*(arrayOf|listOf)\(`)
+
+// readVariables returns the String, array and list declarations of a file by
+// name, in order.
+func readVariables(text string) map[string][]variable {
+	workcount.Add(workcount.Rescan, len(text))
+	out := map[string][]variable{}
+	for from := 0; ; {
+		m := variableRe.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			return out
+		}
+		name := m[4:6]
+		if name[0] < 0 {
+			name = m[6:8]
+		}
+		v := variable{end: from + m[1], argv: m[3] > m[2] || m[9] > m[8] || strings.Contains(text[from+m[0]:from+name[0]], "<String>")}
+		key := text[from+name[0] : from+name[1]]
+		if all := out[key]; len(all) == 0 || from+m[0] >= all[len(all)-1].end {
+			out[key] = append(all, v)
+		}
+		// A name can start the next declaration: `String String a`.
+		from += name[0]
+	}
+}
+
+// spawnsShell reports whether the options of a spawn call run its command
+// through a shell. In an object, the last shell entry decides; a spread after it
+// may turn the shell on. Any value that is not plainly off counts as on.
+func spawnsShell(options string) bool {
+	mask := lexctx.MaskNonCode(lexctx.LangJavaScript, []byte(options))
+	code := strings.TrimSpace(string(mask))
+	if !strings.HasPrefix(code, "{") || !strings.HasSuffix(code, "}") {
+		return jsShellOpt.Match(mask)
+	}
+	from, to := bytes.IndexByte(mask, '{')+1, bytes.LastIndexByte(mask, '}')
+	on, set := false, false
+	for _, masked := range splitTop(mask, string(mask), from, to) {
+		// The entry without the comments around it, which the mask blanks.
+		start := from + len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
+		end := from + len(strings.TrimRight(masked, " \t\r\n"))
+		from += len(masked) + 1
+		if start > end {
+			continue
+		}
+		entry := options[start:end]
+		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
+			on, set = !jsShellOff[m[1]], true
+		} else if set && strings.HasPrefix(entry, "...") {
+			on = true
+		}
+	}
+	return on
 }
 
 // reported decides a matched call from its arguments.
@@ -304,7 +405,11 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 		}
 		return !literal(lang, a)
 	case shellOption:
-		if !sp.option.MatchString(strings.Join(args[1:], ",")) {
+		if lang == lexctx.LangJavaScript {
+			if !slices.ContainsFunc(args[1:], spawnsShell) {
+				return false
+			}
+		} else if !sp.option.MatchString(strings.Join(args[1:], ",")) {
 			return false
 		}
 		a := strings.TrimSpace(args[0])
@@ -434,64 +539,6 @@ var callbackRe = regexp.MustCompile(`^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*
 
 func callback(arg string) bool { return callbackRe.MatchString(arg) }
 
-// neutralizer coerces a value to a number or escapes it for the shell: what
-// survives it carries no shell syntax.
-var neutralizer = `(?:parseInt|parseFloat|Number|int|float|shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
-	`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote|quote|Integer\.parseInt|Integer\.valueOf|` +
-	`Long\.parseLong|Long\.valueOf|Double\.parseDouble|UUID\.fromString|strconv\.Atoi|strconv\.ParseInt|` +
-	`\.toInt|\.toLong|\.toIntOrNull|\.toLongOrNull|\.to_i)`
-
-var (
-	identRe       = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
-	qualifiedCall = regexp.MustCompile(`^(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\(`)
-	quotedRe      = regexp.MustCompile("'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"")
-	langWord      = map[string]bool{"str": true, "String": true, "toString": true, "new": true, "this": true, "self": true,
-		"true": true, "false": true, "null": true, "None": true, "nil": true, "undefined": true, "await": true, "f": true}
-)
-
-// neutralized reports whether every value interpolated into cmd is coerced or
-// escaped, either inline (shlex.quote(q)) or where it is bound within the 40
-// lines above the call (n = parseInt(req.query.n); $h = escapeshellarg($raw)).
-func neutralized(text string, at int, cmd string) bool {
-	body := quotedRe.ReplaceAllString(cmd, `""`)
-	// a template's ${...} and an f-string's {...} are code; keep them.
-	for _, q := range quotedRe.FindAllString(cmd, -1) {
-		for _, m := range regexp.MustCompile(`\$?\{([^}]*)\}`).FindAllStringSubmatch(q, -1) {
-			body += " " + m[1]
-		}
-	}
-	if strings.HasPrefix(strings.TrimSpace(cmd), "`") {
-		for _, m := range regexp.MustCompile(`\$\{([^}]*)\}`).FindAllStringSubmatch(cmd, -1) {
-			body += " " + m[1]
-		}
-		body = strings.Replace(body, cmd, "", 1)
-	}
-	above := text[aboveStart(text, at):at]
-	var names []string
-	for _, loc := range identRe.FindAllStringIndex(body, -1) {
-		name := body[loc[0]:loc[1]]
-		if langWord[name] || loc[0] > 0 && body[loc[0]-1] == '.' {
-			continue
-		}
-		if qualifiedCall.MatchString(body[loc[1]:]) {
-			continue // a function name (quote(...), shlex.quote(...)), not a value
-		}
-		names = append(names, name)
-	}
-	if len(names) == 0 {
-		return false
-	}
-	for _, name := range names {
-		q := regexp.QuoteMeta(name)
-		inline := regexp.MustCompile(neutralizer + `\s*\(\s*` + q + `\b|\b` + q + `\s*\.(?:toInt|toLong|toIntOrNull|toLongOrNull|to_i)\b`)
-		bound := regexp.MustCompile(`(?m)(?:^|[^\w$.])` + q + `\s*(?::[^=\n]*)?=[^=\n][^\n]*` + neutralizer)
-		if !inline.MatchString(cmd) && !bound.MatchString(above) {
-			return false
-		}
-	}
-	return true
-}
-
 // leadingSkip is the one character a pattern consumes before the call name.
 func leadingSkip(mask []byte, at int) int {
 	if at < len(mask) {
@@ -611,7 +658,7 @@ func passedWhole(cmd, above string) bool {
 	if !wholeValue.MatchString(cmd) || requestValue.MatchString(cmd) || requestBound(cmd, above) {
 		return false
 	}
-	name := regexp.QuoteMeta(cmd)
+	name := quoteName(cmd)
 	bindRe := regexp.MustCompile(`(?m)(?:^|[^\w$.])` + name + `\s*(?::\s*[\w.\[\]<>?]+\s*)?(:=|\+=|\.=|=)(?:([^=\n][^\n]*))?$`)
 	binds := bindRe.FindAllStringSubmatchIndex(above, -1)
 	if len(binds) == 0 {

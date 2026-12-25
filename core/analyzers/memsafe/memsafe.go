@@ -47,7 +47,6 @@ import (
 	"context"
 	"go/ast"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -56,6 +55,7 @@ import (
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer reports unvalidated narrowing integer conversions that size memory.
@@ -100,6 +100,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -114,7 +116,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			continue
 		}
 
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			// Unreadable file is not a finding; discovery already surfaced it.
 			continue

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox-hq/nox/core/analyzers/upload"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	nsource "github.com/nox-hq/nox/core/source"
 )
@@ -391,6 +392,15 @@ type cvScan struct {
 	view   string
 	spans  []pwSpan
 	taints []cvTaint
+	rbDefs []rbDef // Ruby: every def of the file, in order
+	rbRead bool
+}
+
+// rbDef is one Ruby method: where its def matched, and where its `end` line
+// starts, or -1 without one.
+type rbDef struct {
+	match []int
+	end   int
 }
 
 func (s *cvScan) scopeEnd(at int) int {
@@ -466,31 +476,53 @@ func (s *cvScan) topBlock(at int) (start, end int) {
 // rubyDef returns the name and end of the nearest `def` before the offset, when
 // the offset is still inside it.
 func (s *cvScan) rubyDef(at int) (name string, end int, ok bool) {
-	ms := cvRbDefRe.FindAllStringSubmatchIndex(s.view[:at], -1)
-	if len(ms) == 0 {
+	if !s.rbRead {
+		s.rbRead = true
+		s.rbDefs = readRubyDefs(s.view)
+	}
+	i := sort.Search(len(s.rbDefs), func(i int) bool { return s.rbDefs[i].match[1] > at })
+	if i == 0 {
 		return "", 0, false
 	}
-	m := ms[len(ms)-1]
-	indent := m[3] - m[2]
-	for pos := m[1]; pos < len(s.view); {
-		nl := strings.IndexByte(s.view[pos:], '\n')
-		if nl < 0 {
-			break
-		}
-		pos += nl + 1
-		lineEnd := strings.IndexByte(s.view[pos:], '\n')
-		if lineEnd < 0 {
-			lineEnd = len(s.view) - pos
-		}
-		line := s.view[pos : pos+lineEnd]
-		if strings.HasPrefix(strings.TrimSpace(line), "end") && leadingSpace(line) == indent {
-			if pos > at {
-				return s.view[m[4]:m[5]], pos, true
-			}
-			return "", 0, false
-		}
+	d := s.rbDefs[i-1]
+	name = s.view[d.match[4]:d.match[5]]
+	switch {
+	case d.end < 0:
+		return name, len(s.view), true
+	case d.end > at:
+		return name, d.end, true
 	}
-	return s.view[m[4]:m[5]], len(s.view), true
+	return "", 0, false
+}
+
+// readRubyDefs returns every def of a file with the line that closes it: the
+// first `end` line below it with the same indent. It reads the lines once,
+// from the last one up, and remembers the nearest `end` of each indent.
+func readRubyDefs(view string) []rbDef {
+	matches := cvRbDefRe.FindAllStringSubmatchIndex(view, -1)
+	workcount.Add(workcount.Rescan, len(view))
+	defs := make([]rbDef, len(matches))
+	ends := map[int]int{}
+	next := len(matches) - 1
+	for stop := len(view); next >= 0; {
+		start := strings.LastIndexByte(view[:stop], '\n') + 1
+		// the defs whose name ends on this line are closed by a line below it
+		for ; next >= 0 && matches[next][1] >= start; next-- {
+			m := matches[next]
+			end, ok := ends[m[3]-m[2]]
+			if !ok {
+				end = -1
+			}
+			defs[next] = rbDef{match: m, end: end}
+		}
+		line := view[start:stop]
+		workcount.Add(workcount.Rescan, len(line)+1)
+		if indent := leadingSpace(line); strings.HasPrefix(strings.TrimSpace(line), "end") {
+			ends[indent] = start
+		}
+		stop = start - 1
+	}
+	return defs
 }
 
 // paramScopeEnd is the end of the body of the method a parameter belongs to.

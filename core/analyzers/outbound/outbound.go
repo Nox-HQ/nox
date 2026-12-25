@@ -22,7 +22,6 @@ package outbound
 import (
 	"bytes"
 	"context"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,6 +32,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is SSRF-001.
@@ -73,6 +73,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts reports requests to stored or caller-supplied URLs.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -81,7 +83,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if calls[lang] == nil || skipped(art.Path, lang) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
@@ -138,7 +140,7 @@ var requestAccessor = regexp.MustCompile(`^(?:` +
 	`|req(?:uest)?\.(?:query|body|params)\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\]` +
 	// The Host header names the host the request is for (#1373).
 	`|request\.headers\.get\(\s*['"]` + hostHeader + `['"]\s*(?:,[^()]*)?\)|request\.headers\[\s*['"]` + hostHeader + `['"]\s*\]` +
-	`|req(?:uest)?\.headers\.(?:host|\[\s*['"]` + hostHeader + `['"]\s*\])|req\.get\(\s*['"]` + hostHeader + `['"]\s*\)` +
+	`|req(?:uest)?\.headers(?:\.host|\[\s*['"]` + hostHeader + `['"]\s*\])|req\.get\(\s*['"]` + hostHeader + `['"]\s*\)` +
 	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getHeader\(\s*"` + hostHeader + `"\s*\)|request\.get_host\(\)` +
 	`)`)
 
@@ -650,14 +652,13 @@ func guardDecides(w string, depth []int, head string, at, reqStart int) bool {
 	if !guardOperand(head) {
 		return false
 	}
-	m := guardKeyword.FindStringSubmatch(head)
-	if len(m) >= 2 && branchKeywords[m[1]] {
-		// An if decides the request only when the request is in the branch
-		// it allows, or its failing branch leaves before the request: one
-		// that only logs checks nothing (#1373).
-		return reqStart < at || requestInBranch(w, at, reqStart) || exitWord.MatchString(w[at:reqStart])
+	m := guardKeyword.FindStringSubmatchIndex(head)
+	keyword := head[m[2]:m[3]]
+	if branchKeywords[keyword] {
+		// One that only logs checks nothing (#1373).
+		return reqStart < at || branchDecides(w, depth, at-len(head)+m[3], reqStart)
 	}
-	if len(m) < 2 || !exitKeywords[m[1]] {
+	if !exitKeywords[keyword] {
 		return true
 	}
 	return reqStart >= stmtStart(w, depth, at) && reqStart < stmtEnd(w, depth, at)
@@ -665,52 +666,6 @@ func guardDecides(w string, depth []int, head string, at, reqStart int) bool {
 
 // branchKeywords open a branch whose body runs only on one outcome.
 var branchKeywords = map[string]bool{"if": true, "elif": true, "elsif": true, "unless": true}
-
-// exitWord leaves the handler or the loop before a later request.
-var exitWord = regexp.MustCompile(`\b(?:return|raise|throw|abort|exit|redirect|panic|continue|break|reject)\b|\bos\.Exit\b|\bsys\.exit\b`)
-
-// requestInBranch reports whether the request at reqStart is in the body of
-// the if whose condition holds at: in a block opened after the check with no
-// statement between, on the line after a Python condition's colon, or in an
-// indented Python block under it.
-func requestInBranch(w string, at, reqStart int) bool {
-	if o := enclosingBrace(w, reqStart); o > at && !strings.ContainsAny(w[at:o], ";}") {
-		return true
-	}
-	ifLine := lineStart(w, at)
-	lineEnd := strings.IndexByte(w[at:], '\n')
-	if lineEnd < 0 || at+lineEnd > reqStart {
-		// The request is on the condition's own line: after its colon.
-		c := strings.LastIndexByte(w[at:reqStart], ':')
-		return c >= 0 && !inOtherCall(w[at:at+c])
-	}
-	if !strings.HasSuffix(strings.TrimRight(w[at:at+lineEnd], " \t"), ":") {
-		return false
-	}
-	indent := func(i int) int {
-		n := 0
-		for i+n < len(w) && (w[i+n] == ' ' || w[i+n] == '\t') {
-			n++
-		}
-		return n
-	}
-	base := indent(ifLine)
-	for l := at + lineEnd + 1; l <= reqStart && l < len(w); {
-		e := strings.IndexByte(w[l:], '\n')
-		line := w[l:]
-		if e >= 0 {
-			line = w[l : l+e]
-		}
-		if strings.TrimSpace(line) != "" && indent(l) <= base {
-			return false
-		}
-		if e < 0 {
-			break
-		}
-		l += e + 1
-	}
-	return true
-}
 
 // exitKeywords leave the function with their operand.
 var exitKeywords = map[string]bool{"return": true, "throw": true, "raise": true}

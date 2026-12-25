@@ -2461,6 +2461,25 @@ jobs:
 | `pr-comment` | `false` | Also post a summary comment counting every finding by severity, and bound the inline comments |
 | `max-comments` | `25` | With `pr-comment`, the most inline comments to post, most severe first |
 | `min-severity` | `low` | With `pr-comment`, the lowest severity posted inline |
+| `sarif-findings` | `auto` | Which findings `results.sarif` holds: `gating` (only those that fail the scan), `all`, or `auto` (`gating` on a pull request, `all` elsewhere) |
+
+GitHub opens a review thread for every finding a pull request uploads. If the
+branch requires resolved conversations, each one blocks the merge, also when nox
+itself passed. That is why `results.sarif` holds only the findings that fail the
+scan on a pull request: those your `policy`, or without one `severity-threshold`, gates on. The
+job summary counts the others, and `results.full.sarif` (output
+`sarif-full-file`) holds all of them. With neither setting nearly every finding
+fails the scan, so little is left out.
+
+Leaving an alert out of a pull request does not close it. GitHub tracks alerts
+per branch: one that is open on the default branch stays open there until an
+upload from that branch no longer contains it. If an earlier upload on the same
+pull request did contain it, GitHub marks it fixed on that pull request only.
+This can happen on pull requests that are open when you update the action or
+change this setting.
+
+A `pull_request_target` run counts as a branch in `auto`: its upload goes to the
+base branch, where leaving alerts out would close them.
 
 `fail-on-degraded` is worth setting on a gate you actually rely on. Without it,
 an OSV outage, a required plugin that failed to install, or a lockfile nox
@@ -2480,10 +2499,17 @@ still uploads its SARIF:
 
 | Output | Description |
 |--------|-------------|
-| `findings-count` | Number of findings detected |
-| `sarif-file` | Path to `results.sarif` (if generated) |
-| `findings-file` | Path to `findings.json` (if generated) |
+| `findings-count` | Number of findings detected. Empty if the scan stopped without a report |
+| `sarif-file` | Path to `results.sarif`. Empty if this scan did not write it |
+| `findings-file` | Path to `findings.json`. Empty if the scan stopped without a report |
 | `exit-code` | Raw nox exit code (`0` no findings, `1` findings, `2` error or an incomplete check under `fail-on-degraded`) |
+
+A scan that stops with an error has no count, which is not the same as `0`. In an
+expression, compare with the text `'0'`: GitHub reads an empty value as equal to the
+number `0`. Before the scan starts, the action removes the reports it is asked to write from the output
+directory, so none from an earlier run is taken for the result of this one. Reports
+of other formats stay. A later step with `if: always()` therefore has to allow for
+a missing file.
 
 **Generate all formats and upload as artifact:**
 

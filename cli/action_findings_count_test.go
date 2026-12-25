@@ -36,7 +36,6 @@ func TestActionFindingsCount_NoDoublingOnZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `findings_count=$(grep -c '"RuleID"' "` + f + `" 2>/dev/null || true)
-findings_count=${findings_count:-0}
 printf 'findings-count=%s\n' "$findings_count"`
 	out, err := exec.Command("bash", "-c", script).Output()
 	if err != nil {

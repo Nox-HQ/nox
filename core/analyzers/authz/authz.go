@@ -138,6 +138,7 @@ import (
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
 	nsource "github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is the rule this analyzer emits.
@@ -603,6 +604,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	ordered := make([]discovery.Artifact, len(artifacts))
 	copy(ordered, artifacts)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
+	var files srcfile.Reader
+	defer files.Close()
 	for i := range ordered {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -610,7 +613,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		art := ordered[i]
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		if lang, ok := clientValueOnlyLang(ext); ok && art.Type == discovery.Source && !nsource.IsTestPath(art.Path) {
-			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
+			if raw, err := files.Next(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
 				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordChanges = append(passwordChanges, scanPasswordChange(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordLiterals = append(passwordLiterals, scanPasswordLiteral(filepath.ToSlash(art.Path), lang, raw)...)
@@ -647,7 +650,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if art.Type != discovery.Source || (!jsExt[ext] && ext != ".py" && ext != ".java" && ext != ".kt") || nsource.IsTestPath(art.Path) {
 			continue
 		}
-		raw, err := os.ReadFile(art.AbsPath)
+		raw, err := files.Next(art.AbsPath)
 		if err != nil || nsource.IsGenerated(raw) {
 			continue
 		}
