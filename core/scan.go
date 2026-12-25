@@ -646,6 +646,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	if opts.RecordReasoning {
 		reasons = reasoning.New()
 	}
+	notes := newAnalyzerNotes(reasons, degradations)
 
 	// The capability registry is built unconditionally. It costs one small map
 	// and it answers a question every scan should be able to answer — what this
@@ -655,7 +656,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 
 	// Initialize analyzers.
 	secretsAnalyzer := secrets.NewAnalyzer()
-	secretsAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("secrets", secretsAnalyzer.RecordReasoningTo)
 	secretsAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
 	if ec := cfg.Scan.Entropy; ec.Threshold > 0 || ec.HexThreshold > 0 || ec.Base64Threshold > 0 || ec.RequireContext != nil {
 		secretsAnalyzer.ApplyEntropyOverrides(secrets.EntropyOverrides{
@@ -667,7 +668,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	}
 	dataAnalyzer := data.NewAnalyzer()
 	iacAnalyzer := iac.NewAnalyzer()
-	iacAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("iac", iacAnalyzer.RecordReasoningTo)
 	// Config nox parses but does not act on is a coverage question, so it rides
 	// the same channel as every other "did not look" signal. Reported here in
 	// core rather than printed by one adapter: an agent scanning over MCP has no
@@ -676,8 +677,8 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// The AI analyzer surfaces MCP/agent config parse failures hit while building
 	// the tool permission matrix, so a broken config is a visible degradation
 	// rather than a silently-empty (or all-tools-defaulted) matrix.
-	aiAnalyzer := ai.NewAnalyzer(ai.WithDegradations(degradations))
-	aiAnalyzer.RecordReasoningTo(reasons)
+	aiAnalyzer := ai.NewAnalyzer(ai.WithDegradations(notes.degradationsOf("ai")))
+	notes.reasonsOf("ai", aiAnalyzer.RecordReasoningTo)
 
 	// Whether dependency scanning may reach the network at all. Named once and
 	// used by both the disable switch and the intelligence wiring below, so the
@@ -687,7 +688,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		opts.Scopes.Has(ScopeDeps)
 
 	depsOpts := []deps.AnalyzerOption{
-		deps.WithDegradations(degradations),
+		deps.WithDegradations(notes.degradationsOf("deps")),
 		deps.WithOSVBaseURL(cfg.Scan.OSV.ReferenceBaseURL()),
 	}
 	if !vulnLookupEnabled {
@@ -764,9 +765,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			src = vulnsource.NewVerifying(newIntel, func(refDeg *degrade.Degradations) vulnsource.Source {
 				return osvsource.New(cfg.Scan.OSV.ReferenceBaseURL(), intelHTTPClient(), refDeg).
 					WithCache(advisoryCache)
-			}, degradations)
+			}, notes.degradationsOf("deps"))
 		} else {
-			src = newIntel(degradations)
+			src = newIntel(notes.degradationsOf("deps"))
 		}
 		depsOpts = append(depsOpts, deps.WithSource(src))
 		// Maven parents and BOMs the repository does not contain are fetched
@@ -783,7 +784,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// failure is recorded as a visible degradation.
 	slopOpts := resolveSlopFeed(ctx, target, cfg, opts, degradations, feedsRequested)
 	slopAnalyzer := slop.NewAnalyzer(slopOpts...)
-	slopAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("slop", slopAnalyzer.RecordReasoningTo)
 	cryptoAnalyzer := weakcrypto.NewAnalyzer()
 	filepermsAnalyzer := fileperms.NewAnalyzer()
 	hardeningAnalyzer := hardening.NewAnalyzer()
@@ -810,7 +811,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	credstoreAnalyzer := credstore.NewAnalyzer()
 	uploadAnalyzer := upload.NewAnalyzer()
 	variantsAnalyzer := variants.NewAnalyzer()
-	variantsAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("variants", variantsAnalyzer.RecordReasoningTo)
 	// A signature database that fails to parse leaves every VARIANT-* rule
 	// unable to match. The scan would otherwise report zero variant findings
 	// and look clean.
@@ -820,7 +821,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			"no VARIANT-* detection ran; known CVE variants in this codebase would not be reported")
 	}
 	taintflowAnalyzer := taintflow.NewAnalyzer()
-	taintflowAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("taintflow", taintflowAnalyzer.RecordReasoningTo)
 	taintflowAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
 	agentflowAnalyzer := agentflow.NewAnalyzer()
 	authzAnalyzer := authz.NewAnalyzer()
@@ -828,7 +829,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	if authz.EnabledByDefault(cfg.Scan.Rules.Disable) {
 		authzAnalyzer.EnableOptIn([]string{authz.RuleID})
 	}
-	authzAnalyzer.RecordReasoningTo(reasons)
+	notes.reasonsOf("authz", authzAnalyzer.RecordReasoningTo)
 	provenanceAnalyzer := provenance.NewAnalyzer()
 
 	// Per-analyzer result collectors.
@@ -1161,7 +1162,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		if !opts.Scopes.RunsAnalyzer(t.analyzer) {
 			continue
 		}
-		task := panics.guard(t.analyzer, artifacts, addFindings, t.run)
+		task := panics.guard(t.analyzer, artifacts, addFindings, notes.afresh(t.run, t.analyzer))
 		if flowsTogether && (t.analyzer == "taintflow" || t.analyzer == "agentflow") {
 			flows = append(flows, task)
 			continue
@@ -1169,9 +1170,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		tasks = append(tasks, task)
 	}
 	if flowsTogether {
-		tasks = append(tasks, panics.together(artifacts, addFindings, func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
+		tasks = append(tasks, panics.together(artifacts, addFindings, notes.afresh(func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			return scanFlowsTogether(c, artifacts, taintflowAnalyzer, agentflowAnalyzer, addFindings, sourceUnits)
-		}, flows...))
+		}, "taintflow", "agentflow"), flows...))
 	}
 	extractPanicsBefore := taintengine.ExtractPanics()
 	if err := runAnalyzerTasks(ctx, tasks, opts.Sequential); err != nil {
@@ -1180,11 +1181,12 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	if err := panics.settle(opts.Partial, degradations); err != nil {
 		return nil, err
 	}
+	notes.settle()
 	// A file whose taint extraction panicked was skipped rather than taking
 	// the scan down (taintengine.ExtractUnits); its absence is recorded, not
 	// silent. The counter is process-wide, so concurrent scans in one
 	// process (the MCP server) may each see the other's.
-	if n := taintengine.ExtractPanics() - extractPanicsBefore; n > 0 {
+	if n := taintengine.ExtractPanicsSince(extractPanicsBefore); n > 0 {
 		degradations.Add(degradeTaintExtraction,
 			fmt.Sprintf("taint extraction failed on %d file(s) and was skipped for them", n),
 			"taint-flow and agent-flow findings for those files are absent from this scan")

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
@@ -24,7 +24,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	defer func() {
 		if r := recover(); r != nil {
 			units = nil
-			extractPanics.Add(1)
+			extractPanics.mu.Lock()
+			extractPanics.paths = append(extractPanics.paths, filePath)
+			extractPanics.mu.Unlock()
 		}
 	}()
 	drafts := extractUnitsFn(filePath, lang, content)
@@ -2102,12 +2104,32 @@ func weakMerge(old, updated taintInfo) taintInfo {
 // extractUnitsFn is extractUnits, swappable so a test can make it panic.
 var extractUnitsFn = extractUnitsAt
 
-// extractPanics counts files whose extraction panicked and was abandoned.
-var extractPanics atomic.Int64
+// extractPanics are the files whose extraction panicked and was abandoned.
+var extractPanics struct {
+	mu    sync.Mutex
+	paths []string
+}
 
-// ExtractPanics reports how many files' extraction has panicked in this
-// process, so a caller can surface the loss rather than hide it.
-func ExtractPanics() int64 { return extractPanics.Load() }
+// ExtractPanics reports how often extraction has panicked in this process, for
+// ExtractPanicsSince.
+func ExtractPanics() int {
+	extractPanics.mu.Lock()
+	defer extractPanics.mu.Unlock()
+	return len(extractPanics.paths)
+}
+
+// ExtractPanicsSince reports on how many files extraction has panicked since
+// ExtractPanics returned before, so a caller can surface the loss rather than hide
+// it. A file read by several analyzers, or again, is one.
+func ExtractPanicsSince(before int) int {
+	extractPanics.mu.Lock()
+	defer extractPanics.mu.Unlock()
+	files := map[string]bool{}
+	for _, p := range extractPanics.paths[before:] {
+		files[p] = true
+	}
+	return len(files)
+}
 
 // slotVars returns the variables, and inline sources, in one argument slot.
 func slotVars(info taint.SinkArgInfo, slot int, inline map[string]inlineOperand) []string {
