@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/ast"
+	"go/token"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,10 @@ import (
 // A call is spared only where the number itself is written out, in a form known
 // here. In every other form the value is followed as before: names[id],
 // find(id).getText() and (char) id all lead from a number to some text.
+
+// langGo stands for Go here. Its files are read with go/ast and never recognized
+// line by line, so it has no langKind of its own.
+const langGo langKind = -1
 
 // textlessTypes are the types, by simple name, in each language.
 var textlessTypes = map[langKind]map[string]bool{
@@ -194,7 +199,7 @@ func (n typeNames) holdsNoText(typ string) bool {
 
 // markTextless marks, on each call, the names that hold no text where the value
 // itself is passed. holdsNoText says whether a declared type is the one meant.
-func markTextless(kotlin bool, u *unitDraft, holdsNoText func(typ string) bool) {
+func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool) {
 	clean := map[string]bool{}
 	for name, typ := range u.textless {
 		clean[name] = holdsNoText(typ)
@@ -217,15 +222,134 @@ func markTextless(kotlin bool, u *unitDraft, holdsNoText func(typ string) bool) 
 			delete(clean, u.stmts[i].assigns)
 		}
 	}
+	for _, line := range u.lines {
+		if len(clean) > 0 {
+			dropBound(lang, line, clean)
+		}
+	}
 	if len(clean) == 0 {
 		return
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless, info.inHost = passedItself(kotlin, info.argsCode, info.argsRaw, clean)
+			info.textless, info.inHost = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}
+}
+
+// readAfter are the words after which a name is read. After any other it may be
+// declared: String n, val n, from n.
+var readAfter = wordSet("return else in throw yield case when if while until downTo step to and or xor shl shr ushr not await is as")
+
+// dropBound removes from clean each name that line mentions where it could be
+// bound to something else: by a loop, a lambda, a pattern, a catch. It does not
+// look for those forms. A name stays only where it can do nothing but read, and
+// scopes do not matter, so that a form nobody thought of keeps the finding.
+func dropBound(lang langKind, line string, clean map[string]bool) {
+	left, _, _ := strings.Cut(line, "=")
+	declared, typ := textless(lang, left)
+	if typ == "" {
+		declared = ""
+	}
+	arrow := beforeArrow(line)
+	type group struct{ bind, loop bool }
+	groups := []group{{}}
+	word := ""       // the last token, if it is a word or ends a type
+	generic := false // a < is open, and only a type has followed it
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		in := &groups[len(groups)-1]
+		switch {
+		case isSpace(c):
+			continue
+		case c == '(':
+			inner := group{bind: wordSetBinding[word], loop: word == "for" || word == "foreach"}
+			if word == "" {
+				inner = *in // for ((a, n) in pairs)
+			}
+			groups = append(groups, inner)
+		case c == ')' && len(groups) > 1:
+			groups = groups[:len(groups)-1]
+		case isIdentByte(c):
+			end := i
+			for end < len(line) && isIdentByte(line[end]) {
+				end++
+			}
+			name := line[i:end]
+			if clean[name] && (i == 0 || line[i-1] != '.') {
+				next := strings.TrimLeft(line[end:], " \t\r\n")
+				switch {
+				case name == declared:
+					declared = "" // its own declaration
+				case word != "" && !readAfter[word], in.bind, arrow[end],
+					in.loop && (next == "" || !strings.ContainsRune("<>=!;+-*/%.", rune(next[0]))),
+					strings.HasPrefix(next, "=") && !strings.HasPrefix(next, "=="),
+					lang == langKotlin && strings.HasPrefix(next, ":"):
+					delete(clean, name)
+				}
+			}
+			word, i = name, end-1
+			continue
+		}
+		// List<String> n, String[] n and string? n declare n, too.
+		typeEnds := c == ']' || c == '>' && generic || c == '?' && i > 0 && isIdentByte(line[i-1])
+		generic = c == '<' || generic && strings.IndexByte(",.?>[]", c) >= 0
+		word = ""
+		if typeEnds {
+			word = string(c)
+		}
+	}
+}
+
+// wordSetBinding are the words whose parentheses bind the names in them.
+var wordSetBinding = wordSet("val var catch let")
+
+// beforeArrow tells for each place in line whether the parameters of a lambda, or
+// the pattern of a branch, may go on from there to the arrow.
+func beforeArrow(line string) []bool {
+	arrow := make([]bool, len(line)+1)
+	for i := len(line) - 1; i >= 0; i-- {
+		switch c := line[i]; {
+		case i+1 < len(line) && line[i+1] == '>' && (c == '-' || c == '='):
+			arrow[i] = true
+		case isIdentByte(c) || isSpace(c) || strings.IndexByte(":,<>?.()[]", c) >= 0:
+			arrow[i] = arrow[i+1]
+		}
+	}
+	return arrow
+}
+
+// goBound are the names a Go function's body declares, in whatever way.
+func goBound(body *ast.BlockStmt) map[string]bool {
+	bound := map[string]bool{}
+	add := func(exprs ...ast.Expr) {
+		for _, e := range exprs {
+			if id, ok := e.(*ast.Ident); ok {
+				bound[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if x.Tok == token.DEFINE {
+				add(x.Lhs...)
+			}
+		case *ast.RangeStmt:
+			add(x.Key, x.Value)
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				bound[id.Name] = true
+			}
+		case *ast.Field: // of a function literal
+			for _, id := range x.Names {
+				bound[id.Name] = true
+			}
+		}
+		return true
+	})
+	return bound
 }
 
 // goTextless maps a Go function's parameters that hold no text to their type.
@@ -249,6 +373,11 @@ func goTextless(d *ast.FuncDecl) map[string]string {
 		}
 		for _, n := range f.Names {
 			names[n.Name] = typ
+		}
+	}
+	if d.Body != nil && len(names) > 0 {
+		for name := range goBound(d.Body) {
+			delete(names, name)
 		}
 	}
 	return names

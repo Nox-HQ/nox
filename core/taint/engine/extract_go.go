@@ -59,7 +59,7 @@ func extractGo(content []byte) []unitDraft {
 	out := make([]unitDraft, 0, len(units))
 	holds := goHoldsNoText(file)
 	for _, u := range units {
-		markTextless(false, u, holds)
+		markTextless(langGo, u, holds)
 		out = append(out, *u)
 	}
 	return out

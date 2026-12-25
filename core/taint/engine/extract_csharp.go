@@ -62,6 +62,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 				continue
 			}
 		}
+		cur.lines = append(cur.lines, ll.code)
 		depth += braceDelta(trimmed)
 
 		// A case label in a switch body: resolve it, then treat any statement
@@ -114,7 +115,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	out := make([]unitDraft, 0, len(units))
 	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(false, u, types.holdsNoText)
+		markTextless(langCSharp, u, types.holdsNoText)
 		out = append(out, *u)
 	}
 	return out

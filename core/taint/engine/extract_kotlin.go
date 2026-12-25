@@ -58,6 +58,7 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 			continue
 		}
 
+		cur.lines = append(cur.lines, ll.code)
 		before := depth
 		depth += braceDelta(trimmed)
 		// If this line closes the current function body (depth falls back to the
@@ -99,7 +100,7 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 	out := make([]unitDraft, 0, len(units))
 	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(true, u, types.holdsNoText)
+		markTextless(langKotlin, u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}

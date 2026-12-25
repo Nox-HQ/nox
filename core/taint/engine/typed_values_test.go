@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -234,6 +235,104 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The name of a number may be given to a text in the same function, in ways that
+// are no assignment: by a loop, a lambda, a pattern.
+func TestTypedValuesNamedTwice(t *testing.T) {
+	java := func(body string) string {
+		return "class A {\n  @GetMapping(\"/x\")\n  public String x(@RequestParam List<String> names, @RequestParam Object q) {\n" + body + "    return \"ok\";\n  }\n}\n"
+	}
+	kotlin := func(body string) string {
+		return "class A {\n  @GetMapping(\"/x\")\n  fun x(@RequestParam n: Long, @RequestParam names: List<String>): String {\n" + body + "    return \"ok\"\n  }\n}\n"
+	}
+	csharp := func(body string) string {
+		return "class A {\n  public void X() {\n    var names = Request.Query[\"q\"];\n" + body + "  }\n}\n"
+	}
+	golang := func(body string) string {
+		return "package a\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\trun(count(r.URL.Query().Get(\"q\")), r.URL.Query()[\"q\"])\n}\n\nfunc run(n int, names []string) {\n" + body + "}\n"
+	}
+	const (
+		sqlK = "jdbcTemplate.queryForList(\"SELECT * FROM t WHERE a = \" + n)"
+		sqlJ = "jdbcTemplate.queryForList(\"SELECT * FROM t WHERE a = \" + n);"
+		sqlC = "var c = new SqlCommand(\"SELECT * FROM t WHERE a = \" + n);"
+		open = "os.ReadFile(\"/data/\" + fmt.Sprint(n))"
+	)
+	for _, tc := range []struct {
+		name, path, src string
+		sure            bool // the number is known to be one wherever it is named
+	}{
+		{"kotlin nothing else", "A.kt", kotlin("    " + sqlK + "\n"), true},
+		{"kotlin loop", "A.kt", kotlin("    for (n in names) {\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin loop on one line", "A.kt", kotlin("    for (n in names) " + sqlK + "\n"), false},
+		{"kotlin loop over pairs", "A.kt", kotlin("    for ((i, n) in names.withIndex()) {\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin lambda", "A.kt", kotlin("    names.forEach { n -> " + sqlK + " }\n"), false},
+		{"kotlin lambda of two", "A.kt", kotlin("    names.forEachIndexed { n, i -> " + sqlK + " }\n"), false},
+		{"kotlin lambda of a pair", "A.kt", kotlin("    pairs.forEach { (n, i) ->\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin lambda with a type", "A.kt", kotlin("    names.forEach { n: String -> " + sqlK + " }\n"), false},
+		{"kotlin destructuring", "A.kt", kotlin("    run {\n      val (n, i) = names\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin when subject", "A.kt", kotlin("    when (val n = names.first()) {\n      else -> " + sqlK + "\n    }\n"), false},
+		{"kotlin function inside", "A.kt", kotlin("    fun go(n: String) = " + sqlK + "\n"), false},
+		{"kotlin set again without a type", "A.kt", kotlin("    run {\n      val n = names.first()\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin catch", "A.kt", kotlin("    try {\n      go(names)\n    } catch (n: Exception) {\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin number read in many ways", "A.kt", kotlin("    if (n > 3 && n in ids || 2 < n) log(n)\n    for (i in 0..n) go(i, n)\n    val m = if (i == 1) n else n + 1\n    names.forEach { go(it, n) }\n    " + sqlK + "\n"), true},
+
+		{"java nothing else", "A.java", java("    long n = count(q);\n    " + sqlJ + "\n"), true},
+		{"java lambda", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    names.forEach(n -> " + sqlJ[:len(sqlJ)-1] + ");\n"), false},
+		{"java lambda of two", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    names.forEach((n, i) -> {\n      " + sqlJ + "\n    });\n"), false},
+		{"java pattern", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    if (q instanceof String n) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java loop", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    for (String n : names) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java lambda with a generic type", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    go((i, List<String> n) -> {\n      " + sqlJ + "\n    });\n"), false},
+		{"java loop over lists", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    for (List<String> n : names) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java loop over arrays", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    for (String[] n : names) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java resource", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    try (Text n = open(q)) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java catch", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    try {\n      go(q);\n    } catch (Exception n) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java compared with a number", "A.java", java("    long n = count(q);\n    if (a < b && b > n) { go(m[0] > n ? n : 1); }\n    " + sqlJ + "\n"), true},
+		{"java number read in many ways", "A.java", java("    long n = count(q);\n    if (n > 3 && ids.contains(n)) { log(n); }\n    for (int i = 0; i < n; i++) { go(i, n); }\n    long m = a ? n : n + 1;\n    names.forEach(s -> go(s, n));\n    " + sqlJ + "\n"), true},
+
+		{"csharp nothing else", "A.cs", csharp("    int n = Count(names);\n    " + sqlC + "\n"), true},
+		{"csharp lambda", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    names.ForEach(n => {\n      " + sqlC + "\n    });\n"), false},
+		{"csharp loop", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    foreach (var n in names) {\n      " + sqlC + "\n    }\n"), false},
+		{"csharp pattern", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    if (names is string n) {\n      " + sqlC + "\n    }\n"), false},
+		{"csharp type that may be missing", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    go((string? n) => {\n      " + sqlC + "\n    });\n"), false},
+		{"csharp loop over pairs", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    foreach (var (n, i) in names) {\n      " + sqlC + "\n    }\n"), false},
+		{"csharp query", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    var all = from n in names select go(n);\n    " + sqlC + "\n"), false},
+		{"csharp number read in many ways", "A.cs", csharp("    int n = Count(names);\n    if (n > 3 && ids.Contains(n)) { log(n); }\n    for (int i = 0; i < n; i++) { go(i, n); }\n    var m = a ? n : n + 1;\n    names.ForEach(s => go(s, n));\n    " + sqlC + "\n"), true},
+		{"csharp out", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    if (Find(names, out var n)) {\n      " + sqlC + "\n    }\n"), false},
+
+		{"go nothing else", "a.go", golang("\t" + open + "\n"), true},
+		{"go range", "a.go", golang("\tfor _, n := range names {\n\t\t" + open + "\n\t}\n"), false},
+		{"go function literal", "a.go", golang("\teach(names, func(n string) {\n\t\t" + open + "\n\t})\n"), false},
+		{"go type switch", "a.go", golang("\tswitch n := any(names[0]).(type) {\n\tcase string:\n\t\t" + open + "\n\t}\n"), false},
+		{"go var", "a.go", golang("\tif len(names) > 0 {\n\t\tvar n string = names[0]\n\t\t" + open + "\n\t}\n"), false},
+		{"go number read in many ways", "a.go", golang("\tfor i := range n {\n\t\tgo2(i, n)\n\t}\n\tif n > 3 {\n\t\tn = 3\n\t}\n\t" + open + "\n"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := holdsNumber(tc.path, tc.src, "n"); got != tc.sure {
+				t.Errorf("a number wherever it is named: %v, want %v\n%s", got, tc.sure, tc.src)
+			}
+		})
+	}
+}
+
+// holdsNumber reports whether every call that is given name takes it for a number
+// written out, in the function with a sink.
+func holdsNumber(path, src, name string) bool {
+	calls := 0
+	for _, u := range extractUnitsAt(path, lexctx.LangFromPath(path), []byte(src)) {
+		for i := range u.stmts {
+			for call, info := range u.stmts[i].sinkArgs {
+				if !strings.Contains(call, "queryForList") && !strings.Contains(call, "SqlCommand") && !strings.Contains(call, "ReadFile") {
+					continue
+				}
+				calls++
+				if !info.textless[name] {
+					return false
+				}
+			}
+		}
+	}
+	return calls > 0
 }
 
 func TestPassedItself(t *testing.T) {

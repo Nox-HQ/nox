@@ -35,6 +35,8 @@ type unitDraft struct {
 	// requestBound maps a parameter a web framework binds from the request by
 	// annotation to its source sentinel (see annotated_params.go).
 	requestBound map[string]string
+	// lines is the code of the body, for markTextless (Java, Kotlin, C#).
+	lines []string
 	// textless are the parameters declared with a type that holds no text.
 	// It maps each to the type.
 	textless map[string]string
