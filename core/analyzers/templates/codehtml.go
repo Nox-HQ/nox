@@ -53,6 +53,7 @@ import (
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // ruleCodeHTML is HTML built in code and sent unescaped.
@@ -309,7 +310,7 @@ func notEscapedBefore(lines []string, i int, vals []string) []string {
 // escapedEarlier reports whether name was assigned from an escaping call in
 // the 25 lines before line i.
 func escapedEarlier(lines []string, i int, name string) bool {
-	assigned := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*(?::[^=]*)?=[^=]`)
+	assigned := regexp.MustCompile(`\b` + srcfile.Quote(name) + `\s*(?::[^=]*)?=[^=]`)
 	for j := i - 1; j >= max(0, i-25); j-- {
 		if loc := assigned.FindStringIndex(lines[j]); loc != nil {
 			return escaped.MatchString(lines[j][loc[1]:])
@@ -346,8 +347,8 @@ func sentLater(lines []string, i int, lang codeLang, handlers bool) int {
 	if m == nil {
 		return 0
 	}
-	name := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\b`)
-	ret := regexp.MustCompile(`^\s*return\s+` + regexp.QuoteMeta(m[1]) + `\b`)
+	name := regexp.MustCompile(`\b` + srcfile.Quote(m[1]) + `\b`)
+	ret := regexp.MustCompile(`^\s*return\s+` + srcfile.Quote(m[1]) + `\b`)
 	for j := i + 1; j < min(len(lines), i+25); j++ {
 		if responseSink[lang].MatchString(lines[j]) && name.MatchString(lines[j]) {
 			return j + 1

@@ -9,6 +9,11 @@ package srcfile
 
 import (
 	"os"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nox-hq/nox/core/lexctx"
 )
@@ -17,6 +22,7 @@ import (
 // ready to use. Close it when the analyzer is done with the contents. A Reader
 // belongs to one goroutine: files scanned in parallel take one each.
 type Reader struct {
+	path string   // the file Next read last
 	last func()   // releases the file Next read
 	kept []func() // release the files Keep kept
 }
@@ -32,7 +38,7 @@ func (r *Reader) Next(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.last = lexctx.Pin(content)
+	r.path, r.last = path, lexctx.Pin(content)
 	return content, nil
 }
 
@@ -45,8 +51,23 @@ func (r *Reader) Keep() {
 	}
 }
 
-// Close releases every file still pinned. The contents stay valid.
+// Panic is a panic of an analyzer, with the file it was reading.
+type Panic struct {
+	Path  string // as Next was given it
+	Value any    // what the analyzer panicked with; it may quote the file
+	At    string // the function and line of nox that panicked
+}
+
+// Close releases every file still pinned. The contents stay valid. Deferred, it
+// turns a panic into a *Panic, so that whoever recovers it knows the file.
 func (r *Reader) Close() {
+	if v := recover(); v != nil {
+		p, ok := v.(*Panic)
+		if !ok {
+			p = &Panic{Path: r.path, Value: v, At: panickedAt()}
+		}
+		defer panic(p)
+	}
 	if r.last != nil {
 		r.last()
 	}
@@ -54,4 +75,31 @@ func (r *Reader) Close() {
 		release()
 	}
 	*r = Reader{}
+}
+
+// Quote is regexp.QuoteMeta for text of a file. A pattern has to be valid UTF-8 and
+// a file need not be: a Latin-1 name in a pattern panicked. The replacement
+// character matches the byte it stands for.
+func Quote(text string) string {
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
+	}
+	return regexp.QuoteMeta(text)
+}
+
+// panickedAt is the innermost function of nox on the stack of the panic that is
+// being recovered.
+func panickedAt() string {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+	for panicked := false; ; {
+		f, more := frames.Next()
+		if panicked && strings.Contains(f.Function, "/nox/core") {
+			return f.Function[strings.LastIndexByte(f.Function, '/')+1:] + ":" + strconv.Itoa(f.Line)
+		}
+		panicked = panicked || f.Function == "runtime.gopanic"
+		if !more {
+			return ""
+		}
+	}
 }

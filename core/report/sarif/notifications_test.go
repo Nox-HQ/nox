@@ -132,3 +132,20 @@ func TestNoCapabilityDataEmitsNoInvocations(t *testing.T) {
 		t.Errorf("got %d invocations without capability data, want 0", len(doc.Runs[0].Invocations))
 	}
 }
+
+// An analyzer that panicked makes the execution unsuccessful, also when there is
+// nothing else to note.
+func TestStoppedAnalyzer(t *testing.T) {
+	r := NewReporter("1", nil)
+	if r.buildInvocations() != nil {
+		t.Fatal("an invocation without anything to say")
+	}
+	r.Stopped = []string{"the odd analyzer stopped on a.go: panic"}
+	inv := r.buildInvocations()
+	if len(inv) != 1 || inv[0].ExecutionSuccessful || len(inv[0].ToolExecutionNotifications) != 1 {
+		t.Fatalf("%+v", inv)
+	}
+	if n := inv[0].ToolExecutionNotifications[0]; n.Level != "error" || !strings.Contains(n.Message.Text, "a.go") {
+		t.Errorf("%+v", n)
+	}
+}

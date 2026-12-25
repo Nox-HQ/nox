@@ -2,6 +2,8 @@ package variants
 
 import (
 	"regexp"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // lineRefuters carry the part of a signature its exclude pattern cannot: a
@@ -44,7 +46,7 @@ func pyyamlLoaderBindsSafe(content, line string) bool {
 	if m == nil {
 		return false
 	}
-	name := regexp.QuoteMeta(m[1])
+	name := srcfile.Quote(m[1])
 	defs := regexp.MustCompile(`(?m)^[ \t]*(?:class[ \t]+`+name+`[ \t]*\(([^)]*)\)|`+
 		name+`[ \t]*(?::[^=\n]+)?=[ \t]*([^=\n].*)$)`).FindAllStringSubmatch(content, -1)
 	if len(defs) == 0 {

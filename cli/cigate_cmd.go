@@ -61,7 +61,7 @@ func runCIGate(args []string) int {
 		in.BaselineExists = true
 	}
 
-	rep, err := report.LoadFindingsFileReport(*input)
+	rep, err := report.LoadPartialFindingsFile(*input)
 	if err == nil {
 		in.FindingsWritten = true
 		in.Findings = rep.Findings

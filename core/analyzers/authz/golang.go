@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Go routes: net/http ServeMux (including Go 1.22 "METHOD /path/{id}"
@@ -1701,7 +1702,7 @@ func (ix *goIndex) resolveType(f *goFile, p *goPkg, text string) (*goPkg, string
 // fieldType finds field name of struct type typ in p, and the file that
 // declares it; nil when p declares no such struct field.
 func (p *goPkg) fieldType(typ, name string) (f *goFile, text string) {
-	re := regexp.MustCompile(`(?m)^type\s+` + regexp.QuoteMeta(typ) + `\s*(?:\[[^\]]*\])?\s*struct\s*\{`)
+	re := regexp.MustCompile(`(?m)^type\s+` + srcfile.Quote(typ) + `\s*(?:\[[^\]]*\])?\s*struct\s*\{`)
 	for _, file := range p.files {
 		loc := re.FindStringIndex(file.code)
 		if loc == nil {

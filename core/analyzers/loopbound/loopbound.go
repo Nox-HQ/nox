@@ -258,7 +258,7 @@ func nearestBefore(s string, ts []taint, sink int) (taint, bool) {
 // capped reports whether the text between the read and the sink limits the
 // name: min(n, MAX), clamp(n), n > MAX, MAX < n, coerceAtMost.
 func capped(name, between string) bool {
-	v := regexp.QuoteMeta(name)
+	v := srcfile.Quote(name)
 	lead := `\b`
 	if strings.HasPrefix(name, "$") {
 		lead = ``

@@ -411,7 +411,7 @@ func injectedConfig(text string, pieces []string) []string {
 	var out []string
 	for _, p := range pieces {
 		name := strings.TrimPrefix(strings.TrimSuffix(p, "()"), "this.")
-		if ident.MatchString(name) && regexp.MustCompile(`@(?:Value|ConfigProperty|Property)\s*\([^)]*\)\s*(?:(?:private|protected|public|final|static|lateinit|var|val)\s+)*(?:[\w<>\[\].?]+\s+)?`+regexp.QuoteMeta(name)+`\b`).MatchString(text) {
+		if ident.MatchString(name) && regexp.MustCompile(`@(?:Value|ConfigProperty|Property)\s*\([^)]*\)\s*(?:(?:private|protected|public|final|static|lateinit|var|val)\s+)*(?:[\w<>\[\].?]+\s+)?`+srcfile.Quote(name)+`\b`).MatchString(text) {
 			continue
 		}
 		out = append(out, p)
@@ -436,11 +436,11 @@ func fromListing(window string, pieces []string) bool {
 	}
 	sources := []string{`(?:` + listed.String() + `)`}
 	for _, m := range listingResult.FindAllStringSubmatch(window, -1) {
-		sources = append(sources, regexp.QuoteMeta(m[1])+`\b`)
+		sources = append(sources, srcfile.Quote(m[1])+`\b`)
 	}
 	over := strings.Join(sources, "|")
 	for _, p := range pieces {
-		root := regexp.QuoteMeta(leadName.FindString(strings.TrimPrefix(p, "$")))
+		root := srcfile.Quote(leadName.FindString(strings.TrimPrefix(p, "$")))
 		if root == "" {
 			return false
 		}
@@ -484,7 +484,7 @@ func binding(text string, mask []byte, at int, name string) (expr string, offset
 			start = 0
 		}
 	}
-	assign := regexp.MustCompile(`(?:^|[^\w$.])\$?` + regexp.QuoteMeta(name) + `\s*(?::\s*[\w<>\[\]?.]+\s*)?(?::=|=)(?:[^=>]|$)`)
+	assign := regexp.MustCompile(`(?:^|[^\w$.])\$?` + srcfile.Quote(name) + `\s*(?::\s*[\w<>\[\]?.]+\s*)?(?::=|=)(?:[^=>]|$)`)
 	window := string(mask[start:at])
 	locs := assign.FindAllStringIndex(window, -1)
 	if len(locs) == 0 {

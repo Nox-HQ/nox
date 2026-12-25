@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 func (f *fn) seed() {
@@ -117,7 +118,7 @@ func (f *fn) hasCheck() bool {
 // extCompared reports whether the extension held in v is compared or looked
 // up in a set.
 func extCompared(text, v string) bool {
-	q := regexp.QuoteMeta(v)
+	q := srcfile.Quote(v)
 	re := regexp.MustCompile(`\b` + q + `\b(?:\s*\.\s*\w+\s*\(\s*\))*\s*(?:not\s+in\b|\bin\b|===?|!==?|!=|\.\s*equals|\.\s*equalsIgnoreCase)|(?:\bnot\s+in\b|\bin\b|===?|!==?|!=)\s*\(?\s*` + q + `\b|\.\s*(?:includes|has|contains|indexOf|containsKey|equals|equalsIgnoreCase)\s*\(\s*` + q + `\b`)
 	return re.MatchString(text)
 }
@@ -129,7 +130,7 @@ func contentTypeCompared(text string, names map[string]bool) bool {
 	if len(names) > 0 {
 		var ns []string
 		for n := range names {
-			ns = append(ns, regexp.QuoteMeta(n))
+			ns = append(ns, srcfile.Quote(n))
 		}
 		sort.Strings(ns)
 		words += `|\b(?:` + strings.Join(ns, "|") + `)\.type\b`

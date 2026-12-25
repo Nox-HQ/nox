@@ -260,7 +260,7 @@ func (p exposurePattern) compile(v string) *regexp.Regexp {
 		return re.(*regexp.Regexp)
 	}
 	// The name, or the name under a TypeScript cast: `(err as Error).stack`.
-	q := regexp.QuoteMeta(v)
+	q := srcfile.Quote(v)
 	bound := `(?:\b` + q + `\b|\(\s*` + q + `\s+as\s+[\w.$<>|\s]+\))`
 	re := regexp.MustCompile(strings.ReplaceAll(strings.ReplaceAll(p.re, `\bVAR`, bound), "VAR", bound))
 	patternCache.Store(key, re)

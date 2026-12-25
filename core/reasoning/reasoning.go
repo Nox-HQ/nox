@@ -151,6 +151,25 @@ func (s *Store) RefuteWithin(subject evidence.Subject, kind evidence.Kind,
 	})
 }
 
+// Add takes over everything another Store recorded.
+func (s *Store) Add(other *Store) {
+	if s == nil || other == nil {
+		return
+	}
+	for _, subject := range other.Subjects() {
+		for _, c := range other.About(subject).Claims {
+			s.Record(c)
+		}
+	}
+	for _, r := range other.Relations().Relations {
+		s.Relate(r)
+	}
+	_, dropped := other.Stats()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropped += dropped
+}
+
 // About returns the ledger for one subject. The zero Ledger is returned for a
 // subject nothing was recorded about, and for a nil Store.
 func (s *Store) About(subject evidence.Subject) evidence.Ledger {

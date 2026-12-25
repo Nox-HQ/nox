@@ -1,9 +1,7 @@
 package detail
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -29,14 +27,9 @@ type Filter struct {
 
 // LoadFromFile loads findings from a findings.json file.
 func LoadFromFile(path string) (*Store, error) {
-	data, err := os.ReadFile(path)
+	rep, err := report.LoadFindingsFileReport(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading findings file: %w", err)
-	}
-
-	var rep report.JSONReport
-	if err := json.Unmarshal(data, &rep); err != nil {
-		return nil, fmt.Errorf("parsing findings JSON: %w", err)
 	}
 
 	// Derive basePath from the findings file location.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -194,7 +195,7 @@ func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool)
 // and a pattern must be: each byte that is not stands for U+FFFD, which is how
 // a search reads it.
 func quoteName(text string) string {
-	return regexp.QuoteMeta(string([]rune(text)))
+	return srcfile.Quote(string([]rune(text)))
 }
 
 // bindingRe matches an assignment to name.

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // fn is one function under analysis: the names bound to an upload, and the
@@ -132,7 +133,7 @@ func (f *fn) formDataFile(name, rhs string) bool {
 	if fileCastRe.MatchString(rhs) {
 		return true
 	}
-	use := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*(?:\.\s*(?:arrayBuffer|stream|name|size|type|slice)\b|\s+as\s+File\b|\s+instanceof\b)`)
+	use := regexp.MustCompile(`\b` + srcfile.Quote(name) + `\s*(?:\.\s*(?:arrayBuffer|stream|name|size|type|slice)\b|\s+as\s+File\b|\s+instanceof\b)`)
 	return use.MatchString(f.text)
 }
 
@@ -180,7 +181,7 @@ func (f *fn) chainRe(body bool) *regexp.Regexp {
 	for _, set := range []map[string]bool{f.names, map[bool]map[string]bool{true: f.body}[body]} {
 		var ns []string
 		for n := range set {
-			ns = append(ns, regexp.QuoteMeta(n))
+			ns = append(ns, srcfile.Quote(n))
 		}
 		sort.Strings(ns)
 		bases = append(bases, ns...)
