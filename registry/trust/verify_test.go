@@ -57,7 +57,12 @@ func TestVerifyArtifactVerified(t *testing.T) {
 	}
 }
 
-func TestVerifyArtifactCommunity(t *testing.T) {
+// TestVerifyArtifactUnknownKeyIsUnverified: a signature checks only that the
+// artifact matches the key shipped beside it. When the key is not in the
+// operator's keyring, whoever wrote the index entry chose both, so the
+// signature establishes nothing about who published the artifact and must not
+// raise its trust level.
+func TestVerifyArtifactUnknownKeyIsUnverified(t *testing.T) {
 	// Use a key NOT in the keyring.
 	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -67,25 +72,27 @@ func TestVerifyArtifactCommunity(t *testing.T) {
 
 	// Keyring has a different key.
 	_, _, _, kr := setupVerifyTest(t)
-	v := NewVerifier(
-		WithKeyring(kr),
-		WithPolicy(PermissivePolicy()),
-	)
-
-	content := []byte("community artifact")
+	content := []byte("artifact signed by a key the index supplies")
 	digest := ComputeDigest(content).String()
 	sig := ed25519.Sign(priv2, content)
 
-	result := v.VerifyArtifact(content, digest, sig, pemData2, "v1")
-
-	if result.Level != TrustCommunity {
-		t.Errorf("TrustLevel = %v, want %v", result.Level, TrustCommunity)
+	result := NewVerifier(WithKeyring(kr), WithPolicy(PermissivePolicy())).
+		VerifyArtifact(content, digest, sig, pemData2, "v1")
+	if result.Level != TrustUnverified {
+		t.Errorf("TrustLevel = %v, want %v", result.Level, TrustUnverified)
 	}
 	if !result.SignatureValid {
-		t.Error("SignatureValid should be true")
+		t.Error("SignatureValid should be true: the signature does match its key")
 	}
 	if result.SignerName != "" {
 		t.Errorf("SignerName = %q, want empty", result.SignerName)
+	}
+
+	// Under the default policy the same artifact is refused.
+	strict := NewVerifier(WithKeyring(kr), WithPolicy(DefaultPolicy())).
+		VerifyArtifact(content, digest, sig, pemData2, "v1")
+	if len(strict.Violations) == 0 {
+		t.Error("the default policy accepted an artifact signed only by a key its index supplied")
 	}
 }
 

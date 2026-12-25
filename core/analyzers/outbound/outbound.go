@@ -22,7 +22,6 @@ package outbound
 import (
 	"bytes"
 	"context"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,6 +32,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is SSRF-001.
@@ -73,6 +73,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts reports requests to stored or caller-supplied URLs.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -81,7 +83,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if calls[lang] == nil || skipped(art.Path, lang) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
@@ -114,7 +116,7 @@ func operatorPath(path string) bool {
 // or a variable named for an address a user supplies.
 var urlField = regexp.MustCompile(`^(?:` +
 	`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.(?:get)?[A-Za-z]*(?:[Uu]rl|URL|[Uu]ri)(?:\(\))?` +
-	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
+	`|(?:source|feed|callback|webhook|target|remote|image|avatar|picture|photo|logo|asset|media|file|document|attachment|import|external|redirect|partner|ack|candidate|destination|hook|endpoint)` +
 	`(?:Url|URL|Uri|_url|_uri)` + `)$`)
 
 // urlKey is a request parameter's name that names a URL or its host: url,
@@ -136,7 +138,14 @@ var requestAccessor = regexp.MustCompile(`^(?:` +
 	`(?:\.get\(\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*(?:,[^()]*)?\)|\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\])` +
 	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getParameter\(\s*"` + urlKey + `"\s*\)` +
 	`|req(?:uest)?\.(?:query|body|params)\[\s*(?:'` + urlKey + `'|"` + urlKey + `")\s*\]` +
+	// The Host header names the host the request is for (#1373).
+	`|request\.headers\.get\(\s*['"]` + hostHeader + `['"]\s*(?:,[^()]*)?\)|request\.headers\[\s*['"]` + hostHeader + `['"]\s*\]` +
+	`|req(?:uest)?\.headers(?:\.host|\[\s*['"]` + hostHeader + `['"]\s*\])|req\.get\(\s*['"]` + hostHeader + `['"]\s*\)` +
+	`|(?:request|req|httpRequest|servletRequest|httpServletRequest)\.getHeader\(\s*"` + hostHeader + `"\s*\)|request\.get_host\(\)` +
 	`)`)
+
+// hostHeader is a request header that names a host.
+const hostHeader = `(?i:host|x-forwarded-host)`
 
 // schemePrefix is a literal scheme put before a value, in a concatenation or
 // an f-string: 'http://' + request.args.get('host'), f"https://{...}". What
@@ -144,18 +153,14 @@ var requestAccessor = regexp.MustCompile(`^(?:` +
 var (
 	schemeConcat  = regexp.MustCompile(`^['"]https?://['"]\s*\+\s*`)
 	fstringLead   = regexp.MustCompile(`^[fF]["'](?:https?://)?\{([^{}]*)\}`)
+	templateLead  = regexp.MustCompile("^`(?:https?://)?\\$\\{([^{}]*)\\}")
 	accessorByKey = regexp.MustCompile(`^request\.(?:args|form|values|json|GET|POST|query_params|data)\.get\(\s*([A-Z][A-Z0-9_]*)\s*(?:,[^()]*)?\)`)
 )
 
 // requestKeyed reports whether e reads the request under a key that names a
 // URL: by a literal (requestAccessor), or by a constant the window binds to
-// one (request.args.get(KEY) after KEY = 'url'), after any literal scheme.
+// one (request.args.get(KEY) after KEY = 'url').
 func requestKeyed(e, window string) bool {
-	if m := fstringLead.FindStringSubmatch(e); m != nil {
-		e = strings.TrimSpace(m[1])
-	} else if loc := schemeConcat.FindStringIndex(e); loc != nil {
-		e = e[loc[1]:]
-	}
 	if requestAccessor.MatchString(e) {
 		return true
 	}
@@ -171,14 +176,14 @@ func destructuredFromRequest(name, window string) bool {
 	if !regexp.MustCompile(`^` + urlKey + `$`).MatchString(name) {
 		return false
 	}
-	return regexp.MustCompile(`\{[^{}]*\b` + regexp.QuoteMeta(name) + `\b[^{}]*\}\s*=\s*(?:await\s+)?req(?:uest)?\.(?:query|body|params)\b`).MatchString(window)
+	return regexp.MustCompile(`\{[^{}]*\b` + srcfile.Quote(name) + `\b[^{}]*\}\s*=\s*(?:await\s+)?req(?:uest)?\.(?:query|body|params)\b`).MatchString(window)
 }
 
 // wrapped is a URL expression wrapped in a conversion that does not change
 // where it points: URI.create(x), new URL(x), x.trim().
 var (
 	wrappedCall  = regexp.MustCompile(`^(?:(?:java\.net\.)?URI\.create|new\s+(?:java\.net\.)?(?:URL|URI))\s*\(([\s\S]*)\)$`)
-	wrappedTrail = regexp.MustCompile(`\.(?:trim|strip|toString)\(\)$`)
+	wrappedTrail = regexp.MustCompile(`\.(?:trim|strip|toString|toExternalForm|toASCIIString|toURI|toURL)\(\)$`)
 	identRe      = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 )
 
@@ -201,13 +206,26 @@ func unwrap(e string) string {
 // record's or body's URL field, a variable named for one, a request-bound
 // parameter (@RequestParam, @PathVariable, @QueryParam ...), or a local
 // assigned from one of these in the window above (up to three hops).
-func userURL(expr, window string, depth int) bool {
-	e := unwrap(expr)
-	if configured.MatchString(e) {
+func userURL(expr string, up above, depth int) bool {
+	e, window := unwrap(expr), up.text
+	if m := nullDefault.FindStringSubmatch(e); m != nil && depth < 3 {
+		return userURL(m[1]+m[2], up, depth+1)
+	}
+	// target = validateUrl(webhook.getUrl()) is still the user's, if that only
+	// looks at its form (#1417).
+	if given, ok := up.forms.checkedValue(e); ok && depth < 3 {
+		return userURL(given, up, depth+1)
+	}
+	if configured.MatchString(e) && !configRecord(e, up.code) {
 		return false
 	}
 	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
+	}
+	// What follows a literal scheme, or leads an f-string or a template, is
+	// the host: judged like the whole URL, through locals too (#1373).
+	if lead, ok := hostLead(e); ok && depth < 3 {
+		return userURL(lead, up, depth+1)
 	}
 	if depth >= 3 || !identRe.MatchString(e) {
 		return false
@@ -215,21 +233,100 @@ func userURL(expr, window string, depth int) bool {
 	if destructuredFromRequest(e, window) {
 		return true
 	}
-	q := regexp.QuoteMeta(e)
-	if regexp.MustCompile(`@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
+	q := srcfile.Quote(e)
+	if regexp.MustCompile(requestAnnotation + `\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(up.code) {
 		return true
 	}
-	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatch(window, -1)
+	if annotatedKotlin(q, up.code) {
+		return true
+	}
+	// The type is Kotlin's: val url: String = hook.url.
+	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`(?:\s*:\s*[A-Z][\w.<>?]*)?\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatchIndex(up.code, -1)
 	if len(as) == 0 {
 		return false
 	}
-	return userURL(as[len(as)-1][1], window, depth+1)
+	last := as[len(as)-1]
+	return userURL(window[last[2]:last[3]], up, depth+1)
+}
+
+// requestAnnotation marks a parameter the framework fills from the request.
+const requestAnnotation = `@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?`
+
+// annotatedKotlin reports whether the last declaration of the name in code is a
+// parameter filled from the request, written name: Type as in Kotlin (#1425). A
+// local of that name below it is another value. quoted is the name, quoted for a
+// pattern.
+func annotatedKotlin(quoted, code string) bool {
+	decls := regexp.MustCompile(`(`+requestAnnotation+`\s+)?\b(?:(?:val|var)\s+`+quoted+`\b|`+quoted+`\s*:\s*[A-Z])`).FindAllStringSubmatch(code, -1)
+	return len(decls) > 0 && decls[len(decls)-1][1] != ""
 }
 
 // configured is a URL the operator sets, not a user: configuration, the
 // environment, a base URL, a constant-style name, or the URL a connection
 // already opened (http.getURL(), the base of a redirect).
 var configured = regexp.MustCompile(`(?i:(?:^|\.)(?:config|settings|env|process\.env|properties|props|conf|options|cfg)\b|baseurl|base_url|api_?url|apiurl|^this\.|^self\.|^(?:http|conn|connection|urlConnection|con|response|resp)\.getURL\(\))|^[A-Z][A-Z0-9_]*$`)
+
+// choice is one side of a ?: with no other ?: in it.
+const choice = `(?:"[^"\n]*"|[^:?"])*`
+
+// configRecord reports whether e is the URL of a user's record that is only
+// called config: WebhookConfig config, passed to this method or taken from a
+// list. Settings of the operator arrive as a field, or are passed to a
+// constructor or a @Bean method.
+func configRecord(e, window string) bool {
+	name, field, ok := strings.Cut(e, ".")
+	if !ok || !configName.MatchString(name) || configured.MatchString(field) {
+		return false
+	}
+	const kind = `(?:Webhook|Hook|Callback|Feed|Subscription|Endpoint)\w*`
+	decls := regexp.MustCompile(`\b`+kind+`\s+`+name+`\s*[,):]|[(,]\s*`+name+`\s*:\s*`+kind).FindAllStringIndex(window, -1)
+	for _, d := range decls {
+		at := d[0]
+		if window[at] == '(' {
+			at++
+		}
+		open := openBefore(window, at)
+		if open < 0 || !stillOpen(window, open, e) {
+			continue
+		}
+		header := window[strings.LastIndexAny(window[:open], ";{}")+1 : open]
+		if !settingsHeader.MatchString(header) {
+			return true
+		}
+	}
+	return false
+}
+
+// stillOpen reports whether e, on the window's last line, is in the method or the
+// loop whose header has its parenthesis at open.
+func stillOpen(window string, open int, e string) bool {
+	shut := closeParen(window, open)
+	if shut < 0 {
+		return true // the header itself holds the request
+	}
+	body := shut + strings.IndexAny(window[shut:]+";", ";{")
+	if nextFun.MatchString(window[shut:body]) {
+		return false // a Kotlin function written as an expression, over where the next one starts
+	}
+	if body == len(window) {
+		return true // an expression, over the window's last line
+	}
+	if window[body] != '{' {
+		return false
+	}
+	end := matchBrace(window, body)
+	return end < 0 || end >= lineStart(window, len(window)) && strings.Contains(window[body:end], e)
+}
+
+var (
+	// settingsHeader is a method that receives the operator's settings: a @Bean,
+	// or a constructor, which has no return type.
+	settingsHeader = regexp.MustCompile(`@Bean\b|(?:^|\n)\s*(?:(?:public|protected|private)\s+)?[A-Z]\w*\s*$|\bclass\s+\w+\s*$|\bconstructor\s*$`)
+	nextFun        = regexp.MustCompile(`\bfun\s`)
+	configName     = regexp.MustCompile(`^(?:config|cfg|conf|settings|properties|props|options)$`)
+	// nullDefault gives a missing value a default: u == null ? "" : u.trim().
+	nullDefault = regexp.MustCompile(`^[\w$.()]+\s*(?:==\s*null\s*\?` + choice + `:(` + choice + `)|!=\s*null\s*\?(` + choice + `):` + choice + `)$`)
+)
 
 // destinationCheck is a validation of the destination before the request.
 //
@@ -278,7 +375,10 @@ var prefixGuard = regexp.MustCompile(`\b(?:startswith|startsWith|hasPrefix|HasPr
 // line, with the request at [reqStart, reqEnd). A check counts only before
 // the request ends (#1336): one after it, even on the same line, runs too
 // late.
-func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
+//
+// A function in this file that looks only at the address's form checks no
+// destination (#1417): weak is its name.
+func checksDestination(window, raw, url string, reqStart, reqEnd int, forms *formChecks) (ok bool, weak string) {
 	f := flowNames(url, window, reqStart)
 	depth := parenDepths(window)
 	checks := destinationCheck.FindAllStringIndex(window, -1)
@@ -310,6 +410,10 @@ func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
 		start, end := m[0], m[1]
 		byKeyword := false
 		ok := consults(window, start, end, names)
+		if name := forms.calledAt(window, start); ok && name != "" {
+			weak = name
+			continue
+		}
 		for !ok {
 			// A check passed whole to a call is that call:
 			// new Set(ALLOWED_HOSTS).has(host), host in set(ALLOWED).
@@ -334,10 +438,10 @@ func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
 			continue
 		}
 		if ok && used(window, depth, start, end, url, reqStart) {
-			return true
+			return true, ""
 		}
 	}
-	return false
+	return false, weak
 }
 
 // receiverHolds reports whether the check at start is called on an
@@ -525,15 +629,25 @@ func parenDepths(w string) []int {
 }
 
 // stmtStart and stmtEnd bound the statement holding position i: a ;, {, }
-// or line break outside any parenthesis.
+// or line break outside any parenthesis. Braces the statement goes on after
+// are part of it: x not in {'a'} or y (#1425).
 func stmtStart(w string, depth []int, i int) int {
 	for j := i - 1; j >= 0; j-- {
+		if w[j] == '}' && goesOn.MatchString(w[j+1:]) {
+			if open := enclosingBrace(w, j); open >= 0 {
+				j = open
+				continue
+			}
+		}
 		if strings.IndexByte(";{}\n", w[j]) >= 0 && depth[j] == 0 {
 			return j + 1
 		}
 	}
 	return 0
 }
+
+// goesOn is what only an expression has after its closing brace, never a block.
+var goesOn = regexp.MustCompile(`^\s*(?:[!=]=|[)\],.|&\[]|(?:or|and)\b)`)
 
 func stmtEnd(w string, depth []int, i int) int {
 	for j := i; j < len(w); j++ {
@@ -583,7 +697,7 @@ func guardOperand(head string) bool {
 	case "if", "elif", "elsif", "unless", "while", "until":
 		t := strings.TrimLeft(rest, " \t")
 		if strings.HasPrefix(t, "(") {
-			if closeParen(t, 0) >= 0 {
+			if shut := closeParen(t, 0); shut >= 0 && !moreCondition.MatchString(strings.TrimLeft(t[shut+1:], " \t\r\n")) {
 				return false // the condition closed before the check
 			}
 		} else if colonAtTopLevel(t) {
@@ -604,12 +718,20 @@ func guardDecides(w string, depth []int, head string, at, reqStart int) bool {
 	if !guardOperand(head) {
 		return false
 	}
-	m := guardKeyword.FindStringSubmatch(head)
-	if len(m) < 2 || !exitKeywords[m[1]] {
+	m := guardKeyword.FindStringSubmatchIndex(head)
+	keyword := head[m[2]:m[3]]
+	if branchKeywords[keyword] {
+		// One that only logs checks nothing (#1373).
+		return reqStart < at || branchDecides(w, depth, at-len(head)+m[3], reqStart)
+	}
+	if !exitKeywords[keyword] {
 		return true
 	}
 	return reqStart >= stmtStart(w, depth, at) && reqStart < stmtEnd(w, depth, at)
 }
+
+// branchKeywords open a branch whose body runs only on one outcome.
+var branchKeywords = map[string]bool{"if": true, "elif": true, "elsif": true, "unless": true}
 
 // exitKeywords leave the function with their operand.
 var exitKeywords = map[string]bool{"return": true, "throw": true, "raise": true}
@@ -712,7 +834,7 @@ func used(w string, depth []int, start, end int, requested string, reqStart int)
 	if m == nil {
 		return false
 	}
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(m[1]) + `\b`)
 	from := stmtEnd(w, depth, end)
 	for _, loc := range re.FindAllStringIndex(w[from:], -1) {
 		at := from + loc[1] - len(m[1])
@@ -1081,6 +1203,8 @@ var javaCalls = []callSpec{
 	{re: regexp.MustCompile(`\bnew\s+URL\s*\(`), parse: true},
 	{re: regexp.MustCompile(`\b(?:restTemplate|RT|rest|template)\.(?:getForObject|getForEntity|postForObject|postForEntity|exchange|put|delete)\s*\(`)},
 	{re: regexp.MustCompile(`\.target\s*\(`)},
+	// OkHttp: new Request.Builder().header(…).url(u).
+	{re: regexp.MustCompile(`\bRequest\.Builder\s*\(\s*\)(?:\s*\.\w+\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\s*\.url\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.(?:GET|POST|PUT|DELETE)\s*\(`)},
 	{re: regexp.MustCompile(`\bHttpRequest\.newBuilder\s*\(`)},
 }
@@ -1089,40 +1213,102 @@ var javaCalls = []callSpec{
 // `URI uri = URI.create(url)` or `u = new URL(url)`.
 var parsedInto = regexp.MustCompile(`(?:^|[\s;{}(])(?:final\s+)?(?:[\w.<>\[\]]+\s+)?([A-Za-z_$][\w$]*)\s*=\s*$`)
 
+// requests are the calls in a file that request a URL. The file is searched for
+// them once, when a parsed URL first asks for one that follows it.
+type requests struct {
+	mask  []byte
+	text  string
+	specs []callSpec
+	forms *formChecks
+	code  string // mask
+	all   []request
+}
+
+// request is a call at at that is given url.
+type request struct {
+	at       int
+	url      string
+	from, to int // of url
+}
+
 // requestedLater reports whether the URL built by the parse call at
 // [at, end] is stored in a local that a later request in its block is given:
 // that request is the one judged, with any check of the local before it.
-func requestedLater(mask []byte, text string, specs []callSpec, at, end int) bool {
+func (r *requests) requestedLater(at, end int) bool {
+	mask := r.mask
 	ls := bytes.LastIndexAny(mask[:at], ";{}\n") + 1
 	m := parsedInto.FindStringSubmatch(string(mask[ls:at]))
 	if m == nil {
 		return false
 	}
-	local := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	local := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(m[1]) + `\b`)
 	// Only the block the parse is in: a local declared there is scoped to
 	// it, and the same name in another method is another variable (#1343
 	// review). A reassignment of a local declared further out errs toward
 	// keeping the parse as the finding.
+	r.read()
 	limit := len(mask)
-	if o := enclosingBrace(string(mask), at); o >= 0 {
-		if c := matchBrace(string(mask), o); c > end {
+	if o := enclosingBrace(r.code, at); o >= 0 {
+		if c := matchBrace(r.code, o); c > end {
 			limit = c
 		}
 	}
-	for _, sp := range specs {
+	checked := false
+	for _, q := range r.all[sort.Search(len(r.all), func(i int) bool { return r.all[i].at > end }):] {
+		if q.at >= limit {
+			break
+		}
+		if !local.MatchString(q.url) {
+			continue
+		}
+		if userURL(q.url, linesAbove(r.mask, r.text, q.at, r.forms), 0) {
+			return true // that request is the one to judge
+		}
+		// It is given something made of the URL: the parse stays the finding,
+		// unless the URL is checked before each such request (#1425).
+		w, start, end := requestWindow(r.mask, q.at, q.to)
+		if ok, _ := checksDestination(w, r.text[q.at-start:q.at-start+len(w)], unwrap(q.url), start, end, r.forms); !ok {
+			return false
+		}
+		checked = true
+	}
+	return checked
+}
+
+func (r *requests) read() {
+	if r.code != "" {
+		return
+	}
+	r.code = string(r.mask)
+	for _, sp := range r.specs {
 		if sp.parse {
 			continue
 		}
-		for _, r := range sp.re.FindAllIndex(mask[end:limit], -1) {
-			open := end + r[1] - 1
-			shut := matchClose(mask, open)
+		for _, m := range sp.re.FindAllIndex(r.mask, -1) {
+			shut := matchClose(r.mask, m[1]-1)
 			if shut < 0 {
 				continue
 			}
-			args := splitTop(mask, text, open+1, shut)
-			if len(args) > sp.arg && local.MatchString(args[sp.arg]) {
-				return true
+			if args := splitTop(r.mask, r.text, m[1], shut); len(args) > sp.arg {
+				from := m[1]
+				for _, a := range args[:sp.arg] {
+					from += len(a) + 1
+				}
+				r.all = append(r.all, request{m[0], args[sp.arg], from, from + len(args[sp.arg])})
 			}
+		}
+	}
+	sort.Slice(r.all, func(i, j int) bool { return r.all[i].at < r.all[j].at })
+}
+
+// inURL reports whether at is in what a request is given as its URL.
+func (r *requests) inURL(at int) bool {
+	r.read()
+	for i := sort.Search(len(r.all), func(i int) bool { return r.all[i].at > at }) - 1; i >= 0; i-- {
+		if q := r.all[i]; at >= q.from && at < q.to {
+			return true
+		} else if at-q.from > matchLimit {
+			return false // no call reaches further
 		}
 	}
 	return false
@@ -1157,6 +1343,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	mask := lexctx.MaskNonCode(lang, content)
 	text := string(content)
 	seen := map[int]bool{}
+	forms := &formChecks{lang: lang, mask: mask, text: text}
+	later := &requests{mask: mask, text: text, specs: specs, forms: forms}
 	var out []findings.Finding
 	for _, sp := range specs {
 		for _, m := range sp.re.FindAllIndex(mask, -1) {
@@ -1170,31 +1358,37 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
-			if sp.parse && (requestedLater(mask, text, specs, m[0], end) || readForHost(mask, end)) {
+			if sp.parse && (later.requestedLater(m[0], end) || !later.inURL(m[0]) && readForHost(mask, end) || later.notRequested(m[0], end)) {
 				continue
 			}
-			window := windowAbove(text, m[0], 40)
-			if !userURL(url, window, 0) {
+			if !userURL(url, linesAbove(mask, text, m[0], forms), 0) {
 				continue
 			}
 			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
 			raw := text[m[0]-reqStart : m[0]-reqStart+len(w)]
-			if checksDestination(w, raw, url, reqStart, reqEnd) {
+			checked, weak := checksDestination(w, raw, unwrap(url), reqStart, reqEnd, forms)
+			if checked {
 				continue
 			}
-			line := lexctx.LineForOffset(content, m[0])
+			if fixedHost(lang, mask, text, m[0], end, unwrap(url)) {
+				continue
+			}
+			line := lexctx.LineForOffset(content, open) // of a chain over lines, where its URL stands
 			if seen[line] {
 				continue
 			}
 			seen[line] = true
+			why := " is requested with no allowlist or private-address check before it"
+			if weak != "" {
+				why = " is requested, and " + weak + " only checks the form of the address, not where it leads"
+			}
 			out = append(out, findings.Finding{
 				RuleID:     RuleID,
 				Severity:   findings.SeverityHigh,
 				Confidence: findings.ConfidenceMedium,
-				Message: "Server-side request to a URL a user controls: " + url + " is requested with no allowlist or " +
-					"private-address check before it, so the server can be made to call internal addresses (CWE-918)",
-				Location: findings.Location{FilePath: path, StartLine: line, EndLine: line},
-				Metadata: map[string]string{"cwe": "CWE-918", "language": lang.String(), "url_expression": url},
+				Message:    "Server-side request to a URL a user controls: " + url + why + ", so the server can be made to call internal addresses (CWE-918)",
+				Location:   findings.Location{FilePath: path, StartLine: line, EndLine: line},
+				Metadata:   map[string]string{"cwe": "CWE-918", "language": lang.String(), "url_expression": url},
 			})
 		}
 	}
@@ -1215,6 +1409,22 @@ func requestWindow(mask []byte, at, closeAt int) (w string, reqStart, reqEnd int
 	return w, at - start, closeAt + 1 - start
 }
 
+// above is the 40 lines above a request and its own line: as written, and with
+// comments and strings masked.
+type above struct {
+	text, code string
+	forms      *formChecks
+}
+
+func linesAbove(mask []byte, text string, at int, forms *formChecks) above {
+	w := windowAbove(text, at, 40)
+	end := len(text)
+	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
+		end = at + i
+	}
+	return above{w, string(mask[end-len(w) : end]), forms}
+}
+
 // windowAbove is the n lines before at, and the line at holds.
 func windowAbove(text string, at, n int) string {
 	start := at
@@ -1231,9 +1441,12 @@ func windowAbove(text string, at, n int) string {
 	return text[start : at+end]
 }
 
+// matchLimit is how long a call may be.
+const matchLimit = 4000
+
 func matchClose(mask []byte, open int) int {
 	depth := 0
-	for i := open; i < len(mask) && i < open+4000; i++ {
+	for i := open; i < len(mask) && i < open+matchLimit; i++ {
 		switch mask[i] {
 		case '(', '[', '{':
 			depth++
@@ -1269,12 +1482,43 @@ func splitTop(mask []byte, text string, from, to int) []string {
 	return out
 }
 
-// hostRead is a parsed URL read only for where it points.
-var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort)\s*\(`)
+// hostRead is a parsed URL of which one part is read.
+var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort|getProtocol|getPath)\s*\(`)
 
 // readForHost reports whether the parse call closing at end is read only for
-// its host: URI.create(u).getHost() feeds a check, it requests nothing
+// a part, as its host: URI.create(u).getHost() feeds a check, it requests nothing
 // (#1368).
 func readForHost(mask []byte, end int) bool {
 	return hostRead.Match(mask[end+1:])
+}
+
+// hostLead is the operand that names the host after a literal scheme
+// ('http://' + h + '/x'), or that leads an f-string or a template literal
+// (f"{h}/x", `http://${h}/x`).
+func hostLead(e string) (string, bool) {
+	if m := fstringLead.FindStringSubmatch(e); m != nil {
+		return strings.TrimSpace(m[1]), true
+	}
+	if m := templateLead.FindStringSubmatch(e); m != nil {
+		return strings.TrimSpace(m[1]), true
+	}
+	loc := schemeConcat.FindStringIndex(e)
+	if loc == nil {
+		return "", false
+	}
+	rest := e[loc[1]:]
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case '+':
+			if depth == 0 {
+				return strings.TrimSpace(rest[:i]), true
+			}
+		}
+	}
+	return strings.TrimSpace(rest), true
 }

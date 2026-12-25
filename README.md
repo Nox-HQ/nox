@@ -164,7 +164,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1558 built-in rules** across five analyzer suites:
+Nox ships with **1563 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -287,16 +287,22 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | AUTHN-004 | A POST route authenticated by the session cookie in a Flask or Express application with no CSRF library, token check or SameSite session cookie (CWE-352) |
 | AUTHZ-003 | A missing authorization check (CWE-862). In Java and Kotlin: a Spring or JAX-RS handler that reads or changes data with no authorization annotation, in a controller where most handlers carry one (@PreAuthorize, @Secured, @RolesAllowed, @RequiresPermissions, @SaCheckPermission). In Express, Fastify, NestJS, Flask, FastAPI, Django, Laravel, Go, Rust (Actix) and ASP.NET: a route that changes data with no role or permission guard, in a file where most routes carry one |
 | AUTHN-007 | A password hasher applied to a string literal -- bcrypt.hash("Password123!"), hashpw(b"admin"), make_password, set_password, a Spring PasswordEncoder, password_hash / Hash::make, BCrypt::Password.create, HashPassword, bcrypt.GenerateFromPassword -- so the account a seed, an import or a bootstrap sets has a password anyone who reads the source knows; timing decoys, tests, test helpers and factories are not reported (CWE-798) |
+| AUTHN-008 | A sign-in that writes the user, or Spring's security context, into the session the request arrived with and does not renew the session id -- servlet and Spring sessions, Express, Django, aiohttp, PHP, Laravel, ASP.NET, Go scs and Fiber -- so an id planted in the browser before login becomes the authenticated session; sessions kept whole in a signed cookie are not reported (CWE-384) |
+| CSVINJ-001 | A CSV export that writes stored text -- names, titles, notes, e-mail addresses -- without neutralising a leading `=`, `+`, `-` or `@`, so a spreadsheet runs it as a formula; Python, JavaScript/TypeScript, Java, Kotlin, Go, C#, PHP, Ruby and Rust. An export that calls a neutralising helper, also from another file, or sets the CSV library's own option, is not reported (CWE-1236) |
+| APPCFG-015 | A cookie that states its holder's role or user id, or an organisation together with either, unsigned (CWE-565): plain text, joined with a separator, JSON or Base64. The value is followed through the function's locals and plain encoders. A signed or encrypted value, an opaque reference, an organisation on its own and a remembered user name are not reported. At most 200 cookie writes are read in one file. JavaScript/TypeScript, Python, Java, Kotlin, Scala, Go, C#, PHP, Ruby, Rust, Swift |
 | ERRLEAK-001 | A caught exception's stack trace, object or traceback -- or the message of an exception of a generic type -- written into the HTTP response, in JavaScript/TypeScript, Python and Java (CWE-209) |
 | LOGLEAK-001 | A credential's value, an Authorization or cookie header, or a request's whole body passed to a log call in JavaScript/TypeScript, Python or Java; Django mail sent to the console outside development settings; sqlite statements traced to the log (CWE-532) |
 | RESPLEAK-001 | A stored secret (webhook signing secret, API key, password, private key) read back into an HTTP response or view, or a password-reset token, verification code or reset link returned to the requester, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a credential returned once on creation is not reported (CWE-200) |
 | DOS-001 | A count read from the request (query, body, header, or a parameter bound from one: Spring `@RequestParam int`, ASP.NET `[FromQuery] int`, a FastAPI route's `int`, NestJS `@Query()`) that bounds a loop or sizes an array, buffer or string with no upper limit, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; a cap (`min`, `clamp`, `coerceAtMost`, `le=`, `@Max`, zod `.max()`, a comparison against a limit) is not reported (CWE-400) |
 | DOS-002 | A database read that loads every row of a table, or every row a query matches, with no row limit, in a file that declares request handlers: `findAll()`, `getResultList()`, `findMany()`, `.query.all()`, a consumed `objects.all()`, `Find(&rows)`, `ToListAsync()`, `::all()`, `@x = Model.all`, Diesel `load`, in Java, Kotlin, JavaScript/TypeScript, Python, Go, C#, PHP, Ruby and Rust; a limit, take, page or slice in the statement, or `LIMIT` in the query, is not reported; nor is a lazy query kept in a local name or returned to the framework, or a JavaScript call on the application's own service (CWE-400) |
 | AUDIT-001 | A handler or service that deletes a record, or changes an account's role, status, enabled/active flag, permissions or owner, without the audit call its own file makes for its other changes, in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; registration, import, housekeeping deletes (sessions, tokens) and calls into a service that may audit are not reported (CWE-778) |
+| SSRF-001 | A request sent to an address a user can choose -- a saved webhook or callback URL, a URL field of a request body, a parameter named for one -- with no check of where it leads (CWE-918), in JavaScript/TypeScript, Python, Java and Kotlin. **Go, PHP, C# and Ruby are not covered by this rule:** there, nox reports an address only when it can follow it from the request to a call it knows (TAINT-006), not one that was saved first |
 | UPLOAD-001 | An uploaded file, bytes read from it or the raw request body written to the server's filesystem in Python, JavaScript/TypeScript or Java, with no extension, content-type, magic-byte or allowlist check in the function (CWE-434) |
 | FILEPATH-001 | A file created, overwritten or appended to under the function's own base directory joined with a name it was handed -- a parameter (or a property of one, such as `dto.memoName` or an upload's `originalname`), a request field or the uploaded file's client-side name -- with no leaf reduction (`basename`, `getFileName`, `secure_filename`) or containment check (`normalize().startsWith`, `path.relative`, `filepath.IsLocal`), in JavaScript/TypeScript, Python, Java, Kotlin, Go, C#, PHP and Ruby; identifiers (ids, keys, numeric or UUID parameters), generated names, a whole path handed in, and CLI/example/script code are not reported (CWE-73) |
+| ARCHIVE-001 | An archive entry (tar or zip) written to a path built from its name with no check that the path stays inside the destination (CWE-22). Go reads `archive/tar` and `archive/zip` through the syntax tree, including a write or a check in a helper in the same file. Python (`tarfile`, `zipfile`; `tarfile` `extract`/`extractall` without a `filter`, or with `fully_trusted`), Java and Kotlin (`java.util.zip`, Commons Compress), JavaScript/TypeScript (`unzipper`, `yauzl`, `adm-zip`, `tar-stream`), C# (`ZipArchiveEntry.FullName`), PHP (`ZipArchive`) and Ruby (rubyzip, `Gem::Package::TarReader`) are read lexically. Extraction through an `*os.Root`, a base name, `securejoin`, or a check on the canonical or real path (Go: after `filepath.EvalSymlinks`) is not reported; nor is a path returned by a helper nox cannot read from the file (another file or package) given the destination and the name, nor a write a taint flow already reports as CWE-22 on the same line |
+| ARCHIVE-002 | Archive extraction that checks entry paths as text (a prefix test after a join, a relative-path or locality test, a `..` test) while also creating symbolic or hard links from the archive (CWE-59): the check describes the path, not what the file system resolves it to. Same languages as ARCHIVE-001. Not reported when the extraction creates no links, checks the canonical or real path, or goes through an `*os.Root` |
 | CRYPTO-004 | A credential kept in a database column as it came: a password column (SQLAlchemy, Django, JPA/Hibernate, TypeORM, Mongoose, Sequelize, Prisma, GORM, EF Core, Doctrine, Laravel or Rails migration, or a CREATE TABLE) in a repository that hashes no password anywhere, or a password reset, invite or verification token, API key, client/webhook/TOTP secret or third-party password whose model neither hashes nor encrypts it and that no line in the repository digests on its way in (CWE-256) |
-| CRYPTO-005 | A padding oracle: a catch clause for a padding error (`BadPaddingException`, a `PaddingError` type), or a condition on a caught error that tests it for a padding failure (`bad decrypt`, `wrong final block length`, "Padding is incorrect"), answered on its own by a return, throw or response, so a client can tell a padding failure from any other and decrypt CBC ciphertext byte by byte; all source languages (CWE-203) |
+| CRYPTO-005 | A padding oracle: a catch clause for a padding error (`BadPaddingException`, a `PaddingError` type), or a condition on a caught error that tests it for a padding failure (`bad decrypt`, `wrong final block length`, "Padding is incorrect"), answered on its own by a return, throw, response or page message, or a framework handler for the padding exception (Spring `@ExceptionHandler`, Micronaut `@Error`, a JAX-RS `ExceptionMapper`), so a client can tell a padding failure from any other and decrypt CBC ciphertext byte by byte; all source languages (CWE-203, and CWE-649 unless a MAC check always runs before the decryption) |
 
 ## Configuration
 
@@ -645,6 +651,7 @@ Scan Flags:
   --no-osv                 Disable OSV.dev vulnerability lookups (offline mode)
   --no-cache               No-op; accepted for compatibility (scans are never cached)
   --changed-since string   Only scan files changed since git ref
+  --sarif-gating-only      Only findings that fail the scan in results.sarif; all in results.full.sarif
 
 Show Flags:
   --severity string        Filter by severity (comma-separated: critical,high,medium,low,info)
@@ -792,8 +799,9 @@ plugins:
     - nox/ai-eval
     - nox/depconfusion
   registries:
-    # Project-level registry overrides; merged with the official source.
-    # Use `name=url` to assign a name.
+    # Used only by `nox install --project-registries`, for that install;
+    # `nox scan` never uses them. Add a registry you trust with
+    # `nox registry add`.
     - acme=https://registry.acme.internal/nox/index.json
 ```
 
@@ -835,8 +843,11 @@ the release's `checksums.txt` + Sigstore bundle, verifies the bundle
 against the plugin's `release.yml` workflow OIDC subject, and
 confirms the artifact's SHA-256 is listed in the signed checksums.
 Install fails closed unless either Cosign keyless **or** an in-tool
-Ed25519 signature passes; operators bypass with `--allow-unverified`
-or `plugins.trust_policy: permissive` in `.nox.yaml`. See
+Ed25519 signature from a key in the keyring
+(`$NOX_HOME/trust/keyring.json`) passes; operators
+bypass with `--allow-unverified` or `NOX_PLUGIN_TRUST_POLICY=permissive`.
+The policy is the operator's: `plugins.trust_policy` in a project's
+`.nox.yaml` is not applied. See
 [`docs/marketplace.md`](docs/marketplace.md) for the trust model
 details.
 

@@ -253,6 +253,68 @@ install_plugins() {
   fi
 }
 
+# --- Reports of an earlier run ---
+
+# remove_older_reports deletes the reports this scan is asked to write. A scan
+# that stops leaves them out, and an older one in their place would be counted,
+# posted, or uploaded by a later step as the result for this commit (#1432).
+# Reports of other formats stay: another step may have written them.
+remove_older_reports() {
+  local format="$1" output_dir="$2" name failed=0
+  local names=(findings.json ai.inventory.json)
+  [[ "${format}" != *sarif* && "${format}" != *all* ]] || names+=(results.sarif results.full.sarif)
+  [[ "${format}" != *cdx* && "${format}" != *all* ]] || names+=(sbom.cdx.json)
+  [[ "${format}" != *spdx* && "${format}" != *all* ]] || names+=(sbom.spdx.json)
+  [[ "${format}" != *html* && "${format}" != *all* ]] || names+=(report.html)
+
+  for name in "${names[@]}"; do
+    if ! rm -f "${output_dir}/${name}"; then
+      echo "::error::Cannot remove ${output_dir}/${name}, left by an earlier run. It could be taken for the result of this scan."
+      failed=1
+    fi
+  done
+  [[ "${failed}" -eq 0 ]] || exit 2
+}
+
+# --- SARIF scope ---
+
+# check_sarif_findings stops the step on a misspelt setting before anything
+# runs.
+check_sarif_findings() {
+  case "$1" in
+    auto|gating|all) ;;
+    *)
+      echo "::error::sarif-findings must be auto, gating or all, not '$1'"
+      exit 2
+      ;;
+  esac
+}
+
+# sarif_gating_only succeeds when results.sarif should hold only the findings
+# that fail the scan. GitHub opens a review thread for every finding a pull
+# request uploads, and a repository that requires resolved conversations then
+# refuses the merge although nox passed (#1401).
+sarif_gating_only() {
+  local scope="$1" format="$2" install_dir="$3"
+
+  case "${scope}" in
+    all) return 1 ;;
+    gating) ;;
+    *) [[ "${GITHUB_REF:-}" == refs/pull/* ]] || return 1 ;;
+  esac
+  [[ "${format}" == *sarif* || "${format}" == *all* ]] || return 1
+
+  # The version input may name a release from before the flag. -h exits 2, so
+  # its output is read first: in a pipeline, pipefail would call every release
+  # too old.
+  local help
+  help=$("${install_dir}/nox" scan -h 2>&1 || true)
+  if [[ "${help}" != *-sarif-gating-only* ]]; then
+    echo "::warning::This nox release cannot limit results.sarif to the findings that fail the scan; it holds all of them."
+    return 1
+  fi
+}
+
 # --- Run scan ---
 
 run_scan() {
@@ -290,12 +352,19 @@ run_scan() {
   if [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
     extra_args+=(--fail-on-degraded)
   fi
-  "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" "${extra_args[@]}" || exit_code=$?
+  local gating_only=false
+  if sarif_gating_only "${INPUT_SARIF_FINDINGS:-auto}" "${format}" "${install_dir}"; then
+    gating_only=true
+    extra_args+=(--sarif-gating-only)
+  fi
+  # ${extra_args[@]+...}: an empty array under set -u, even in bash 3.2 (macOS).
+  "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" ${extra_args[@]+"${extra_args[@]}"} || exit_code=$?
 
   # Set outputs.
   echo "exit-code=${exit_code}" >> "${GITHUB_OUTPUT}"
 
-  # Count findings from findings.json if it exists.
+  # Count findings from findings.json if this scan wrote it. Without it the
+  # count stays empty: 0 is the count of a clean scan.
   #
   # grep -c prints the count but EXITS 1 when there are zero matches, so a
   # `|| echo "0"` fallback would fire on top of grep's own "0" and make
@@ -303,25 +372,43 @@ run_scan() {
   # emits a bare second line and fails the whole step with
   # "Unable to process file command 'output' ... Invalid format '0'" — i.e. the
   # action broke on every repository whose scan produced no findings. Swallow
-  # grep's exit status instead and default an empty result (unreadable file) to
-  # 0, so findings_count is always a single clean integer.
-  local findings_count=0
-  if [[ -f "${output_dir}/findings.json" ]]; then
+  # grep's exit status instead, so findings_count is one clean integer, or empty
+  # if the file cannot be read.
+  local findings_count=""
+  local incomplete=false
+  if grep -Eq '"kind": *"analyzer_panic"' "${output_dir}/findings.json" 2>/dev/null; then
+    incomplete=true # an analyzer stopped: the count would be too low (#1435)
+  elif [[ -f "${output_dir}/findings.json" ]]; then
     findings_count=$(grep -c '"RuleID"' "${output_dir}/findings.json" 2>/dev/null || true)
-    findings_count=${findings_count:-0}
     echo "findings-file=${output_dir}/findings.json" >> "${GITHUB_OUTPUT}"
   fi
   echo "findings-count=${findings_count}" >> "${GITHUB_OUTPUT}"
 
-  if [[ -f "${output_dir}/results.sarif" ]]; then
+  if [[ "${format}" == *sarif* || "${format}" == *all* ]] && [[ "${incomplete}" == "false" && -f "${output_dir}/results.sarif" ]]; then
     echo "sarif-file=${output_dir}/results.sarif" >> "${GITHUB_OUTPUT}"
+  fi
+
+  # What results.sarif leaves out is counted in the job summary.
+  local sarif_left_out=0
+  if [[ "${incomplete}" == "false" && "${gating_only}" == "true" && -f "${output_dir}/results.full.sarif" ]]; then
+    local in_full in_sarif
+    in_full=$(grep -c '"ruleId"' "${output_dir}/results.full.sarif" || true)
+    in_sarif=$(grep -c '"ruleId"' "${output_dir}/results.sarif" || true)
+    sarif_left_out=$((${in_full:-0} - ${in_sarif:-0}))
+    echo "sarif-full-file=${output_dir}/results.full.sarif" >> "${GITHUB_OUTPUT}"
   fi
 
   # Job summary.
   {
     echo "### Nox Security Scan"
     echo ""
-    if [[ "${exit_code}" -eq 0 ]]; then
+    if [[ "${incomplete}" == "true" ]]; then
+      echo ":x: **Incomplete: a check stopped on a defect in nox. The report has what the others found; its meta.degradations names the file**"
+    elif [[ -z "${findings_count}" ]]; then
+      echo ":x: **No report: the scan stopped with exit code ${exit_code}, so its findings are unknown**"
+    elif [[ "${exit_code}" -eq 0 && "${findings_count}" -gt 0 ]]; then
+      echo ":white_check_mark: **${findings_count} finding(s), none of which fail the scan**"
+    elif [[ "${exit_code}" -eq 0 ]]; then
       echo ":white_check_mark: **No findings detected**"
     else
       echo ":warning: **${findings_count} finding(s) detected**"
@@ -332,16 +419,20 @@ run_scan() {
     echo "| **Path** | \`${scan_path}\` |"
     echo "| **Format** | ${format} |"
     echo "| **Output** | \`${output_dir}/\` |"
-    echo "| **Findings** | ${findings_count} |"
+    echo "| **Findings** | ${findings_count:-unknown} |"
+    if [[ "${sarif_left_out}" -gt 0 ]]; then
+      echo ""
+      echo "\`results.sarif\` holds only the findings that fail the scan. ${sarif_left_out} more are in \`results.full.sarif\`. Set \`sarif-findings: all\` to upload everything."
+    fi
   } >> "${GITHUB_STEP_SUMMARY}"
 
   # Handle exit code.
   case "${exit_code}" in
     0)
-      echo "Scan completed — no findings."
+      echo "Scan completed — ${findings_count:-unknown} finding(s), none of which fail the scan."
       ;;
     1)
-      echo "Scan completed — ${findings_count} finding(s) detected."
+      echo "Scan completed — ${findings_count:-unknown} finding(s) detected."
       if [[ "${fail_on_findings}" != "true" ]]; then
         exit_code=0
       fi
@@ -352,7 +443,9 @@ run_scan() {
       # reader looking for a crash that did not happen: the scan ran and wrote
       # its reports, but a check could not complete. nox names the specific
       # degradations on stderr; point at them rather than restating the code.
-      if [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
+      if [[ "${incomplete}" == "true" ]]; then
+        echo "::error::Nox is incomplete: a check stopped on a defect in nox. See the [degraded] lines above and meta.degradations in findings.json."
+      elif [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
         echo "::error::Nox exited 2 — either a scan error, or a check did not complete while fail-on-degraded is set. See the [degraded] lines above and meta.degradations in findings.json."
       else
         echo "::error::Nox scan failed with exit code 2"
@@ -395,6 +488,9 @@ annotate_pr() {
 
 main() {
   local platform version
+
+  remove_older_reports "${INPUT_FORMAT}" "${INPUT_OUTPUT}"
+  check_sarif_findings "${INPUT_SARIF_FINDINGS:-auto}"
 
   platform="$(detect_platform)"
   version="$(resolve_version "${INPUT_VERSION}")"

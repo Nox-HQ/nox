@@ -41,6 +41,7 @@ import (
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // randDraw is one way a language spells a predictable draw. Group 1 of re is
@@ -137,13 +138,14 @@ func scanInsecureRandomLang(fs *findings.FindingSet, art discovery.Artifact, con
 	var vars []string
 	for _, re := range l.rngDecl {
 		for _, m := range re.FindAllSubmatch(masked, -1) {
-			vars = append(vars, regexp.QuoteMeta(string(m[1])))
+			vars = append(vars, srcfile.Quote(string(m[1])))
 		}
 	}
 	var rngCall *regexp.Regexp
 	if len(vars) > 0 && l.rngCall != nil {
 		rngCall = l.rngCall(strings.Join(vars, "|"))
 	}
+	uses := newUses(content, masked, stmts, false)
 	reported := map[int]bool{}
 	for si, st := range stmts {
 		if st.header {
@@ -193,7 +195,7 @@ func scanInsecureRandomLang(fs *findings.FindingSet, art discovery.Artifact, con
 				}
 			}
 			if target != "" {
-				names = append(names, forwardUses(content, masked, stmts, si, target, false)...)
+				names = append(names, uses.of(target, si, st.depth)...)
 			}
 			names = append(names, randEnclosing(masked, stmts, si, l, text[:d.at])...)
 			shape := shapeOf(args, tail)

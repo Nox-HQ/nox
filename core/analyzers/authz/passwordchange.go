@@ -10,6 +10,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	nsource "github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHN-006, THE PROPOSITION.
@@ -278,7 +279,7 @@ func localHashName(lang lexctx.Lang, code string, at int) string {
 // a local that only feeds a lookup does not.
 func flowsToWrite(code string, decl, end int, name string) bool {
 	rest := code[decl:end]
-	nameRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
+	nameRe := regexp.MustCompile(`\b` + srcfile.Quote(name) + `\b`)
 	for _, m := range updateCallRe.FindAllStringIndex(rest, -1) {
 		open := strings.IndexByte(rest[m[0]:m[1]], '(')
 		if open < 0 {
@@ -297,7 +298,7 @@ func flowsToWrite(code string, decl, end int, name string) bool {
 			}
 		}
 	}
-	return regexp.MustCompile(`\.\s*\w+\s*=\s*(?:await\s+)?` + regexp.QuoteMeta(name) + `\b`).MatchString(rest)
+	return regexp.MustCompile(`\.\s*\w+\s*=\s*(?:await\s+)?` + srcfile.Quote(name) + `\b`).MatchString(rest)
 }
 
 // balanced returns the text inside the parenthesis opening at open.

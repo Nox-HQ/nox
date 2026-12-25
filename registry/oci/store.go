@@ -25,6 +25,24 @@ const (
 // ErrDigestMismatch indicates the downloaded artifact digest does not match expected.
 var ErrDigestMismatch = errors.New("downloaded artifact digest does not match expected")
 
+// TrustError is returned by Fetch when the store's trust policy refuses an
+// artifact. The refusal comes before the artifact is unpacked or made
+// executable, so a refused artifact leaves nothing runnable behind. Result
+// holds the verification, with the violations that refused it.
+type TrustError struct {
+	Plugin  string
+	Version string
+	Result  trust.VerifyResult
+}
+
+func (e *TrustError) Error() string {
+	msgs := make([]string, 0, len(e.Result.Violations))
+	for _, v := range e.Result.Violations {
+		msgs = append(msgs, v.Message)
+	}
+	return fmt.Sprintf("%s@%s refused by the trust policy: %s", e.Plugin, e.Version, strings.Join(msgs, "; "))
+}
+
 // InstalledArtifact describes a fetched and verified artifact in the local cache.
 type InstalledArtifact struct {
 	PluginName   string
@@ -200,11 +218,20 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 				Field:   "cosign_signature",
 				Message: fmt.Sprintf("downloading checksums.txt: %v", fetchErr),
 			})
+		} else if pinnedIdentity, pinnedIssuer, pinned := trust.PinnedReleaseIdentity(name, artifact.CosignCertIdentityRegexp, artifact.CosignOIDCIssuer); !pinned {
+			// The identity comes from the same index entry as the
+			// artifact, so it is not the index's to choose: only the
+			// release workflow of the plugin's own nox-hq repository is
+			// checked, and nothing else raises the trust level.
+			verifyResult.Violations = append(verifyResult.Violations, trust.Violation{
+				Field:   "cosign_signature",
+				Message: fmt.Sprintf("keyless signer identity %q is not the release workflow of %s's own nox-hq repository", artifact.CosignCertIdentityRegexp, name),
+			})
 		} else {
 			params := trust.CosignVerifyParams{
 				ArtifactPath:              checksumsPath,
-				CertificateIdentityRegexp: artifact.CosignCertIdentityRegexp,
-				CertificateOIDCIssuer:     artifact.CosignOIDCIssuer,
+				CertificateIdentityRegexp: pinnedIdentity,
+				CertificateOIDCIssuer:     pinnedIssuer,
 			}
 			if artifact.CosignBundleURL != "" {
 				params.BundlePath, fetchErr = s.downloadSignature(ctx, artifact.CosignBundleURL)
@@ -239,7 +266,7 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 					verifyResult.Level = trust.TrustCommunity
 				}
 				verifyResult.SignatureValid = true
-				verifyResult.SignerName = "cosign-keyless:" + artifact.CosignCertIdentityRegexp
+				verifyResult.SignerName = "cosign-keyless:" + pinnedIdentity
 				// Re-enforce policy after promotion: VerifyArtifact ran
 				// Policy.Enforce when level was still TrustUnverified
 				// (cosign hadn't been consulted yet) and may have
@@ -251,7 +278,15 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 		}
 	}
 
-	// 7. Detect format and extract/set executable.
+	// 7. Enforce the trust policy before anything is unpacked or made
+	// executable. A policy that requires any trust refuses here, so no
+	// caller can run, or forget to check, an artifact it refuses. The
+	// permissive policy records violations without refusing.
+	if s.verifier.Policy().MinLevel > trust.TrustUnverified && len(verifyResult.Violations) > 0 {
+		return nil, &TrustError{Plugin: name, Version: ve.Version, Result: verifyResult}
+	}
+
+	// 8. Detect format and extract/set executable.
 	format, err := DetectFormat(blobPath)
 	if err != nil {
 		return nil, fmt.Errorf("detecting format: %w", err)
@@ -270,10 +305,14 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 	}
 
 	switch format {
-	case FormatTarGz:
+	case FormatTarGz, FormatZip:
+		extract := ExtractTarGz
+		if format == FormatZip {
+			extract = ExtractZip // GoReleaser's Windows packaging (#1333)
+		}
 		extractDir := s.extractPath(artifact.Digest)
 		if _, err := os.Stat(extractDir); os.IsNotExist(err) {
-			if _, err := ExtractTarGz(blobPath, extractDir); err != nil {
+			if _, err := extract(blobPath, extractDir); err != nil {
 				return nil, fmt.Errorf("extracting artifact: %w", err)
 			}
 		}
@@ -282,6 +321,9 @@ func (s *Store) fetchArtifact(ctx context.Context, name string, ve *registry.Ver
 		// plugin's repo (e.g. "nox-plugin-taint-analysis"), not its short
 		// registry name, so a fixed base-name guess misses it.
 		installed.BinaryPath = findPluginBinary(extractDir, name)
+		if installed.BinaryPath == "" {
+			return nil, fmt.Errorf("artifact for %s holds no plugin executable", name)
+		}
 
 	case FormatRawBinary:
 		if err := SetExecutable(blobPath); err != nil {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nox-hq/nox-core/degrade"
@@ -310,9 +311,47 @@ func LoadFindingsFile(path string) ([]findings.Finding, error) {
 	return rep.Findings, nil
 }
 
+// AnalyzerPanic is the kind of degradation that records an analyzer that panicked on
+// a file. What it would have found there is missing from the report.
+const AnalyzerPanic = "analyzer_panic"
+
+// Incomplete is the error of a report in which analyzers stopped, or nil for none.
+func Incomplete(stopped []string) error {
+	if len(stopped) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the scan is incomplete, which is a defect in nox: %s. Until it is fixed, scan.exclude in .nox.yaml can leave the file out", strings.Join(stopped, "; "))
+}
+
+// Incomplete is the error that keeps an incomplete report from being read as a
+// complete one, or nil.
+func (r JSONReport) Incomplete() error {
+	var stopped []string
+	for _, d := range r.Meta.Degradations {
+		if d.Kind == AnalyzerPanic {
+			stopped = append(stopped, d.Detail)
+		}
+	}
+	return Incomplete(stopped)
+}
+
 // LoadFindingsFileReport reads a findings.json and returns the whole report, for
-// a caller that needs more than the raw findings — e.g. ActiveFindings().
+// a caller that needs more than the raw findings — e.g. ActiveFindings(). An
+// incomplete report is an error (see LoadPartialFindingsFile).
 func LoadFindingsFileReport(path string) (JSONReport, error) {
+	rep, err := LoadPartialFindingsFile(path)
+	if err == nil {
+		err = rep.Incomplete()
+	}
+	if err != nil {
+		return JSONReport{}, err
+	}
+	return rep, nil
+}
+
+// LoadPartialFindingsFile is LoadFindingsFileReport for a caller that says itself
+// which of the report's checks did not complete.
+func LoadPartialFindingsFile(path string) (JSONReport, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // caller-supplied scan artifact
 	if err != nil {
 		return JSONReport{}, err
@@ -338,7 +377,7 @@ func LoadPreviousFindings(path string) (prev []findings.Finding, have bool, warn
 		if os.IsNotExist(err) {
 			return nil, false, ""
 		}
-		return nil, false, fmt.Sprintf("previous run %s is unreadable (%v); treating it as absent", path, err)
+		return nil, false, fmt.Sprintf("previous run %s cannot be used (%v); treating it as absent", path, err)
 	}
 	return rep.Findings, true, ""
 }

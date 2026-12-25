@@ -33,9 +33,9 @@ func pluginArchive(body []byte) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	// Named exactly after the plugin, the one name findPluginBinary resolves
-	// on every OS: Windows reports no execute bits, so its executable search
-	// finds nothing there.
+	// Named exactly after the plugin. The archive has no .exe, so on Windows
+	// findPluginBinary finds no program and falls back to this name, which
+	// is the file the test then reads.
 	_ = tw.WriteHeader(&tar.Header{Name: "threat-model", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()
@@ -82,9 +82,7 @@ func TestPluginUpdateRestoresAMissingBinary(t *testing.T) {
 	srv := servePluginArtifact(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	if err := os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
@@ -131,7 +129,7 @@ func TestPluginListFlagsAChangedBinary(t *testing.T) {
 	srv := servePluginArtifact(t)
 	setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)
@@ -161,7 +159,7 @@ func TestPluginRestoreRefusesChangedRegistryBytes(t *testing.T) {
 	srv, setArtifact := servePluginArtifactMutable(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)
@@ -200,7 +198,7 @@ func TestPluginRestoreOfALegacyInstallWarnsAndFetches(t *testing.T) {
 	srv := servePluginArtifact(t)
 	dir := setupPluginTestState(t, srv)
 	work := t.TempDir()
-	_ = os.WriteFile(filepath.Join(work, ".nox.yaml"), []byte("plugins:\n  trust_policy: permissive\n"), 0o600)
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
 	t.Chdir(work)
 	if code := runPlugin([]string{"install", "nox/threat-model@0.2.2"}); code != 0 {
 		t.Fatalf("install: exit %d", code)

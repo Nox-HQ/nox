@@ -10,6 +10,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	nsource "github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHN-006 for Go, C#, PHP, Ruby, Kotlin and Java: the proposition and the
@@ -590,7 +591,7 @@ func hashLocals(lang lexctx.Lang, body string) map[string]bool {
 
 func mentionsLocal(s string, locals map[string]bool) bool {
 	for n := range locals {
-		if regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(n) + `\b`).MatchString(s) {
+		if regexp.MustCompile(`(?:^|[^\w$])` + srcfile.Quote(n) + `\b`).MatchString(s) {
 			return true
 		}
 	}

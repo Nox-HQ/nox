@@ -575,8 +575,8 @@ func TestRuleIsRegistered(t *testing.T) {
 	if len(rs) != 4 {
 		t.Fatalf("expected 4 rules, got %d", len(rs))
 	}
-	if r, ok := (&Analyzer{}).Rules().ByID(paddingOracleRuleID); !ok || r.Metadata["cwe"] != "CWE-203" {
-		t.Errorf("%s missing from the catalogue or not CWE-203", paddingOracleRuleID)
+	if r, ok := (&Analyzer{}).Rules().ByID(paddingOracleRuleID); !ok || r.Metadata["cwe"] != "CWE-203, CWE-649" {
+		t.Errorf("%s missing from the catalogue or not CWE-203 and CWE-649", paddingOracleRuleID)
 	}
 	if r, ok := (&Analyzer{}).Rules().ByID(pwHashRuleID); !ok || r.Metadata["cwe"] != "CWE-916" {
 		t.Errorf("%s missing from the catalogue or not CWE-916", pwHashRuleID)

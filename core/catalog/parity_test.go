@@ -9,9 +9,11 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/analyzers/appconfig"
+	"github.com/nox-hq/nox/core/analyzers/archiveextract"
 	"github.com/nox-hq/nox/core/analyzers/audittrail"
 	"github.com/nox-hq/nox/core/analyzers/codeeval"
 	"github.com/nox-hq/nox/core/analyzers/credstore"
+	"github.com/nox-hq/nox/core/analyzers/csvinject"
 	"github.com/nox-hq/nox/core/analyzers/deserial"
 	"github.com/nox-hq/nox/core/analyzers/filectl"
 	"github.com/nox-hq/nox/core/analyzers/outbound"
@@ -98,6 +100,8 @@ func analyzerRuleSets(t *testing.T) map[string]*rules.RuleSet {
 		"shellcmd":       shellcmd.NewAnalyzer().Rules(),
 		"outbound":       outbound.NewAnalyzer().Rules(),
 		"pathjoin":       pathjoin.NewAnalyzer().Rules(),
+		"archiveextract": archiveextract.NewAnalyzer().Rules(),
+		"csvinject":      csvinject.NewAnalyzer().Rules(),
 		"xmlentity":      xmlentity.NewAnalyzer().Rules(),
 		"sqltext":        sqltext.NewAnalyzer().Rules(),
 		"deserial":       deserial.NewAnalyzer().Rules(),

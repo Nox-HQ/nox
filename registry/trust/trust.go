@@ -16,7 +16,10 @@ type Level int
 const (
 	// TrustUnverified indicates no valid signature was found.
 	TrustUnverified Level = iota
-	// TrustCommunity indicates a valid signature from a key NOT in the keyring.
+	// TrustCommunity indicates a publisher identity nox itself pins: a
+	// keyless signature from an official nox-hq release workflow. An Ed25519
+	// signature from a key that is not in the keyring does NOT reach it, since
+	// that key comes from the same index entry as the signature.
 	TrustCommunity
 	// TrustVerified indicates a valid signature from a key IN the keyring.
 	TrustVerified

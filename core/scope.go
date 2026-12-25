@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -66,6 +67,8 @@ var analyzerScope = map[string]struct {
 	"shellcmd":       {ScopeCode, []string{"CMDI-*"}},
 	"outbound":       {ScopeCode, []string{"SSRF-*"}},
 	"pathjoin":       {ScopeCode, []string{"PATH-*"}},
+	"archiveextract": {ScopeCode, []string{"ARCHIVE-*"}},
+	"csvinject":      {ScopeCode, []string{"CSVINJ-*"}},
 	"xmlentity":      {ScopeCode, []string{"XXE-*"}},
 	"sqltext":        {ScopeCode, []string{"SQLI-*"}},
 	"deserial":       {ScopeCode, []string{"DESER-*"}},
@@ -79,6 +82,16 @@ var analyzerScope = map[string]struct {
 	"data":           {ScopeData, []string{"DATA-*"}},
 	"slop":           {ScopeSupplyChain, []string{"SLOP-*"}},
 	"provenance":     {ScopeSupplyChain, []string{"PROV-*"}},
+}
+
+// Analyzers are the analyzers of a scan, each with the patterns of the rule IDs it
+// reports.
+func Analyzers() map[string][]string {
+	out := make(map[string][]string, len(analyzerScope))
+	for name, a := range analyzerScope {
+		out[name] = slices.Clone(a.rulePatterns)
+	}
+	return out
 }
 
 // ScopeSet is the set of scopes a scan runs. The zero value is a full scan.

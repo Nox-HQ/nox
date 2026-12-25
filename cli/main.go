@@ -580,6 +580,8 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// artifact now. A scan that does not ask is byte-identical to before.
 	scanFS.StringVar(&evidenceOutFlag, "evidence-out", "", "write the replayable evidence behind this scan to a JSON file (see `nox replay`)")
 	scanFS.StringVar(&hypothesesOutFlag, "emit-hypotheses", "", "write the active-testing questions this scan raises to a JSON file (see `nox attack run --plan`). Emits only; the scan stays read-only.")
+	var sarifGatingFlag bool
+	scanFS.BoolVar(&sarifGatingFlag, "sarif-gating-only", false, "write only the findings that fail the scan to results.sarif, and all of them to results.full.sarif. For pull requests, where GitHub opens a review thread for every finding it is sent")
 	var fingerprintVersionFlag string
 	scanFS.StringVar(&fingerprintVersionFlag, "fingerprint-version", "", "fingerprint algorithm version (1 = legacy, line+path+content; 2 = line-independent + path-normalised). Default v2 (line-independent) unless NOX_FINGERPRINT_VERSION is set.")
 	var previousFlag string
@@ -640,6 +642,11 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	formats, err := parseFormats(formatFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+
+	if sarifGatingFlag && (outputDir == stdoutOutput || !slices.Contains(formats, "sarif")) {
+		fmt.Fprintln(os.Stderr, "error: --sarif-gating-only writes results.sarif and results.full.sarif: it needs --format sarif (or all) and an output directory")
 		return 2
 	}
 
@@ -723,6 +730,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	}
 
 	opts := nox.ScanOptions{
+		Partial:            true, // named below, and exit 2
 		Scopes:             scopes,
 		CustomRulesPath:    rulesPath,
 		DisableOSV:         noOSVFlag,
@@ -945,7 +953,24 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 			// Code Scanning upload carried and nothing read: a descriptor is
 			// looked at only through a result that points at it.
 			r := result.SARIFReporter(version)
-			if err := r.WriteToFile(result.Findings, path); err != nil {
+			set := result.Findings
+			if sarifGatingFlag {
+				full := filepath.Join(outputDir, "results.full.sarif")
+				if err := r.WriteToFile(set, full); err != nil {
+					fmt.Fprintf(os.Stderr, "error: writing %s: %v\n", full, err)
+					return 2
+				}
+				failing := gatingFindings(result.PolicyResult, activeFindings)
+				set = findings.NewFindingSet()
+				for i := range failing {
+					set.Add(failing[i])
+				}
+				// Said under --quiet too: a report that leaves findings out
+				// must not pass for a complete one.
+				fmt.Fprintf(os.Stderr, "[report] %s holds the %d finding(s) that fail the scan; all %d are in %s\n",
+					path, len(failing), len(result.Findings.Findings()), full)
+			}
+			if err := r.WriteToFile(set, path); err != nil {
 				fmt.Fprintf(os.Stderr, "error: writing %s: %v\n", path, err)
 				return 2
 			}
@@ -963,6 +988,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 					return 2
 				}
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
+				continue
+			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
 				continue
 			}
 			r := result.CycloneDX(version)
@@ -984,6 +1013,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 					return 2
 				}
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
+				continue
+			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
 				continue
 			}
 			r := sbom.NewSPDXReporter(version)
@@ -1050,6 +1083,11 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// An incomplete scan outranks the findings verdict: a policy gate that
 	// passed on partial results has not actually been satisfied. Applied here,
 	// after reports are written, so CI still gets its artifacts.
+	// An analyzer that panicked is a defect of nox and needs no flag.
+	if stopped := result.Stopped(); len(stopped) > 0 {
+		fmt.Fprintf(os.Stderr, "error: the report is incomplete: %s\n", strings.Join(stopped, "; "))
+		return 2
+	}
 	if len(result.Degradations) > 0 && failOnDegraded {
 		fmt.Fprintf(os.Stderr, "error: %d check(s) did not complete and --fail-on-degraded is set\n",
 			len(result.Degradations))
@@ -1088,14 +1126,10 @@ func validateThresholds(severity, confidence string) error {
 // policy that is every active finding except the two nox itself established are
 // not a problem here: a dependency vulnerability that is not impacting (#1012),
 // and a vendor's published example value, which is documentation and not a
-// credential. With one, the policy decides the exit code and this returns the
-// active findings it was given when it failed.
+// credential. With one, the policy names them.
 func gatingFindings(result *policy.Result, active []findings.Finding) []findings.Finding {
 	if result != nil {
-		if result.ExitCode == 0 {
-			return nil
-		}
-		return active
+		return result.Gating
 	}
 	var gating []findings.Finding
 	for i := range active {

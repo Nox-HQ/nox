@@ -138,6 +138,7 @@ import (
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
 	nsource "github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is the rule this analyzer emits.
@@ -503,6 +504,20 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-798"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          SessionFixationRuleID,
+		Version:     "1.0",
+		Description: "Session fixation: a sign-in writes the user or Spring's security context into the session the request arrived with and does not renew the session id, so an id planted in the victim's browser before login becomes their authenticated session (CWE-384)",
+		Severity:    findings.SeverityMedium,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authentication", "session-management", "owasp-a07"},
+		Remediation: "Give the session a new id at the moment the user is signed in, before writing who they are into it. Servlet and Spring: call request.changeSessionId(), or invoke the configured SessionAuthenticationStrategy's onAuthentication before SecurityContextRepository.saveContext. Express: write req.session.userId inside the req.session.regenerate callback. Django: use django.contrib.auth.login(request, user), or request.session.cycle_key(). aiohttp_session: new_session(request). PHP: session_regenerate_id(true); Laravel: $request->session()->regenerate(). ASP.NET: abandon the old session and expire its cookie, or sign in with cookie authentication. Go: scs RenewToken, Fiber sess.Regenerate. Do the same after a password reset, an invitation or a remember-me cookie signs the user in. To confirm before changing code: note the session cookie, sign in, and check whether the cookie has the same value; if it does, the finding holds.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/384.html",
+			"https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#renew-the-session-id-after-any-privilege-level-change",
+		},
+		Metadata: map[string]string{"cwe": "CWE-384"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          ClientValueRuleID,
 		Version:     "1.0",
 		Description: "Access decision on a client-controlled value: a role- or privilege-like value read from an HTTP header, a cookie or the query string is compared with a string literal to grant or deny access, and any caller can set it (CWE-807)",
@@ -579,7 +594,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	rls, globalLimiter := false, false
 	var csrf csrfDefences
-	var enumerations, passwordChanges, passwordLiterals, clientValues, peerGaps []findings.Finding
+	var enumerations, passwordChanges, passwordLiterals, clientValues, peerGaps, fixations []findings.Finding
+	jsSignedSession := false
 	pyFiles, pyOrder := map[string]*pyFile{}, []string(nil)
 	compiled := &compiledReaders{}
 	var jvmFiles []*jvmFile
@@ -588,6 +604,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	ordered := make([]discovery.Artifact, len(artifacts))
 	copy(ordered, artifacts)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
+	var files srcfile.Reader
+	defer files.Close()
 	for i := range ordered {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -595,10 +613,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		art := ordered[i]
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		if lang, ok := clientValueOnlyLang(ext); ok && art.Type == discovery.Source && !nsource.IsTestPath(art.Path) {
-			if raw, err := os.ReadFile(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
+			if raw, err := files.Next(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
 				clientValues = append(clientValues, scanClientValue(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordChanges = append(passwordChanges, scanPasswordChange(filepath.ToSlash(art.Path), lang, raw)...)
 				passwordLiterals = append(passwordLiterals, scanPasswordLiteral(filepath.ToSlash(art.Path), lang, raw)...)
+				fixations = append(fixations, scanSessionFixation(filepath.ToSlash(art.Path), lang, raw)...)
 				enumerations = append(enumerations, scanAllEnumeration(filepath.ToSlash(art.Path), lang, lang, raw)...)
 			}
 		}
@@ -631,7 +650,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if art.Type != discovery.Source || (!jsExt[ext] && ext != ".py" && ext != ".java" && ext != ".kt") || nsource.IsTestPath(art.Path) {
 			continue
 		}
-		raw, err := os.ReadFile(art.AbsPath)
+		raw, err := files.Next(art.AbsPath)
 		if err != nil || nsource.IsGenerated(raw) {
 			continue
 		}
@@ -661,6 +680,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		enumerations = append(enumerations, scanAllEnumeration(p, enumLang, cvLang, raw)...)
 		clientValues = append(clientValues, scanClientValue(p, cvLang, raw)...)
 		passwordLiterals = append(passwordLiterals, scanPasswordLiteral(p, cvLang, raw)...)
+		fixations = append(fixations, scanSessionFixation(p, cvLang, raw)...)
+		jsSignedSession = jsSignedSession || (jsExt[ext] && jsSignedSessionRe.Match(raw))
 		if ext == ".py" || jsExt[ext] {
 			passwordChanges = append(passwordChanges, scanPasswordChange(p, enumLang, raw)...)
 		} else {
@@ -772,6 +793,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		fs.Add(f)
 	}
 	for _, f := range passwordLiterals {
+		fs.Add(f)
+	}
+	for _, f := range fixations {
+		// A session kept whole in a signed cookie has no id to fix.
+		if jsSignedSession && f.Metadata["language"] == lexctx.LangJavaScript.String() {
+			continue
+		}
 		fs.Add(f)
 	}
 	for _, f := range clientValues {

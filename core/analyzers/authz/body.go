@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // label is the dataflow colour a value carries through a handler body.
@@ -531,7 +533,7 @@ func (b *bodyCtx) targetLabels(target, rhs string, from, to int) map[string]labe
 		src := strings.TrimPrefix(rhs, "await ")
 		isParams, isQuery, isBody := false, false, false
 		for _, r := range b.req {
-			q := `^` + regexp.QuoteMeta(r) + `\s*\??\.\s*`
+			q := `^` + srcfile.Quote(r) + `\s*\??\.\s*`
 			isParams = isParams || regexp.MustCompile(q+`params$`).MatchString(src)
 			isQuery = isQuery || regexp.MustCompile(q+`query$`).MatchString(src)
 			isBody = isBody || regexp.MustCompile(q+`(?:request\s*\.\s*)?body$`).MatchString(src)

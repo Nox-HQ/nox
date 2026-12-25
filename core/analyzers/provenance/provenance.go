@@ -16,7 +16,6 @@ package provenance
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer detects unverifiable dependency provenance.
@@ -63,13 +63,15 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts inspects dependency manifests for unverifiable provenance.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for i := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		art := artifacts[i]
 		base := strings.ToLower(filepath.Base(art.Path))
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			continue
 		}

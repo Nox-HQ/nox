@@ -43,8 +43,10 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 const pwHashRuleID = "CRYPTO-003"
@@ -242,10 +244,37 @@ func digestStarts(fam pwFamily, code string) []int {
 		}
 	}
 	if ctor := digestCtor[fam]; ctor != nil {
+		held := map[string]bool{} // names that hold a digest object
 		for _, m := range ctor.FindAllStringSubmatch(code, -1) {
-			use := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*\.\s*(?:update|digest)\s*\(`)
-			for _, loc := range use.FindAllStringIndex(code, -1) {
-				starts = append(starts, loc[0])
+			held[m[1]] = true
+		}
+		if len(held) > 0 {
+			starts = append(starts, digestUses(code, held)...)
+		}
+	}
+	return starts
+}
+
+// digestUseRe: what stands behind the name of a digest object that is used.
+var digestUseRe = regexp.MustCompile(`\.\s*(?:update|digest)\s*\(`)
+
+// digestUses returns where a name in held is used as a digest object. It reads
+// the code once, however many names there are.
+func digestUses(code string, held map[string]bool) []int {
+	workcount.Add(workcount.UseScan, len(code))
+	var starts []int
+	for _, loc := range digestUseRe.FindAllStringIndex(code, -1) {
+		end := len(strings.TrimRight(code[:loc[0]], " \t\n\f\r"))
+		at := end
+		for at > 0 && isIdentByte(code[at-1]) {
+			at--
+		}
+		workcount.Add(workcount.UseScan, end-at)
+		for ; at < end; at++ {
+			// A name starts at a word boundary, and $ is no word character.
+			boundary := at == 0 || !isPyWordByte(code[at-1])
+			if boundary == isPyWordByte(code[at]) && held[code[at:end]] {
+				starts = append(starts, at)
 			}
 		}
 	}
@@ -320,7 +349,7 @@ func flowsToCredentialDigest(code string, at int) bool {
 	if local == "" {
 		return false
 	}
-	mention := regexp.MustCompile(`\b` + regexp.QuoteMeta(local) + `\b`)
+	mention := regexp.MustCompile(`\b` + srcfile.Quote(local) + `\b`)
 	limit := min(len(code), at+600)
 	for pos, depth := statementEnd(code, at), 0; pos < limit; {
 		next := statementEnd(code, pos+1)
@@ -364,7 +393,7 @@ var assignedNameRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>\[\]
 // that assigns name, or "".
 func assignmentBefore(code string, before int, name string) string {
 	from := max(0, before-600)
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*=[^=]`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(name) + `\s*=[^=]`)
 	locs := re.FindAllStringIndex(code[from:before], -1)
 	if len(locs) == 0 {
 		return ""
@@ -560,7 +589,7 @@ func intValueDepth(code, expr string, depth int) (int, bool) {
 		}
 	}
 	if m := identOnlyRe.FindStringSubmatch(expr); m != nil {
-		def := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*(?::\s*\w+\s*)?=([^=;\n][^;\n]*)`)
+		def := regexp.MustCompile(`\b` + srcfile.Quote(m[1]) + `\s*(?::\s*\w+\s*)?=([^=;\n][^;\n]*)`)
 		if d := def.FindStringSubmatch(code); d != nil {
 			return intValueDepth(code, d[1], depth+1)
 		}

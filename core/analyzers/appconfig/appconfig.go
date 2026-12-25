@@ -13,7 +13,6 @@ package appconfig
 import (
 	"bytes"
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,6 +24,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Rule IDs.
@@ -91,7 +91,7 @@ func (r rule) conf() findings.Confidence {
 
 // allRules is every rule the analyzer reports: settings, cookie flags,
 // signing keys, secret fallbacks in configuration.
-var allRules = append(append(append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...), jwtExpiryRules...), sessionLifetimeRules...)
+var allRules = append(append(append(append(append(append(append(append(append(append(append([]rule{}, builtin...), cookieRules...), signingKeyRules...), secretFallbackRules...), csrfRules...), framingRules...), defaultCredRules...), plainHTTPRules...), identityCookieRules...), jwtExpiryRules...), sessionLifetimeRules...)
 
 var (
 	py   = []lexctx.Lang{lexctx.LangPython}
@@ -249,7 +249,7 @@ var langByExt = map[string]lexctx.Lang{
 var configExt = map[string]bool{".properties": true, ".yml": true, ".yaml": true, ".xml": true}
 
 // triggers is a cheap prefilter: a file that names none of these cannot match.
-var triggers = [][]byte{[]byte("csrf"), []byte("CSRF"), []byte("MIDDLEWARE"), []byte("debug"), []byte("DEBUG"), []byte("rigin"), []byte("CORS"), []byte("cors"), []byte("decode"), []byte("parse"), []byte("Unverified"), []byte("none"), []byte("ookie"), []byte("ession("), []byte("httpOnly"), []byte("httponly"), []byte("HttpOnly"), []byte("SESSION_COOKIE"), []byte("ecret"), []byte("ECRET"), []byte("sign("), []byte("verify("), []byte("encode("), []byte("HMAC"), []byte("SigningKey"), []byte("signWith"), []byte("cookieParser("), []byte("rame-Options"), []byte("RAME-OPTIONS"), []byte("rame-options"), []byte("frameOptions"), []byte("frame-ancestors"), []byte("frameguard"), []byte("xFrameOptions"), []byte("xframe_options_exempt"), []byte("X_FRAME_OPTIONS"), []byte("headers("), []byte("sessionFixation")}
+var triggers = [][]byte{[]byte("csrf"), []byte("CSRF"), []byte("MIDDLEWARE"), []byte("debug"), []byte("DEBUG"), []byte("rigin"), []byte("CORS"), []byte("cors"), []byte("decode"), []byte("parse"), []byte("Unverified"), []byte("none"), []byte("ookie"), []byte("ession("), []byte("httpOnly"), []byte("httponly"), []byte("HttpOnly"), []byte("SESSION_COOKIE"), []byte("ecret"), []byte("ECRET"), []byte("sign("), []byte("verify("), []byte("encode("), []byte("HMAC"), []byte("SigningKey"), []byte("signWith"), []byte("cookieParser("), []byte("rame-Options"), []byte("RAME-OPTIONS"), []byte("rame-options"), []byte("frameOptions"), []byte("frame-ancestors"), []byte("ecurity-Policy"), []byte("ECURITY-POLICY"), []byte("ecurity-policy"), []byte("frameguard"), []byte("xFrameOptions"), []byte("xframe_options_exempt"), []byte("X_FRAME_OPTIONS"), []byte("headers("), []byte("sessionFixation")}
 
 // ScanArtifacts reports the settings across the discovered source files.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
@@ -258,6 +258,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// judged against the registrations of every file, so they wait here.
 	var registry jwtRegistry
 	var pending []pendingJWT
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -274,10 +276,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// APPCFG-014 also reads Spring and Sa-Token YAML and properties, php.ini
 		// and the source files of every language it covers.
 		sessFile, _ := sessionFile(art.Path)
-		if !ok && !extraOK && !configExt[ext] && !credFile && sessFile == sessNone {
+		_, idOnly := identityCookieExtraExt[ext] // only APPCFG-015 reads these
+		if !ok && !extraOK && !configExt[ext] && !credFile && sessFile == sessNone && !idOnly {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil {
 			continue
 		}
@@ -306,6 +309,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			pending = append(pending, js.pending...)
 		}
 		found = append(found, scanSessionLifetime(art.Path, content)...)
+		found = append(found, scanIdentityCookies(art.Path, content)...)
 		for _, f := range found {
 			fs.Add(f)
 		}
@@ -329,6 +333,7 @@ func scanSourceFile(path string, lang lexctx.Lang, content []byte) []findings.Fi
 	out := append(scanFilePatterns(path, lang, content), scanDefaultCred(path, content, lang, true)...)
 	out = append(out, scanSecretFallbackCode(path, lang, content)...)
 	out = append(out, scanCORSReflection(path, lang, content)...)
+	out = append(out, scanDjangoFraming(path, lang, content)...)
 	return append(out, scanPlainHTTPCred(path, lang, content)...)
 }
 

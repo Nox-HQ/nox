@@ -18,7 +18,6 @@ package codeeval
 
 import (
 	"context"
-	"os"
 	"regexp"
 	"strings"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleID is CODEINJ-001.
@@ -68,6 +68,8 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // ScanArtifacts reports evaluators given non-constant text.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -76,7 +78,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if specs[lang] == nil || skipped(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
@@ -204,7 +206,7 @@ func allowlisted(lines []string, i int, arg string) bool {
 	if m == nil {
 		return false
 	}
-	v := regexp.QuoteMeta(m[1])
+	v := srcfile.Quote(m[1])
 	check := regexp.MustCompile(`\b` + v + `\s+in\s*[(\[{]\s*["']|\[\s*["'][^\]]*\]\s*\.\s*includes\s*\(\s*` + v +
 		`\s*\)|\b` + v + `\s*===?\s*["']`)
 	return check.MatchString(strings.Join(lines[max(0, i-3):i+1], "\n"))

@@ -239,3 +239,17 @@ func TestSevClass(t *testing.T) {
 		}
 	}
 }
+
+// Without a finding the page says so; it has to say, too, that an analyzer that
+// panicked could not look.
+func TestGenerateStopped(t *testing.T) {
+	r := NewReporter("test")
+	r.Stopped = []string{"the odd analyzer stopped on <a>.go: panic"}
+	data, err := r.Generate(findings.NewFindingSet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Incomplete: the odd analyzer stopped on &lt;a&gt;.go: panic") {
+		t.Error("the page does not say that the report is incomplete")
+	}
+}

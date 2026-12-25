@@ -31,6 +31,19 @@ const (
 	// DedupVisit is findings visited while deduplicating a file's findings:
 	// one per candidate an anchor is compared with.
 	DedupVisit
+	// ValueScan is bytes read to follow a value from a shell command back to
+	// where it is bound, and to see that nothing sets it again.
+	ValueScan
+	// UseScan is bytes read to find where a name is used -- a random value, a
+	// digest object, an import -- plus one per name or place such a search
+	// compares.
+	UseScan
+	// CookieScan is bytes read to follow the value of a cookie back through
+	// brackets, statements and locals to what it states.
+	CookieScan
+	// Rescan is bytes read to look through a file for one finding, call or
+	// name: a second search for the same thing has to come from an index.
+	Rescan
 	numKinds
 )
 
@@ -86,6 +99,14 @@ func (k Kind) String() string {
 		return "data: URI search bytes"
 	case DedupVisit:
 		return "dedup visits"
+	case ValueScan:
+		return "value scan bytes"
+	case UseScan:
+		return "use scan bytes"
+	case CookieScan:
+		return "cookie scan bytes"
+	case Rescan:
+		return "rescanned bytes"
 	}
 	return "unknown"
 }

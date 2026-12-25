@@ -3,6 +3,8 @@ package filectl
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // resolver follows a write's path argument back to base + leaf inside one
@@ -263,7 +265,7 @@ func topLevel(e string, at int) bool {
 func (r *resolver) assigned(name string) string {
 	name = strings.TrimPrefix(name, "$")
 	body := r.code[r.from:r.upTo]
-	re := regexp.MustCompile(`(?:^|[^\w.$>])\$?` + regexp.QuoteMeta(name) + `\s*(?::\s*[\w.<>\[\]|? ]+?)?\s*(?::=|=)\s*`)
+	re := regexp.MustCompile(`(?:^|[^\w.$>])\$?` + srcfile.Quote(name) + `\s*(?::\s*[\w.<>\[\]|? ]+?)?\s*(?::=|=)\s*`)
 	locs := re.FindAllStringIndex(body, -1)
 	for i := len(locs) - 1; i >= 0; i-- {
 		start := locs[i][1]

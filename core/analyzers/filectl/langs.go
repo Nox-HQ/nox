@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // write is one call that creates, overwrites or appends to a file.
@@ -571,7 +572,7 @@ func rbFunctions(code string) []fn {
 		} else {
 			list = code[m[4]:m[5]]
 		}
-		endRe := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(indent) + `end\b`)
+		endRe := regexp.MustCompile(`(?m)^` + srcfile.Quote(indent) + `end\b`)
 		end := len(code)
 		if loc := endRe.FindStringIndex(code[m[1]:]); loc != nil {
 			end = m[1] + loc[1]

@@ -250,6 +250,7 @@ func scanInsecureRandomJS(fs *findings.FindingSet, art discovery.Artifact, conte
 	}
 	masked := lexctx.MaskNonCode(lexctx.LangJavaScript, content)
 	stmts := jsStatements(masked)
+	uses := newUses(content, masked, stmts, true)
 	reported := map[int]bool{}
 	for si, st := range stmts {
 		if st.header {
@@ -278,7 +279,7 @@ func scanInsecureRandomJS(fs *findings.FindingSet, art discovery.Artifact, conte
 			}
 			args, tail := firstCallSpan(masked, at, st.end)
 			if target != "" {
-				names = append(names, forwardUses(content, masked, stmts, si, target, true)...)
+				names = append(names, uses.of(target, si, st.depth)...)
 			}
 			if fn := enclosingHeaderName(masked, stmts, si, jsHeadName); fn != "" {
 				names = append(names, ctxName{name: funcContext(fn), role: roleFunc})

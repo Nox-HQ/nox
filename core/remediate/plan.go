@@ -527,6 +527,8 @@ var needsByFamily = map[string]string{
 	"sql-injection":          "Which values a query may receive and how: each value bound as a parameter, and each identifier (a column, a sort order, a table) chosen from an allowlist in the code; the code splices them into the SQL text without saying.",
 	"xml-external-entity":    "Whether the documents this parser reads may declare a DTD or entities at all; if not, the factory or parser should refuse them (disallow-doctype-decl, noent false), and the code builds the parser without saying.",
 	"path-traversal":         "Which files a name may select: whether the name is limited to an allowlist or a basename, and whether the joined path is checked to stay inside its directory; the code joins the name onto the directory and reads the result without saying.",
+	"csv-injection":          "Which exported cells can hold text a person typed, who opens the file, and whether a program also reads it: a cell starting with =, +, - or @ needs a leading single quote for a spreadsheet, and that quote reaches any program that imports the file. The code writes the cells as they are.",
+	"archive-extraction":     "Where the archives this code extracts come from, and whether each entry must stay inside the destination: the code creates files, directories or links at paths built from the entries' own names without confining them to the destination directory.",
 	"server-side-request":    "Which destinations the feature may call: whether a saved or submitted URL is limited to an allowlist of hosts and checked against private and metadata addresses when it is saved and when it is used; the code requests it without saying.",
 	"command-injection":      "Which values the command may receive and in what form: whether a format, a path or an id is restricted to an allowlist, a number or a server-generated name before it reaches the shell; the code interpolates it into a shell command without saying.",
 	"audit-trail":            "Which changes the audit trail must record (deleting records, changing roles, status, access flags, permissions or ownership), who acted, on which record, what changed before and after, and whether the entry is written in the same transaction as the change.",
@@ -603,6 +605,9 @@ var needsByRule = map[string]string{
 	"AUTHN-007": "Where this account's password should come from instead: the environment or a secret store at deploy " +
 		"time, a random password per account, or no usable password and a set-password link. Sign in to the seeded or " +
 		"imported account with the literal: if it works wherever this code ran, change that password and remove the literal.",
+	"AUTHN-008": "Whether anything renews the session id around this sign-in: the function that calls it, a filter, or the " +
+		"framework's own login. Note the session cookie's value, sign in, and compare: if it did not change, renew the " +
+		"session (changeSessionId, req.session.regenerate, cycle_key, session_regenerate_id) before writing the user into it.",
 	"APPCFG-013": "Whether anything else ends this token's life: a server-side session or revocation list with its own TTL, " +
 		"or a gateway that enforces a maximum age. Take a token this code issued, wait past the intended lifetime and call an " +
 		"authenticated route: if it still works, add exp (expiresIn, setExpiration, withExpiresAt) to the token and stop " +

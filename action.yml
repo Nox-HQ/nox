@@ -66,16 +66,23 @@ inputs:
     description: 'Fail the step if any check could not complete (OSV lookup, plugin, lockfile parse). A scan that could not look is otherwise indistinguishable from one that found nothing.'
     required: false
     default: 'false'
+  sarif-findings:
+    description: 'Which findings results.sarif holds: gating (only those that fail the scan), all, or auto (gating on a pull request, all elsewhere). With gating, results.full.sarif holds all of them.'
+    required: false
+    default: 'auto'
 
 outputs:
   findings-count:
-    description: 'Number of findings detected'
+    description: 'Number of findings detected. Empty if the scan stopped without a report'
     value: ${{ steps.scan.outputs.findings-count }}
   sarif-file:
-    description: 'Path to results.sarif (if generated)'
+    description: 'Path to results.sarif. Empty if this scan did not write it'
     value: ${{ steps.scan.outputs.sarif-file }}
+  sarif-full-file:
+    description: 'Path to results.full.sarif, if results.sarif holds only the findings that fail the scan'
+    value: ${{ steps.scan.outputs.sarif-full-file }}
   findings-file:
-    description: 'Path to findings.json (if generated)'
+    description: 'Path to findings.json. Empty if the scan stopped without a report'
     value: ${{ steps.scan.outputs.findings-file }}
   exit-code:
     description: 'Raw nox exit code (0 = no findings, 1 = findings, 2 = error, or an incomplete check under fail-on-degraded)'
@@ -119,4 +126,5 @@ runs:
         INPUT_CHANGED_SINCE: ${{ inputs.changed-since }}
         INPUT_OFFLINE: ${{ inputs.offline }}
         INPUT_FAIL_ON_DEGRADED: ${{ inputs.fail-on-degraded }}
+        INPUT_SARIF_FINDINGS: ${{ inputs.sarif-findings }}
       run: bash "${{ github.action_path }}/action.sh"

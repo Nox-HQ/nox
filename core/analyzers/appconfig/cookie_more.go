@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // More ways to set a cookie, by the rule scanCookies states: an omitted flag
@@ -133,7 +134,7 @@ func jsCookieArgs(args []string, at int, report func(string, int)) {
 func scanJSCookieStores(content, masked []byte, report func(string, int)) {
 	for _, m := range jsCookieStore.FindAllSubmatchIndex(masked, -1) {
 		v := string(masked[m[2]:m[3]])
-		set := regexp.MustCompile(`\b` + regexp.QuoteMeta(v) + `\s*\.\s*set\s*\(`)
+		set := regexp.MustCompile(`\b` + srcfile.Quote(v) + `\s*\.\s*set\s*\(`)
 		for _, loc := range set.FindAllIndex(masked[m[1]:], -1) {
 			at := m[1] + loc[0]
 			args := callArgs(content, masked, m[1]+loc[1]-1)
@@ -198,7 +199,7 @@ func goResponseCookie(masked []byte, start, end int) bool {
 		return false
 	}
 	after := masked[end:min(len(masked), end+1500)]
-	return regexp.MustCompile(`SetCookie\s*\([^()\n]*,\s*&?` + regexp.QuoteMeta(string(m[1])) + `\s*\)`).Match(after)
+	return regexp.MustCompile(`SetCookie\s*\([^()\n]*,\s*&?` + srcfile.Quote(string(m[1])) + `\s*\)`).Match(after)
 }
 
 // scanCSharpCookies reads ASP.NET Core's Response.Cookies.Append and

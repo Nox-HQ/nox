@@ -9,6 +9,7 @@ import (
 	"github.com/nox-hq/nox-core/evidence"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/reasoning"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // lSQL marks a value that is, or was built into, a SQL statement. A statement
@@ -213,7 +214,7 @@ func (b *pyBody) seedLabels(from, to int) label {
 	for name, src := range b.containers {
 		re := b.contRes[name]
 		if re == nil {
-			re = regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*` + pyKeyedRe)
+			re = regexp.MustCompile(`\b` + srcfile.Quote(name) + `\s*` + pyKeyedRe)
 			b.contRes[name] = re
 		}
 		for _, m := range re.FindAllStringSubmatchIndex(raw, -1) {

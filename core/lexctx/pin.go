@@ -25,14 +25,17 @@ import (
 // copy, another file) takes the ordinary path, so the answer is the function's
 // definition in every case; the index merely computes it faster. The pinned
 // bytes must not be modified until release; release must be called (defer it)
-// so the content can be freed.
+// so the content can be freed. Pinning content that is pinned already changes
+// nothing: the first pin stays until its own release.
 func Pin(content []byte) (release func()) {
 	if len(content) == 0 {
 		return func() {}
 	}
 	k := keyOf(content)
 	p := &pinned{content: content}
-	pins.Store(k, p)
+	if _, nested := pins.LoadOrStore(k, p); nested {
+		return func() {} // the outer pin serves this one too, and outlives it
+	}
 	return func() { pins.CompareAndDelete(k, p) }
 }
 
@@ -49,6 +52,7 @@ type pinned struct {
 
 	mu      sync.Mutex
 	regions map[Lang][]Region
+	memo    map[any]any
 }
 
 var pins sync.Map // pinKey -> *pinned
@@ -67,6 +71,34 @@ func pinnedFor(content []byte) *pinned {
 		return nil
 	}
 	return v.(*pinned)
+}
+
+// Memo returns what compute answers for content and keeps the answer per key
+// while content is pinned; when it is not, every call computes. Two goroutines
+// that ask at the same time may both compute, so compute must depend on nothing
+// but content and key. The key's type should be private to the caller, as with
+// context.WithValue. The answer is shared: it must not be modified.
+func Memo[T any](content []byte, key any, compute func() T) T {
+	p := pinnedFor(content)
+	if p == nil {
+		return compute()
+	}
+	p.mu.Lock()
+	v, ok := p.memo[key]
+	p.mu.Unlock()
+	if ok {
+		out, _ := v.(T) // a nil answer of an interface type is not a T
+		return out
+	}
+	// Outside the lock, because compute may ask this package about content.
+	out := compute()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.memo == nil {
+		p.memo = map[any]any{}
+	}
+	p.memo[key] = out
+	return out
 }
 
 func (p *pinned) lineStarts() []int {

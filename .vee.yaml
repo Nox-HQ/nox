@@ -1,0 +1,17 @@
+version: 1
+review:
+  # Fixtures hold deliberate vulnerabilities; generated code is not reviewed.
+  exclude: ["testdata/**", "**/testdata/**", "gen/**", "**/*.pb.go"]
+# `default` is defined per machine in the user config (see `vee doctor`), so
+# each developer can use their own AI backend. CI defines it from the workflow.
+reviewers:
+  correctness:
+    provider: default
+    instructions_file: .vee/reviewers/correctness.md
+verification: {}
+policy:
+  required_reviewers: [correctness]
+  required_verifications: []
+  block_severities: [critical, high]
+  minimum_confidence: 80
+  on_incomplete: block

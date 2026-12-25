@@ -27,7 +27,6 @@ package protopollution
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,6 +36,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Analyzer reports unguarded recursive merges in JavaScript and TypeScript.
@@ -78,6 +78,8 @@ var jsExts = map[string]bool{".js": true, ".mjs": true, ".cjs": true, ".jsx": tr
 // ScanArtifacts reports unguarded recursive merges across JS/TS sources.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
+	var files srcfile.Reader
+	defer files.Close()
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -85,7 +87,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if !jsExts[strings.ToLower(filepath.Ext(art.Path))] || strings.HasSuffix(art.Path, ".d.ts") || source.IsTestPath(art.Path) {
 			continue
 		}
-		content, err := os.ReadFile(art.AbsPath)
+		content, err := files.Next(art.AbsPath)
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
@@ -204,7 +206,7 @@ func checkFunction(path string, content []byte, code string, def definition) (fi
 	if len(keys) == 0 {
 		return findings.Finding{}, false
 	}
-	call := regexp.MustCompile(`(?:^|[^\w$.]|\bthis\.)` + regexp.QuoteMeta(def.name) + `\s*\(`)
+	call := regexp.MustCompile(`(?:^|[^\w$.]|\bthis\.)` + srcfile.Quote(def.name) + `\s*\(`)
 	for _, m := range call.FindAllStringIndex(body, -1) {
 		paren := def.open + m[1] - 1
 		end := matchClose(code, paren, '(', ')')
@@ -229,7 +231,7 @@ func checkFunction(path string, content []byte, code string, def definition) (fi
 			// target[key] = merge(existing, value) with existing = target[key].
 			if b := indexedBase(lhs, k, true); b != "" && written[b] {
 				for _, alias := range aliasesOf(body, k, written) {
-					if regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(alias) + `\b`).MatchString(args) {
+					if regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(alias) + `\b`).MatchString(args) {
 						return finding(path, code, paren, def.name), true
 					}
 				}
@@ -242,7 +244,7 @@ func checkFunction(path string, content []byte, code string, def definition) (fi
 // baseAt matches B[k] -- B possibly inside a cast, (target as T)[key] -- and
 // captures B.
 func baseAt(k string) *regexp.Regexp {
-	return regexp.MustCompile(`([A-Za-z_$][\w$]*)(?:\s+as\s+[^()\[\]=;]*)?\)?\s*\[\s*` + regexp.QuoteMeta(k) + `\s*\]`)
+	return regexp.MustCompile(`([A-Za-z_$][\w$]*)(?:\s+as\s+[^()\[\]=;]*)?\)?\s*\[\s*` + srcfile.Quote(k) + `\s*\]`)
 }
 
 // writtenBases are the objects the body assigns at [k]: target[key] = ...

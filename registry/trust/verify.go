@@ -104,11 +104,13 @@ func (v *Verifier) VerifyArtifact(
 				fp := KeyFingerprint(pub)
 				result.SignerKey = fp
 
+				// Only a key the operator holds says who signed. A key
+				// that is not in the keyring arrived with the artifact, in
+				// the same index entry as the signature, so whoever wrote
+				// that entry chose both: the artifact stays unverified.
 				if key := v.keyring.Find(fp); key != nil {
 					result.Level = TrustVerified
 					result.SignerName = key.Name
-				} else {
-					result.Level = TrustCommunity
 				}
 			}
 		}

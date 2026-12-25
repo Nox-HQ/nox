@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Laravel routes (routes/*.php) and the controllers they name.
@@ -1601,7 +1602,7 @@ func (ix *phpIndex) handlerCallees(c *phpClass, action string) (string, []siteRe
 				continue
 			}
 			seen[m[1]+"."+m[2]] = true
-			tm := regexp.MustCompile(fmt.Sprintf(phpFieldTypeF, regexp.QuoteMeta(m[1]))).FindStringSubmatch(cls.file.code)
+			tm := regexp.MustCompile(fmt.Sprintf(phpFieldTypeF, srcfile.Quote(m[1]))).FindStringSubmatch(cls.file.code)
 			if tm == nil {
 				continue
 			}

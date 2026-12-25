@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -148,22 +149,36 @@ func (ix *Index) addJSUses(file string, content []byte) {
 			record(spec, mem[1], kw)
 		}
 	}
-	sort.Slice(skip, func(i, j int) bool { return skip[i][0] < skip[j][0] })
-
+	type bound struct {
+		spec string
+		jsBind
+	}
+	names, whole, seen := map[string]bool{}, false, map[bound]bool{}
+	var uses []bound
 	for _, p := range binds {
 		for _, b := range p.b {
-			if b.local == "" || !isSimpleJSIdent(b.local) {
-				continue
+			if u := (bound{p.spec, b}); isSimpleJSIdent(b.local) && !seen[u] {
+				seen[u], names[b.local], whole = true, true, whole || b.whole
+				uses = append(uses, u)
 			}
-			ix.scanLocal(m, content, lines, skip, p.spec, b, record)
 		}
+	}
+	places := placesOf(names, m, skip)
+	var patterns map[string][][2]int
+	if whole {
+		patterns = destructured(m)
+	}
+	for _, u := range uses {
+		scanLocal(m, content, places[u.local], patterns[u.local], u.spec, u.jsBind, record)
 	}
 }
 
-// scanLocal finds the references to one imported local.
-func (ix *Index) scanLocal(m string, content []byte, lines []int, skip [][2]int, spec string, b jsBind, record func(spec, name string, off int)) {
-	for _, off := range identOccurrences(m, b.local) {
-		if inSpans(skip, off) || declaresOrKeys(m, off, b.local) {
+// scanLocal reads the references to one imported local: the places where it
+// stands, and the patterns it is taken apart by.
+func scanLocal(m string, content []byte, places []int, patterns [][2]int, spec string, b jsBind, record func(spec, name string, off int)) {
+	workcount.Add(workcount.UseScan, len(places)+len(patterns))
+	for _, off := range places {
+		if declaresOrKeys(m, off, b.local) {
 			continue
 		}
 		if !b.whole {
@@ -190,10 +205,9 @@ func (ix *Index) scanLocal(m string, content []byte, lines []int, skip [][2]int,
 	if !b.whole {
 		return
 	}
-	re := regexp.MustCompile(`(?:^|[^\w$.])(\{[^{}]*\})\s*=\s*` + regexp.QuoteMeta(b.local) + `(?:[^\w$]|$)`)
-	for _, mm := range re.FindAllStringSubmatchIndex(m, -1) {
-		for _, d := range parseDestructure(m[mm[2]:mm[3]]) {
-			record(spec, d.imported, mm[2])
+	for _, p := range patterns {
+		for _, d := range parseDestructure(m[p[0]:p[1]]) {
+			record(spec, d.imported, p[0])
 		}
 	}
 }
@@ -362,36 +376,6 @@ func isSimpleJSIdent(s string) bool {
 
 func isIdentByte(c byte) bool {
 	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-}
-
-// identOccurrences finds name as a whole identifier that is not a property of
-// something else.
-func identOccurrences(m, name string) []int {
-	var out []int
-	for from := 0; ; {
-		i := strings.Index(m[from:], name)
-		if i < 0 {
-			return out
-		}
-		at := from + i
-		from = at + len(name)
-		if at > 0 && (isIdentByte(m[at-1]) || m[at-1] == '.') {
-			continue
-		}
-		if at+len(name) < len(m) && isIdentByte(m[at+len(name)]) {
-			continue
-		}
-		out = append(out, at)
-	}
-}
-
-func inSpans(spans [][2]int, off int) bool {
-	for _, s := range spans {
-		if off >= s[0] && off < s[1] {
-			return true
-		}
-	}
-	return false
 }
 
 var declKeywords = map[string]bool{"function": true, "class": true, "const": true, "let": true, "var": true,

@@ -15,6 +15,7 @@ import (
 	"github.com/nox-hq/nox/core/fix"
 	"github.com/nox-hq/nox/core/npmtree"
 	"github.com/nox-hq/nox/core/remediate"
+	"github.com/nox-hq/nox/core/report"
 )
 
 // fixSubcommands are the plan / apply / verify halves of `nox fix`. Anything
@@ -88,23 +89,11 @@ func runFixSub(mode string, args []string) int {
 }
 
 func readActiveFindings(path string) ([]findings.Finding, error) {
-	raw, err := os.ReadFile(path)
+	rep, err := report.LoadFindingsFileReport(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w (run nox scan --format json first, or pass --input)", path, err)
 	}
-	var doc struct {
-		Findings []findings.Finding `json:"findings"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", path, err)
-	}
-	var active []findings.Finding
-	for i := range doc.Findings {
-		if doc.Findings[i].Status.IsActive() {
-			active = append(active, doc.Findings[i])
-		}
-	}
-	return active, nil
+	return rep.ActiveFindings(), nil
 }
 
 func printPlan(plan remediate.Plan, format string) int {
@@ -206,29 +195,29 @@ func runApplySub(plan remediate.Plan, active []findings.Finding, o fixSubOptions
 		}
 	}
 
-	var report *remediate.Report
+	var rep *remediate.Report
 	if !o.noVerify {
 		r := remediate.Verify(context.Background(), plan, active, attempts, remediate.CoreRescanner(o.root, o.offline))
-		report = &r
+		rep = &r
 	}
 	restore()
-	return finishApply(plan, attempts, report, o)
+	return finishApply(plan, attempts, rep, o)
 }
 
-func finishApply(plan remediate.Plan, attempts []remediate.Attempt, report *remediate.Report, o fixSubOptions) int {
+func finishApply(plan remediate.Plan, attempts []remediate.Attempt, rep *remediate.Report, o fixSubOptions) int {
 	switch {
 	case o.format == "json":
-		res := applyResult{Plan: plan, Report: report, Attempts: []applyAttempt{}}
+		res := applyResult{Plan: plan, Report: rep, Attempts: []applyAttempt{}}
 		for _, a := range attempts {
 			res.Attempts = append(res.Attempts, applyAttempt{N: a.N, Applied: a.Applied, Error: a.Error})
 		}
 		writeApplyJSON(res)
-	case report != nil:
-		_ = remediate.RenderReport(os.Stdout, *report)
+	case rep != nil:
+		_ = remediate.RenderReport(os.Stdout, *rep)
 	default:
 		fmt.Printf("\nApplied %d change(s). They were not verified (--no-verify): run nox fix verify.\n", countApplied(attempts))
 	}
-	if report == nil {
+	if rep == nil {
 		for _, a := range attempts {
 			if !a.Applied {
 				return 1
@@ -236,7 +225,7 @@ func finishApply(plan remediate.Plan, attempts []remediate.Attempt, report *reme
 		}
 		return 0
 	}
-	return reportExit(*report)
+	return reportExit(*rep)
 }
 
 func countApplied(as []remediate.Attempt) int {

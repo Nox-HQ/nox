@@ -131,6 +131,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 		rngCall = regexp.MustCompile(`(?:^|[^\w.])(` + strings.Join(rngVars, "|") + `)\s*\.\s*(` + javaDrawMethods + `)\s*\(`)
 	}
 	stmts := javaStatements(masked)
+	uses := newUses(content, masked, stmts, false)
 	reported := map[int]bool{}
 	for si, st := range stmts {
 		if st.header {
@@ -177,7 +178,7 @@ func scanInsecureRandomJava(fs *findings.FindingSet, art discovery.Artifact, con
 				}
 			}
 			if target != "" {
-				names = append(names, javaForwardUses(content, masked, stmts, si, target)...)
+				names = append(names, uses.of(target, si, st.depth)...)
 			}
 			if fn := javaEnclosingMethod(masked, stmts, si); fn != "" {
 				names = append(names, ctxName{name: funcContext(fn), role: roleFunc})
@@ -250,43 +251,6 @@ func javaCallSpan(masked []byte, at, end int) (args, tail string) {
 		i = closing + 1
 	}
 	return args, tail
-}
-
-// javaForwardUses gathers the context of each later use of `name` in the same
-// block, up to its next reassignment -- the Java counterpart of pyForwardUses.
-func javaForwardUses(content, masked []byte, stmts []javaStmt, from int, name string) []ctxName {
-	return forwardUses(content, masked, stmts, from, name, false)
-}
-
-// forwardUses is javaForwardUses for any brace language; js reads JavaScript
-// object-literal keys as names.
-func forwardUses(content, masked []byte, stmts []javaStmt, from int, name string, js bool) []ctxName {
-	useRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
-	depth := stmts[from].depth
-	var out []ctxName
-	for si := from + 1; si < len(stmts); si++ {
-		st := stmts[si]
-		if st.depth < depth {
-			break
-		}
-		text := string(masked[st.start:st.end])
-		if eq := topLevelAssign(text); eq >= 0 && trailingPyName(text[:eq]) == name && !st.header {
-			if strings.TrimSpace(strings.TrimRight(text[:eq], "+-*/%&|^<> \t")) == name {
-				break
-			}
-		}
-		for _, loc := range useRe.FindAllStringIndex(text, -1) {
-			if loc[0] > 0 && text[loc[0]-1] == '.' {
-				continue
-			}
-			names, enclosing, _ := contextAtLang(content, masked, st.start, st.start+loc[0], js)
-			if anyLookup(enclosing) {
-				continue
-			}
-			out = append(out, names...)
-		}
-	}
-	return out
 }
 
 // javaEnclosingMethod returns the name of the method whose body holds
