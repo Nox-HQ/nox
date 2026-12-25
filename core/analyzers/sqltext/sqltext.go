@@ -26,6 +26,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
@@ -76,6 +77,12 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
+	var packages goPackages
+	for _, art := range artifacts {
+		if lexctx.LangFromPath(art.Path) == lexctx.LangGo {
+			packages.add(art.Path, art.AbsPath)
+		}
+	}
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -88,7 +95,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
-		for _, f := range ScanFile(art.Path, lang, content) {
+		for _, f := range scanFile(art.Path, lang, content, packages.of) {
 			fs.Add(f)
 		}
 	}
@@ -186,8 +193,13 @@ var skipRoots = map[string]bool{
 	"q": true, "RandomStringUtils": true, "schema": true, "Math": true, "System": true, "LocalDate": true, "Instant": true,
 }
 
-// ScanFile returns the findings in one source file.
+// ScanFile returns the findings in one source file, read on its own.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
+	return scanFile(path, lang, content, nil)
+}
+
+// scanFile is ScanFile with the names a Go file's neighbors declare, by file and package.
+func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) []findings.Finding {
 	if !langs[lang] || skipped(path) {
 		return nil
 	}
@@ -208,6 +220,17 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	if !sqlText.MatchString(text) {
 		return out
 	}
+	constants := sync.OnceValue(func() *goConstants {
+		if lang != lexctx.LangGo {
+			return nil
+		}
+		return newGoConstants(content, func(pkg string) goNames {
+			if neighbors == nil {
+				return nil
+			}
+			return neighbors(path, pkg)
+		})
+	})
 	for i := 0; i < len(lines); {
 		if !candidate(lines, i) {
 			i++
@@ -215,7 +238,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 		}
 		stmt, end := statement(lines, i)
 		vals := values(stmt)
-		if len(vals) == 0 {
+		if len(vals) == 0 || constants().only(vals, i+1, end+1) {
 			i++
 			continue
 		}

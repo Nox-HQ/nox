@@ -1,9 +1,13 @@
 package sqltext
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -131,4 +135,109 @@ func equal(a, b []int) bool {
 		}
 	}
 	return true
+}
+
+// SQL put together from constants only is a constant (#1467). Go's declarations say which
+// names are.
+func TestGoConstants(t *testing.T) {
+	const head = "package a\n\nimport (\n\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n)\n\n"
+	const cols = "const cols = `SELECT id, name FROM projects`\n\n"
+	get := func(params, before, text string) string {
+		return "func get(ctx context.Context, db *sql.DB, id string" + params + ") *sql.Row {\n" + before + "\treturn db.QueryRowContext(ctx, " + text + ", id)\n}\n"
+	}
+	plain := get("", "", "cols+` WHERE id = ?`")
+	for name, tc := range map[string]struct {
+		files    []string // a.go, then others of its directory
+		reported bool
+	}{
+		"above":                      {[]string{head + cols + plain}, false},
+		"below":                      {[]string{head + plain + "\n" + cols}, false},
+		"in another file":            {[]string{head + plain, "package a\n\n" + cols}, false},
+		"with a type":                {[]string{head + "const cols string = \"x\"\n\n" + plain}, false},
+		"from constants":             {[]string{head + "const (\n\ttable = \"projects\"\n\tcols = `SELECT id FROM ` + table\n)\n\n" + plain}, false},
+		"in the function":            {[]string{head + get("", "\tconst cols = `SELECT id FROM t`\n", "cols+` WHERE id = ?`")}, false},
+		"in Sprintf":                 {[]string{head + cols + get("", "", "fmt.Sprintf(\"SELECT %s FROM t WHERE id = ?\", cols)")}, false},
+		"kept in a variable first":   {[]string{head + cols + get("", "\tq := cols + ` WHERE id = ?`\n", "q")}, false},
+		"in a method":                {[]string{head + "type s struct{ db *sql.DB }\n\n" + cols + "func (r *s) get(id string) {\n\trow := r.db.QueryRow(cols+` WHERE id = ?`, id)\n\t_ = row\n}\n"}, false},
+		"var":                        {[]string{head + "var cols = `x`\n\n" + plain}, true},
+		"var that is assigned":       {[]string{head + "var cols = `x`\n\nfunc Set(s string) { cols = s }\n\n" + plain}, true},
+		"var in another file":        {[]string{head + plain, "package a\n\nvar cols = `x`\n"}, true},
+		"constant and variable":      {[]string{head + plain, "package a\n\n" + cols, "package a\n\nvar cols = `x`\n"}, true},
+		"of another package":         {[]string{head + plain, "package b\n\n" + cols}, true},
+		"nowhere":                    {[]string{head + plain}, true},
+		"local variable":             {[]string{head + cols + get("", "\tcols := id\n", "cols+` WHERE id = ?`")}, true},
+		"local var":                  {[]string{head + cols + get("", "\tvar cols = id\n", "cols+` WHERE id = ?`")}, true},
+		"parameter":                  {[]string{head + cols + get(", cols string", "", "cols+` WHERE id = ?`")}, true},
+		"range":                      {[]string{head + cols + "func all(db *sql.DB, cs []string) {\n\tfor _, cols := range cs {\n\t\tdb.Exec(cols + ` WHERE id = 1`)\n\t}\n}\n"}, true},
+		"in a function value":        {[]string{head + cols + "var get = func(db *sql.DB, id string) {\n\tdb.QueryRow(cols+` WHERE id = ?`, id)\n}\n"}, false},
+		"local in a function value":  {[]string{head + cols + "var get = func(db *sql.DB, id string) {\n\tcols := id\n\tdb.QueryRow(cols + ` WHERE id = 1`)\n}\n"}, true},
+		"parameter of a value":       {[]string{head + cols + "var get = func(db *sql.DB, cols string) {\n\tdb.QueryRow(cols + ` WHERE id = 1`)\n}\n"}, true},
+		"function in a value":        {[]string{head + cols + "var get = func(db *sql.DB, cols string) func() {\n\treturn func() { db.QueryRow(cols + ` WHERE id = 1`) }\n}\n"}, true},
+		"function value in a map":    {[]string{head + cols + "var all = map[string]func(*sql.DB, string){\n\t\"a\": func(db *sql.DB, cols string) { db.QueryRow(cols + ` WHERE id = 1`) },\n}\n"}, true},
+		"function value in a method": {[]string{head + cols + "func run(db *sql.DB) {\n\tf := func(cols string) { db.QueryRow(cols + ` WHERE id = 1`) }\n\tf(``)\n}\n"}, true},
+		"type switch":                {[]string{head + cols + "func run(db *sql.DB, v any) {\n\tswitch cols := v.(type) {\n\tcase string:\n\t\tdb.QueryRow(cols + ` WHERE id = 1`)\n\t}\n}\n"}, true},
+		"local constant, global var": {[]string{head + "var cols = `x`\n\n" + get("", "\t{\n\t\tconst cols = `y`\n\t\t_ = cols\n\t}\n", "cols+` WHERE id = ?`")}, true},
+		// The rule names the value beside the quote only. The others count as well.
+		"a value behind the constant": {[]string{head + cols + get("", "", "`SELECT x WHERE a = `+cols+id")}, true},
+		"a value before the constant": {[]string{head + cols + get("", "", "id+cols+` WHERE id = ?`")}, true},
+		"a call behind the constant":  {[]string{head + cols + get("", "", "cols+` WHERE id = `+quote(id)")}, true},
+		"a value in Sprintf":          {[]string{head + cols + get("", "", "fmt.Sprintf(\"SELECT %s FROM t WHERE id = %s\", cols, id)")}, true},
+		"Sprintf with a format value": {[]string{head + cols + get("", "", "fmt.Sprintf(id, cols)+cols+` WHERE id = ?`")}, true},
+		"a file that does not parse":  {[]string{head + cols + plain + "func {\n"}, true},
+		"a value on the next line":    {[]string{head + cols + get("", "", "cols+` WHERE id = ?`,\n\t\tid+cols")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			var artifacts []discovery.Artifact
+			for i, content := range tc.files {
+				file := string(rune('a'+i)) + ".go"
+				abs := filepath.Join(dir, file)
+				if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				artifacts = append(artifacts, discovery.Artifact{Path: "store/" + file, AbsPath: abs})
+			}
+			fs, err := NewAnalyzer().ScanArtifacts(context.Background(), artifacts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(fs.Findings()) > 0; got != tc.reported {
+				t.Errorf("reported = %v, want %v", got, tc.reported)
+			}
+		})
+	}
+}
+
+// A constant of a test file is not there when the program runs.
+func TestGoConstantsOfTestFiles(t *testing.T) {
+	var p goPackages
+	abs := filepath.Join(t.TempDir(), "x.go")
+	if err := os.WriteFile(abs, []byte("package a\n\nconst cols = `x`\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.add("store/a_test.go", abs)
+	if got := p.of("store/a.go", "a"); len(got) != 0 {
+		t.Errorf("names %v, want none", got)
+	}
+	p.add("other/gone.go", abs+".gone")
+	p.add("other/b.go", abs)
+	if got := p.of("store/c.go", "a"); len(got) != 0 {
+		t.Errorf("names of another directory: %v", got)
+	}
+	if got := p.of("other/c.go", "a"); !got["cols"] {
+		t.Errorf("names %v, want cols", got)
+	}
+}
+
+// A name the parser doesn't see joined on these lines has no answer, wherever else it is.
+func TestGoConstantsWithoutAnAnswer(t *testing.T) {
+	c := newGoConstants([]byte("package a\n\nconst cols = `x`\n\nvar q = cols + `y`\n"), func(string) goNames { return nil })
+	for lines, want := range map[[2]int]bool{{5, 5}: true, {1, 9}: true, {1, 4}: false, {6, 9}: false} {
+		if got := c.only([]string{"cols"}, lines[0], lines[1]); got != want {
+			t.Errorf("lines %v: %v, want %v", lines, got, want)
+		}
+	}
+	if c.only([]string{"cols", "other"}, 5, 5) {
+		t.Error("an unknown name counts as constant")
+	}
 }
