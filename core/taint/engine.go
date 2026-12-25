@@ -61,6 +61,10 @@ type Statement struct {
 	// clears its classes on the assignee. Empty means "unknown", which keeps
 	// the conservative behaviour (the assignee is tainted with nothing cleared).
 	Expr string
+	// Beside are the variables whose own text goes into the assigned value, outside
+	// every call that does not hand its argument on: `o.tool() + to` lists to,
+	// `o.find(to)` doesn't. Set by an extractor that carries no Expr; nil when unknown.
+	Beside []string
 	// SQLVars are the variables the statement combines with a string literal
 	// that reads as SQL text -- concatenated, interpolated, formatted:
 	// `q = "SELECT * FROM t WHERE id = " + id` lists id (and q). A variable

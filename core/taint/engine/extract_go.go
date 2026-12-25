@@ -283,6 +283,7 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 	st.sinkArgs = map[string]sinkArgDraft{}
 	st.assigns = ex.primaryLHS(lhs)
 	st.conditional = ex.cond > 0
+	st.beside = goBeside(rhs)
 
 	ex.collectExprs(&st, rhs)
 	ex.roles.canonStmt(&st)
