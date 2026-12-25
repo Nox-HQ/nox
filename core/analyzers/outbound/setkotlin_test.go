@@ -139,8 +139,34 @@ func whichValueCases() []ssrfCase {
 		{"configured address, default for null", "A.java", java("String feedUrl", "    String target = config.getFeedUrl() == null ? \"\" : config.getFeedUrl();\n    b.uri(URI.create(target));\n"), false},
 
 		{"config of a function written as an expression above", "A.kt", "class A(val config: AppConfig) {\n  fun save(config: WebhookConfig) = store.put(config)\n  fun send() {\n    b.uri(config.url)\n  }\n}\n", false},
+		{"config of a function written as an expression, two in a row", "A.kt", "class A(val config: AppConfig) {\n  fun save(config: WebhookConfig) = store.put(config)\n  fun send() = b.uri(config.url)\n}\n", false},
 		{"config of a function written as an expression over lines", "A.kt", "class A {\n  fun send(config: WebhookConfig) =\n    b.uri(config.url)\n}\n", true},
 		{"config of a function written as an expression with a block", "A.kt", "class A {\n  fun send(config: WebhookConfig) = client.run {\n    b.uri(config.url)\n  }\n}\n", true},
+	}
+}
+
+// A request given something made of a parsed URL is judged with the checks of that
+// URL before it (#1425).
+func TestSSRFPartOfAParsedURL(t *testing.T) { runSSRF(t, parsedURLCases()) }
+
+func parsedURLCases() []ssrfCase {
+	java := func(body string) string {
+		return "class A {\n  void send(String redirectUrl, String otherUrl) {\n" + body + "  }\n}\n"
+	}
+	const (
+		parse = "    URL u = new URL(redirectUrl);\n"
+		check = "    if (!ALLOWED_HOSTS.contains(u.getHost())) throw new X();\n"
+	)
+	return []ssrfCase{
+		{"checked, with a path", "A.java", java(parse + check + "    b.uri(u + \"/x\");\n"), false},
+		{"checked, as a text with a path", "A.java", java(parse + check + "    b.uri(u.toString() + \"/x\");\n"), false},
+		{"checked, resolved", "A.java", java("    URI u = URI.create(redirectUrl);\n" + check + "    b.uri(u.resolve(\"/x\"));\n"), false},
+		{"checked, two requests", "A.java", java(parse + check + "    b.uri(u + \"/x\");\n    b.uri(u + \"/y\");\n"), false},
+		{"unchecked, with a path", "A.java", java(parse + "    b.uri(u + \"/x\");\n"), true},
+		{"check that only logs", "A.java", java(parse + "    if (!ALLOWED_HOSTS.contains(u.getHost())) log.warn(u);\n    b.uri(u + \"/x\");\n"), true},
+		{"check of another address", "A.java", java(parse + "    URL o = new URL(otherUrl);\n    if (!ALLOWED_HOSTS.contains(o.getHost())) throw new X();\n    b.uri(u + \"/x\");\n"), true},
+		{"check after the request", "A.java", java(parse + "    b.uri(u + \"/x\");\n" + check), true},
+		{"one request before the check, one after", "A.java", java(parse + "    b.uri(u + \"/x\");\n" + check + "    b.uri(u + \"/y\");\n"), true},
 	}
 }
 
