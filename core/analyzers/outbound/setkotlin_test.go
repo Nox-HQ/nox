@@ -144,11 +144,19 @@ func whichValueCases() []ssrfCase {
 	}
 }
 
-// A chain over lines is reported where its URL stands (#1425).
+// A request is reported at the line where its URL's parenthesis opens (#1425).
 func TestSSRFLineOfTheURL(t *testing.T) {
-	src := "class A {\n  void send(Hook hook) {\n    var r = new Request.Builder()\n        .header(\"a\", \"b\")\n        .url(hook.getUrl())\n        .build();\n  }\n}\n"
-	got := ScanFile("A.java", lexctx.LangJava, []byte(src))
-	if len(got) != 1 || got[0].Location.StartLine != 5 {
-		t.Errorf("want one finding on line 5, got %+v", got)
+	for _, tc := range []struct {
+		name, path, src string
+		line            int
+	}{
+		{"chain over lines", "A.java", "class A {\n  void send(Hook hook) {\n    var r = new Request.Builder()\n        .header(\"a\", \"b\")\n        .url(hook.getUrl())\n        .build();\n  }\n}\n", 5},
+		{"call at the start of a line, JS", "a.js", "const hook = load();\n\nfetch(hook.url);\n", 3},
+		{"call at the start of a line, Python", "a.py", "hook = load()\n\nurlopen(hook.url)\n", 3},
+	} {
+		got := ScanFile(tc.path, lexctx.LangFromPath(tc.path), []byte(tc.src))
+		if len(got) != 1 || got[0].Location.StartLine != tc.line {
+			t.Errorf("%s: want one finding on line %d, got %+v", tc.name, tc.line, got)
+		}
 	}
 }
