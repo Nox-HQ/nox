@@ -274,6 +274,7 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		{"kotlin when subject", "A.kt", kotlin("    when (val n = names.first()) {\n      else -> " + sqlK + "\n    }\n"), false},
 		{"kotlin function inside", "A.kt", kotlin("    fun go(n: String) = " + sqlK + "\n"), false},
 		{"kotlin set again without a type", "A.kt", kotlin("    run {\n      val n = names.first()\n      " + sqlK + "\n    }\n"), false},
+		{"kotlin lambda beside the declaration", "A.kt", "class A {\n  @GetMapping(\"/x\")\n  fun x(@RequestParam names: List<String>): String {\n    val n: Long = names.sumOf { n -> go(" + sqlK + ") }\n    return \"ok\"\n  }\n}\n", false},
 		{"kotlin catch", "A.kt", kotlin("    try {\n      go(names)\n    } catch (n: Exception) {\n      " + sqlK + "\n    }\n"), false},
 		{"kotlin number read in many ways", "A.kt", kotlin("    if (n > 3 && n in ids || 2 < n) log(n)\n    for (i in 0..n) go(i, n)\n    val m = if (i == 1) n else n + 1\n    names.forEach { go(it, n) }\n    " + sqlK + "\n"), true},
 
@@ -285,6 +286,9 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		{"java lambda with a generic type", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    go((i, List<String> n) -> {\n      " + sqlJ + "\n    });\n"), false},
 		{"java loop over lists", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    for (List<String> n : names) {\n      " + sqlJ + "\n    }\n"), false},
 		{"java loop over arrays", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    for (String[] n : names) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java pattern of a list", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    if (q instanceof List<String> n) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java pattern of an array", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    if (q instanceof String[] n) {\n      " + sqlJ + "\n    }\n"), false},
+		{"java set again", "A.java", java("    long n = count(q);\n    while ((n = next(q)) > 0) {\n      " + sqlJ + "\n    }\n"), true},
 		{"java resource", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    try (Text n = open(q)) {\n      " + sqlJ + "\n    }\n"), false},
 		{"java catch", "A.java", java("    if (a) {\n      long n = count(q);\n    }\n    try {\n      go(q);\n    } catch (Exception n) {\n      " + sqlJ + "\n    }\n"), false},
 		{"java compared with a number", "A.java", java("    long n = count(q);\n    if (a < b && b > n) { go(m[0] > n ? n : 1); }\n    " + sqlJ + "\n"), true},
@@ -296,6 +300,7 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		{"csharp pattern", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    if (names is string n) {\n      " + sqlC + "\n    }\n"), false},
 		{"csharp type that may be missing", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    go((string? n) => {\n      " + sqlC + "\n    });\n"), false},
 		{"csharp loop over pairs", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    foreach (var (n, i) in names) {\n      " + sqlC + "\n    }\n"), false},
+		{"csharp out that may be missing", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    if (Find(names, out string? n)) {\n      " + sqlC + "\n    }\n"), false},
 		{"csharp query", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    var all = from n in names select go(n);\n    " + sqlC + "\n"), false},
 		{"csharp number read in many ways", "A.cs", csharp("    int n = Count(names);\n    if (n > 3 && ids.Contains(n)) { log(n); }\n    for (int i = 0; i < n; i++) { go(i, n); }\n    var m = a ? n : n + 1;\n    names.ForEach(s => go(s, n));\n    " + sqlC + "\n"), true},
 		{"csharp out", "A.cs", csharp("    if (a) {\n      int n = Count(names);\n    }\n    if (Find(names, out var n)) {\n      " + sqlC + "\n    }\n"), false},
@@ -304,6 +309,12 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		{"go range", "a.go", golang("\tfor _, n := range names {\n\t\t" + open + "\n\t}\n"), false},
 		{"go function literal", "a.go", golang("\teach(names, func(n string) {\n\t\t" + open + "\n\t})\n"), false},
 		{"go type switch", "a.go", golang("\tswitch n := any(names[0]).(type) {\n\tcase string:\n\t\t" + open + "\n\t}\n"), false},
+		{"go var without a value", "a.go", golang("\tif len(names) > 0 {\n\t\tvar n string\n\t\tread(names, &n)\n\t\t" + open + "\n\t}\n"), false},
+		{"go function literal started", "a.go", golang("\tgo func(n string) {\n\t\t" + open + "\n\t}(names[0])\n"), false},
+		{"go function literal kept", "a.go", golang("\tone := func(n string) { " + open + " }\n\teach(names, one)\n"), false},
+		{"go range in a function literal", "a.go", golang("\tdefer func() {\n\t\tfor _, n := range names {\n\t\t\t" + open + "\n\t\t}\n\t}()\n"), false},
+		{"go received", "a.go", golang("\tselect {\n\tcase n := <-queue:\n\t\t" + open + "\n\t}\n"), false},
+		{"go set again", "a.go", golang("\tif n > 9 {\n\t\tn = 9\n\t}\n\t" + open + "\n"), true},
 		{"go var", "a.go", golang("\tif len(names) > 0 {\n\t\tvar n string = names[0]\n\t\t" + open + "\n\t}\n"), false},
 		{"go number read in many ways", "a.go", golang("\tfor i := range n {\n\t\tgo2(i, n)\n\t}\n\tif n > 3 {\n\t\tn = 3\n\t}\n\t" + open + "\n"), true},
 	} {
@@ -408,6 +419,15 @@ func TestBlankLiterals(t *testing.T) {
 	} {
 		if got := blankLiterals(src); got != want {
 			t.Errorf("%s: %q, want %q", src, got, want)
+		}
+	}
+}
+
+// A Go function written in assembly has parameters and no body.
+func TestTypedValuesWithoutBody(t *testing.T) {
+	for _, u := range extractUnitsAt("a.go", lexctx.LangGo, []byte("package a\n\nfunc sum(n int) int\n")) {
+		if len(u.stmts) != 0 {
+			t.Errorf("statements in a function without a body: %+v", u.stmts)
 		}
 	}
 }

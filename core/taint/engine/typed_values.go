@@ -245,13 +245,11 @@ var readAfter = wordSet("return else in throw yield case when if while until dow
 // dropBound removes from clean each name that line mentions where it could be
 // bound to something else: by a loop, a lambda, a pattern, a catch. It does not
 // look for those forms. A name stays only where it can do nothing but read, and
-// scopes do not matter, so that a form nobody thought of keeps the finding.
+// scopes do not matter, so that a form nobody thought of keeps the finding. An
+// assignment binds nothing: in these languages the name keeps its type.
 func dropBound(lang langKind, line string, clean map[string]bool) {
 	left, _, _ := strings.Cut(line, "=")
-	declared, typ := textless(lang, left)
-	if typ == "" {
-		declared = ""
-	}
+	declared, _ := textless(lang, left)
 	arrow := beforeArrow(line)
 	type group struct{ bind, loop bool }
 	groups := []group{{}}
@@ -284,7 +282,6 @@ func dropBound(lang langKind, line string, clean map[string]bool) {
 					declared = "" // its own declaration
 				case word != "" && !readAfter[word], in.bind, arrow[end],
 					in.loop && (next == "" || !strings.ContainsRune("<>=!;+-*/%.", rune(next[0]))),
-					strings.HasPrefix(next, "=") && !strings.HasPrefix(next, "=="),
 					lang == langKotlin && strings.HasPrefix(next, ":"):
 					delete(clean, name)
 				}
