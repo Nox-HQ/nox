@@ -70,6 +70,8 @@ type stmtDraft struct {
 	// it for a sanitizer WRAPPING the source, so `n = int(source())` binds n
 	// with command/sql injection cleared instead of tainting it afresh.
 	expr string
+	// beside: see taint.Statement.Beside.
+	beside []string
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`

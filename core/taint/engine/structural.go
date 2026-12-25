@@ -137,6 +137,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		IsReturn:     d.isReturn,
 		FieldBinding: d.fieldBinding,
 		Expr:         d.expr,
+		Beside:       append([]string(nil), d.beside...),
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {
@@ -704,6 +705,7 @@ func (e *StructuralEngine) forwardPass(
 		// Does the RHS read any tainted variable? If so, propagate — carrying the
 		// most-recently-introduced source and its cleared set.
 		var carried *taintInfo
+		first, handed, beside := "", handsOn(st.Calls), newBesideView(lang, st)
 		for _, v := range sortedReads(st.Reads) {
 			ti, ok := tainted[v]
 			if !ok {
@@ -718,7 +720,9 @@ func (e *StructuralEngine) forwardPass(
 				c.parsed = c.parsed && kept || parsed
 			}
 			c.sqlBuilt = c.sqlBuilt || slices.Contains(st.SQLVars, v)
+			c.throughCall = c.throughCall || !handed && !beside.holds(v)
 			carried = &c
+			first = v
 			break
 		}
 		if carried == nil {
@@ -731,6 +735,17 @@ func (e *StructuralEngine) forwardPass(
 		cleared := map[taint.VulnClass]bool{}
 		for k, v := range carried.cleared {
 			cleared[k] = v
+		}
+		// Every other tainted value whose text goes in as well counts: the result is
+		// clean only of what all of them are, and handed on if one is. A call's result,
+		// such as a row found by a value, is not that value and does not (#1445).
+		for _, v := range st.Reads {
+			ti, ok := tainted[v]
+			if !ok || v == first || ti.throughCall || !beside.holds(v) {
+				continue
+			}
+			carried.throughCall = false
+			maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return !ti.cleared[c] })
 		}
 		// An HTML decoder in the statement undoes an escaper beside it
 		// (decodeForHTML(encodeForHTML(p))): XSS stays.
@@ -747,7 +762,7 @@ func (e *StructuralEngine) forwardPass(
 		maps.Copy(checkedAt, carried.checkedAt)
 		checked.admit(cleared, checkedAt, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
 		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, checkedAt: checkedAt, via: carried.via,
-			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall || !handsOn(st.Calls), whole: carried.whole, parsed: carried.parsed})
+			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
 	}
 
 	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedParsed: returnedParsed}
