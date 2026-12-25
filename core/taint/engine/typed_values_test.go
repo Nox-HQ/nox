@@ -111,6 +111,15 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 		{"go text", gg, golang("", "string", "n"), true},
 		{"go number", gg, golang("", "int", "fmt.Sprint(n)"), false},
 
+		{"java number after a minus", jv, java("", long, "\"10-\" + n"), true},
+		{"csharp number after a minus", cs, csharp("", "int", "\"10-\" + n"), true},
+		{"java number after a minus and a space", jv, java("", long, "\"10 - \" + n"), false},
+		{"go path after a minus", gg, golang("", "int", "\"a-\" + fmt.Sprint(n)"), false},
+		{"csharp format", cs, csharp("", "int", "n.ToString(names[0])"), true},
+		{"java date of a class in the package", jv, java("import java.lang.*;\nimport java.util.List;\n", "@RequestParam Date n", "n"), true},
+		{"kotlin date of a class in the package", kt, kotlin("import kotlin.*\n", "@RequestParam n: Date", "n"), true},
+		{"java long of java.lang", jv, java("import java.lang.*;\n", "@RequestParam Long n", "n"), false},
+
 		// Looked up with the number.
 		{"java index", jv, java("", long, "names[n]"), true},
 		{"kotlin index", kt, kotlin("", "@RequestParam n: Int", "names[n]"), true},
@@ -386,14 +395,39 @@ func TestPassedItself(t *testing.T) {
 		{`String.valueOf(n`, false},
 		{`)n`, true},
 		{`n.`, false},
+		{`n.ToString()`, true},
+		{`n.ToString( )`, true},
+		{`n.ToString(format)`, false},
+		{`Convert.ToString(n)`, true},
+		{`Convert.ToString(n, format)`, false},
 	} {
-		got, _ := passedItself(false, blankLiterals(tc.args), tc.args, map[string]bool{"n": true})
+		got, _, _ := passedItself(false, blankLiterals(tc.args), tc.args, map[string]bool{"n": true})
 		if got["n"] != tc.itself {
 			t.Errorf("%s: itself = %v, want %v", tc.args, got["n"], tc.itself)
 		}
 	}
-	if got, _ := passedItself(false, "n", "n ", map[string]bool{"n": true}); len(got) != 0 {
+	if got, _, _ := passedItself(false, "n", "n ", map[string]bool{"n": true}); len(got) != 0 {
 		t.Errorf("texts that do not line up: %v", got)
+	}
+}
+
+// A negative number behind a minus is a comment in SQL.
+func TestPassedAfterMinus(t *testing.T) {
+	for args, after := range map[string]bool{
+		`"a = 10-" + n`:                 true,
+		`"a = 10-" + (n)`:               true,
+		`'-' + n`:                       true,
+		`"a = 10-" + x + n`:             true,
+		`String.format("a = 10-%d", n)`: true,
+		`"a = 10 - " + n`:               false,
+		`"a-b = " + n`:                  false,
+		`"a = " + n + "-"`:              false,
+		`"a-", n`:                       false,
+		`"a = " + n`:                    false,
+	} {
+		if itself, _, got := passedItself(false, blankLiterals(args), args, map[string]bool{"n": true}); !itself["n"] || got["n"] != after {
+			t.Errorf("%s: itself %v, after a minus = %v, want %v", args, itself["n"], got["n"], after)
+		}
 	}
 }
 
@@ -412,8 +446,17 @@ func TestPassedInHost(t *testing.T) {
 		`"http://h?a=" + n`:  false,
 		`"http://h#" + n`:    false,
 		`"/a" + x + ":" + n`: false,
+		// Each branch starts at the host again.
+		`a ? "http://h/x" : "http://h:" + n`:            true,
+		`(a ? "http://h/x" : "http://h:") + n`:          true,
+		`if (a) "http://h/x" else "http://h:" + n`:      true,
+		`"http://h/" + (a ? 1 : 2) + "/" + n`:           false,
+		`a ? "http://h:" + 1 : "http://h/" + n`:         false,
+		`u?.x + "http://h/" + n`:                        false,
+		`"http://h/" + u?.x + n`:                        false,
+		`"http://h/" + (a ? "100% " : "http://h/") + n`: true,
 	} {
-		if _, got := passedItself(false, blankLiterals(args), args, map[string]bool{"n": true}); got["n"] != inHost {
+		if _, got, _ := passedItself(false, blankLiterals(args), args, map[string]bool{"n": true}); got["n"] != inHost {
 			t.Errorf("%s: in the host = %v, want %v", args, got["n"], inHost)
 		}
 	}

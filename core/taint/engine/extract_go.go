@@ -44,6 +44,7 @@ func extractGo(content []byte) []unitDraft {
 			ex.roles.enterFunc(d)
 			ex.consts = goFuncConsts(d.Body, fileConsts)
 			ex.body = d.Body
+			ex.textless = u.textless
 			ex.requestMaps = map[string]bool{}
 			if d.Body != nil {
 				ex.walkBlock(u, d.Body.List)
@@ -52,6 +53,7 @@ func extractGo(content []byte) []unitDraft {
 		case *ast.GenDecl:
 			// Package-level var declarations with call/source initializers fold into
 			// the module unit so a top-level tainted assignment is still tracked.
+			ex.textless = nil
 			ex.walkGenDecl(module, d)
 		}
 	}
@@ -80,6 +82,8 @@ type goExtractor struct {
 	cond   int
 	// body is the function being walked, for the slice-literal model.
 	body *ast.BlockStmt
+	// textless are that function's parameters that may hold no text.
+	textless map[string]string
 	// requestMaps are the locals holding a request map (see isRequestMap).
 	requestMaps map[string]bool
 }
@@ -659,14 +663,14 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 	if len(call.Args) > 0 {
 		info.shellProgram = namesShellProgram(goExprText(call.Args[0]))
 	}
-	var texts []string
+	number := false // a name that may count as one is among them
 	for idx, arg := range call.Args {
 		info.argCount++
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
-		texts = append(texts, types.ExprString(arg))
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))
 		for _, v := range vars {
+			number = number || ex.textless[v] != ""
 			if _, dup := seen[v]; !dup {
 				seen[v] = struct{}{}
 				info.taintedArgVars = append(info.taintedArgVars, v)
@@ -676,8 +680,15 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 			}
 		}
 	}
-	info.argsRaw = strings.Join(texts, ", ")
-	info.argsCode = blankLiterals(info.argsRaw)
+	if number {
+		// The text of a call holds that of every call in its arguments.
+		texts := make([]string, len(call.Args))
+		for i, arg := range call.Args {
+			texts[i] = types.ExprString(arg)
+		}
+		info.argsRaw = strings.Join(texts, ", ")
+		info.argsCode = blankLiterals(info.argsRaw)
+	}
 	sort.Strings(info.taintedArgVars)
 	return info
 }

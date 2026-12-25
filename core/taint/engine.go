@@ -84,6 +84,9 @@ type SinkArgInfo struct {
 	// InHost are those of them that may stand in the host or the port of a URL,
 	// where a number does pick the target of a request.
 	InHost map[string]bool
+	// AfterMinus are those of them that a minus stands before. A negative number makes
+	// it two, which start a comment in SQL.
+	AfterMinus map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
 	// ShellTrue records that a shell=True / shell:true keyword was passed —

@@ -48,8 +48,8 @@ var knownPackages = map[string]map[string]bool{
 	"java.sql":  wordSet("Date"),
 	"java.math": wordSet("BigDecimal BigInteger"),
 	"java.time": wordSet("LocalDate LocalTime LocalDateTime OffsetDateTime ZonedDateTime Instant"),
-	"java.lang": textlessTypes[langJava],
-	"kotlin":    textlessTypes[langKotlin],
+	"java.lang": wordSet("Byte Short Integer Long Float Double Boolean"),
+	"kotlin":    wordSet("Byte Short Int Long UByte UShort UInt ULong Float Double Boolean"),
 	"System":    textlessTypes[langCSharp],
 }
 
@@ -232,7 +232,7 @@ func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless, info.inHost = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
+			info.textless, info.inHost, info.afterMinus = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}
@@ -456,15 +456,15 @@ var (
 
 // passedItself are the names among clean of which a call receives the number as
 // it is written out, and nothing else, and those of them that no path stands
-// before. code is the text of the call's arguments with its literals blanked, raw
+// before, or that a minus stands before. code is the text of the call's arguments with its literals blanked, raw
 // the same with them.
-func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself, inHost map[string]bool) {
+func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself, inHost, afterMinus map[string]bool) {
 	if len(code) != len(raw) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	r := argReader{code: code, raw: raw}
 	r.pair()
-	itself, inHost = map[string]bool{}, map[string]bool{}
+	itself, inHost, afterMinus = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	leads := map[string]bool{}
 	var open []bool // for each open bracket, whether what it holds leads elsewhere
 	inside := 0     // how many of them do
@@ -473,7 +473,7 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 		c := code[i]
 		if c == ' ' && raw[i] != ' ' {
 			if lit.read(raw, i) == '\'' && kotlin {
-				return nil, nil // a character moved by a number: 'A' + n
+				return nil, nil, nil // a character moved by a number: 'A' + n
 			}
 			if isIdentByte(raw[i]) {
 				end := r.word(raw, i)
@@ -489,6 +489,8 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 			continue
 		case c == ',' && len(open) == 0:
 			lit = literal{}
+		case c == ':' || c == '?' && !strings.HasPrefix(code[i:], "?."):
+			lit.path = false // a branch, which may start with another host
 		case c == '(' || c == '[' || c == '{':
 			elsewhere := !r.groups(i)
 			open = append(open, elsewhere)
@@ -504,8 +506,10 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 			end := r.word(code, i)
 			name := code[i:end]
 			switch {
+			case name == "else":
+				lit.path = false
 			case name == "char" || name == "Char":
-				return nil, nil // a cast, of anything in reach
+				return nil, nil, nil // a cast, of anything in reach
 			case !clean[name]:
 			case inside > 0 || !r.standsAlone(i) || !r.staysNumber(end):
 				leads[name] = true
@@ -513,6 +517,9 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 				itself[name] = true
 				if !lit.path {
 					inHost[name] = true
+				}
+				if lit.minus {
+					afterMinus[name] = true
 				}
 			}
 			i = end - 1
@@ -522,7 +529,7 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 	for name := range leads {
 		delete(itself, name)
 	}
-	return itself, inHost
+	return itself, inHost, afterMinus
 }
 
 // literal is what the literals of an argument have held so far.
@@ -532,6 +539,7 @@ type literal struct {
 	field  int  // its open braces, those of a template
 	path   bool // the text has come to a URL's path or query
 	format bool // the text has come to a value's place in a format
+	minus  bool // a minus has stood where a value follows: "10-", "10-%d"
 }
 
 // read takes in the byte at i, and returns the quote if it opens a literal.
@@ -554,6 +562,9 @@ func (l *literal) read(raw string, i int) byte {
 		l.field++
 	case c == '}':
 		l.field = max(l.field-1, 0)
+	case c == '-':
+		next := raw[i+1 : min(i+2, len(raw))]
+		l.minus = l.minus || next == "%" || next == string(l.quote)
 	case c == '%':
 		l.format = true
 	case c == '/' && raw[i-1] != '/' && raw[i+1:min(i+2, len(raw))] != "/", c == '?' || c == '#' || c == '&' || c == '=':
@@ -635,6 +646,9 @@ func (r argReader) groups(i int) bool {
 		if callee == "String.valueOf" && r.lists[i] {
 			return false // the characters at a number
 		}
+		if callee == "Convert.ToString" && r.lists[i] {
+			return false // a format, or the base
+		}
 		if !writesOut[callee] && (!formats[callee] || !r.formatsNumber(i+1)) {
 			return false
 		}
@@ -707,8 +721,8 @@ func (r argReader) staysNumber(i int) bool {
 			return false
 		}
 		if open := r.after(i); open < len(r.code) && r.code[open] == '(' {
-			if r.shut[open] < 0 {
-				return false
+			if r.shut[open] != r.after(open+1) {
+				return false // n.ToString(format), or cut off
 			}
 			i = r.shut[open] + 1
 		}
