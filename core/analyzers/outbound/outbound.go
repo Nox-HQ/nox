@@ -211,6 +211,11 @@ func userURL(expr string, up above, depth int) bool {
 	if m := nullDefault.FindStringSubmatch(e); m != nil && depth < 3 {
 		return userURL(m[1]+m[2], up, depth+1)
 	}
+	// target = validateUrl(webhook.getUrl()) is still the user's, if that only
+	// looks at its form (#1417).
+	if given, ok := up.forms.checkedValue(e); ok && depth < 3 {
+		return userURL(given, up, depth+1)
+	}
 	if configured.MatchString(e) && !configRecord(e, up.code) {
 		return false
 	}
@@ -370,7 +375,10 @@ var prefixGuard = regexp.MustCompile(`\b(?:startswith|startsWith|hasPrefix|HasPr
 // line, with the request at [reqStart, reqEnd). A check counts only before
 // the request ends (#1336): one after it, even on the same line, runs too
 // late.
-func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
+//
+// A function in this file that looks only at the address's form checks no
+// destination (#1417): weak is its name.
+func checksDestination(window, raw, url string, reqStart, reqEnd int, forms *formChecks) (ok bool, weak string) {
 	f := flowNames(url, window, reqStart)
 	depth := parenDepths(window)
 	checks := destinationCheck.FindAllStringIndex(window, -1)
@@ -402,6 +410,10 @@ func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
 		start, end := m[0], m[1]
 		byKeyword := false
 		ok := consults(window, start, end, names)
+		if name := forms.calledAt(window, start); ok && name != "" {
+			weak = name
+			continue
+		}
 		for !ok {
 			// A check passed whole to a call is that call:
 			// new Set(ALLOWED_HOSTS).has(host), host in set(ALLOWED).
@@ -426,10 +438,10 @@ func checksDestination(window, raw, url string, reqStart, reqEnd int) bool {
 			continue
 		}
 		if ok && used(window, depth, start, end, url, reqStart) {
-			return true
+			return true, ""
 		}
 	}
-	return false
+	return false, weak
 }
 
 // receiverHolds reports whether the check at start is called on an
@@ -1207,6 +1219,7 @@ type requests struct {
 	mask  []byte
 	text  string
 	specs []callSpec
+	forms *formChecks
 	code  string // mask
 	all   []request
 }
@@ -1248,13 +1261,13 @@ func (r *requests) requestedLater(at, end int) bool {
 		if !local.MatchString(q.url) {
 			continue
 		}
-		if userURL(q.url, linesAbove(r.mask, r.text, q.at), 0) {
+		if userURL(q.url, linesAbove(r.mask, r.text, q.at, r.forms), 0) {
 			return true // that request is the one to judge
 		}
 		// It is given something made of the URL: the parse stays the finding,
 		// unless the URL is checked before each such request (#1425).
 		w, start, end := requestWindow(r.mask, q.at, q.to)
-		if !checksDestination(w, r.text[q.at-start:q.at-start+len(w)], unwrap(q.url), start, end) {
+		if ok, _ := checksDestination(w, r.text[q.at-start:q.at-start+len(w)], unwrap(q.url), start, end, r.forms); !ok {
 			return false
 		}
 		checked = true
@@ -1330,7 +1343,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	mask := lexctx.MaskNonCode(lang, content)
 	text := string(content)
 	seen := map[int]bool{}
-	later := &requests{mask: mask, text: text, specs: specs}
+	forms := &formChecks{lang: lang, mask: mask, text: text}
+	later := &requests{mask: mask, text: text, specs: specs, forms: forms}
 	var out []findings.Finding
 	for _, sp := range specs {
 		for _, m := range sp.re.FindAllIndex(mask, -1) {
@@ -1347,12 +1361,13 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if sp.parse && (later.requestedLater(m[0], end) || !later.inURL(m[0]) && readForHost(mask, end) || later.notRequested(m[0], end)) {
 				continue
 			}
-			if !userURL(url, linesAbove(mask, text, m[0]), 0) {
+			if !userURL(url, linesAbove(mask, text, m[0], forms), 0) {
 				continue
 			}
 			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
 			raw := text[m[0]-reqStart : m[0]-reqStart+len(w)]
-			if checksDestination(w, raw, unwrap(url), reqStart, reqEnd) {
+			checked, weak := checksDestination(w, raw, unwrap(url), reqStart, reqEnd, forms)
+			if checked {
 				continue
 			}
 			if fixedHost(lang, mask, text, m[0], end, unwrap(url)) {
@@ -1363,14 +1378,17 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			seen[line] = true
+			why := " is requested with no allowlist or private-address check before it"
+			if weak != "" {
+				why = " is requested, and " + weak + " only checks the form of the address, not where it leads"
+			}
 			out = append(out, findings.Finding{
 				RuleID:     RuleID,
 				Severity:   findings.SeverityHigh,
 				Confidence: findings.ConfidenceMedium,
-				Message: "Server-side request to a URL a user controls: " + url + " is requested with no allowlist or " +
-					"private-address check before it, so the server can be made to call internal addresses (CWE-918)",
-				Location: findings.Location{FilePath: path, StartLine: line, EndLine: line},
-				Metadata: map[string]string{"cwe": "CWE-918", "language": lang.String(), "url_expression": url},
+				Message:    "Server-side request to a URL a user controls: " + url + why + ", so the server can be made to call internal addresses (CWE-918)",
+				Location:   findings.Location{FilePath: path, StartLine: line, EndLine: line},
+				Metadata:   map[string]string{"cwe": "CWE-918", "language": lang.String(), "url_expression": url},
 			})
 		}
 	}
@@ -1393,15 +1411,18 @@ func requestWindow(mask []byte, at, closeAt int) (w string, reqStart, reqEnd int
 
 // above is the 40 lines above a request and its own line: as written, and with
 // comments and strings masked.
-type above struct{ text, code string }
+type above struct {
+	text, code string
+	forms      *formChecks
+}
 
-func linesAbove(mask []byte, text string, at int) above {
+func linesAbove(mask []byte, text string, at int, forms *formChecks) above {
 	w := windowAbove(text, at, 40)
 	end := len(text)
 	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
 		end = at + i
 	}
-	return above{w, string(mask[end-len(w) : end])}
+	return above{w, string(mask[end-len(w) : end]), forms}
 }
 
 // windowAbove is the n lines before at, and the line at holds.
