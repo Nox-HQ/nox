@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.75.0] - 2026-12-26
+
 ### Security
 
 - `ai.inventory.json` and the threat model no longer repeat credentials that stand in an MCP server's launch arguments or address. Only the parts recognised as harmless are shown: names of options, the package or image, paths, hosts, references to variables. The rest is `<hidden>`. If a scanned MCP configuration holds such a credential, replace it and delete old reports
