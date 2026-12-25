@@ -213,7 +213,7 @@ var harmless = words(`
 if else elif try catch except finally return and or not is in pass typeof instanceof new const let var val final
 None null undefined true false True False
 String str string boolean bool URI URL Uri urlparse urlsplit urllib isinstance len java net
-as Objects StringUtils require requireNotNull
+as Locale .ROOT .ENGLISH .US Objects StringUtils require requireNotNull
 .parse .create .urlparse .urlsplit .net .URI .URL .toURI .toURL .toString .trim .strip .toLowerCase .lower .lowercase .length
 .isBlank .isEmpty .isNullOrBlank .isNullOrEmpty .hasText .requireNonNull
 .startsWith .startswith .equals .equalsIgnoreCase .getScheme .getProtocol .scheme .protocol
@@ -344,7 +344,7 @@ func (c *formChecks) formOnly(params string, from, to int) bool {
 			}
 			used = word
 		case locals[word] || harmless[word] || errorName.MatchString(word):
-		case localType[before] || c.lang == lexctx.LangPython && sets,
+		case localType[strings.TrimPrefix(before, ".")] || c.lang == lexctx.LangPython && sets,
 			// The caught error: catch (IOException e), except ValueError as e, catch (e).
 			errorName.MatchString(before) || before == "as" || caught.MatchString(c.code[from:i-len(word)]):
 			locals[word] = true
