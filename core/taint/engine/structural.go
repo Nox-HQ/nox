@@ -705,7 +705,7 @@ func (e *StructuralEngine) forwardPass(
 		// Does the RHS read any tainted variable? If so, propagate — carrying the
 		// most-recently-introduced source and its cleared set.
 		var carried *taintInfo
-		first, handed := "", handsOn(st.Calls)
+		first, handed, beside := "", handsOn(st.Calls), newBesideView(lang, st)
 		for _, v := range sortedReads(st.Reads) {
 			ti, ok := tainted[v]
 			if !ok {
@@ -720,7 +720,7 @@ func (e *StructuralEngine) forwardPass(
 				c.parsed = c.parsed && kept || parsed
 			}
 			c.sqlBuilt = c.sqlBuilt || slices.Contains(st.SQLVars, v)
-			c.throughCall = c.throughCall || !handed && !standsBeside(lang, st, v)
+			c.throughCall = c.throughCall || !handed && !beside.holds(v)
 			carried = &c
 			first = v
 			break
@@ -741,7 +741,7 @@ func (e *StructuralEngine) forwardPass(
 		// such as a row found by a value, is not that value and does not (#1445).
 		for _, v := range st.Reads {
 			ti, ok := tainted[v]
-			if !ok || v == first || ti.throughCall || !standsBeside(lang, st, v) {
+			if !ok || v == first || ti.throughCall || !beside.holds(v) {
 				continue
 			}
 			carried.throughCall = false

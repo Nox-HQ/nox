@@ -199,6 +199,10 @@ func TestAValueBesideACallIsHandedOn(t *testing.T) {
 	}
 }
 
+func holdsIn(lang, expr string) bool {
+	return newBesideView(lang, &taint.Statement{Expr: expr}).holds("to")
+}
+
 // The code view of single expressions: literals are blank.
 func TestBesideInExpr(t *testing.T) {
 	for expr, want := range map[string]bool{
@@ -217,18 +221,28 @@ func TestBesideInExpr(t *testing.T) {
 		"to && o.a(1)": false, "!to || o.a(1)": false, "to < 3 ? o.a(1) : 0": false, "to eq   ? o.a(1) : o.b(1)": false,
 		"o.a(1) + x.to": false, "o.a(1) + x.to()": false, "to(1) + o.a(1)": false, "o.map { it + to }": false, "o.map(x => x + to)": false, "to -> o.a(to)": false,
 		"   {to} .split()": false, "   {to}    {x} .split()": false, "   ${to}    ${x} .split()": false, "   #{to}    #{x} .split()": false, "(to + o.a(1)).split()": false, "[to, x].index(3)": false, "tool(1) + total": false, "o.a(1)": false, "": false,
+		"o.a(1) + (if ok { to } else { x })": true, "   ${to}    ${x": true,
 		"o.a(1) + :to": false, "to    x .split()": false, "o.a(1)[to]": false, "o.a(1) if ok else t{to}": false, "o.a(1) + (x => { to })": false,
 		"o.a(1) + !(to)": false,
 	} {
-		if got := besideInExpr(expr, "to"); got != want {
+		if got := holdsIn("python", expr); got != want {
 			t.Errorf("%q = %v, want %v", expr, got, want)
 		}
 	}
 	for form, want := range map[string]bool{
 		"(str (a 1) to)": true, "(str (a 1) (str/trim to))": true, "(or to (a 1))": true, "(if (= x 1) to (a 1))": true, "(if ok to (a 1))": true, "(when ok to)": true,
-		"(a to)": false, "(str (a to))": false, "(if to (a 1) (b 1))": false, "(if (= to 1) (a 1) (b 1))": false, "(to 1)": false, "(str (a 1) :to)": false, "(get m to)": false, "(str (a 1) to-do)": false,
+		"(a to)": false, "(str (a to))": false, "(a (str to))": false, "(if to (a 1) (b 1))": false, "(if (= to 1) (a 1) (b 1))": false, "(to 1)": false, "(str (a 1) :to)": false, "(get m to)": false, "(str (a 1) to-do)": false,
 	} {
-		if got := besideInForm(form, "to"); got != want {
+		if got := holdsIn("clojure", form); got != want {
+			t.Errorf("%q = %v, want %v", form, got, want)
+		}
+	}
+}
+
+// A variable may have the name of a function that hands on; called, it is a function.
+func TestBesideInFormAsksWhatIsCalled(t *testing.T) {
+	for form, want := range map[string]bool{"(str 1)": false, "(str (a 1) str)": true} {
+		if got := newBesideView("clojure", &taint.Statement{Expr: form}).holds("str"); got != want {
 			t.Errorf("%q = %v, want %v", form, got, want)
 		}
 	}
@@ -282,9 +296,60 @@ func TestBesideStopsAtItsLimit(t *testing.T) {
 	expr := "o.a(1) + to"
 	for _, pad := range []int{0, besideLimit} {
 		st := &taint.Statement{Expr: expr + strings.Repeat(" ", pad)}
-		if got, want := standsBeside("python", st, "to"), pad == 0; got != want {
+		if got, want := newBesideView("python", st).holds("to"), pad == 0; got != want {
 			t.Errorf("%d characters: %v, want %v", len(st.Expr), got, want)
 		}
+	}
+}
+
+// The scanned code decides how an expression looks. The work for one value grows with
+// the length of the expression and not with its depth times its mentions: counted in
+// steps, so that the test doesn't depend on the computer.
+func TestBesideWorkGrowsWithTheLength(t *testing.T) {
+	rep := strings.Repeat
+	nest := func(open, inside, closing string) string {
+		n := (besideLimit - len(inside)) / (len(open) + len(closing))
+		return rep(open, n) + inside + rep(closing, n)
+	}
+	fill := func(s string) string { return rep(s, besideLimit/len(s)) }
+	for _, tc := range []struct{ name, lang, expr string }{
+		{"mentions deep in a call", "python", "o.a(" + rep("(", 500) + rep("to+", 900) + "x" + rep(")", 501)},
+		{"deeper, fewer mentions", "python", "o.a(" + rep("(", 1000) + rep("to+", 400) + "x" + rep(")", 1001)},
+		{"mentions deep in brackets never closed", "python", "o.a(" + rep("(", 2000) + rep("to+", 600)},
+		{"a mention on every level", "python", nest("(to<", "x", ")")},
+		{"lists behind each other", "python", fill("[to]")},
+		{"indexes of a value asked something", "python", "to" + rep("[to]", 900) + ".split()"},
+		{"arguments along a chain", "python", "x" + rep(".strip(to)", 390) + ".split()"},
+		{"groups with long chains", "python", nest("(", "to", ").a")},
+		{"places in a text", "python", rep(" {to}", 780) + " .split()"},
+		{"places never closed", "python", fill(" ${to ")},
+		{"words in a text", "python", rep("to ", 1300) + ".split()"},
+		{"words between places", "python", rep(" to {x}", 550) + " .split()"},
+		{"methods over lines", "python", fill("to\n .strip()\n ") + ".split()"},
+		{"blocks in brackets", "python", nest("(", "x", ") y {to}")},
+		{"blocks in blocks", "python", nest("x (y) {", "to", "}")},
+		{"blocks behind brackets", "python", rep("(x)", 600) + rep(" y {to}", 250)},
+		{"blanks", "python", rep("to"+rep(" ", 60), 60)},
+		{"forms", "clojure", nest("(a ", rep("to ", 500), ")")},
+		{"forms never closed", "clojure", fill("(if (a to ")},
+		{"conditions without a blank", "clojure", fill("(if[to")},
+		{"blanks before mentions", "clojure", "(" + rep(" ", 1500) + "a" + rep(" to", 800) + ")"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.expr) > besideLimit {
+				t.Fatalf("%d characters are not read at all", len(tc.expr))
+			}
+			b := newBesideView(tc.lang, &taint.Statement{Expr: tc.expr})
+			b.holds("to")
+			if most := 12 * len(tc.expr); b.steps > most {
+				t.Errorf("%d steps for %d characters, want at most %d", b.steps, len(tc.expr), most)
+			}
+			first := b.steps
+			b.holds("to")
+			if most := 6 * len(tc.expr); b.steps-first > most {
+				t.Errorf("%d steps to ask again, want at most %d", b.steps-first, most)
+			}
+		})
 	}
 }
 
@@ -293,7 +358,7 @@ func FuzzBeside(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		besideInExpr(s, "to")
-		besideInForm(s, "to")
+		holdsIn("python", s)
+		holdsIn("clojure", s)
 	})
 }
