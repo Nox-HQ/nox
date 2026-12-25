@@ -112,10 +112,11 @@ func newFuncSummary(name string) *funcSummary {
 	}
 }
 
-// maxFixpointIterations bounds summary refinement. The lattice is monotone
-// (taint only spreads), so convergence is guaranteed within one pass per
-// function-graph depth; capping at the function count (plus a small constant)
-// makes even a fully-connected or recursive graph terminate deterministically.
+// maxFixpointIterations bounds summary refinement, which passes a function's
+// answer on by at least one call a round. Taint only spreads, so for that a
+// chain cut off at the bound is incomplete, not wrong. What a function clears
+// shrinks as taint spreads, and there the last answer may be too good: see
+// computeSummariesWith.
 const maxFixpointIterations = 64
 
 // AnalyzeFile runs SAME-FILE interprocedural taint analysis over all units of a
@@ -327,24 +328,70 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 		}
 	}
 
+	if changing := e.refine(lang, units, summaries, nil); len(changing) > 0 {
+		// Cut off while still changing: these functions, and all that call them,
+		// may yet turn out to return a raw value, so they clear nothing (#1408).
+		e.refine(lang, units, summaries, withCallers(units, summaries, changing))
+	}
+	return summaries
+}
+
+// refine recomputes the summaries until none changes, or up to the bound, and
+// returns the functions that changed in its last round. Those in unsure clear nothing.
+func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map[string]*funcSummary, unsure map[string]bool) map[string]bool {
+	var changing map[string]bool
 	for iter := 0; iter < maxFixpointIterations; iter++ {
-		changed := false
+		changing = map[string]bool{}
 		for i := range units {
 			u := &units[i]
 			if u.FuncName == "" {
 				continue
 			}
 			next := e.summarize(lang, u, summaries)
+			if unsure[u.FuncName] {
+				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
+			}
 			if !summaryEqual(summaries[u.FuncName], next) {
 				summaries[u.FuncName] = next
-				changed = true
+				changing[u.FuncName] = true
 			}
 		}
-		if !changed {
+		if len(changing) == 0 {
 			break
 		}
 	}
-	return summaries
+	return changing
+}
+
+// withCallers returns the named functions and every function of units that
+// reaches one of them through calls.
+func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named map[string]bool) map[string]bool {
+	callers := map[string][]string{}
+	for i := range units {
+		if units[i].FuncName == "" {
+			continue
+		}
+		for j := range units[i].Stmts {
+			for _, call := range units[i].Stmts[j].Calls {
+				if sum := resolveLocalCallee(call, summaries); sum != nil {
+					callers[sum.name] = append(callers[sum.name], units[i].FuncName)
+				}
+			}
+		}
+	}
+	out := maps.Clone(named)
+	queue := slices.Collect(maps.Keys(named))
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		for _, c := range callers[name] {
+			if !out[c] {
+				out[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+	return out
 }
 
 // summarize computes the summary of one function by seeding each parameter as a
