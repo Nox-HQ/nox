@@ -53,6 +53,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	lhs, rhs := splitAssignment(lang, code)
 	if lhs != "" {
 		st.assigns = lhs
+		st.textless = textlessBinding(lang, code)
 	}
 	exprCode := code
 	// rawExpr is the raw (un-blanked) text aligned to exprCode by byte offset,
