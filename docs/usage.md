@@ -2499,10 +2499,17 @@ still uploads its SARIF:
 
 | Output | Description |
 |--------|-------------|
-| `findings-count` | Number of findings detected |
-| `sarif-file` | Path to `results.sarif` (if generated) |
-| `findings-file` | Path to `findings.json` (if generated) |
+| `findings-count` | Number of findings detected. Empty if the scan stopped without a report |
+| `sarif-file` | Path to `results.sarif`. Empty if this scan did not write it |
+| `findings-file` | Path to `findings.json`. Empty if the scan stopped without a report |
 | `exit-code` | Raw nox exit code (`0` no findings, `1` findings, `2` error or an incomplete check under `fail-on-degraded`) |
+
+A scan that stops with an error has no count, which is not the same as `0`. In an
+expression, compare with the text `'0'`: GitHub reads an empty value as equal to the
+number `0`. Before the scan starts, the action removes the reports it is asked to write from the output
+directory, so none from an earlier run is taken for the result of this one. Reports
+of other formats stay. A later step with `if: always()` therefore has to allow for
+a missing file.
 
 **Generate all formats and upload as artifact:**
 
