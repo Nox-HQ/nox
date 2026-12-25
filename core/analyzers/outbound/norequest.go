@@ -159,15 +159,15 @@ var (
 
 // fixedHost reports whether name, requested at [at, end], is a local that is
 // set once, to a literal address: asset_url = f"{root}/a.zip", where root is a
-// local set once to a literal. The function mentions the name in these two
-// places only.
+// local set once to a literal. The function names it nowhere else, unless in
+// a text that shows it.
 func fixedHost(lang lexctx.Lang, mask []byte, text string, at, end int, name string) bool {
 	if !identRe.MatchString(name) {
 		return false
 	}
 	code, near, shift, whole := around(mask, text, at, end)
 	f := fixedReader{lang: lang, code: code, text: near, whole: whole}
-	return f.fixed(name, at-shift)
+	return f.fixed(name, at-shift, 2) // set, and requested
 }
 
 type fixedReader struct {
@@ -176,10 +176,10 @@ type fixedReader struct {
 	whole      bool // code goes on to the end of the file
 }
 
-// fixed reports whether name, used after from, has a fixed host. A root is set
-// above what is built from it, so this ends.
-func (f fixedReader) fixed(name string, from int) bool {
-	above := mentions(f.text[:from], name)
+// fixed reports whether name, used after from, has a fixed host and is named in
+// so many places. A root is set above what is built from it, so this ends.
+func (f fixedReader) fixed(name string, from, places int) bool {
+	above := f.named(name, 0, from)
 	if above == nil {
 		return false
 	}
@@ -194,7 +194,7 @@ func (f fixedReader) fixed(name string, from int) bool {
 		lo, hi, ok = localBlock(f.code, set)
 		ok = ok && declaration.MatchString(before)
 	}
-	if !ok || len(mentions(f.text[lo:hi], name)) != 2 {
+	if !ok || len(f.named(name, lo, hi)) != places {
 		return false
 	}
 	eq := assigned.FindStringIndex(f.code[set+len(name):])
@@ -213,7 +213,21 @@ func (f fixedReader) fixed(name string, from int) bool {
 		return true
 	}
 	m := rootStart.FindStringSubmatch(f.text[value:])
-	return len(m) > 1 && f.fixed(m[1], value)
+	return len(m) > 1 && f.fixed(m[1], value, 1) // set, and read as a field
+}
+
+// named are the places in [lo, hi) that name name, without those that can only
+// read it: a field of a Python text, {name}, or of a template, ${name}.
+func (f fixedReader) named(name string, lo, hi int) []int {
+	var at []int
+	for _, i := range mentions(f.text[lo:hi], name) {
+		i += lo
+		field := strings.HasSuffix(f.text[:i], "${") || f.lang == lexctx.LangPython && strings.HasSuffix(f.text[:i], "{")
+		if !field || !strings.HasPrefix(f.text[i+len(name):], "}") {
+			at = append(at, i)
+		}
+	}
+	return at
 }
 
 // literalEnd returns the end of the string literal at i, or -1.
