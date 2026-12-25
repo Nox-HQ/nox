@@ -157,8 +157,9 @@ func extractJava(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(u)
+		markTextless(u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}
@@ -466,7 +467,7 @@ func javaRequestBound(header string) map[string]string {
 }
 
 // javaTextless are a Java method header's parameters that hold no text.
-func javaTextless(header string) map[string]bool {
+func javaTextless(header string) map[string]string {
 	_, rest := leadingAnnotations(header)
 	return textlessParams(langJava, splitJavaParamList(headerParamList(rest)))
 }

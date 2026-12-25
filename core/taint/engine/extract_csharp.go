@@ -112,8 +112,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(u)
+		markTextless(u, types.holdsNoText)
 		out = append(out, *u)
 	}
 	return out

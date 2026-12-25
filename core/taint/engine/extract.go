@@ -36,7 +36,8 @@ type unitDraft struct {
 	// annotation to its source sentinel (see annotated_params.go).
 	requestBound map[string]string
 	// textless are the parameters declared with a type that holds no text.
-	textless map[string]bool
+	// It maps each to the type.
+	textless map[string]string
 	// headerLine is the line the function's header starts on.
 	headerLine int
 	stmts      []stmtDraft
@@ -77,9 +78,9 @@ type stmtDraft struct {
 	fieldBinding bool
 	// isReturn marks a return statement; see taint.Statement.IsReturn.
 	isReturn bool
-	// textless: the statement declares its target with a type that holds no
+	// textless is the type the statement declares its target with, if it holds no
 	// text (typed_values.go).
-	textless bool
+	textless string
 }
 
 // sinkArgDraft is the internal form of taint.SinkArgInfo (see there for the
@@ -88,11 +89,12 @@ type stmtDraft struct {
 type sinkArgDraft struct {
 	taintedArgVars []string
 	textless       map[string]bool // see taint.SinkArgInfo.Textless
-	// goArgs is the text of each argument of a Go call, for textless.
-	goArgs          []string
-	argCount        int
-	shellTrue       bool
-	firstArgTainted bool
+	// argsCode and argsRaw are the text of all arguments, without and with the
+	// text of literals, for textless.
+	argsCode, argsRaw string
+	argCount          int
+	shellTrue         bool
+	firstArgTainted   bool
 	// firstArgSQLVars: see taint.SinkArgInfo.FirstArgSQLVars.
 	firstArgSQLVars []string
 	// shellProgram records that the PROGRAM being executed is itself a shell —

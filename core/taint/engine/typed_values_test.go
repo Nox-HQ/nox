@@ -26,7 +26,7 @@ func TestTypedValuesCarryNoTaint(t *testing.T) {
 		{"java Long", "A.java", lexctx.LangJava, java("@RequestParam Long id", "    Runtime.getRuntime().exec(\"order \" + id);\n"), false},
 		{"java final long with arguments", "A.java", lexctx.LangJava, java("@RequestParam(value = \"id\", required = false) final long id", "    Runtime.getRuntime().exec(\"order \" + id);\n"), false},
 		{"java qualified UUID", "A.java", lexctx.LangJava, java("@PathVariable java.util.UUID id", "    Runtime.getRuntime().exec(\"order \" + id);\n"), false},
-		{"java date", "A.java", lexctx.LangJava, java("@RequestParam LocalDate day", "    Runtime.getRuntime().exec(\"day \" + day);\n"), false},
+		{"java date", "A.java", lexctx.LangJava, java("@RequestParam java.time.LocalDate day", "    Runtime.getRuntime().exec(\"day \" + day);\n"), false},
 		{"java unknown type", "A.java", lexctx.LangJava, java("@RequestParam OrderId id", "    Runtime.getRuntime().exec(\"order \" + id);\n"), true},
 		{"java Object", "A.java", lexctx.LangJava, java("@RequestParam Object id", "    Runtime.getRuntime().exec(\"order \" + id);\n"), true},
 		{"java text beside a list of numbers", "A.java", lexctx.LangJava, java("@RequestParam List<Long> ids, @RequestParam String q", "    Runtime.getRuntime().exec(\"q \" + q);\n"), true},
@@ -45,7 +45,7 @@ func TestTypedValuesCarryNoTaint(t *testing.T) {
 		{"java route on the same line", "A.java", lexctx.LangJava, "class A {\n  @GetMapping(\"/x\") public String x(@RequestParam Long id) {\n    Runtime.getRuntime().exec(\"order \" + id);\n    return \"\";\n  }\n}\n", false},
 		{"kotlin route on the same line", "A.kt", lexctx.LangKotlin, "class A {\n  @GetMapping(\"/x\") fun x(@RequestParam id: Long): String {\n    Runtime.getRuntime().exec(\"order \" + id)\n    return \"\"\n  }\n}\n", false},
 		{"kotlin text, and a number of that name in a block", "A.kt", lexctx.LangKotlin, kotlin("@RequestParam n: String", "    Runtime.getRuntime().exec(\"order \" + n)\n    later {\n      val n: Int = 1\n      log(n)\n    }\n"), true},
-		{"go helper with a UUID", "a.go", lexctx.LangGo, "package a\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tq := r.URL.Query().Get(\"q\")\n\trun(find(q))\n}\n\nfunc run(n uuid.UUID) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprint(\"kill \", n)).Run()\n}\n", false},
+		{"go helper with a UUID", "a.go", lexctx.LangGo, "package a\n\nimport \"github.com/google/uuid\"\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tq := r.URL.Query().Get(\"q\")\n\trun(find(q))\n}\n\nfunc run(n uuid.UUID) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprint(\"kill \", n)).Run()\n}\n", false},
 		{"java record found by a number", "A.java", lexctx.LangJava, java("@PathVariable Long id", "    Request r = requests.find(id);\n    Runtime.getRuntime().exec(\"run \" + r.getSubject());\n"), true},
 		{"java record found by a number, at the call", "A.java", lexctx.LangJava, java("@PathVariable Long id", "    Runtime.getRuntime().exec(\"run \" + requests.find(id).getSubject());\n"), true},
 		{"java number written out", "A.java", lexctx.LangJava, java("@PathVariable Long id", "    Runtime.getRuntime().exec(\"run \" + String.valueOf(id));\n"), false},
@@ -73,5 +73,186 @@ func TestTypedValuesCarryNoTaint(t *testing.T) {
 				t.Errorf("findings = %v, want reported = %v\n%s", got, tc.reported, tc.src)
 			}
 		})
+	}
+}
+
+// Where a number leads to other text, the finding stays. The sinks are SQL and
+// paths: no second rule reports those.
+func TestTypedValuesThatLeadToText(t *testing.T) {
+	java := func(imports, param, sql string) string {
+		return imports + "class A {\n  @GetMapping(\"/x\")\n  public String x(" + param + ") {\n    jdbcTemplate.queryForList(\"SELECT * FROM t WHERE a = \" + " + sql + ");\n    return \"ok\";\n  }\n}\n"
+	}
+	kotlin := func(imports, param, sql string) string {
+		return imports + "class A {\n  @GetMapping(\"/x\")\n  fun x(" + param + "): String {\n    jdbcTemplate.queryForList(\"SELECT * FROM t WHERE a = \" + " + sql + ")\n    return \"ok\"\n  }\n}\n"
+	}
+	csharp := func(imports, typ, sql string) string {
+		return imports + "class A {\n  public void X() {\n    " + typ + " n = Count(Request.Query[\"q\"]);\n    var c = new SqlCommand(\"SELECT * FROM t WHERE a = \" + " + sql + ");\n  }\n}\n"
+	}
+	golang := func(imports, typ, path string) string {
+		return "package a\n\n" + imports + "\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tq := r.URL.Query().Get(\"q\")\n\trun(count(q))\n}\n\nfunc run(n " + typ + ") {\n\tos.ReadFile(\"/data/\" + " + path + ")\n}\n"
+	}
+	const jv, kt, cs, gg = "A.java", "A.kt", "A.cs", "a.go"
+	const long = "@RequestParam long n"
+	for _, tc := range []struct {
+		name, path, src string
+		reported        bool
+	}{
+		// The controls: the same sinks with text, and with the number itself.
+		{"java text", jv, java("", "@RequestParam String n", "n"), true},
+		{"java number", jv, java("", long, "n"), false},
+		{"kotlin text", kt, kotlin("", "@RequestParam n: String", "n"), true},
+		{"kotlin number", kt, kotlin("", "@RequestParam n: Long", "n"), false},
+		{"csharp text", cs, csharp("", "string", "n"), true},
+		{"csharp number", cs, csharp("", "int", "n"), false},
+		{"go text", gg, golang("", "string", "n"), true},
+		{"go number", gg, golang("", "int", "fmt.Sprint(n)"), false},
+
+		// Looked up with the number.
+		{"java index", jv, java("", long, "names[n]"), true},
+		{"kotlin index", kt, kotlin("", "@RequestParam n: Int", "names[n]"), true},
+		{"csharp index", cs, csharp("", "int", "names[n]"), true},
+		{"go index", gg, golang("", "int", "names[n]"), true},
+		{"space before the parenthesis", jv, java("", long, "names.find (n).getText()"), true},
+		{"line break before the parenthesis", jv, java("", long, "names.find\n        (n).getText()"), true},
+		{"kotlin call with a type argument", kt, kotlin("", "@RequestParam n: Long", "find<Name>(n).text"), true},
+		{"csharp call with a type argument", cs, csharp("", "int", "Find<Name>(n).Text"), true},
+		{"kotlin call of a function value", kt, kotlin("", "@RequestParam n: Long", "find!!(n)"), true},
+		{"kotlin lambda", kt, kotlin("", "@RequestParam n: Long", "names.first { it.id == n }.text"), true},
+		{"kotlin infix call", kt, kotlin("", "@RequestParam n: Long", "(names get n)"), true},
+		{"kotlin infix call on the number", kt, kotlin("", "@RequestParam n: Long", "(n nameIn names)"), true},
+		{"a method of the number that nox does not know", kt, kotlin("", "@RequestParam n: Long", "n.nameIn(names)"), true},
+		{"looked up beside the number", jv, java("", long, "n + names[n]"), true},
+		{"looked up inside a kotlin template, beside the number", kt, kotlin("", "@RequestParam n: Int", "n + \"${names[n]}\""), true},
+		{"a literal that only names it", kt, kotlin("", "@RequestParam n: Int", "n + \" and n = 1\""), false},
+
+		// Turned into a character.
+		{"java cast", jv, java("", long, "(char) n"), true},
+		{"java cast of a sum", jv, java("", long, "(char) (n + 1)"), true},
+		{"java format as a character", jv, java("", long, "String.format(\"%c\", n)"), true},
+		{"java format as a character, padded", jv, java("", long, "String.format(\"%d %-3c\", n, n)"), true},
+		{"java format as a character, after a comma", jv, java("", long, "String.format(\"%d, %c\", n, n)"), true},
+		{"java format as an upper-case character", jv, java("", long, "String.format(\"%C\", n)"), true},
+		{"java format from a variable", jv, java("", long, "String.format(pattern, n)"), true},
+		{"java format joined from a literal", jv, java("", long, "String.format(\"%d\" + pattern, n)"), true},
+		{"java format in a text block", jv, java("", long, "String.format(\"\"\"\n        %c\"\"\", n)"), true},
+		{"java format as a number", jv, java("", long, "String.format(\"%05d\", n)"), false},
+		{"java written out", jv, java("", long, "String.valueOf(n)"), false},
+		{"java toString", jv, java("", "@RequestParam Long n", "n.toString()"), false},
+		{"kotlin toChar", kt, kotlin("", "@RequestParam n: Int", "n.toChar()"), true},
+		{"kotlin toChar, safe call", kt, kotlin("", "@RequestParam n: Int?", "n?.toChar()"), true},
+		{"kotlin toChar of a sum", kt, kotlin("", "@RequestParam n: Int", "(n + 1).toChar()"), true},
+		{"kotlin toChar at the end of a chain", kt, kotlin("", "@RequestParam n: Long", "n.toInt().toChar()"), true},
+		{"kotlin toString", kt, kotlin("", "@RequestParam n: Long?", "n!!.toString()"), false},
+		{"csharp cast", cs, csharp("", "int", "(char)n"), true},
+		{"csharp cast to the type in full", cs, csharp("", "int", "(Char)n"), true},
+		{"csharp ToString", cs, csharp("", "int", "n.ToString()"), false},
+		{"go rune", gg, golang("", "int", "string(rune(n))"), true},
+		{"go format as a character", gg, golang("", "int", "fmt.Sprintf(\"%c\", n)"), true},
+		{"go format as a quoted character", gg, golang("", "int", "fmt.Sprintf(\"%q\", n)"), true},
+		{"go format as a number", gg, golang("", "int", "fmt.Sprintf(\"%d.txt\", n)"), false},
+		{"go converted number", gg, golang("", "int", "strconv.FormatInt(int64(n), 10)"), false},
+
+		// A parenthesis inside a literal closes nothing.
+		{"go literal parenthesis", gg, golang("", "int", "lookup(\")\", n)"), true},
+		{"go literal parenthesis, raw", gg, golang("", "int", "lookup(`)`, n)"), true},
+		{"go literal parenthesis, character", gg, golang("", "int", "lookup(')', n)"), true},
+		{"go literal parenthesis, escaped quote", gg, golang("", "int", "lookup(\"\\\")\", n)"), true},
+		{"java literal parenthesis", jv, java("", long, "lookup(\")\", n)"), true},
+
+		// A type of the same name that is not the one meant.
+		{"java date", jv, java("import java.util.Date;\n", "@RequestParam Date n", "n"), false},
+		{"java date by its package", jv, java("import java.sql.*;\n", "@RequestParam Date n", "n"), false},
+		{"java date in full", jv, java("", "@RequestParam java.util.Date n", "n"), false},
+		{"own date in full", jv, java("", "@RequestParam com.example.Date n", "n"), true},
+		{"own date imported", jv, java("import com.example.Date;\n", "@RequestParam Date n", "n"), true},
+		{"own date beside a package import", jv, java("import java.util.*;\nimport com.example.Date;\n", "@RequestParam Date n", "n"), true},
+		{"own date by its package", jv, java("import com.example.*;\n", "@RequestParam Date n", "n"), true},
+		{"own date in the same package", jv, java("", "@RequestParam Date n", "n"), true},
+		{"own date declared below", jv, java("import java.util.*;\n", "@RequestParam Date n", "n") + "class Date {\n}\n", true},
+		{"java Long needs no import", jv, java("", "@RequestParam Long n", "n"), false},
+		{"own Long imported", jv, java("import com.example.Long;\n", "@RequestParam Long n", "n"), true},
+		{"own type nested", jv, java("import com.example.Shop;\n", "@RequestParam Shop.Date n", "n"), true},
+		{"kotlin UUID", kt, kotlin("import java.util.UUID\n", "@RequestParam n: UUID", "n"), false},
+		{"kotlin own type under that name", kt, kotlin("import com.example.Text as UUID\n", "@RequestParam n: UUID", "n"), true},
+		{"kotlin java type under another's name", kt, kotlin("import java.util.Locale as UUID\n", "@RequestParam n: UUID", "n"), true},
+		{"kotlin own type called Long", kt, kotlin("import com.example.Text as Long\n", "@RequestParam n: Long", "n"), true},
+		{"kotlin own alias", kt, kotlin("typealias Long = String\n", "@RequestParam n: Long", "n"), true},
+		{"csharp Guid", cs, csharp("using System;\n", "Guid", "n"), false},
+		{"csharp Guid in full", cs, csharp("", "System.Guid", "n"), false},
+		{"csharp own Guid in full", cs, csharp("", "Shop.Guid", "n"), true},
+		{"csharp own type under that name", cs, csharp("using Guid = Shop.Text;\n", "Guid", "n"), true},
+		{"csharp own Guid declared", cs, csharp("", "Guid", "n") + "struct Guid {\n}\n", true},
+		{"go UUID", gg, golang("import \"github.com/google/uuid\"\n", "uuid.UUID", "fmt.Sprint(n)"), false},
+		{"go UUID, package named", gg, golang("import uuid \"github.com/gofrs/uuid/v5\"\n", "uuid.UUID", "fmt.Sprint(n)"), false},
+		{"go own UUID", gg, golang("import \"example.com/shop/uuid\"\n", "uuid.UUID", "fmt.Sprint(n)"), true},
+		{"go own UUID beside the known one", gg, golang("import (\n\tknown \"github.com/google/uuid\"\n\t\"example.com/shop/uuid\"\n)\n", "uuid.UUID", "fmt.Sprint(n)"), true},
+		{"go own package under that name", gg, golang("import uuid \"example.com/shop\"\n", "uuid.UUID", "fmt.Sprint(n)"), true},
+
+		// The parameter list is split at its own commas only.
+		{"kotlin number after a map", kt, kotlin("", "@RequestParam m: Map<String, Long>, @RequestParam n: Long", "n"), false},
+		{"kotlin text after a map", kt, kotlin("", "@RequestParam m: Map<String, Long>, @RequestParam n: String", "n"), true},
+		{"kotlin text, and a number inside a function type", kt, kotlin("", "@RequestParam n: String, f: (String, n: Long, Int) -> Unit", "n"), true},
+		{"kotlin map that ends in a number", kt, kotlin("", "@RequestParam n: Map<String, Long>", "n"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := analyzeRuleIDs(t, tc.path, lexctx.LangFromPath(tc.path), tc.src)
+			if (len(got) > 0) != tc.reported {
+				t.Errorf("findings = %v, want reported = %v\n%s", got, tc.reported, tc.src)
+			}
+		})
+	}
+}
+
+func TestPassedItself(t *testing.T) {
+	for _, tc := range []struct {
+		args   string
+		itself bool
+	}{
+		{`n`, true},
+		{`"a " + n`, true},
+		{`n + "{a} n"`, true},
+		{`"{" + n + " n"`, true},
+		{`n + "{a[n]}"`, false},
+		{`new String[]{"a" + n}`, true},
+		{`new Name{n}`, false},
+		{`n shl 2`, true},
+		{`n!!`, true},
+		{`n!!.toChar()`, false},
+		{`n != 2`, true},
+		{`n ?: 2`, true},
+		{`user.n`, false},
+		{`n(1)`, false},
+		{`n[0]`, false},
+		{`("a" + n).toString()`, true},
+		{`String.valueOf(n).trim()`, false},
+		// Unfinished code: nothing is certain, and the reader has to end.
+		{`+ (n`, false},
+		{`n.toString(`, false},
+		{`.toString() + n.toString(`, false},
+		{`String.valueOf(n`, false},
+		{`)n`, true},
+		{`n.`, false},
+	} {
+		if got := passedItself(blankLiterals(tc.args), tc.args, map[string]bool{"n": true})["n"]; got != tc.itself {
+			t.Errorf("%s: itself = %v, want %v", tc.args, got, tc.itself)
+		}
+	}
+	if got := passedItself("n", "n ", map[string]bool{"n": true}); len(got) != 0 {
+		t.Errorf("texts that do not line up: %v", got)
+	}
+}
+
+func TestBlankLiterals(t *testing.T) {
+	for src, want := range map[string]string{
+		`f(")", n)`:       `f(   , n)`,
+		`f("\")", n)`:     `f(     , n)`,
+		"f(`\\`, n)":      `f(   , n)`,
+		`f(')', '\'', n)`: `f(   ,     , n)`,
+		`f("a`:            `f(  `,
+		`f("a\`:           `f(   `,
+	} {
+		if got := blankLiterals(src); got != want {
+			t.Errorf("%s: %q, want %q", src, got, want)
+		}
 	}
 }

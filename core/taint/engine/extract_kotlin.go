@@ -97,8 +97,9 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 	}
 
 	out := make([]unitDraft, 0, len(units))
+	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(u)
+		markTextless(u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}
@@ -332,7 +333,7 @@ func kotlinRequestBound(header string) map[string]string {
 }
 
 // kotlinTextless are a Kotlin function header's parameters that hold no text.
-func kotlinTextless(header string) map[string]bool {
+func kotlinTextless(header string) map[string]string {
 	_, rest, _ := strings.Cut(header, "fun ")
 	return textlessParams(langKotlin, splitKotlinParamList(headerParamList(rest)))
 }

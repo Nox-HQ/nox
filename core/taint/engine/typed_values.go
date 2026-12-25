@@ -1,8 +1,9 @@
 package engine
 
 import (
-	"maps"
-	"slices"
+	"go/ast"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -10,8 +11,11 @@ import (
 // as syntax, whatever it was read from (#1413). Only a declaration that states
 // such a type counts, in a language that holds the value to it. In one function,
 // a name is clean only when every binding of it is such a declaration: the same
-// name may hold text in another block. What is looked up with such a value is
-// followed as before.
+// name may hold text in another block.
+//
+// A call is spared only where the number itself is written out, in a form known
+// here. In every other form the value is followed as before: names[id],
+// find(id).getText() and (char) id all lead from a number to some text.
 
 // textlessTypes are the types, by simple name, in each language.
 var textlessTypes = map[langKind]map[string]bool{
@@ -33,99 +37,162 @@ func wordSet(words string) map[string]bool {
 	return set
 }
 
-// textless reports whether decl, a parameter or the left side of an assignment,
-// declares a name with one of those types: `final long id`, `val id: Long?`.
-func textless(lang langKind, decl string) (name string, ok bool) {
+// knownPackages hold those types. A Date from any other package may hold text.
+var knownPackages = wordSet("java.lang java.util java.sql java.time java.math kotlin System")
+
+// needsImport are the types Java and Kotlin know only by an import. Without one,
+// the name is a type of the file's own package.
+var needsImport = wordSet("BigDecimal BigInteger UUID LocalDate LocalTime LocalDateTime OffsetDateTime ZonedDateTime Instant Date")
+
+// textless returns the name that decl, a parameter or the left side of an
+// assignment, declares with one of those types, and the type as it is written,
+// without its known package: `final long id`, `val id: Long?`.
+func textless(lang langKind, decl string) (name, typ string) {
 	decl = strings.TrimSpace(decl)
-	var typ string
 	switch lang {
 	case langJava:
 		_, decl = leadingAnnotations(decl)
 		fields := strings.Fields(strings.TrimPrefix(decl, "final "))
 		if len(fields) != 2 {
-			return "", false
+			return "", ""
 		}
 		typ, name = fields[0], fields[1]
 	case langCSharp:
 		for strings.HasPrefix(decl, "[") {
 			end := strings.IndexByte(decl, ']')
 			if end < 0 {
-				return "", false
+				return "", ""
 			}
 			decl = strings.TrimSpace(decl[end+1:])
 		}
 		fields := strings.Fields(decl)
 		if len(fields) != 2 {
-			return "", false
+			return "", ""
 		}
 		typ, name = fields[0], fields[1]
 	case langKotlin:
 		colon := topLevelColon(decl)
 		if colon < 0 {
-			return "", false
+			return "", ""
 		}
 		words := strings.Fields(decl[:colon])
 		if len(words) == 0 {
-			return "", false
+			return "", ""
 		}
 		typ, name = strings.TrimSpace(decl[colon+1:]), words[len(words)-1]
 	default:
-		return "", false
+		return "", ""
 	}
 	typ = strings.TrimSuffix(typ, "?")
-	return name, textlessTypes[lang][typ[strings.LastIndexByte(typ, '.')+1:]]
+	pkg, simple := "", typ
+	if dot := strings.LastIndexByte(typ, '.'); dot >= 0 {
+		pkg, simple = typ[:dot], typ[dot+1:]
+	}
+	if !textlessTypes[lang][simple] || (pkg != "" && !knownPackages[pkg]) {
+		return "", ""
+	}
+	return name, typ
 }
 
-// textlessParams are the parameters in slots, a header's parameters, that are
-// declared with one of those types.
-func textlessParams(lang langKind, slots []string) map[string]bool {
-	names := map[string]bool{}
+// textlessParams maps the parameters in slots, a header's parameters, that are
+// declared with one of those types to the type.
+func textlessParams(lang langKind, slots []string) map[string]string {
+	names := map[string]string{}
 	for _, slot := range slots {
 		if eq := topLevelAssignIndex(slot); eq >= 0 {
 			slot = slot[:eq]
 		}
-		if name, ok := textless(lang, slot); ok {
-			names[name] = true
+		if name, typ := textless(lang, slot); typ != "" {
+			names[name] = typ
 		}
 	}
 	return names
 }
 
-// textlessBinding reports whether an assignment's line declares its target with
-// one of those types: `long n = count(q)`.
-func textlessBinding(lang langKind, code string) bool {
+// textlessBinding returns the type with which an assignment's line declares its
+// target, if it is one of those: `long n = count(q)`.
+func textlessBinding(lang langKind, code string) string {
 	if textlessTypes[lang] == nil {
-		return false
+		return ""
 	}
 	left, _, _ := strings.Cut(code, "=")
-	_, ok := textless(lang, left)
-	return ok
+	_, typ := textless(lang, left)
+	return typ
 }
 
-// writesOut are calls that return their argument as text and look nothing up.
-var writesOut = wordSet("String.valueOf String.format Long.toString Integer.toString Convert.ToString string.Format " +
-	"fmt.Sprint fmt.Sprintf strconv.Itoa strconv.FormatInt")
+var (
+	importLine = regexp.MustCompile(`^\s*import\s+(?:([\w.]+)\.)?(\w+|\*)(?:\s+as\s+(\w+))?\s*;?\s*$`)
+	usingAlias = regexp.MustCompile(`^\s*(?:global\s+)?using\s+(\w+)\s*=`)
+	ownType    = regexp.MustCompile(`\b(?:class|interface|record|enum|struct|object|typealias)\s+(\w+)`)
+)
+
+// typeNames is what the bare name of a type means in a file.
+type typeNames struct {
+	imported map[string]bool // whether a name is imported from a known package
+	wildcard bool            // a known package is imported whole
+}
+
+func readTypeNames(lines []logicalLine) typeNames {
+	names := typeNames{imported: map[string]bool{}}
+	own := map[string]bool{}
+	for _, ll := range lines {
+		if m := importLine.FindStringSubmatch(ll.code); m != nil {
+			pkg, name, as := m[1], m[2], m[3]
+			switch known := knownPackages[pkg]; {
+			case name == "*":
+				names.wildcard = names.wildcard || known
+			case as != "":
+				names.imported[as] = known && as == name
+			default:
+				names.imported[name] = known
+			}
+		}
+		if m := usingAlias.FindStringSubmatch(ll.code); m != nil {
+			own[m[1]] = true
+		}
+		for _, m := range ownType.FindAllStringSubmatch(ll.code, -1) {
+			own[m[1]] = true
+		}
+	}
+	for name := range own {
+		names.imported[name] = false
+	}
+	return names
+}
+
+// holdsNoText reports whether typ, as textless returned it, is the type meant.
+func (n typeNames) holdsNoText(typ string) bool {
+	if typ == "" || strings.Contains(typ, ".") {
+		return typ != ""
+	}
+	if known, found := n.imported[typ]; found {
+		return known
+	}
+	return !needsImport[typ] || n.wildcard
+}
 
 // markTextless marks, on each call, the names that hold no text where the value
-// itself is passed. A value looked up with one is followed as
-// before: a record found by its number may hold any text.
-func markTextless(u *unitDraft) {
+// itself is passed. holdsNoText says whether a declared type is the one meant.
+func markTextless(u *unitDraft, holdsNoText func(typ string) bool) {
 	clean := map[string]bool{}
-	for name := range u.textless {
-		clean[name] = true
+	for name, typ := range u.textless {
+		clean[name] = holdsNoText(typ)
 	}
 	for i := range u.stmts {
-		if u.stmts[i].textless {
-			clean[u.stmts[i].assigns] = true
+		if typ := u.stmts[i].textless; typ != "" {
+			if _, set := clean[u.stmts[i].assigns]; !set {
+				clean[u.stmts[i].assigns] = true
+			}
+			clean[u.stmts[i].assigns] = clean[u.stmts[i].assigns] && holdsNoText(typ)
 		}
 	}
 	for _, p := range u.params {
-		if !u.textless[p] {
+		if u.textless[p] == "" {
 			delete(clean, p)
 		}
 	}
 	for i := range u.stmts {
-		if !u.stmts[i].textless {
+		if u.stmts[i].textless == "" {
 			delete(clean, u.stmts[i].assigns)
 		}
 	}
@@ -134,61 +201,309 @@ func markTextless(u *unitDraft) {
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless = passedItself(info, clean)
+			info.textless = passedItself(info.argsCode, info.argsRaw, clean)
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}
 }
 
-// passedItself are the names among clean whose value a call receives, and not
-// what another call makes of it.
-func passedItself(info sinkArgDraft, clean map[string]bool) map[string]bool {
-	itself, handedOn := map[string]bool{}, map[string]bool{}
-	for _, arg := range slices.Concat(slices.Collect(maps.Values(info.keywordArgs)), info.positionalArgs, info.goArgs) {
-		namesIn(arg, clean, itself, handedOn)
+// goTextless maps a Go function's parameters that hold no text to their type.
+func goTextless(d *ast.FuncDecl) map[string]string {
+	names := map[string]string{}
+	if d.Type == nil || d.Type.Params == nil {
+		return names
 	}
-	for name := range handedOn {
+	for _, f := range d.Type.Params.List {
+		typ := ""
+		switch t := f.Type.(type) {
+		case *ast.Ident:
+			typ = t.Name
+		case *ast.SelectorExpr:
+			if pkg, ok := t.X.(*ast.Ident); ok {
+				typ = pkg.Name + "." + t.Sel.Name
+			}
+		}
+		if !goTextlessTypes[typ] {
+			continue
+		}
+		for _, n := range f.Names {
+			names[n.Name] = typ
+		}
+	}
+	return names
+}
+
+// goPackages are the packages of goTextlessTypes. A package called uuid may be
+// any, and its UUID a string.
+var goPackages = map[string]*regexp.Regexp{
+	"time": regexp.MustCompile(`^time$`),
+	"uuid": regexp.MustCompile(`^github\.com/(?:google|gofrs|satori)/(?:go\.)?uuid(?:/v\d+)?$`),
+}
+
+// goHoldsNoText is holdsNoText for a Go file.
+func goHoldsNoText(file *ast.File) func(typ string) bool {
+	imported := map[string]bool{}
+	for _, imp := range file.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		for pkg, known := range goPackages {
+			if (imp.Name == nil || imp.Name.Name == pkg) && known.MatchString(path) {
+				imported[pkg] = true
+			}
+		}
+	}
+	return func(typ string) bool {
+		pkg, _, qualified := strings.Cut(typ, ".")
+		return !qualified || imported[pkg]
+	}
+}
+
+// blankLiterals is Go source text with its string and character literals
+// blanked, byte for byte.
+func blankLiterals(src string) string {
+	out := []byte(src)
+	for i := 0; i < len(out); i++ {
+		quote := out[i]
+		if quote != '"' && quote != '`' && quote != '\'' {
+			continue
+		}
+		out[i] = ' '
+		for i++; i < len(out) && out[i] != quote; i++ {
+			if out[i] == '\\' && quote != '`' && i+1 < len(out) {
+				out[i] = ' '
+				i++
+			}
+			out[i] = ' '
+		}
+		if i < len(out) {
+			out[i] = ' '
+		}
+	}
+	return string(out)
+}
+
+var (
+	// writesOut are calls that return a number as its digits, or as a number.
+	writesOut = wordSet("String.valueOf Long.toString Integer.toString Convert.ToString " +
+		"fmt.Sprint strconv.Itoa strconv.FormatInt int int32 int64 uint uint32 uint64 float64")
+	// formats do so when their format says it.
+	formats = wordSet("String.format string.Format fmt.Sprintf")
+	// characterVerb is a format that writes a number as the character it stands for.
+	characterVerb = regexp.MustCompile(`%[^a-zA-Z%]*[cCq]`)
+	// keepsNumber are the members of a number, a date or a UUID that return it, or
+	// what it is written as.
+	keepsNumber = wordSet("toString ToString String longValue intValue shortValue byteValue doubleValue floatValue " +
+		"toLong toInt toShort toByte toDouble toFloat getTime toEpochMilli Value Unix UnixMilli")
+	// besideName are words that may stand next to a name without being given it.
+	// Any other is an infix call in Kotlin: names get id.
+	besideName = wordSet("else return ref in out is as instanceof and or xor shl shr ushr new")
+)
+
+// passedItself are the names among clean of which a call receives the number as
+// it is written out, and nothing else. code is the text of the call's arguments
+// with its literals blanked, raw the same with them.
+func passedItself(code, raw string, clean map[string]bool) map[string]bool {
+	if len(code) != len(raw) {
+		return nil
+	}
+	r := argReader{code: code, raw: raw, shut: closers(code)}
+	itself, leads := map[string]bool{}, map[string]bool{}
+	var open []bool // for each open bracket, whether what it holds leads elsewhere
+	inside := 0     // how many of them do
+	field := 0      // open braces of a template inside a literal
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if c == ' ' && raw[i] != ' ' { // inside a literal
+			switch {
+			case raw[i] == '{':
+				field++
+			case raw[i] == '}':
+				field = max(field-1, 0)
+			case isIdentByte(raw[i]) && raw[i] != '$':
+				end := r.word(raw, i)
+				if name := raw[i:end]; clean[name] && field > 0 {
+					leads[name] = true
+				}
+				i = end - 1
+			}
+			continue
+		}
+		switch {
+		case isSpace(c):
+			continue
+		case c == '(' || c == '[' || c == '{':
+			elsewhere := !r.groups(i)
+			open = append(open, elsewhere)
+			if elsewhere {
+				inside++
+			}
+		case (c == ')' || c == ']' || c == '}') && len(open) > 0:
+			if open[len(open)-1] {
+				inside--
+			}
+			open = open[:len(open)-1]
+		case isIdentByte(c):
+			end := r.word(code, i)
+			name := code[i:end]
+			switch {
+			case name == "char" || name == "Char":
+				return nil // a cast, of anything in reach
+			case !clean[name]:
+			case inside > 0 || !r.standsAlone(i) || !r.staysNumber(end):
+				leads[name] = true
+			default:
+				itself[name] = true
+			}
+			i = end - 1
+		}
+		field = 0
+	}
+	for name := range leads {
 		delete(itself, name)
 	}
 	return itself
 }
 
-// namesIn adds each name of clean that arg holds to itself, or to handedOn if
-// arg hands it to another call, whose result is then what arg holds.
-func namesIn(arg string, clean, itself, handedOn map[string]bool) {
-	var calls []bool // for each open parenthesis, whether it is such a call
-	inside := 0      // how many of them are
-	for i := 0; i < len(arg); i++ {
-		switch c := arg[i]; {
-		case c == '(':
-			start := i
-			for start > 0 && (isIdentByte(arg[start-1]) || arg[start-1] == '.') {
-				start--
+// argReader reads a call's arguments; see passedItself.
+type argReader struct {
+	code, raw string
+	shut      []int // for each opening bracket, its closing one, or -1
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+func closers(code string) []int {
+	shut := make([]int, len(code))
+	var open []int
+	for i := 0; i < len(code); i++ {
+		shut[i] = -1
+		switch code[i] {
+		case '(', '[', '{':
+			open = append(open, i)
+		case ')', ']', '}':
+			if len(open) > 0 {
+				shut[open[len(open)-1]] = i
+				open = open[:len(open)-1]
 			}
-			callee := arg[start:i]
-			call := callee != "" && !writesOut[callee]
-			calls = append(calls, call)
-			if call {
-				inside++
-			}
-		case c == ')' && len(calls) > 0:
-			if calls[len(calls)-1] {
-				inside--
-			}
-			calls = calls[:len(calls)-1]
+		}
+	}
+	return shut
+}
+
+// word returns the end of the identifier at i.
+func (r argReader) word(text string, i int) int {
+	for i < len(text) && isIdentByte(text[i]) {
+		i++
+	}
+	return i
+}
+
+// before returns the end of what stands before i, after any space.
+func (r argReader) before(i int) int {
+	for i > 0 && isSpace(r.code[i-1]) {
+		i--
+	}
+	return i
+}
+
+func (r argReader) after(i int) int {
+	for i < len(r.code) && isSpace(r.code[i]) {
+		i++
+	}
+	return i
+}
+
+// groups reports whether the bracket at i only groups, or belongs to a call that
+// writes a number out: ("n " + n), String.valueOf(n).
+func (r argReader) groups(i int) bool {
+	at := r.before(i)
+	switch r.code[i] {
+	case '[':
+		return false
+	case '{':
+		return at > 0 && r.code[at-1] == ']' // new String[]{…}
+	}
+	if at > 0 && isIdentByte(r.code[at-1]) {
+		start := at
+		for start > 0 && (isIdentByte(r.code[start-1]) || r.code[start-1] == '.') {
+			start--
+		}
+		callee := r.code[start:at]
+		if !writesOut[callee] && (!formats[callee] || !r.formatsNumber(i+1)) {
+			return false
+		}
+	} else if at > 0 && !strings.ContainsRune("(,+-*/%=:?&|<{", rune(r.code[at-1])) {
+		return false // find<User>(id), f!!(id), f(x)(id)
+	}
+	return r.shut[i] >= 0 && r.staysNumber(r.shut[i]+1)
+}
+
+// formatsNumber reports whether the format at i is one literal that writes no
+// number as a character.
+func (r argReader) formatsNumber(i int) bool {
+	for i < len(r.raw) && isSpace(r.raw[i]) {
+		i++
+	}
+	start := i
+	for i < len(r.raw) && r.raw[i] != ',' && r.raw[i] != ')' || i < len(r.raw) && r.raw[i] != r.code[i] {
+		if r.code[i] != ' ' {
+			return false // a name, or a literal joined with something
+		}
+		i++
+	}
+	return !characterVerb.MatchString(r.raw[start:i])
+}
+
+// standsAlone reports whether the name at i is no member of something else, and
+// no argument of an infix call.
+func (r argReader) standsAlone(i int) bool {
+	at := r.before(i)
+	if at == 0 {
+		return true
+	}
+	if r.code[at-1] == '.' {
+		return false
+	}
+	if !isIdentByte(r.code[at-1]) {
+		return true
+	}
+	start := at
+	for start > 0 && isIdentByte(r.code[start-1]) {
+		start--
+	}
+	return besideName[r.code[start:at]]
+}
+
+// staysNumber reports whether what follows the value ending at i leaves it the
+// number, or its digits: nothing, an operator, .toString().
+func (r argReader) staysNumber(i int) bool {
+	for {
+		i = r.after(i)
+		if rest := r.code[i:]; strings.HasPrefix(rest, "!!") {
+			i = r.after(i + 2)
+		} else if strings.HasPrefix(rest, "?.") {
+			i++
+		}
+		if i == len(r.code) {
+			return true
+		}
+		switch c := r.code[i]; {
+		case c == '(' || c == '[' || c == '{':
+			return false
 		case isIdentByte(c):
-			end := i
-			for end < len(arg) && isIdentByte(arg[end]) {
-				end++
+			return besideName[r.code[i:r.word(r.code, i)]]
+		case c != '.':
+			return true
+		}
+		start := r.after(i + 1)
+		i = r.word(r.code, start)
+		if !keepsNumber[r.code[start:i]] {
+			return false
+		}
+		if open := r.after(i); open < len(r.code) && r.code[open] == '(' {
+			if r.shut[open] < 0 {
+				return false
 			}
-			if name := arg[i:end]; clean[name] {
-				if inside > 0 {
-					handedOn[name] = true
-				} else {
-					itself[name] = true
-				}
-			}
-			i = end - 1
+			i = r.shut[open] + 1
 		}
 	}
 }
