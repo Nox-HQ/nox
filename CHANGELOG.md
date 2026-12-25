@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SQLI-001 (SQL text built from a value) no longer reports Go code whose SQL is put together from constants only, such as ``const cols = `SELECT id FROM t` `` and ``cols + ` WHERE id = ?` ``, also with the constant in another file of the package ([#1467](https://github.com/Nox-HQ/nox/issues/1467))
 - The taint rules no longer lose a value passed to another function when an unrelated call stands beside it: `run(name)` with `q = tool() + " " + name` in `run`, or `name ? name : saved.get()`. In every language with functions the engine follows; only `"ls " + name` was found before ([#1445](https://github.com/Nox-HQ/nox/issues/1445))
 - When an expression joins several values from outside, all of them count. Before, only the first by name was looked at, so a cleaned value could hide a raw one beside it: `quoted + raw` ([#1445](https://github.com/Nox-HQ/nox/issues/1445))
 - `send_file(data, download_name=name)` in Flask is no longer reported as a path traversal: the name offered for the download, its type and how it is shown don't choose the file. The path itself still counts, by position or by name ([#1408](https://github.com/Nox-HQ/nox/issues/1408))
