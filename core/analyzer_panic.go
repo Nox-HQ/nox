@@ -48,6 +48,7 @@ type analyzerRun func(ctx context.Context, artifacts []discovery.Artifact, addFi
 // panicked on: one odd file costs what the analyzer would find in that file, not
 // the report on everything else (#1435).
 func (p *analyzerPanics) guard(name string, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet), run analyzerRun) analyzerTask {
+	run = crashable(run, name)
 	return func(ctx context.Context) error {
 		left := artifacts
 		searched := 0
@@ -86,6 +87,7 @@ func (p *analyzerPanics) guard(name string, artifacts []discovery.Artifact, addF
 // each runs on its own, so that neither pays for the other's defect and the one
 // that has it is named.
 func (p *analyzerPanics) together(artifacts []discovery.Artifact, addFindings func(*findings.FindingSet), both analyzerRun, apart ...analyzerTask) analyzerTask {
+	both = crashable(both, "together")
 	return func(ctx context.Context) error {
 		stop, err := attempt(ctx, artifacts, addFindings, both)
 		if stop == nil {
@@ -97,6 +99,22 @@ func (p *analyzerPanics) together(artifacts []discovery.Artifact, addFindings fu
 			}
 		}
 		return nil
+	}
+}
+
+// crashAfter lets a test make an analyzer panic when it has read the files and noted
+// all it will. Nil outside tests.
+var crashAfter func(analyzer string, artifacts []discovery.Artifact)
+
+func crashable(run analyzerRun, analyzer string) analyzerRun {
+	crash := crashAfter
+	if crash == nil {
+		return run
+	}
+	return func(ctx context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
+		err := run(ctx, artifacts, addFindings)
+		crash(analyzer, artifacts)
+		return err
 	}
 }
 
