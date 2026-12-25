@@ -99,7 +99,7 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 	out := make([]unitDraft, 0, len(units))
 	types := readTypeNames(lines)
 	for _, u := range units {
-		markTextless(u, types.holdsNoText)
+		markTextless(true, u, types.holdsNoText)
 		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}

@@ -89,6 +89,7 @@ type stmtDraft struct {
 type sinkArgDraft struct {
 	taintedArgVars []string
 	textless       map[string]bool // see taint.SinkArgInfo.Textless
+	inHost         map[string]bool // see taint.SinkArgInfo.InHost
 	// argsCode and argsRaw are the text of all arguments, without and with the
 	// text of literals, for textless.
 	argsCode, argsRaw string

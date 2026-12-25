@@ -91,6 +91,9 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 	golang := func(imports, typ, path string) string {
 		return "package a\n\n" + imports + "\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tq := r.URL.Query().Get(\"q\")\n\trun(count(q))\n}\n\nfunc run(n " + typ + ") {\n\tos.ReadFile(\"/data/\" + " + path + ")\n}\n"
 	}
+	request := func(url string) string {
+		return "class A {\n  @GetMapping(\"/x\")\n  public String x(@RequestParam long n) {\n    return restTemplate.getForObject(" + url + ", String.class);\n  }\n}\n"
+	}
 	const jv, kt, cs, gg = "A.java", "A.kt", "A.cs", "a.go"
 	const long = "@RequestParam long n"
 	for _, tc := range []struct {
@@ -125,6 +128,19 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 		{"looked up inside a kotlin template, beside the number", kt, kotlin("", "@RequestParam n: Int", "n + \"${names[n]}\""), true},
 		{"a literal that only names it", kt, kotlin("", "@RequestParam n: Int", "n + \" and n = 1\""), false},
 
+		// The port or the host of a request picks where it goes.
+		{"java request to a port", jv, request(`"http://localhost:" + n`), true},
+		{"java request to a port, written out", jv, request(`"http://localhost:" + String.valueOf(n) + "/x"`), true},
+		{"java request to a port, formatted", jv, request(`String.format("http://localhost:%d/x", n)`), true},
+		{"java request to a part of the host", jv, request(`"http://10.0.0." + n + "/x"`), true},
+		{"java request to a number as the host", jv, request(`"http://" + n`), true},
+		{"java request to a port without a scheme", jv, request(`"//localhost:" + n`), true},
+		{"java request to something that ends in a number", jv, request(`base + n`), true},
+		{"java request to a path", jv, request(`"http://localhost/orders/" + n`), false},
+		{"java request to a path below a base", jv, request(`base + "/orders/" + n`), false},
+		{"java request with a query", jv, request(`base + "?id=" + n`), false},
+		{"java request to a path, formatted", jv, request(`String.format("http://localhost/orders/%d", n)`), false},
+
 		// Turned into a character.
 		{"java cast", jv, java("", long, "(char) n"), true},
 		{"java cast of a sum", jv, java("", long, "(char) (n + 1)"), true},
@@ -135,6 +151,13 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 		{"java format from a variable", jv, java("", long, "String.format(pattern, n)"), true},
 		{"java format joined from a literal", jv, java("", long, "String.format(\"%d\" + pattern, n)"), true},
 		{"java format in a text block", jv, java("", long, "String.format(\"\"\"\n        %c\"\"\", n)"), true},
+		{"java format with a character by its code", jv, java("", long, `String.format("\x25c", n)`), true},
+		{"java format with a character by its Unicode number", jv, java("", long, `String.format("\u0025c", n)`), true},
+		{"java format with known escapes", jv, java("", long, `String.format("\t\"%d\"\\\n", n)`), false},
+		{"java characters at the number", jv, java("", long, "String.valueOf(chars, n, 1)"), true},
+		{"java character beside the number", jv, java("", long, `n + ','`), false},
+		{"kotlin character moved by the number", kt, kotlin("", "@RequestParam n: Int", "('A' + n)"), true},
+		{"kotlin quote inside a text", kt, kotlin("", "@RequestParam n: Int", `n + " it's"`), false},
 		{"java format as a number", jv, java("", long, "String.format(\"%05d\", n)"), false},
 		{"java written out", jv, java("", long, "String.valueOf(n)"), false},
 		{"java toString", jv, java("", "@RequestParam Long n", "n.toString()"), false},
@@ -168,6 +191,14 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 		{"own date beside a package import", jv, java("import java.util.*;\nimport com.example.Date;\n", "@RequestParam Date n", "n"), true},
 		{"own date by its package", jv, java("import com.example.*;\n", "@RequestParam Date n", "n"), true},
 		{"own date in the same package", jv, java("", "@RequestParam Date n", "n"), true},
+		{"own UUID beside another package's wildcard", jv, java("import java.time.*;\n", "@RequestParam UUID n", "n"), true},
+		{"java UUID by its package", jv, java("import java.util.*;\n", "@RequestParam UUID n", "n"), false},
+		{"date with an unknown wildcard beside the known one", jv, java("import java.util.*;\nimport com.example.*;\n", "@RequestParam Date n", "n"), true},
+		{"date with wildcards that have none beside the known one", jv, java("import java.io.*;\nimport java.util.*;\nimport org.springframework.web.bind.annotation.*;\n", "@RequestParam Date n", "n"), false},
+		{"type its package does not have", jv, java("", "@RequestParam java.sql.UUID n", "n"), true},
+		{"type its package does not have, imported", jv, java("import java.sql.UUID;\n", "@RequestParam UUID n", "n"), true},
+		{"date imported by name, with an unknown wildcard", jv, java("import java.util.Date;\nimport com.example.*;\n", "@RequestParam Date n", "n"), false},
+		{"Long with an unknown wildcard", jv, java("import com.example.*;\n", "@RequestParam Long n", "n"), false},
 		{"own date declared below", jv, java("import java.util.*;\n", "@RequestParam Date n", "n") + "class Date {\n}\n", true},
 		{"java Long needs no import", jv, java("", "@RequestParam Long n", "n"), false},
 		{"own Long imported", jv, java("import com.example.Long;\n", "@RequestParam Long n", "n"), true},
@@ -183,6 +214,8 @@ func TestTypedValuesThatLeadToText(t *testing.T) {
 		{"csharp own type under that name", cs, csharp("using Guid = Shop.Text;\n", "Guid", "n"), true},
 		{"csharp own Guid declared", cs, csharp("", "Guid", "n") + "struct Guid {\n}\n", true},
 		{"go UUID", gg, golang("import \"github.com/google/uuid\"\n", "uuid.UUID", "fmt.Sprint(n)"), false},
+		{"go own int", gg, golang("type int string\n", "int", "fmt.Sprint(n)"), true},
+		{"go own type of another name", gg, golang("type id string\n", "int", "fmt.Sprint(n)"), false},
 		{"go UUID, package named", gg, golang("import uuid \"github.com/gofrs/uuid/v5\"\n", "uuid.UUID", "fmt.Sprint(n)"), false},
 		{"go own UUID", gg, golang("import \"example.com/shop/uuid\"\n", "uuid.UUID", "fmt.Sprint(n)"), true},
 		{"go own UUID beside the known one", gg, golang("import (\n\tknown \"github.com/google/uuid\"\n\t\"example.com/shop/uuid\"\n)\n", "uuid.UUID", "fmt.Sprint(n)"), true},
@@ -233,12 +266,35 @@ func TestPassedItself(t *testing.T) {
 		{`)n`, true},
 		{`n.`, false},
 	} {
-		if got := passedItself(blankLiterals(tc.args), tc.args, map[string]bool{"n": true})["n"]; got != tc.itself {
-			t.Errorf("%s: itself = %v, want %v", tc.args, got, tc.itself)
+		got, _ := passedItself(false, blankLiterals(tc.args), tc.args, map[string]bool{"n": true})
+		if got["n"] != tc.itself {
+			t.Errorf("%s: itself = %v, want %v", tc.args, got["n"], tc.itself)
 		}
 	}
-	if got := passedItself("n", "n ", map[string]bool{"n": true}); len(got) != 0 {
+	if got, _ := passedItself(false, "n", "n ", map[string]bool{"n": true}); len(got) != 0 {
 		t.Errorf("texts that do not line up: %v", got)
+	}
+}
+
+func TestPassedInHost(t *testing.T) {
+	for args, inHost := range map[string]bool{
+		`"http://h/" + n`:    false,
+		`"http://h:" + n`:    true,
+		`"http://h/x", n`:    true,
+		`f("http://h/", n)`:  false, // not itself
+		`("http://h/" + n)`:  false,
+		`"a\"/" + n`:         false,
+		`"a\\" + "/" + n`:    false,
+		`"a\\\\/" + n`:       false,
+		`"100% of /" + n`:    true,
+		`"http://h" + x + n`: true,
+		`"http://h?a=" + n`:  false,
+		`"http://h#" + n`:    false,
+		`"/a" + x + ":" + n`: false,
+	} {
+		if _, got := passedItself(false, blankLiterals(args), args, map[string]bool{"n": true}); got["n"] != inHost {
+			t.Errorf("%s: in the host = %v, want %v", args, got["n"], inHost)
+		}
 	}
 }
 

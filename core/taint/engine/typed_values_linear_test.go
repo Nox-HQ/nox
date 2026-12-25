@@ -27,9 +27,10 @@ func TestPassedItselfReadsNamesIndependently(t *testing.T) {
 		code := blankLiterals(raw)
 		want := map[string]bool{}
 		for name := range clean {
-			maps.Copy(want, passedItself(code, raw, map[string]bool{name: true}))
+			one, _ := passedItself(false, code, raw, map[string]bool{name: true})
+			maps.Copy(want, one)
 		}
-		got := passedItself(code, raw, clean)
+		got, _ := passedItself(false, code, raw, clean)
 		if len(got) != len(want) || len(want) > 0 && !maps.Equal(got, want) {
 			t.Fatalf("%q: got %v, want %v", raw, got, want)
 		}

@@ -81,6 +81,9 @@ type SinkArgInfo struct {
 	// Textless are the names passed as they are that hold no text, by their
 	// declared type: a number, a date or a UUID (Java, Kotlin, C#, Go).
 	Textless map[string]bool
+	// InHost are those of them that may stand in the host or the port of a URL,
+	// where a number does pick the target of a request.
+	InHost map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
 	// ShellTrue records that a shell=True / shell:true keyword was passed —

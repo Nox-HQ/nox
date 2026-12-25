@@ -142,6 +142,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 			st.SinkArgs[call] = taint.SinkArgInfo{
 				TaintedArgVars:        append([]string(nil), a.taintedArgVars...),
 				Textless:              a.textless,
+				InHost:                a.inHost,
 				ArgCount:              a.argCount,
 				ShellTrue:             a.shellTrue,
 				FirstArgTainted:       a.firstArgTainted,
@@ -493,7 +494,7 @@ func (e *StructuralEngine) forwardPass(
 				argVars = kwVars
 			}
 			for _, v := range argVars {
-				if info.Textless[v] {
+				if info.Textless[v] && (sink.VulnClass != taint.VulnSSRF || !info.InHost[v]) {
 					continue // a number, a date or a UUID
 				}
 				ti, isTainted := tainted[v]

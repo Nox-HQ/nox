@@ -38,7 +38,15 @@ func wordSet(words string) map[string]bool {
 }
 
 // knownPackages hold those types. A Date from any other package may hold text.
-var knownPackages = wordSet("java.lang java.util java.sql java.time java.math kotlin System")
+var knownPackages = map[string]map[string]bool{
+	"java.util": wordSet("Date UUID"),
+	"java.sql":  wordSet("Date"),
+	"java.math": wordSet("BigDecimal BigInteger"),
+	"java.time": wordSet("LocalDate LocalTime LocalDateTime OffsetDateTime ZonedDateTime Instant"),
+	"java.lang": textlessTypes[langJava],
+	"kotlin":    textlessTypes[langKotlin],
+	"System":    textlessTypes[langCSharp],
+}
 
 // needsImport are the types Java and Kotlin know only by an import. Without one,
 // the name is a type of the file's own package.
@@ -88,7 +96,7 @@ func textless(lang langKind, decl string) (name, typ string) {
 	if dot := strings.LastIndexByte(typ, '.'); dot >= 0 {
 		pkg, simple = typ[:dot], typ[dot+1:]
 	}
-	if !textlessTypes[lang][simple] || (pkg != "" && !knownPackages[pkg]) {
+	if !textlessTypes[lang][simple] || (pkg != "" && !knownPackages[pkg][simple]) {
 		return "", ""
 	}
 	return name, typ
@@ -126,10 +134,13 @@ var (
 	ownType    = regexp.MustCompile(`\b(?:class|interface|record|enum|struct|object|typealias)\s+(\w+)`)
 )
 
+// otherPackages are often imported whole and have no type of such a name.
+var otherPackages = regexp.MustCompile(`^(?:java\.(?:io|net|nio|util|text)(?:\.|$)|org\.springframework\.web\.bind\.annotation$)`)
+
 // typeNames is what the bare name of a type means in a file.
 type typeNames struct {
 	imported map[string]bool // whether a name is imported from a known package
-	wildcard bool            // a known package is imported whole
+	packages []string        // the packages imported whole
 }
 
 func readTypeNames(lines []logicalLine) typeNames {
@@ -138,11 +149,11 @@ func readTypeNames(lines []logicalLine) typeNames {
 	for _, ll := range lines {
 		if m := importLine.FindStringSubmatch(ll.code); m != nil {
 			pkg, name, as := m[1], m[2], m[3]
-			switch known := knownPackages[pkg]; {
+			switch known := knownPackages[pkg][name]; {
 			case name == "*":
-				names.wildcard = names.wildcard || known
+				names.packages = append(names.packages, pkg)
 			case as != "":
-				names.imported[as] = known && as == name
+				names.imported[as] = known
 			default:
 				names.imported[name] = known
 			}
@@ -168,12 +179,22 @@ func (n typeNames) holdsNoText(typ string) bool {
 	if known, found := n.imported[typ]; found {
 		return known
 	}
-	return !needsImport[typ] || n.wildcard
+	if !needsImport[typ] {
+		return true
+	}
+	found := false
+	for _, pkg := range n.packages {
+		if knownPackages[pkg] == nil && !otherPackages.MatchString(pkg) {
+			return false // it may have a type of that name
+		}
+		found = found || knownPackages[pkg][typ]
+	}
+	return found
 }
 
 // markTextless marks, on each call, the names that hold no text where the value
 // itself is passed. holdsNoText says whether a declared type is the one meant.
-func markTextless(u *unitDraft, holdsNoText func(typ string) bool) {
+func markTextless(kotlin bool, u *unitDraft, holdsNoText func(typ string) bool) {
 	clean := map[string]bool{}
 	for name, typ := range u.textless {
 		clean[name] = holdsNoText(typ)
@@ -201,7 +222,7 @@ func markTextless(u *unitDraft, holdsNoText func(typ string) bool) {
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless = passedItself(info.argsCode, info.argsRaw, clean)
+			info.textless, info.inHost = passedItself(kotlin, info.argsCode, info.argsRaw, clean)
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}
@@ -242,6 +263,16 @@ var goPackages = map[string]*regexp.Regexp{
 
 // goHoldsNoText is holdsNoText for a Go file.
 func goHoldsNoText(file *ast.File) func(typ string) bool {
+	own := map[string]bool{}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.GenDecl); ok {
+			for _, spec := range d.Specs {
+				if t, ok := spec.(*ast.TypeSpec); ok {
+					own[t.Name.Name] = true
+				}
+			}
+		}
+	}
 	imported := map[string]bool{}
 	for _, imp := range file.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
@@ -253,7 +284,7 @@ func goHoldsNoText(file *ast.File) func(typ string) bool {
 	}
 	return func(typ string) bool {
 		pkg, _, qualified := strings.Cut(typ, ".")
-		return !qualified || imported[pkg]
+		return qualified && imported[pkg] || !qualified && !own[typ]
 	}
 }
 
@@ -288,6 +319,8 @@ var (
 	// formats do so when their format says it.
 	formats = wordSet("String.format string.Format fmt.Sprintf")
 	// characterVerb is a format that writes a number as the character it stands for.
+	// knownText is a format without an escape that may spell out such a verb.
+	knownText     = regexp.MustCompile(`^(?:[^\\]|\\[nt"\\])*$`)
 	characterVerb = regexp.MustCompile(`%[^a-zA-Z%]*[cCq]`)
 	// keepsNumber are the members of a number, a date or a UUID that return it, or
 	// what it is written as.
@@ -299,28 +332,29 @@ var (
 )
 
 // passedItself are the names among clean of which a call receives the number as
-// it is written out, and nothing else. code is the text of the call's arguments
-// with its literals blanked, raw the same with them.
-func passedItself(code, raw string, clean map[string]bool) map[string]bool {
+// it is written out, and nothing else, and those of them that no path stands
+// before. code is the text of the call's arguments with its literals blanked, raw
+// the same with them.
+func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself, inHost map[string]bool) {
 	if len(code) != len(raw) {
-		return nil
+		return nil, nil
 	}
-	r := argReader{code: code, raw: raw, shut: closers(code)}
-	itself, leads := map[string]bool{}, map[string]bool{}
+	r := argReader{code: code, raw: raw}
+	r.pair()
+	itself, inHost = map[string]bool{}, map[string]bool{}
+	leads := map[string]bool{}
 	var open []bool // for each open bracket, whether what it holds leads elsewhere
 	inside := 0     // how many of them do
-	field := 0      // open braces of a template inside a literal
+	lit := literal{}
 	for i := 0; i < len(code); i++ {
 		c := code[i]
-		if c == ' ' && raw[i] != ' ' { // inside a literal
-			switch {
-			case raw[i] == '{':
-				field++
-			case raw[i] == '}':
-				field = max(field-1, 0)
-			case isIdentByte(raw[i]) && raw[i] != '$':
+		if c == ' ' && raw[i] != ' ' {
+			if lit.read(raw, i) == '\'' && kotlin {
+				return nil, nil // a character moved by a number: 'A' + n
+			}
+			if isIdentByte(raw[i]) {
 				end := r.word(raw, i)
-				if name := raw[i:end]; clean[name] && field > 0 {
+				if name := raw[i:end]; clean[name] && lit.field > 0 {
 					leads[name] = true
 				}
 				i = end - 1
@@ -330,6 +364,8 @@ func passedItself(code, raw string, clean map[string]bool) map[string]bool {
 		switch {
 		case isSpace(c):
 			continue
+		case c == ',' && len(open) == 0:
+			lit = literal{}
 		case c == '(' || c == '[' || c == '{':
 			elsewhere := !r.groups(i)
 			open = append(open, elsewhere)
@@ -346,47 +382,92 @@ func passedItself(code, raw string, clean map[string]bool) map[string]bool {
 			name := code[i:end]
 			switch {
 			case name == "char" || name == "Char":
-				return nil // a cast, of anything in reach
+				return nil, nil // a cast, of anything in reach
 			case !clean[name]:
 			case inside > 0 || !r.standsAlone(i) || !r.staysNumber(end):
 				leads[name] = true
 			default:
 				itself[name] = true
+				if !lit.path {
+					inHost[name] = true
+				}
 			}
 			i = end - 1
 		}
-		field = 0
+		lit.field, lit.quote = 0, 0
 	}
 	for name := range leads {
 		delete(itself, name)
 	}
-	return itself
+	return itself, inHost
+}
+
+// literal is what the literals of an argument have held so far.
+type literal struct {
+	quote  byte // of the literal that is open
+	escape bool // the last byte in it escapes the next
+	field  int  // its open braces, those of a template
+	path   bool // the text has come to a URL's path or query
+	format bool // the text has come to a value's place in a format
+}
+
+// read takes in the byte at i, and returns the quote if it opens a literal.
+func (l *literal) read(raw string, i int) byte {
+	c := raw[i]
+	if l.quote == 0 {
+		if c == '"' || c == '\'' || c == '`' {
+			l.quote = c
+			return c
+		}
+		return 0
+	}
+	escaped := l.escape
+	l.escape = c == '\\' && !escaped
+	switch {
+	case escaped:
+	case c == l.quote:
+		l.quote = 0
+	case c == '{':
+		l.field++
+	case c == '}':
+		l.field = max(l.field-1, 0)
+	case c == '%':
+		l.format = true
+	case c == '/' && raw[i-1] != '/' && raw[i+1:min(i+2, len(raw))] != "/", c == '?' || c == '#' || c == '&' || c == '=':
+		l.path = l.path || !l.format
+	}
+	return 0
 }
 
 // argReader reads a call's arguments; see passedItself.
 type argReader struct {
 	code, raw string
-	shut      []int // for each opening bracket, its closing one, or -1
+	shut      []int  // for each opening bracket, its closing one, or -1
+	lists     []bool // for each opening bracket, whether a comma stands in it
 }
 
 func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-func closers(code string) []int {
-	shut := make([]int, len(code))
+// pair matches the brackets.
+func (r *argReader) pair() {
+	r.shut, r.lists = make([]int, len(r.code)), make([]bool, len(r.code))
 	var open []int
-	for i := 0; i < len(code); i++ {
-		shut[i] = -1
-		switch code[i] {
+	for i := 0; i < len(r.code); i++ {
+		r.shut[i] = -1
+		switch r.code[i] {
 		case '(', '[', '{':
 			open = append(open, i)
+		case ',':
+			if len(open) > 0 {
+				r.lists[open[len(open)-1]] = true
+			}
 		case ')', ']', '}':
 			if len(open) > 0 {
-				shut[open[len(open)-1]] = i
+				r.shut[open[len(open)-1]] = i
 				open = open[:len(open)-1]
 			}
 		}
 	}
-	return shut
 }
 
 // word returns the end of the identifier at i.
@@ -428,6 +509,9 @@ func (r argReader) groups(i int) bool {
 			start--
 		}
 		callee := r.code[start:at]
+		if callee == "String.valueOf" && r.lists[i] {
+			return false // the characters at a number
+		}
 		if !writesOut[callee] && (!formats[callee] || !r.formatsNumber(i+1)) {
 			return false
 		}
@@ -450,7 +534,7 @@ func (r argReader) formatsNumber(i int) bool {
 		}
 		i++
 	}
-	return !characterVerb.MatchString(r.raw[start:i])
+	return knownText.MatchString(r.raw[start:i]) && !characterVerb.MatchString(r.raw[start:i])
 }
 
 // standsAlone reports whether the name at i is no member of something else, and
