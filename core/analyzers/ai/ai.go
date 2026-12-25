@@ -61,6 +61,10 @@ type Inventory struct {
 	Checks []string `json:"checks"`
 	// Incomplete says why something may be missing: the analyzer stopped on a file.
 	Incomplete string `json:"incomplete,omitempty"`
+	// ToolGrants says, for each server of a checked-in .mcp.json, what the file
+	// declares about its tools and how far that could be read. It adds to
+	// ToolMatrix and changes nothing in it. See tool_grant_evidence.go.
+	ToolGrants []ToolGrantEvidence `json:"tool_grant_evidence,omitempty"`
 }
 
 // NewInventory returns an empty inventory with the current schema version.
@@ -297,6 +301,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		for i := range out.findings {
 			fs.Add(out.findings[i])
 		}
+		inv.ToolGrants = append(inv.ToolGrants, out.grants...)
 		if !out.inventory {
 			continue
 		}
@@ -323,6 +328,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 // adds to the inventory when it is an AI component or AI-bearing source.
 type fileScan struct {
 	findings   []findings.Finding
+	grants     []ToolGrantEvidence
 	inventory  bool
 	components []Component
 	models     []ModelReference
@@ -332,7 +338,8 @@ type fileScan struct {
 	frameworks []Component
 }
 
-// scanArtifact scans one file. It returns nil for a file it skips.
+// scanArtifact scans one file. For a file the content rules skip, only the tool
+// grants are read.
 func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) {
 	var files srcfile.Reader
 	defer files.Close()
@@ -342,13 +349,17 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		return nil, fmt.Errorf("reading artifact %s: %w", artifact.Path, err)
 	}
 
+	// Before the skip below: a configuration written on one long line is still
+	// the one the client reads, and leaving it out would look like no servers.
+	out.grants = extractToolGrantEvidence(artifact.Path, content)
+
 	// Skip machine-generated / minified blobs: a `.ts` file whose body is
 	// a 1.4 MB minified bundle (e.g. vite build output embedded as a string
 	// export) is not human-authored AI code, and the path-glob filter can't
 	// catch it by name. Content rules (AI-*, MCP-*) only produce noise here;
 	// dependency/secrets analyzers run separately and are unaffected.
 	if source.IsGenerated(content) {
-		return nil, nil
+		return &fileScan{grants: out.grants}, nil
 	}
 
 	// Scan for AI security rule violations.

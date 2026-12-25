@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `nox scan --sarif-gating-only` writes only the findings that fail the scan to `results.sarif`, and all of them to `results.full.sarif` ([#1401](https://github.com/Nox-HQ/nox/issues/1401)).
+- `ai.inventory.json` says what a `.mcp.json` declares about each server's tools ([#1354](https://github.com/Nox-HQ/nox/issues/1354)). The new field `tool_grant_evidence` tells apart a grant of named tools, a grant of all tools, a restriction nox could not work out, and an entry or a file it could not read, each with its line. The tool permission matrix showed `*`, or nothing, for most of these. It is unchanged, as are all findings. The evidence is about the file only: whether a server keeps to it is not checked. See [the documentation](docs/usage.md#what-a-mcpjson-declares-about-tools).
 
 ### Changed
 

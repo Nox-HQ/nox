@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.1.0",
+  "components": [
+    {
+      "name": "mcp.json",
+      "type": "mcp_config",
+      "path": ".mcp.json"
+    }
+  ],
+  "checks": [
+    "ai_security_rules",
+    "agent_tool_lattice",
+    "mcp_config",
+    "prompt_and_agent_files",
+    "model_references",
+    "sdk_invocations",
+    "prompt_templates",
+    "tool_permissions",
+    "agent_frameworks"
+  ]
+}
