@@ -76,7 +76,8 @@ type argSink struct {
 // effect for that parameter" (fail safe: we never assume an effect we did not
 // derive).
 type funcSummary struct {
-	name string
+	name   string
+	params []string
 	// sinksArg[i] lists the sinks parameter i reaches unsanitized.
 	sinksArg map[int][]argSink
 	// returnsTaintedIf[i] is true when parameter i flows unsanitized to a return.
@@ -352,6 +353,7 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 // return, and which classes it was sanitized for.
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
+	sum.params = u.Params
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values
@@ -401,14 +403,16 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
-		// it was at its return, or as it was at the end if a loop taints it later.
+		// it was at its return and as it was at the end: in a loop, what is set
+		// below a return is what the next round returns.
 		var cleared map[taint.VulnClass]bool
+		own := func(ti taintInfo) bool { return ti.src.Call == u.FuncName+":"+param }
 		for i, rv := range res.returned {
-			ti := res.returnedAs[i]
-			if ti.src.Call != u.FuncName+":"+param {
-				ti = res.state[rv]
+			ti, last := res.returnedAs[i], res.state[rv]
+			if !own(ti) {
+				ti = last
 			}
-			if ti.src.Call != u.FuncName+":"+param {
+			if !own(ti) {
 				continue
 			}
 			sum.returnsTaintedIf[idx] = true
@@ -418,7 +422,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			// path that returns it raw leaves the caller with a raw value (#1408).
 			cls := map[taint.VulnClass]bool{}
 			for c, v := range ti.cleared {
-				if cleared == nil || cleared[c] {
+				if (cleared == nil || cleared[c]) && (!own(last) || last.cleared[c]) {
 					cls[c] = v
 				}
 			}

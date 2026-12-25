@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -244,6 +245,9 @@ type taintInfo struct {
 	// file (a getter resolved across files, ADR 0007); empty means this unit's.
 	srcFile string
 	cleared map[taint.VulnClass]bool
+	// checkedAt is, for a class cleared by a check that follows a canonicalizer,
+	// the line of that check.
+	checkedAt map[taint.VulnClass]int
 	// via is the nearest-caller-first chain of local helper functions whose
 	// summaries carried this taint (empty for a directly-assigned source). It
 	// feeds Flow.Via so a cross-function finding can name the path.
@@ -591,7 +595,13 @@ func (e *StructuralEngine) forwardPass(
 		if len(st.Returns) > 0 {
 			returned = append(returned, st.Returns...)
 			for _, v := range st.Returns {
-				returnedAs = append(returnedAs, tainted[v])
+				at := cloneTaintInfo(tainted[v])
+				for class, line := range at.checkedAt {
+					if line > st.Line {
+						delete(at.cleared, class) // the check comes after this return
+					}
+				}
+				returnedAs = append(returnedAs, at)
 				if parsesWhole(st.Expr, v) {
 					if returnedParsed == nil {
 						returnedParsed = map[string]bool{}
@@ -659,8 +669,9 @@ func (e *StructuralEngine) forwardPass(
 					}
 				}
 			}
-			checked.admit(cleared, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
-			setTaint(taintInfo{src: src, srcLine: st.Line, cleared: cleared, whole: wholeBinding(lang, st, src, tainted)})
+			checkedAt := map[taint.VulnClass]int{}
+			checked.admit(cleared, checkedAt, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
+			setTaint(taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)})
 			continue
 		}
 
@@ -729,8 +740,10 @@ func (e *StructuralEngine) forwardPass(
 				cleared[class] = true
 			}
 		}
-		checked.admit(cleared, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
-		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, via: carried.via,
+		checkedAt := map[taint.VulnClass]int{}
+		maps.Copy(checkedAt, carried.checkedAt)
+		checked.admit(cleared, checkedAt, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
+		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, checkedAt: checkedAt, via: carried.via,
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall || !handsOn(st.Calls), whole: carried.whole, parsed: carried.parsed})
 	}
 
@@ -860,6 +873,10 @@ func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnC
 // helperClears reports whether every mention of v in the arguments of a sink call
 // is one a local function clears of class before it returns: open(confined(p)) is
 // judged like path = confined(p); open(path) (#1408).
+//
+// What is done with the result may undo it (unquote(quoted(p)), quoted(p)[1:]), so
+// the call has to be the argument itself, or stand in something that only puts text
+// together.
 func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info taint.SinkArgInfo, v string, class taint.VulnClass, summaries map[string]*funcSummary) bool {
 	if len(summaries) == 0 {
 		return false
@@ -872,15 +889,27 @@ func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info t
 			return false
 		}
 		for _, c := range calls {
+			if !containsWord(c.codeArgs, v) {
+				continue
+			}
+			if !onlyJoined(code[c.end:]) {
+				return false
+			}
 			sum := resolveLocalCallee(c.callee, summaries)
-			if sum != nil && !jvmCallIsOwnMethod(lang, st, c.callee) {
-				sum = nil
+			if sum == nil && !textJoiners[c.callee[strings.LastIndexByte(c.callee, '.')+1:]] || sum != nil && !jvmCallIsOwnMethod(lang, st, c.callee) {
+				return false
 			}
 			for i, arg := range splitTopLevelArgs(c.codeArgs) {
-				if sum != nil && sum.sanitizesClass[i][class] && containsWord(arg, v) {
-					found = true
-				} else if !clears(arg) {
+				switch {
+				case !containsWord(arg, v):
+				case sum == nil:
+					if !clears(arg) {
+						return false
+					}
+				case !sum.sanitizesClass[sum.paramIndex(arg, i)][class]:
 					return false
+				default:
+					found = true
 				}
 			}
 		}
@@ -897,6 +926,27 @@ func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info t
 		}
 	}
 	return found
+}
+
+// textJoiners put texts together and leave each as it is, by their last name.
+var textJoiners = map[string]bool{"format": true, "join": true, "concat": true, "Sprintf": true, "sprintf": true}
+
+// onlyJoined reports whether after, the code behind a call, leaves its result as it
+// is: the end, or text put behind it.
+func onlyJoined(after string) bool {
+	after = strings.TrimLeft(after, " \t\r\n")
+	return after == "" || strings.IndexByte("+)}", after[0]) >= 0
+}
+
+// namedArg is an argument passed by name: raw=p, raw: p.
+var namedArg = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*(?:=[^=>]|:[^:])`)
+
+// paramIndex is the parameter that arg, the argument at i, is given to, or -1.
+func (s *funcSummary) paramIndex(arg string, i int) int {
+	if m := namedArg.FindStringSubmatch(arg); m != nil {
+		return slices.Index(s.params, m[1])
+	}
+	return i
 }
 
 // containsWord reports whether ident occurs in code as a whole identifier.
@@ -955,7 +1005,7 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 				via := append(append([]string(nil), op.ti.via...), sum.name)
 				via = append(via, sum.returnVia[argIdx]...)
 				parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
-				return taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: cleared, via: via, whole: parsed, parsed: parsed}, true
+				return taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: cleared, checkedAt: op.ti.checkedAt, via: via, whole: parsed, parsed: parsed}, true
 			}
 		}
 	}
@@ -1090,7 +1140,7 @@ func cloneTaintInfo(ti taintInfo) taintInfo {
 	for k, v := range ti.cleared {
 		cleared[k] = v
 	}
-	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
+	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
 }
 
 // otherFile is file when it is not the reporting file, else empty: a flow
@@ -1732,7 +1782,7 @@ func topLevelCallsRest(code string) (calls []callChain, rest string) {
 		}
 		codeArgs, end := balancedArgs(code, j)
 		if callee := normalizeCallee(chain); callee != "" {
-			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs})
+			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs, end: end})
 		}
 		for k := start; k < end; k++ {
 			blanked[k] = ' '
@@ -2153,6 +2203,10 @@ func weakMerge(old, updated taintInfo) taintInfo {
 		}
 	}
 	merged.cleared = cleared
+	merged.checkedAt = map[taint.VulnClass]int{}
+	for class := range cleared {
+		merged.checkedAt[class] = max(old.checkedAt[class], updated.checkedAt[class])
+	}
 	// Either value may be the one that reaches the sink; the one built into
 	// SQL text is.
 	merged.sqlBuilt = old.sqlBuilt || updated.sqlBuilt
