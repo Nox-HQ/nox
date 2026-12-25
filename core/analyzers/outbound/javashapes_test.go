@@ -28,6 +28,11 @@ func TestSSRFJavaShapes(t *testing.T) {
 		{"settings passed to a bean", "A.java", "class A {\n  @Bean\n  public WebClient hooks(WebhookConfig config) {\n    return b.uri(config.getUrl());\n  }\n}\n", false},
 		{"settings from the environment", "A.java", java("", "    String target = System.getenv(\"WEBHOOK_URL\");\n    b.uri(target);\n"), false},
 		{"record below a bean", "A.java", "class A {\n  @Bean\n  WebClient hooks() {\n    return b.build();\n  }\n  void send(WebhookConfig config) {\n    b.uri(config.getUrl());\n  }\n}\n", true},
+		{"field, and an earlier method's parameter", "A.java", "class A {\n  private final AppSettings config;\n  void save(WebhookConfig config) {\n    store.put(config);\n  }\n  void send() {\n    b.uri(config.getUrl());\n  }\n}\n", false},
+		{"field, and an earlier method without a body", "A.java", "abstract class A {\n  private AppSettings config;\n  abstract void save(WebhookConfig config);\n  void send() {\n    b.uri(config.getUrl());\n  }\n}\n", false},
+		{"record in a method, a lambda's parameter after it", "A.java", java("WebhookConfig config", "    all.forEach((WebhookDraft config) -> {\n      log(config);\n    });\n    b.uri(config.getUrl());\n"), true},
+		{"record in a method written as an expression, Kotlin", "A.kt", "class A {\n  fun send(config: WebhookConfig) = b.uri(config.url)\n}\n", true},
+		{"record in a header, used there", "A.kt", "class A {\n  fun send(\n    config: WebhookConfig,\n    r: Any = b.uri(config.url)\n  ) {\n  }\n}\n", true},
 		{"application config passed in", "A.java", java("AppConfig config", "    b.uri(config.getUrl());\n"), false},
 		{"config of no visible type", "A.java", java("", "    b.uri(config.getUrl());\n"), false},
 		{"another record of that type", "A.java", java("WebhookConfig hook", "    b.uri(config.getUrl());\n"), false},
@@ -40,6 +45,7 @@ func TestSSRFJavaShapes(t *testing.T) {
 		// OkHttp takes the address on its request builder.
 		{"okhttp", "A.java", java("", "    var call = new okhttp3.Request.Builder().url(hook.getUrl()).build();\n"), true},
 		{"okhttp over lines, after a header", "A.java", java("", "    var call =\n        new Request.Builder()\n            .header(\"X-Event\", type)\n            .url(hook.getUrl())\n            .build();\n"), true},
+		{"okhttp after a call in a header", "A.java", java("", "    var call = new Request.Builder().header(\"A\", basic(user.name(), pass)).url(hook.getUrl()).build();\n"), true},
 		{"okhttp, Kotlin", "A.kt", "class A {\n  fun send() {\n    val call = Request.Builder().url(hook.url).build()\n  }\n}\n", true},
 		{"okhttp, checked", "A.java", java("", "    if (isPrivate(hook.getUrl())) {\n      return;\n    }\n    var call = new Request.Builder().url(hook.getUrl()).build();\n"), false},
 		{"okhttp, configured", "A.java", java("", "    var call = new Request.Builder().url(properties.getUrl()).build();\n"), false},
@@ -47,6 +53,8 @@ func TestSSRFJavaShapes(t *testing.T) {
 		// A default for a missing value leaves the user's value in place.
 		{"default for null", "A.java", java("String feedUrl", "    String target = feedUrl == null ? \"\" : feedUrl.trim();\n    b.uri(URI.create(target));\n"), true},
 		{"default for null, the other way", "A.java", java("String feedUrl", "    String target = feedUrl != null ? feedUrl.trim() : \"\";\n    b.uri(URI.create(target));\n"), true},
+		{"a default that is an address", "A.java", java("String feedUrl", "    String target = feedUrl == null ? \"https://example.com/\" : feedUrl.trim();\n    b.uri(URI.create(target));\n"), true},
+		{"a default that is an address, the other way", "A.java", java("String feedUrl", "    String target = feedUrl != null ? feedUrl.trim() : \"https://example.com/\";\n    b.uri(URI.create(target));\n"), true},
 		{"default for null of a configured address", "A.java", java("", "    String target = config.getFeedUrl() == null ? \"\" : config.getFeedUrl().trim();\n    b.uri(URI.create(target));\n"), false},
 		{"a choice that is not about null", "A.java", java("String feedUrl", "    String target = live ? LIVE_URL : TEST_URL;\n    b.uri(URI.create(target));\n"), false},
 		{"null decides between two fixed addresses", "A.java", java("String feedUrl", "    String target = feedUrl == null ? TEST_URL : LIVE_URL;\n    b.uri(URI.create(target));\n"), false},
