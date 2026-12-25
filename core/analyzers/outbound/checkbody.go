@@ -121,8 +121,8 @@ func (c *formChecks) definition(name string) (params string, from, to int, ok bo
 			open = end + a[1] - 1 // const validateUrl = (url) => {
 		}
 		if open == len(c.code) || c.code[open] != '(' {
-			if open < len(c.code) && c.code[open] == '=' {
-				return "", 0, 0, false // set to something else
+			if c.namedAgain(at, open) {
+				return "", 0, 0, false
 			}
 			continue
 		}
@@ -168,6 +168,30 @@ func (c *formChecks) definition(name string) (params string, from, to int, ok bo
 	}
 	return params, from, to, found == 1
 }
+
+// namedAgain reports whether the name at at, which ends before next, stands there
+// for something else than the function: it is set, or it is a parameter.
+func (c *formChecks) namedAgain(at, next int) bool {
+	rest := c.code[next:min(len(c.code), next+bodyLimit)]
+	if setAgain.MatchString(rest) {
+		return true
+	}
+	near := c.code[max(0, at-bodyLimit):min(len(c.code), at+bodyLimit)]
+	open := openBefore(near, min(at, bodyLimit))
+	if open < 0 {
+		return false
+	}
+	shut := closeParen(near, open)
+	return shut >= 0 && takesParams.MatchString(near[shut+1:])
+}
+
+var (
+	// setAgain follows a name that is set, typed, or taken out of an object:
+	// validateUrl = strict, validateUrl: (String) -> Unit, const { validateUrl } = deps.
+	setAgain = regexp.MustCompile(`^(?:[=:]|[^{}();=]*\}\s*=[^=])`)
+	// takesParams follows a parameter list, or a condition.
+	takesParams = regexp.MustCompile(`^\s*(?:=>|[{:])`)
+)
 
 func lineBreakAfter(w string, i int) int {
 	if n := strings.IndexByte(w[i:], '\n'); n >= 0 {
@@ -237,7 +261,7 @@ func (c *formChecks) formOnly(params string, from, to int) bool {
 				continue
 			}
 			if pattern = c.text[i] == '/'; !pattern {
-				return false
+				return false // no input is known for this; unread text must not pass for harmless
 			}
 		}
 		if !pattern && strings.IndexByte(" \t\r\n;,()[]!<>=&|?:.{}", ch) >= 0 {
@@ -253,12 +277,15 @@ func (c *formChecks) formOnly(params string, from, to int) bool {
 			if first {
 				return false // a stub that always throws
 			}
-			i = c.leaveEnd(i, to)
-			prev = ";"
+			end := c.leaveEnd(i, to)
+			if c.callsWith(i, end, func(args string) bool { return mentionsPath(args, names) || mentionsPath(args, locals) }) {
+				return false
+			}
+			i, prev = end, ";"
 			continue
 		case logCall.MatchString(rest):
 			shut := closeParen(c.code[:to], i+strings.IndexByte(rest, '('))
-			if shut < 0 {
+			if shut < 0 || c.callsWith(i, shut, func(string) bool { return true }) {
 				return false
 			}
 			i, prev, first = shut+1, ")", false
@@ -350,6 +377,26 @@ func closed(body string) bool {
 	}
 	return depth == 0
 }
+
+// callsWith reports whether the call at from is given the result of another one, not
+// harmless, whose arguments are of interest: log.info(enforceHost(url)).
+func (c *formChecks) callsWith(from, to int, interest func(args string) bool) bool {
+	span := c.code[from:to]
+	outer := strings.IndexByte(span, '(') + 1
+	for _, m := range innerCall.FindAllStringSubmatchIndex(span[outer:], -1) {
+		open := outer + m[1] - 1
+		args := span[open+1:]
+		if shut := closeParen(span, open); shut >= 0 {
+			args = span[open+1 : shut]
+		}
+		if !harmless[span[outer+m[2]:outer+m[3]]] && interest(args) {
+			return true
+		}
+	}
+	return false
+}
+
+var innerCall = regexp.MustCompile(`(\.?[A-Za-z_$][\w$]*)\s*\(`)
 
 // messageBlock reports whether a text is the message of Kotlin's require(…) { "…" }.
 func messageBlock(before, after string) bool {

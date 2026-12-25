@@ -304,13 +304,12 @@ func stillOpen(window string, open int, e string) bool {
 	if shut < 0 {
 		return true // the header itself holds the request
 	}
-	body := strings.IndexAny(window[shut:], ";{")
-	if body < 0 {
-		return true // an expression, over the window's last line
-	}
-	body += shut
+	body := shut + strings.IndexAny(window[shut:]+";", ";{")
 	if nextFun.MatchString(window[shut:body]) {
-		return false // a Kotlin function written as an expression, over before the {
+		return false // a Kotlin function written as an expression, over where the next one starts
+	}
+	if body == len(window) {
+		return true // an expression, over the window's last line
 	}
 	if window[body] != '{' {
 		return false
@@ -1254,17 +1253,26 @@ func (r *requests) requestedLater(at, end int) bool {
 			limit = c
 		}
 	}
+	checked := false
 	for _, q := range r.all[sort.Search(len(r.all), func(i int) bool { return r.all[i].at > end }):] {
 		if q.at >= limit {
 			break
 		}
-		// Only where that request is the one to judge. If it is given something
-		// made of the URL, the parse stays the finding.
-		if local.MatchString(q.url) && userURL(q.url, linesAbove(r.mask, r.text, q.at, r.forms), 0) {
-			return true
+		if !local.MatchString(q.url) {
+			continue
 		}
+		if userURL(q.url, linesAbove(r.mask, r.text, q.at, r.forms), 0) {
+			return true // that request is the one to judge
+		}
+		// It is given something made of the URL: the parse stays the finding,
+		// unless the URL is checked before each such request (#1425).
+		w, start, end := requestWindow(r.mask, q.at, q.to)
+		if ok, _ := checksDestination(w, r.text[q.at-start:q.at-start+len(w)], unwrap(q.url), start, end, r.forms); !ok {
+			return false
+		}
+		checked = true
 	}
-	return false
+	return checked
 }
 
 func (r *requests) read() {
