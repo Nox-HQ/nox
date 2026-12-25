@@ -3,7 +3,6 @@ package cli
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/fix"
 	"github.com/nox-hq/nox/core/fix/osvcheck"
+	"github.com/nox-hq/nox/core/report"
 )
 
 // runFix applies safe upgrade actions derived from VULN-001 findings.
@@ -100,16 +100,9 @@ func actionsExit(applied, skipped, failed int) int {
 // runDepsFix applies OSV package-dependency upgrades from a scan's
 // findings.json (the original nox fix behavior).
 func runDepsFix(inputPath, manifestRoot string, dryRun, includeMajor bool) int {
-	raw, err := os.ReadFile(inputPath)
+	doc, err := report.LoadFindingsFileReport(inputPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", inputPath, err)
-		return 2
-	}
-	var doc struct {
-		Findings []findings.Finding `json:"findings"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		fmt.Fprintf(os.Stderr, "error: parsing %s: %v\n", inputPath, err)
 		return 2
 	}
 

@@ -10,6 +10,7 @@ import (
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	nsource "github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHZ-002, THE PROPOSITION.
@@ -750,7 +751,7 @@ func (s *cvScan) collectAliases() {
 	base := append([]cvTaint(nil), s.taints...)
 	for _, t := range base {
 		re := regexp.MustCompile(`^\s*(?:(?:const|let|var|final|val)\s+|[\w<>\[\]]+\s+)?([A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]+?)?\s*=\s*\(?\s*` +
-			regexp.QuoteMeta(t.name) + `\b` + cvWrap + `\s*;?\s*$`)
+			srcfile.Quote(t.name) + `\b` + cvWrap + `\s*;?\s*$`)
 		for pos := t.start; pos < t.end && pos < len(s.view); {
 			nl := strings.IndexByte(s.view[pos:], '\n')
 			end := len(s.view)

@@ -10,6 +10,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RulePlainHTTPCredential (APPCFG-012) reports a credential sent to a plain
@@ -1077,7 +1078,7 @@ func (t *ptext) rubyBlock(end int) string {
 
 // declaration finds the statement that assigns name, within sc, before off.
 func (t *ptext) declaration(name string, sc span, off int) (span, bool) {
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*(?:\??:\s*[\w<>\[\],. ?|]+?)?\s*(?::=|[^=!<>=]=(?:[^=]|$)|=\s)`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(name) + `\s*(?:\??:\s*[\w<>\[\],. ?|]+?)?\s*(?::=|[^=!<>=]=(?:[^=]|$)|=\s)`)
 	hay := t.masked[sc.start:min(off, sc.end)]
 	loc := re.FindAllIndex(hay, -1)
 	if len(loc) == 0 {

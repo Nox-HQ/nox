@@ -730,6 +730,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	}
 
 	opts := nox.ScanOptions{
+		Partial:            true, // named below, and exit 2
 		Scopes:             scopes,
 		CustomRulesPath:    rulesPath,
 		DisableOSV:         noOSVFlag,
@@ -989,6 +990,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
 				continue
 			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
+				continue
+			}
 			r := result.CycloneDX(version)
 			if err := r.WriteToFile(result.Inventory, path); err != nil {
 				fmt.Fprintf(os.Stderr, "error: writing %s: %v\n", path, err)
@@ -1008,6 +1013,10 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 					return 2
 				}
 				fmt.Fprintf(os.Stderr, "[scope] %s not written: dependencies were not scanned\n", path)
+				continue
+			}
+			if result.DepsIncomplete {
+				fmt.Fprintf(os.Stderr, "[degraded] %s not written: it would leave out dependencies\n", path)
 				continue
 			}
 			r := sbom.NewSPDXReporter(version)
@@ -1074,6 +1083,11 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// An incomplete scan outranks the findings verdict: a policy gate that
 	// passed on partial results has not actually been satisfied. Applied here,
 	// after reports are written, so CI still gets its artifacts.
+	// An analyzer that panicked is a defect of nox and needs no flag.
+	if stopped := result.Stopped(); len(stopped) > 0 {
+		fmt.Fprintf(os.Stderr, "error: the report is incomplete: %s\n", strings.Join(stopped, "; "))
+		return 2
+	}
 	if len(result.Degradations) > 0 && failOnDegraded {
 		fmt.Fprintf(os.Stderr, "error: %d check(s) did not complete and --fail-on-degraded is set\n",
 			len(result.Degradations))

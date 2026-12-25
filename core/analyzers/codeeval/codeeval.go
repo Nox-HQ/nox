@@ -206,7 +206,7 @@ func allowlisted(lines []string, i int, arg string) bool {
 	if m == nil {
 		return false
 	}
-	v := regexp.QuoteMeta(m[1])
+	v := srcfile.Quote(m[1])
 	check := regexp.MustCompile(`\b` + v + `\s+in\s*[(\[{]\s*["']|\[\s*["'][^\]]*\]\s*\.\s*includes\s*\(\s*` + v +
 		`\s*\)|\b` + v + `\s*===?\s*["']`)
 	return check.MatchString(strings.Join(lines[max(0, i-3):i+1], "\n"))

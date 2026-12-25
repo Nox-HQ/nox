@@ -11,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleIdentityCookie is APPCFG-015, a cookie that states who its holder is
@@ -191,7 +192,7 @@ func (c *cookieReader) collect() {
 	switch c.lang {
 	case lexctx.LangJavaScript:
 		for _, m := range jsCookieStore.FindAllSubmatchIndex(c.masked, 8) {
-			set := regexp.MustCompile(`\b` + regexp.QuoteMeta(string(c.masked[m[2]:m[3]])) + `\s*\.\s*set\s*\(`)
+			set := regexp.MustCompile(`\b` + srcfile.Quote(string(c.masked[m[2]:m[3]])) + `\s*\.\s*set\s*\(`)
 			for _, loc := range set.FindAllIndex(c.masked[m[1]:], maxCookieWrites) {
 				c.addCall(m[1]+loc[0], m[1]+loc[1]-1, 0, 1, 1)
 			}

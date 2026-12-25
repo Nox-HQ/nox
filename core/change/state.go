@@ -67,7 +67,7 @@ func FromScan(r *nox.ScanResult, label string) State {
 // A findings.json that cannot be read is an error, never an empty state: "no
 // earlier scan" and "an earlier scan that found nothing" must stay different.
 func LoadPrevious(findingsPath, label string) (State, error) {
-	rep, err := report.LoadFindingsFileReport(findingsPath)
+	rep, err := report.LoadPartialFindingsFile(findingsPath)
 	if err != nil {
 		return State{}, err
 	}

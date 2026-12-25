@@ -375,19 +375,22 @@ run_scan() {
   # grep's exit status instead, so findings_count is one clean integer, or empty
   # if the file cannot be read.
   local findings_count=""
-  if [[ -f "${output_dir}/findings.json" ]]; then
+  local incomplete=false
+  if grep -Eq '"kind": *"analyzer_panic"' "${output_dir}/findings.json" 2>/dev/null; then
+    incomplete=true # an analyzer stopped: the count would be too low (#1435)
+  elif [[ -f "${output_dir}/findings.json" ]]; then
     findings_count=$(grep -c '"RuleID"' "${output_dir}/findings.json" 2>/dev/null || true)
     echo "findings-file=${output_dir}/findings.json" >> "${GITHUB_OUTPUT}"
   fi
   echo "findings-count=${findings_count}" >> "${GITHUB_OUTPUT}"
 
-  if [[ "${format}" == *sarif* || "${format}" == *all* ]] && [[ -f "${output_dir}/results.sarif" ]]; then
+  if [[ "${format}" == *sarif* || "${format}" == *all* ]] && [[ "${incomplete}" == "false" && -f "${output_dir}/results.sarif" ]]; then
     echo "sarif-file=${output_dir}/results.sarif" >> "${GITHUB_OUTPUT}"
   fi
 
   # What results.sarif leaves out is counted in the job summary.
   local sarif_left_out=0
-  if [[ "${gating_only}" == "true" && -f "${output_dir}/results.full.sarif" ]]; then
+  if [[ "${incomplete}" == "false" && "${gating_only}" == "true" && -f "${output_dir}/results.full.sarif" ]]; then
     local in_full in_sarif
     in_full=$(grep -c '"ruleId"' "${output_dir}/results.full.sarif" || true)
     in_sarif=$(grep -c '"ruleId"' "${output_dir}/results.sarif" || true)
@@ -399,7 +402,9 @@ run_scan() {
   {
     echo "### Nox Security Scan"
     echo ""
-    if [[ -z "${findings_count}" ]]; then
+    if [[ "${incomplete}" == "true" ]]; then
+      echo ":x: **Incomplete: a check stopped on a defect in nox. The report has what the others found; its meta.degradations names the file**"
+    elif [[ -z "${findings_count}" ]]; then
       echo ":x: **No report: the scan stopped with exit code ${exit_code}, so its findings are unknown**"
     elif [[ "${exit_code}" -eq 0 && "${findings_count}" -gt 0 ]]; then
       echo ":white_check_mark: **${findings_count} finding(s), none of which fail the scan**"
@@ -438,7 +443,9 @@ run_scan() {
       # reader looking for a crash that did not happen: the scan ran and wrote
       # its reports, but a check could not complete. nox names the specific
       # degradations on stderr; point at them rather than restating the code.
-      if [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
+      if [[ "${incomplete}" == "true" ]]; then
+        echo "::error::Nox is incomplete: a check stopped on a defect in nox. See the [degraded] lines above and meta.degradations in findings.json."
+      elif [[ "${INPUT_FAIL_ON_DEGRADED:-false}" == "true" ]]; then
         echo "::error::Nox exited 2 — either a scan error, or a check did not complete while fail-on-degraded is set. See the [degraded] lines above and meta.degradations in findings.json."
       else
         echo "::error::Nox scan failed with exit code 2"

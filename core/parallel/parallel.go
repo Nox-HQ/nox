@@ -18,7 +18,9 @@ import (
 // Map calls fn(i) for every i in [0, n) on up to GOMAXPROCS goroutines and
 // returns the results indexed by i. If any call fails, Map returns the error of
 // the LOWEST failing index — the one a sequential loop would have stopped at —
-// so the reported error does not depend on scheduling. Cancelling ctx stops
+// so the reported error does not depend on scheduling. A panic in fn is raised
+// again on the caller's goroutine, where it can be recovered, by the same rule.
+// Cancelling ctx stops
 // items not yet started and returns ctx's error.
 func Map[T any](ctx context.Context, n int, fn func(i int) (T, error)) ([]T, error) {
 	out := make([]T, n)
@@ -60,7 +62,7 @@ func Map[T any](ctx context.Context, n int, fn func(i int) (T, error)) ([]T, err
 					fail(i, err)
 					continue
 				}
-				v, err := fn(i)
+				v, err := call(fn, i)
 				if err != nil {
 					fail(i, err)
 					continue
@@ -71,9 +73,26 @@ func Map[T any](ctx context.Context, n int, fn func(i int) (T, error)) ([]T, err
 	}
 	wg.Wait()
 	for _, err := range errs {
+		if p, ok := err.(panicked); ok { //nolint:errorlint // never wrapped: made by call
+			panic(p.value)
+		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// panicked carries a panic of fn as an error.
+type panicked struct{ value any }
+
+func (panicked) Error() string { return "panicked" }
+
+func call[T any](fn func(i int) (T, error), i int) (v T, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = panicked{p}
+		}
+	}()
+	return fn(i)
 }

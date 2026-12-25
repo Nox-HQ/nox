@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -12,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/report"
 )
 
 // Secret validity checking: does a detected credential still work?
@@ -189,16 +188,9 @@ func runVerifySecrets(args []string) int {
 		return 2
 	}
 
-	raw, err := os.ReadFile(inputPath)
+	doc, err := report.LoadFindingsFileReport(inputPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", inputPath, err)
-		return 2
-	}
-	var doc struct {
-		Findings []findings.Finding `json:"findings"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		fmt.Fprintf(os.Stderr, "error: parsing %s: %v\n", inputPath, err)
 		return 2
 	}
 

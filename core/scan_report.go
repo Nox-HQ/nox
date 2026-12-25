@@ -104,6 +104,7 @@ func (r *ScanResult) SARIFReporter(version string) *sarif.Reporter {
 	// Not embedded, but consulted: which descriptor a finding is reported under
 	// depends on its rule's declared severity.
 	rep.Declared = r.Rules
+	rep.Stopped = r.Stopped()
 	if sc := r.Scope.report(); sc != nil {
 		rep.NotScanned = sc.NotScanned
 	}
@@ -117,6 +118,7 @@ func (r *ScanResult) HTMLReporter(version string) *htmlreport.Reporter {
 	if r == nil {
 		return rep
 	}
+	rep.Stopped = r.Stopped()
 	if sc := r.Scope.report(); sc != nil {
 		rep.NotScanned = sc.NotScanned
 	}

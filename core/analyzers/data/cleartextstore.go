@@ -12,6 +12,7 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleCleartextStore (DATA-013) reports a highly sensitive personal or
@@ -825,7 +826,7 @@ func (t *storeText) assignedProtected(off int, ident string) bool {
 		return false
 	}
 	from := max(0, off-6000)
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(ident) + `\s*(?:,\s*[\w$]+\s*)*(?::[^=\n]{0,40})?=[^=][^\n;]*`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(ident) + `\s*(?:,\s*[\w$]+\s*)*(?::[^=\n]{0,40})?=[^=][^\n;]*`)
 	for _, m := range re.FindAll(t.code[from:off], -1) {
 		if protectRe.Match(m) {
 			return true
@@ -952,7 +953,7 @@ func persistsRecv(masked []byte, from, to int, recv string) bool {
 	if from >= to {
 		return false
 	}
-	q := regexp.QuoteMeta(recv)
+	q := srcfile.Quote(recv)
 	re := regexp.MustCompile(`(?:\.\s*(?:save|saveAndFlush|persist|merge|add|add_all|store|insert|update|put|create|saveAll)\w*\s*\(\s*(?:[^;\n]{0,200}?[^\w$.])?` + q + `\b)|(?:\b` + q + `\s*\.\s*(?:save|persist|merge|store|update|insert|commit|flush|delete)\w*\s*\()`)
 	return re.Match(masked[from:to])
 }

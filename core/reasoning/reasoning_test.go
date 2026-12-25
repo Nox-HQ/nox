@@ -177,3 +177,28 @@ func TestAboutReturnsACopy(t *testing.T) {
 		t.Errorf("stored statement = %q, want %q", fresh.Claims[0].Statement, "original")
 	}
 }
+
+func TestAdd(t *testing.T) {
+	a, b := reasoning.New(), reasoning.New()
+	one, two := candidate("A-001", 1), candidate("A-001", 2)
+	a.Refute(one, evidence.KindStatic, "nox", "t", "first")
+	b.Refute(one, evidence.KindStatic, "nox", "t", "second")
+	b.Refute(two, evidence.KindStatic, "nox", "t", "third")
+	b.Record(evidence.Claim{Statement: "about nothing"})
+	b.Relate(evidence.Relation{From: one, To: two, Kind: evidence.RelConcerns})
+	a.Add(b)
+	if n, dropped := a.Stats(); n != 3 || dropped != 1 {
+		t.Errorf("%d claims, %d dropped, want 3 and 1", n, dropped)
+	}
+	if got := a.About(one).Claims; len(got) != 2 || got[0].Statement != "first" || got[1].Statement != "second" {
+		t.Errorf("claims about one: %v", got)
+	}
+	if n := len(a.Relations().Relations); n != 1 {
+		t.Errorf("%d relations", n)
+	}
+	a.Add(nil)
+	(*reasoning.Store)(nil).Add(b)
+	if n, _ := a.Stats(); n != 3 {
+		t.Errorf("%d claims after adding nothing", n)
+	}
+}

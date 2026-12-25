@@ -3,6 +3,7 @@ package srcfile_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -65,4 +66,47 @@ func TestReader(t *testing.T) {
 		t.Error("Close must release every file")
 	}
 	r.Close() // twice does no harm
+}
+
+// The panic of an analyzer names the file it read, also from a file it kept, and a
+// panic that already names one goes on as it is.
+func TestReaderPanic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a")
+	if err := os.WriteFile(p, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caught := func(run func()) (v any) {
+		defer func() { v = recover() }()
+		run()
+		return nil
+	}
+	inner := func() {
+		var r srcfile.Reader
+		defer r.Close()
+		if _, err := r.Next(p); err != nil {
+			t.Error(err)
+		}
+		panic("odd")
+	}
+	for name, run := range map[string]func(){"one reader": inner, "one in another": func() {
+		var r srcfile.Reader
+		defer r.Close()
+		inner()
+	}} {
+		got, ok := caught(run).(*srcfile.Panic)
+		if !ok || got.Path != p || got.Value != "odd" || !strings.HasPrefix(got.At, "srcfile_test.TestReaderPanic.") {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for text, line := range map[string]string{"a.b": "x a.b = 1", "caf\xe9": "x caf\xe9 = 1", "\xff\xfe": "x \xff\xfe = 1", "é": "x é = 1"} {
+		if got := regexp.MustCompile(srcfile.Quote(text) + " =").FindString(line); got != text+" =" {
+			t.Errorf("%q in %q: %q", text, line, got)
+		}
+	}
+	if regexp.MustCompile(srcfile.Quote("a.b")).MatchString("axb") {
+		t.Error("the text is a pattern")
+	}
 }

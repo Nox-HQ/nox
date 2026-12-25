@@ -22,6 +22,8 @@ type Reporter struct {
 	// them above the counts: a report whose totals cover only some concerns
 	// must not read as a clean bill for the rest.
 	NotScanned []string
+	// Stopped are the analyzers that panicked, and on which file.
+	Stopped []string
 }
 
 // NewReporter returns an HTML reporter configured with the given tool version.
@@ -59,6 +61,7 @@ type reportData struct {
 	Findings    []findingRow
 	SevPercents severityPercents
 	NotScanned  string
+	Stopped     []string
 }
 
 type severityPercents struct {
@@ -133,6 +136,7 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 		Findings:    rows,
 		SevPercents: percents,
 		NotScanned:  strings.Join(r.NotScanned, ", "),
+		Stopped:     r.Stopped,
 	}
 
 	tmpl, err := template.New("report").Funcs(template.FuncMap{

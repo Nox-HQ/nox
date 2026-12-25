@@ -7,6 +7,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // sink is a call that writes at a path. head matches up to and including the
@@ -55,7 +56,7 @@ func memberOf(fields string) func(string) string {
 
 // varRe matches variable v as a whole token.
 func varRe(v string) string {
-	return `(?:^|[^\w$])` + regexp.QuoteMeta(v) + `\b`
+	return `(?:^|[^\w$])` + srcfile.Quote(v) + `\b`
 }
 
 var specs = map[lexctx.Lang]*lexSpec{
@@ -280,7 +281,7 @@ var pathBuilders = regexp.MustCompile(`^(?:os\.path\.\w+|posixpath\.\w+|ntpath\.
 // declares finds a function or method declared in this file under a name.
 func declares(text, name string) bool {
 	short := name[strings.LastIndexAny(name, ".>")+1:]
-	re := regexp.MustCompile(`\b(?:def|function|func|fun|sub)\s+` + regexp.QuoteMeta(short) + `\b|\b` + regexp.QuoteMeta(short) + `\s*\([^;{}()]*\)\s*(?:throws\s+[\w.,\s]+)?\{`)
+	re := regexp.MustCompile(`\b(?:def|function|func|fun|sub)\s+` + srcfile.Quote(short) + `\b|\b` + srcfile.Quote(short) + `\s*\([^;{}()]*\)\s*(?:throws\s+[\w.,\s]+)?\{`)
 	return re.MatchString(text)
 }
 

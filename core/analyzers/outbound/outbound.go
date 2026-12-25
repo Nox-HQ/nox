@@ -176,7 +176,7 @@ func destructuredFromRequest(name, window string) bool {
 	if !regexp.MustCompile(`^` + urlKey + `$`).MatchString(name) {
 		return false
 	}
-	return regexp.MustCompile(`\{[^{}]*\b` + regexp.QuoteMeta(name) + `\b[^{}]*\}\s*=\s*(?:await\s+)?req(?:uest)?\.(?:query|body|params)\b`).MatchString(window)
+	return regexp.MustCompile(`\{[^{}]*\b` + srcfile.Quote(name) + `\b[^{}]*\}\s*=\s*(?:await\s+)?req(?:uest)?\.(?:query|body|params)\b`).MatchString(window)
 }
 
 // wrapped is a URL expression wrapped in a conversion that does not change
@@ -225,7 +225,7 @@ func userURL(expr, window string, depth int) bool {
 	if destructuredFromRequest(e, window) {
 		return true
 	}
-	q := regexp.QuoteMeta(e)
+	q := srcfile.Quote(e)
 	if regexp.MustCompile(`@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
 		return true
 	}
@@ -730,7 +730,7 @@ func used(w string, depth []int, start, end int, requested string, reqStart int)
 	if m == nil {
 		return false
 	}
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(m[1]) + `\b`)
 	from := stmtEnd(w, depth, end)
 	for _, loc := range re.FindAllStringIndex(w[from:], -1) {
 		at := from + loc[1] - len(m[1])
@@ -1116,7 +1116,7 @@ func requestedLater(mask []byte, text string, specs []callSpec, at, end int) boo
 	if m == nil {
 		return false
 	}
-	local := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\b`)
+	local := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(m[1]) + `\b`)
 	// Only the block the parse is in: a local declared there is scoped to
 	// it, and the same name in another method is another variable (#1343
 	// review). A reassignment of a local declared further out errs toward

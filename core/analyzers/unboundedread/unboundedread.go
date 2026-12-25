@@ -414,7 +414,7 @@ func pagedEarlier(code string, from, at int) bool {
 	if m == nil {
 		return false
 	}
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*\.\s*set(?:MaxResults|FirstResult)\s*\(`)
+	re := regexp.MustCompile(`\b` + srcfile.Quote(m[1]) + `\s*\.\s*set(?:MaxResults|FirstResult)\s*\(`)
 	return re.MatchString(code[blockStart(code, from):from])
 }
 
@@ -455,7 +455,7 @@ func ivarRelationChained(code string, from, at, to int) bool {
 	if i := nextDefRe.FindStringIndex(rest); i != nil {
 		rest = rest[:i[0]]
 	}
-	v := regexp.QuoteMeta(m[1])
+	v := srcfile.Quote(m[1])
 	return regexp.MustCompile(`(?m)^\s*` + v + `\s*=\s*` + v + `\s*\.`).MatchString(rest)
 }
 
@@ -514,7 +514,7 @@ func goOneRow(code string, at, end int) bool {
 		fn = 0
 	}
 	body := code[fn:at]
-	v := regexp.QuoteMeta(m[1])
+	v := srcfile.Quote(m[1])
 	slice := regexp.MustCompile(`\bvar\s+` + v + `\s+\[\]|\b` + v + `\s*:?=\s*(?:(?:make|new)\s*\(\s*)?\[\]`)
 	one := regexp.MustCompile(`\bvar\s+` + v + `\s+\*?([A-Za-z_][\w.]*)\s*(?:\n|;|$)|\b` + v + `\s*:?=\s*(?:&\s*)?([A-Za-z_][\w.]*)\s*\{|\b` + v + `\s*:?=\s*new\s*\(\s*\*?([A-Za-z_][\w.]*)`)
 	last := func(re *regexp.Regexp) []int {
@@ -562,5 +562,5 @@ func namedSlice(code, t string) bool {
 	if strings.Contains(t, ".") {
 		return false
 	}
-	return regexp.MustCompile(`\btype\s+` + regexp.QuoteMeta(t) + `\s*=?\s*\[\]`).MatchString(code)
+	return regexp.MustCompile(`\btype\s+` + srcfile.Quote(t) + `\s*=?\s*\[\]`).MatchString(code)
 }
