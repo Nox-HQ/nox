@@ -5,6 +5,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // EntryPoint is the concrete HTTP surface a confirmation probe targets: the
@@ -37,7 +39,7 @@ func RecoverEntryPointFromSource(appSrcPath, functionName string) (EntryPoint, e
 
 func recoverEntryPoint(src, functionName string) (EntryPoint, error) {
 	lines := strings.Split(src, "\n")
-	defRe := regexp.MustCompile(`^\s*def\s+` + regexp.QuoteMeta(functionName) + `\s*\(`)
+	defRe := regexp.MustCompile(`^\s*def\s+` + srcfile.Quote(functionName) + `\s*\(`)
 
 	defIdx := -1
 	for i, ln := range lines {

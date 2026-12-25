@@ -554,7 +554,7 @@ func ejsNumericValue(expr string, content []byte) bool {
 	if m == nil {
 		return false
 	}
-	counter := regexp.MustCompile(`\bfor\s*\(\s*(?:var|let)?\s*` + regexp.QuoteMeta(m[1]) + `\s*=\s*\d+\s*;`)
+	counter := regexp.MustCompile(`\bfor\s*\(\s*(?:var|let)?\s*` + srcfile.Quote(m[1]) + `\s*=\s*\d+\s*;`)
 	return counter.Match(content)
 }
 

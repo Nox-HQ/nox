@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- One file that makes an analyzer crash no longer costs the whole report ([#1435](https://github.com/Nox-HQ/nox/issues/1435)). The scan leaves that file out for that analyzer and reports the rest. It names both on stderr, in `findings.json`, SARIF and HTML, and always exits 2. The GitHub action treats it as a stopped scan: `findings-count` and the file outputs are empty. Commands that draw conclusions from what a scan does not find, such as `nox baseline update`, stop with an error.
+- Source files that are not valid UTF-8 no longer crash a scan through any built-in rule ([#1435](https://github.com/Nox-HQ/nox/issues/1435)). nox 1.73.0 stopped without a report on a Latin-1 character in a TSX file with `dangerouslySetInnerHTML`.
 - After a scan that stopped with an error, the GitHub action no longer sets `findings-count` to `0`, or counts, posts and hands on the reports of an earlier run ([#1432](https://github.com/Nox-HQ/nox/issues/1432)). `findings-count` is then empty, and the reports the scan is asked to write are removed from the output directory before it starts.
 - A source file that is not valid UTF-8 no longer stops the whole scan when CMDI-001 (command injection) follows a name or key with such a byte in it, as in Latin-1 files.
 - CMDI-001 (command injection) no longer reads the whole file again for every JavaScript call, and four other rules no longer do so for every finding: disabled TLS checks in Python, client-supplied identity in Ruby, loop limits from a request, and logged prompts ([#1407](https://github.com/Nox-HQ/nox/issues/1407)). Findings are the same, except that DOS-001 now reads JavaScript names with a `$` correctly.

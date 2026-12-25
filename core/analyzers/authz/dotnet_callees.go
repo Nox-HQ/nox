@@ -3,6 +3,8 @@ package authz
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHN-002 reads an ASP.NET handler (a controller action or a minimal API
@@ -52,7 +54,7 @@ func (p *csProject) classOf(fn *csFunc) *csClass {
 
 // csDeclaredType is the type a field, parameter or local named recv has in f.
 func csDeclaredType(f *csFile, recv string) string {
-	re := regexp.MustCompile(`\b([A-Z]\w*)(?:<[^<>;]*>)?\s+` + regexp.QuoteMeta(recv) + `\b\s*[;,)=]`)
+	re := regexp.MustCompile(`\b([A-Z]\w*)(?:<[^<>;]*>)?\s+` + srcfile.Quote(recv) + `\b\s*[;,)=]`)
 	if m := re.FindStringSubmatch(f.code); m != nil {
 		return m[1]
 	}

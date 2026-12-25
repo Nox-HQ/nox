@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHN-005, THE SECOND READING: TWO DIFFERENT REJECTIONS.
@@ -399,7 +400,7 @@ func missingVar(code string) (string, bool) {
 // lookedUpByIdentity reports whether v was assigned, in the eight lines
 // above i, from a lookup keyed by an identity.
 func lookedUpByIdentity(s *srcLines, v string, i int) bool {
-	assign := regexp.MustCompile(`(?:^|[^\w$.])\$?` + regexp.QuoteMeta(v) + `\b\s*(?:[:,][^=\n]*)?:?=[^=>]`)
+	assign := regexp.MustCompile(`(?:^|[^\w$.])\$?` + srcfile.Quote(v) + `\b\s*(?:[:,][^=\n]*)?:?=[^=>]`)
 	for j := i - 1; j >= 0 && j >= i-8; j-- {
 		if !assign.MatchString(s.code[j]) {
 			continue
@@ -413,7 +414,7 @@ func lookedUpByIdentity(s *srcLines, v string, i int) bool {
 // secondRejection finds, within twelve lines from `from`, a branch that
 // refuses the record v (or a secret compared with it) and returns its answer.
 func secondRejection(s *srcLines, lang lexctx.Lang, v string, from int) (rejection, bool) {
-	ref := regexp.MustCompile(`(?:^|[^\w$])\$?` + regexp.QuoteMeta(v) + `\b`)
+	ref := regexp.MustCompile(`(?:^|[^\w$])\$?` + srcfile.Quote(v) + `\b`)
 	for j := from; j < len(s.code) && j < from+12; j++ {
 		c := s.code[j]
 		cond := c

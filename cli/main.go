@@ -1074,6 +1074,11 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	// An incomplete scan outranks the findings verdict: a policy gate that
 	// passed on partial results has not actually been satisfied. Applied here,
 	// after reports are written, so CI still gets its artifacts.
+	// An analyzer that panicked is a defect of nox and needs no flag.
+	if stopped := result.Stopped(); len(stopped) > 0 {
+		fmt.Fprintf(os.Stderr, "error: the report is incomplete: %s\n", strings.Join(stopped, "; "))
+		return 2
+	}
 	if len(result.Degradations) > 0 && failOnDegraded {
 		fmt.Fprintf(os.Stderr, "error: %d check(s) did not complete and --fail-on-degraded is set\n",
 			len(result.Degradations))

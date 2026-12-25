@@ -58,7 +58,7 @@ func TestEveryAnalyzerTaskHasAScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := regexp.MustCompile(`(?m)^\t\t\{"([a-z]+)", func\(c context\.Context\) error \{`).FindAllSubmatch(src, -1)
+	names := regexp.MustCompile(`(?m)^\t\t\{"([a-z]+)", func\(c context\.Context, `).FindAllSubmatch(src, -1)
 	if len(names) < 14 {
 		t.Fatalf("found %d analyzer tasks in scan.go; the pattern no longer matches the task list", len(names))
 	}

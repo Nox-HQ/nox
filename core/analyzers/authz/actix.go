@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // actix-web routes (Rust).
@@ -374,7 +375,7 @@ func (ix *rsIndex) runConfig(fn *rsFn, ctx rsCtx, depth int) {
 		return
 	}
 	f := fn.file
-	re := regexp.MustCompile(`(?:^|[;{}\s])(` + regexp.QuoteMeta(fn.cfg) + `)\s*\.`)
+	re := regexp.MustCompile(`(?:^|[;{}\s])(` + srcfile.Quote(fn.cfg) + `)\s*\.`)
 	for _, m := range re.FindAllStringSubmatchIndex(f.code[fn.body.start:fn.body.end], -1) {
 		at := fn.body.start + m[2]
 		if ix.consumed[rsKey(f, at)] {

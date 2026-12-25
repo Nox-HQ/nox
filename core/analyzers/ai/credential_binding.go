@@ -3,6 +3,8 @@ package ai
 import (
 	"regexp"
 	"sort"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Credential binding: which environment variable feeds the client that makes a
@@ -88,7 +90,7 @@ func credentialFor(content []byte, pos int) string {
 		record(credentialInArgs(text, a))
 	}
 	// Module-level configuration: `openai.api_key = os.getenv("X")`.
-	attr := regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(recv) + `\.(?:api_?key|apiKey)\s*=\s*`)
+	attr := regexp.MustCompile(`(?:^|[^\w$])` + srcfile.Quote(recv) + `\.(?:api_?key|apiKey)\s*=\s*`)
 	for _, loc := range attr.FindAllStringIndex(text, -1) {
 		record(credentialValue(text, text[loc[1]:]))
 	}
@@ -107,7 +109,7 @@ func credentialFor(content []byte, pos int) string {
 // Credential and endpoint binding both read the client's own construction, so
 // they cannot attribute one client's settings to another's calls.
 func clientConstructions(text, recv string) (args []string) {
-	ctor := regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(recv) +
+	ctor := regexp.MustCompile(`(?:^|[^\w$])` + srcfile.Quote(recv) +
 		`\s*(?::=|=)\s*(?:await\s+)?(?:new\s+)?[A-Za-z_$][\w$.]*\s*\(`)
 	for _, loc := range ctor.FindAllStringIndex(text, -1) {
 		args = append(args, balanced(text, loc[1]-1))
@@ -197,7 +199,7 @@ func credentialValue(fullText, value string) string {
 	if m == nil {
 		return ""
 	}
-	assign := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `\s*(?::=|=)\s*`)
+	assign := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(m[1]) + `\s*(?::=|=)\s*`)
 	var names []string
 	for _, loc := range assign.FindAllStringIndex(fullText, -1) {
 		if em := envRefAtStart.FindStringSubmatch(fullText[loc[1]:]); em != nil {

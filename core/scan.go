@@ -498,8 +498,22 @@ type ScanOptions struct {
 // applies inline suppressions, baseline matching, and policy evaluation,
 // and returns the combined results. If a .nox.yaml config file is present
 // in the target directory, its scan settings are applied.
+//
+// An analyzer that panics is an error here: the callers that give no options
+// draw conclusions from what is missing (a baseline is pruned of it, a badge
+// turns green), and few of them look at the degradations.
 func RunScan(target string) (*ScanResult, error) {
-	return RunScanWithOptions(target, ScanOptions{})
+	return onlyComplete(RunScanWithOptions(target, ScanOptions{}))
+}
+
+func onlyComplete(result *ScanResult, err error) (*ScanResult, error) {
+	if err != nil {
+		return nil, err
+	}
+	if stopped := result.Stopped(); len(stopped) > 0 {
+		return nil, fmt.Errorf("the scan is incomplete, a defect in nox: %s", strings.Join(stopped, "; "))
+	}
+	return result, nil
 }
 
 // RunScanWithOptions executes the full scan pipeline with the given options
@@ -850,9 +864,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	sourceUnits := callgraph.NewSourceBuilder()
 	all := []struct {
 		analyzer string
-		run      analyzerTask
+		run      analyzerRun
 	}{
-		{"secrets", func(c context.Context) error {
+		{"secrets", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := secretsAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -860,7 +874,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"data", func(c context.Context) error {
+		{"data", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := dataAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -868,7 +882,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"iac", func(c context.Context) error {
+		{"iac", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := iacAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -876,7 +890,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"ai", func(c context.Context) error {
+		{"ai", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, inv, err := aiAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -887,7 +901,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			mu.Unlock()
 			return nil
 		}},
-		{"deps", func(c context.Context) error {
+		{"deps", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			inv, fs, err := depsAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -898,7 +912,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			mu.Unlock()
 			return nil
 		}},
-		{"weakcrypto", func(c context.Context) error {
+		{"weakcrypto", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := cryptoAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -906,7 +920,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"fileperms", func(c context.Context) error {
+		{"fileperms", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := filepermsAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -914,7 +928,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"hardening", func(c context.Context) error {
+		{"hardening", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := hardeningAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -922,7 +936,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"templates", func(c context.Context) error {
+		{"templates", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := templatesAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -930,7 +944,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"appconfig", func(c context.Context) error {
+		{"appconfig", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := appconfigAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -938,7 +952,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"memsafe", func(c context.Context) error {
+		{"memsafe", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := memsafeAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -946,7 +960,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"protopollution", func(c context.Context) error {
+		{"protopollution", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := protoAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -954,7 +968,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"errleak", func(c context.Context) error {
+		{"errleak", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := errleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -962,7 +976,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"respleak", func(c context.Context) error {
+		{"respleak", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := respleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -970,7 +984,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"loopbound", func(c context.Context) error {
+		{"loopbound", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := loopboundAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -978,7 +992,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"unboundedread", func(c context.Context) error {
+		{"unboundedread", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := unboundedreadAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -986,7 +1000,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"audittrail", func(c context.Context) error {
+		{"audittrail", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := audittrailAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -994,7 +1008,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"filectl", func(c context.Context) error {
+		{"filectl", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := filectlAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1002,7 +1016,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"shellcmd", func(c context.Context) error {
+		{"shellcmd", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := shellcmdAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1010,7 +1024,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"outbound", func(c context.Context) error {
+		{"outbound", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := outboundAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1018,7 +1032,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"pathjoin", func(c context.Context) error {
+		{"pathjoin", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := pathjoinAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1026,7 +1040,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"archiveextract", func(c context.Context) error {
+		{"archiveextract", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := archiveAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1034,7 +1048,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"csvinject", func(c context.Context) error {
+		{"csvinject", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := csvinjectAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1042,7 +1056,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"xmlentity", func(c context.Context) error {
+		{"xmlentity", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := xmlentityAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1050,7 +1064,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"sqltext", func(c context.Context) error {
+		{"sqltext", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := sqltextAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1058,7 +1072,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"deserial", func(c context.Context) error {
+		{"deserial", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := deserialAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1066,7 +1080,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"codeeval", func(c context.Context) error {
+		{"codeeval", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := codeevalAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1074,7 +1088,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"credstore", func(c context.Context) error {
+		{"credstore", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := credstoreAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1082,7 +1096,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"logleak", func(c context.Context) error {
+		{"logleak", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := logleakAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1090,7 +1104,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"upload", func(c context.Context) error {
+		{"upload", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := uploadAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1098,7 +1112,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"slop", func(c context.Context) error {
+		{"slop", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := slopAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
 				return err
@@ -1106,7 +1120,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"variants", func(c context.Context) error {
+		{"variants", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := variantsAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1114,8 +1128,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"taintflow", func(c context.Context) error {
+		{"taintflow", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			if flowsTogether {
+				*sourceUnits = *callgraph.NewSourceBuilder() // a second run starts afresh
 				return scanFlowsTogether(c, artifacts, taintflowAnalyzer, agentflowAnalyzer, addFindings, sourceUnits)
 			}
 			fs, err := taintflowAnalyzer.ScanArtifacts(c, artifacts)
@@ -1125,7 +1140,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"agentflow", func(c context.Context) error {
+		{"agentflow", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			if flowsTogether {
 				return nil // the taintflow task ran it
 			}
@@ -1136,7 +1151,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"authz", func(c context.Context) error {
+		{"authz", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := authzAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1144,7 +1159,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			addFindings(fs)
 			return nil
 		}},
-		{"provenance", func(c context.Context) error {
+		{"provenance", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
 			fs, err := provenanceAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1155,15 +1170,17 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	}
 	// Only the analyzers of the scan's scopes run (see scope.go).
 	var tasks []analyzerTask
+	var panics analyzerPanics
 	for _, t := range all {
 		if opts.Scopes.RunsAnalyzer(t.analyzer) {
-			tasks = append(tasks, t.run)
+			tasks = append(tasks, panics.guard(t.analyzer, artifacts, addFindings, t.run))
 		}
 	}
 	extractPanicsBefore := taintengine.ExtractPanics()
 	if err := runAnalyzerTasks(ctx, tasks, opts.Sequential); err != nil {
 		return nil, err
 	}
+	panics.record(degradations)
 	// A file whose taint extraction panicked was skipped rather than taking
 	// the scan down (taintengine.ExtractUnits); its absence is recorded, not
 	// silent. The counter is process-wide, so concurrent scans in one
