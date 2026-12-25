@@ -1411,7 +1411,7 @@ func splitTop(mask []byte, text string, from, to int) []string {
 }
 
 // hostRead is a parsed URL of which one part is read.
-var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort|getProtocol|getPath|getFile|getQuery)\s*\(`)
+var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort|getProtocol|getPath)\s*\(`)
 
 // readForHost reports whether the parse call closing at end is read only for
 // a part, as its host: URI.create(u).getHost() feeds a check, it requests nothing

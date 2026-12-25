@@ -28,8 +28,8 @@ var (
 	// declaredInto is the local a URL is stored in where it is declared.
 	declaredInto = regexp.MustCompile(`^\s*(?:final\s+)?(?:val|var|URL|URI|java\.net\.UR[LI])\s+([A-Za-z_$][\w$]*)\s*=\s*$`)
 	// pathRead reads a part of a URL that does not say where it points. Its host
-	// may go on to a request of its own.
-	pathRead = regexp.MustCompile(`^\s*\.\s*(?:getPath|getFile|getQuery|getProtocol)\s*\(`)
+	// may go on to a request of its own, and its query may be an address.
+	pathRead = regexp.MustCompile(`^\s*\.\s*(?:getPath|getProtocol)\s*\(`)
 )
 
 // notRequested reports whether nothing requests the URL built by the parse call
