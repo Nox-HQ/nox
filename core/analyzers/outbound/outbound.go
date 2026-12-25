@@ -206,13 +206,13 @@ func unwrap(e string) string {
 // record's or body's URL field, a variable named for one, a request-bound
 // parameter (@RequestParam, @PathVariable, @QueryParam ...), or a local
 // assigned from one of these in the window above (up to three hops).
-func userURL(expr, window string, depth int) bool {
-	e := unwrap(expr)
-	if configured.MatchString(e) && !configRecord(e, window) {
-		return false
-	}
+func userURL(expr string, up above, depth int) bool {
+	e, window := unwrap(expr), up.text
 	if m := nullDefault.FindStringSubmatch(e); m != nil && depth < 3 {
-		return userURL(m[1]+m[2], window, depth+1)
+		return userURL(m[1]+m[2], up, depth+1)
+	}
+	if configured.MatchString(e) && !configRecord(e, up.code) {
+		return false
 	}
 	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
@@ -220,7 +220,7 @@ func userURL(expr, window string, depth int) bool {
 	// What follows a literal scheme, or leads an f-string or a template, is
 	// the host: judged like the whole URL, through locals too (#1373).
 	if lead, ok := hostLead(e); ok && depth < 3 {
-		return userURL(lead, window, depth+1)
+		return userURL(lead, up, depth+1)
 	}
 	if depth >= 3 || !identRe.MatchString(e) {
 		return false
@@ -229,27 +229,30 @@ func userURL(expr, window string, depth int) bool {
 		return true
 	}
 	q := srcfile.Quote(e)
-	if regexp.MustCompile(requestAnnotation + `\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
+	if regexp.MustCompile(requestAnnotation + `\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(up.code) {
 		return true
 	}
-	if annotatedKotlin(q, window) {
+	if annotatedKotlin(q, up.code) {
 		return true
 	}
-	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatch(window, -1)
+	// The type is Kotlin's: val url: String = hook.url.
+	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`(?:\s*:\s*[A-Z][\w.<>?]*)?\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatchIndex(up.code, -1)
 	if len(as) == 0 {
 		return false
 	}
-	return userURL(as[len(as)-1][1], window, depth+1)
+	last := as[len(as)-1]
+	return userURL(window[last[2]:last[3]], up, depth+1)
 }
 
 // requestAnnotation marks a parameter the framework fills from the request.
 const requestAnnotation = `@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?`
 
-// annotatedKotlin reports whether the last declaration of the name in the window,
-// written name: Type as in Kotlin, is a parameter filled from the request (#1425).
-// quoted is the name, quoted for a pattern.
-func annotatedKotlin(quoted, window string) bool {
-	decls := regexp.MustCompile(`(`+requestAnnotation+`\s+)?\b`+quoted+`\s*:\s*[A-Z]`).FindAllStringSubmatch(window, -1)
+// annotatedKotlin reports whether the last declaration of the name in code is a
+// parameter filled from the request, written name: Type as in Kotlin (#1425). A
+// local of that name below it is another value. quoted is the name, quoted for a
+// pattern.
+func annotatedKotlin(quoted, code string) bool {
+	decls := regexp.MustCompile(`(`+requestAnnotation+`\s+)?\b(?:(?:val|var)\s+`+quoted+`\b|`+quoted+`\s*:\s*[A-Z])`).FindAllStringSubmatch(code, -1)
 	return len(decls) > 0 && decls[len(decls)-1][1] != ""
 }
 
@@ -301,6 +304,9 @@ func stillOpen(window string, open int, e string) bool {
 		return true // an expression, over the window's last line
 	}
 	body += shut
+	if nextFun.MatchString(window[shut:body]) {
+		return false // a Kotlin function written as an expression, over before the {
+	}
 	if window[body] != '{' {
 		return false
 	}
@@ -312,6 +318,7 @@ var (
 	// settingsHeader is a method that receives the operator's settings: a @Bean,
 	// or a constructor, which has no return type.
 	settingsHeader = regexp.MustCompile(`@Bean\b|(?:^|\n)\s*(?:(?:public|protected|private)\s+)?[A-Z]\w*\s*$|\bclass\s+\w+\s*$|\bconstructor\s*$`)
+	nextFun        = regexp.MustCompile(`\bfun\s`)
 	configName     = regexp.MustCompile(`^(?:config|cfg|conf|settings|properties|props|options)$`)
 	// nullDefault gives a missing value a default: u == null ? "" : u.trim().
 	nullDefault = regexp.MustCompile(`^[\w$.()]+\s*(?:==\s*null\s*\?` + choice + `:(` + choice + `)|!=\s*null\s*\?(` + choice + `):` + choice + `)$`)
@@ -1240,7 +1247,7 @@ func (r *requests) requestedLater(at, end int) bool {
 		}
 		// Only where that request is the one to judge. If it is given something
 		// made of the URL, the parse stays the finding.
-		if local.MatchString(q.url) && userURL(q.url, windowAbove(r.text, q.at, 40), 0) {
+		if local.MatchString(q.url) && userURL(q.url, linesAbove(r.mask, r.text, q.at), 0) {
 			return true
 		}
 	}
@@ -1332,8 +1339,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if sp.parse && (later.requestedLater(m[0], end) || !later.inURL(m[0]) && readForHost(mask, end) || later.notRequested(m[0], end)) {
 				continue
 			}
-			window := windowAbove(text, m[0], 40)
-			if !userURL(url, window, 0) {
+			if !userURL(url, linesAbove(mask, text, m[0]), 0) {
 				continue
 			}
 			w, reqStart, reqEnd := requestWindow(mask, m[0], end)
@@ -1344,7 +1350,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if fixedHost(lang, mask, text, m[0], end, unwrap(url)) {
 				continue
 			}
-			line := lexctx.LineForOffset(content, m[0])
+			line := lexctx.LineForOffset(content, open) // of a chain over lines, where its URL stands
 			if seen[line] {
 				continue
 			}
@@ -1375,6 +1381,19 @@ func requestWindow(mask []byte, at, closeAt int) (w string, reqStart, reqEnd int
 	}
 	start := lineEnd - len(w)
 	return w, at - start, closeAt + 1 - start
+}
+
+// above is the 40 lines above a request and its own line: as written, and with
+// comments and strings masked.
+type above struct{ text, code string }
+
+func linesAbove(mask []byte, text string, at int) above {
+	w := windowAbove(text, at, 40)
+	end := len(text)
+	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
+		end = at + i
+	}
+	return above{w, string(mask[end-len(w) : end])}
 }
 
 // windowAbove is the n lines before at, and the line at holds.

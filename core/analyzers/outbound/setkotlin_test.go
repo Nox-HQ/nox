@@ -104,3 +104,51 @@ func kotlinCases() []ssrfCase {
 		{"fixed address", "A.kt", fn("@RequestParam name: String", "    val url = \"https://api.example.com/v1\"\n"+request), false},
 	}
 }
+
+// Which binding of a name counts, and which side of a default (#1425).
+func TestSSRFWhichValue(t *testing.T) { runSSRF(t, whichValueCases()) }
+
+func whichValueCases() []ssrfCase {
+	two := func(second string) string {
+		return "class A {\n  fun a(@RequestParam url: String) {\n    log(url)\n  }\n" + second + "}\n"
+	}
+	java := func(params, body string) string {
+		return "class A {\n  void send(" + params + ") {\n" + body + "  }\n}\n"
+	}
+	const request = "    return b.uri(url)\n  }\n"
+	return []ssrfCase{
+		{"local below an annotated parameter", "A.kt", two("  fun b(): Any {\n    val url = settings.getUrl()\n" + request), false},
+		{"typed local below an annotated parameter", "A.kt", two("  fun b(): Any {\n    val url: String = settings.getUrl()\n" + request), false},
+		{"var below an annotated parameter", "A.kt", two("  fun b(): Any {\n    var url: String? = settings.getUrl()\n" + request), false},
+		{"user's local below an annotated parameter", "A.kt", two("  fun b(hook: Hook): Any {\n    val url = hook.url\n" + request), true},
+		{"user's typed local", "A.kt", "class A {\n  fun b(hook: Hook): Any {\n    val url: String = hook.url\n" + request + "}\n", true},
+		{"annotated parameter below a local", "A.kt", "class A {\n  fun a() {\n    val url = settings.getUrl()\n  }\n  fun b(@RequestParam url: String): Any {\n" + request + "}\n", true},
+		{"declaration in a comment", "A.kt", "class A {\n  fun b(@RequestParam url: String): Any {\n    // url: String is what the user typed\n" + request + "}\n", true},
+		{"declaration in a text", "A.kt", "class A {\n  fun b(@RequestParam url: String): Any {\n    log(\"url: String\")\n" + request + "}\n", true},
+		{"annotation in a comment", "A.kt", "class A {\n  // @RequestParam url: String\n  fun b(): Any {\n" + request + "}\n", false},
+		{"local in a comment", "A.kt", "class A {\n  fun b(@RequestParam url: String): Any {\n    // val url = settings.getUrl()\n" + request + "}\n", true},
+
+		{"var without a type below an annotated parameter", "A.kt", two("  fun b(): Any {\n    var url = settings.getUrl()\n" + request), false},
+		{"class of the annotated parameter", "A.kt", "class A {\n  fun b(@RequestParam url: String): Any {\n    log(url::class)\n" + request + "}\n", true},
+		{"assignment in a comment", "A.kt", "class A {\n  fun b(hook: Hook): Any {\n    val url = hook.url\n    // url = settings.getUrl()\n" + request + "}\n", true},
+		{"annotation in a comment, Java", "A.java", java("", "    // @RequestParam String url\n    b.uri(url);\n"), false},
+		{"record called config in a comment", "A.java", "class A {\n  // send(WebhookConfig config) {\n  void go() {\n    b.uri(config.getUrl());\n  }\n}\n", false},
+
+		{"configured default for null", "A.java", java("String feedUrl", "    String target = feedUrl == null ? config.getBaseUrl() : feedUrl;\n    b.uri(URI.create(target));\n"), true},
+		{"configured default for null, the other way", "A.java", java("String feedUrl", "    String target = feedUrl != null ? feedUrl : config.getBaseUrl();\n    b.uri(URI.create(target));\n"), true},
+		{"configured address, default for null", "A.java", java("String feedUrl", "    String target = config.getFeedUrl() == null ? \"\" : config.getFeedUrl();\n    b.uri(URI.create(target));\n"), false},
+
+		{"config of a function written as an expression above", "A.kt", "class A(val config: AppConfig) {\n  fun save(config: WebhookConfig) = store.put(config)\n  fun send() {\n    b.uri(config.url)\n  }\n}\n", false},
+		{"config of a function written as an expression over lines", "A.kt", "class A {\n  fun send(config: WebhookConfig) =\n    b.uri(config.url)\n}\n", true},
+		{"config of a function written as an expression with a block", "A.kt", "class A {\n  fun send(config: WebhookConfig) = client.run {\n    b.uri(config.url)\n  }\n}\n", true},
+	}
+}
+
+// A chain over lines is reported where its URL stands (#1425).
+func TestSSRFLineOfTheURL(t *testing.T) {
+	src := "class A {\n  void send(Hook hook) {\n    var r = new Request.Builder()\n        .header(\"a\", \"b\")\n        .url(hook.getUrl())\n        .build();\n  }\n}\n"
+	got := ScanFile("A.java", lexctx.LangJava, []byte(src))
+	if len(got) != 1 || got[0].Location.StartLine != 5 {
+		t.Errorf("want one finding on line 5, got %+v", got)
+	}
+}
