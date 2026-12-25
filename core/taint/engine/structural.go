@@ -271,6 +271,9 @@ type passResult struct {
 	suppressed []taint.Suppression
 	state      map[string]taintInfo
 	returned   []string
+	// returnedAs is the state each entry of returned had at its return; the zero
+	// value if it carried no taint there.
+	returnedAs []taintInfo
 	// returnedParsed are the returned variables a return statement parses
 	// into an object (`return mapper.readValue(v, T.class)`): see parsesWhole.
 	returnedParsed map[string]bool
@@ -368,6 +371,7 @@ func (e *StructuralEngine) forwardPass(
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
 	var returned []string
+	var returnedAs []taintInfo
 	var returnedParsed map[string]bool
 	checked := e.checkedValues(lang, unit)
 	applied := make([]bool, len(unit.HostAllowlists))
@@ -531,6 +535,12 @@ func (e *StructuralEngine) forwardPass(
 							string(sink.VulnClass)))
 					continue
 				}
+				if e.helperClears(lang, st, info, v, sink.VulnClass, summaries) {
+					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
+						"a local function the value is passed through at the call cleared it for "+
+							string(sink.VulnClass)))
+					continue
+				}
 				// Role-aware gating for LLM prompt sinks: reaching an LLM is necessary
 				// but not sufficient. Determine the chat role the tainted value lands
 				// in; suppress ONLY the recommended pattern (user role behind a static
@@ -581,6 +591,7 @@ func (e *StructuralEngine) forwardPass(
 		if len(st.Returns) > 0 {
 			returned = append(returned, st.Returns...)
 			for _, v := range st.Returns {
+				returnedAs = append(returnedAs, tainted[v])
 				if parsesWhole(st.Expr, v) {
 					if returnedParsed == nil {
 						returnedParsed = map[string]bool{}
@@ -723,7 +734,7 @@ func (e *StructuralEngine) forwardPass(
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall || !handsOn(st.Calls), whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned, returnedParsed: returnedParsed}
+	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -844,6 +855,48 @@ func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnC
 		}
 	}
 	return false
+}
+
+// helperClears reports whether every mention of v in the arguments of a sink call
+// is one a local function clears of class before it returns: open(confined(p)) is
+// judged like path = confined(p); open(path) (#1408).
+func (e *StructuralEngine) helperClears(lang string, st *taint.Statement, info taint.SinkArgInfo, v string, class taint.VulnClass, summaries map[string]*funcSummary) bool {
+	if len(summaries) == 0 {
+		return false
+	}
+	found := false
+	var clears func(code string) bool
+	clears = func(code string) bool {
+		calls, rest := topLevelCallsRest(code)
+		if containsWord(rest, v) {
+			return false
+		}
+		for _, c := range calls {
+			sum := resolveLocalCallee(c.callee, summaries)
+			if sum != nil && !jvmCallIsOwnMethod(lang, st, c.callee) {
+				sum = nil
+			}
+			for i, arg := range splitTopLevelArgs(c.codeArgs) {
+				if sum != nil && sum.sanitizesClass[i][class] && containsWord(arg, v) {
+					found = true
+				} else if !clears(arg) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	for _, arg := range info.PositionalArgs {
+		if !clears(arg) {
+			return false
+		}
+	}
+	for _, arg := range info.KeywordArgs {
+		if !clears(arg) {
+			return false
+		}
+	}
+	return found
 }
 
 // containsWord reports whether ident occurs in code as a whole identifier.

@@ -400,23 +400,32 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			}
 			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
 		}
-		// Did the parameter's taint reach a return unsanitized?
-		for _, rv := range res.returned {
-			ti, ok := res.state[rv]
-			if !ok || ti.src.Call != u.FuncName+":"+param {
+		// Did the parameter's taint reach a return unsanitized? A value is judged as
+		// it was at its return, or as it was at the end if a loop taints it later.
+		var cleared map[taint.VulnClass]bool
+		for i, rv := range res.returned {
+			ti := res.returnedAs[i]
+			if ti.src.Call != u.FuncName+":"+param {
+				ti = res.state[rv]
+			}
+			if ti.src.Call != u.FuncName+":"+param {
 				continue
 			}
 			sum.returnsTaintedIf[idx] = true
 			sum.returnsParsed[idx] = sum.returnsParsed[idx] || ti.parsed || res.returnedParsed[rv]
 			sum.returnVia[idx] = append([]string(nil), ti.via...)
-			// Classes the value was sanitized for on the way to the return.
-			if len(ti.cleared) > 0 {
-				cls := map[taint.VulnClass]bool{}
-				for c, v := range ti.cleared {
+			// Classes the value was sanitized for on the way to every return: one
+			// path that returns it raw leaves the caller with a raw value (#1408).
+			cls := map[taint.VulnClass]bool{}
+			for c, v := range ti.cleared {
+				if cleared == nil || cleared[c] {
 					cls[c] = v
 				}
-				sum.sanitizesClass[idx] = cls
 			}
+			cleared = cls
+		}
+		if len(cleared) > 0 {
+			sum.sanitizesClass[idx] = cleared
 		}
 	}
 	return sum
