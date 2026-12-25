@@ -52,6 +52,7 @@ type pinned struct {
 
 	mu      sync.Mutex
 	regions map[Lang][]Region
+	memo    map[any]any
 }
 
 var pins sync.Map // pinKey -> *pinned
@@ -70,6 +71,34 @@ func pinnedFor(content []byte) *pinned {
 		return nil
 	}
 	return v.(*pinned)
+}
+
+// Memo returns what compute answers for content and keeps the answer per key
+// while content is pinned; when it is not, every call computes. Two goroutines
+// that ask at the same time may both compute, so compute must depend on nothing
+// but content and key. The key's type should be private to the caller, as with
+// context.WithValue. The answer is shared: it must not be modified.
+func Memo[T any](content []byte, key any, compute func() T) T {
+	p := pinnedFor(content)
+	if p == nil {
+		return compute()
+	}
+	p.mu.Lock()
+	v, ok := p.memo[key]
+	p.mu.Unlock()
+	if ok {
+		out, _ := v.(T) // a nil answer of an interface type is not a T
+		return out
+	}
+	// Outside the lock, because compute may ask this package about content.
+	out := compute()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.memo == nil {
+		p.memo = map[any]any{}
+	}
+	p.memo[key] = out
+	return out
 }
 
 func (p *pinned) lineStarts() []int {

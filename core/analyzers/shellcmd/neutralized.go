@@ -190,11 +190,18 @@ func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool)
 	return names, true
 }
 
+// quoteName is a pattern for exactly this text. A file need not be valid UTF-8,
+// and a pattern must be: each byte that is not stands for U+FFFD, which is how
+// a search reads it.
+func quoteName(text string) string {
+	return regexp.QuoteMeta(string([]rune(text)))
+}
+
 // bindingRe matches an assignment to name.
 func (c code) bindingRe(name string) *regexp.Regexp {
 	re := c.bindings[name]
 	if re == nil {
-		re = regexp.MustCompile(`(?:^|[^\w.$@])` + regexp.QuoteMeta(name) + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
+		re = regexp.MustCompile(`(?:^|[^\w.$@])` + quoteName(name) + `(?:\s*,\s*[\w.*$@]+)*\s*(?::[^=;\n]*)?([-+*/%.|&^?]{0,3}|<<|>>|:)=(?:[^=>~]|$)`)
 		c.bindings[name] = re
 	}
 	return re
