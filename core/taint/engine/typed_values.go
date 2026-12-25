@@ -317,7 +317,8 @@ func beforeArrow(line string) []bool {
 	return arrow
 }
 
-// goBound are the names a Go function's body declares, in whatever way.
+// goBound are the names a Go function's body declares, in whatever way but as the
+// parameter of a function literal: a literal's body is not read (see walkStmt).
 func goBound(body *ast.BlockStmt) map[string]bool {
 	bound := map[string]bool{}
 	add := func(exprs ...ast.Expr) {
@@ -336,10 +337,6 @@ func goBound(body *ast.BlockStmt) map[string]bool {
 		case *ast.RangeStmt:
 			add(x.Key, x.Value)
 		case *ast.ValueSpec:
-			for _, id := range x.Names {
-				bound[id.Name] = true
-			}
-		case *ast.Field: // of a function literal
 			for _, id := range x.Names {
 				bound[id.Name] = true
 			}

@@ -258,6 +258,12 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		sqlC = "var c = new SqlCommand(\"SELECT * FROM t WHERE a = \" + n);"
 		open = "os.ReadFile(\"/data/\" + fmt.Sprint(n))"
 	)
+	// The engine does not read these calls yet, so nothing depends on the name. A case
+	// that stops being one of them has to be checked.
+	unread := map[string]bool{}
+	for _, name := range []string{"kotlin loop on one line", "kotlin when subject", "go received", "go function literal", "go function literal started", "go function literal kept", "go function literal with a range"} {
+		unread[name] = true
+	}
 	for _, tc := range []struct {
 		name, path, src string
 		sure            bool // the number is known to be one wherever it is named
@@ -312,14 +318,19 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 		{"go var without a value", "a.go", golang("\tif len(names) > 0 {\n\t\tvar n string\n\t\tread(names, &n)\n\t\t" + open + "\n\t}\n"), false},
 		{"go function literal started", "a.go", golang("\tgo func(n string) {\n\t\t" + open + "\n\t}(names[0])\n"), false},
 		{"go function literal kept", "a.go", golang("\tone := func(n string) { " + open + " }\n\teach(names, one)\n"), false},
-		{"go range in a function literal", "a.go", golang("\tdefer func() {\n\t\tfor _, n := range names {\n\t\t\t" + open + "\n\t\t}\n\t}()\n"), false},
+		{"go range over keys", "a.go", golang("\tfor n := range tags {\n\t\t" + open + "\n\t}\n"), false},
+		{"go function literal with a range", "a.go", golang("\tdefer func() {\n\t\tfor _, n := range names {\n\t\t\t" + open + "\n\t\t}\n\t}()\n"), false},
 		{"go received", "a.go", golang("\tselect {\n\tcase n := <-queue:\n\t\t" + open + "\n\t}\n"), false},
 		{"go set again", "a.go", golang("\tif n > 9 {\n\t\tn = 9\n\t}\n\t" + open + "\n"), true},
 		{"go var", "a.go", golang("\tif len(names) > 0 {\n\t\tvar n string = names[0]\n\t\t" + open + "\n\t}\n"), false},
 		{"go number read in many ways", "a.go", golang("\tfor i := range n {\n\t\tgo2(i, n)\n\t}\n\tif n > 3 {\n\t\tn = 3\n\t}\n\t" + open + "\n"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := holdsNumber(tc.path, tc.src, "n"); got != tc.sure {
+			got, calls := holdsNumber(tc.path, tc.src, "n")
+			if (calls == 0) != unread[tc.name] {
+				t.Fatalf("%d calls with the name\n%s", calls, tc.src)
+			}
+			if got != tc.sure {
 				t.Errorf("a number wherever it is named: %v, want %v\n%s", got, tc.sure, tc.src)
 			}
 		})
@@ -327,9 +338,9 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 }
 
 // holdsNumber reports whether every call that is given name takes it for a number
-// written out, in the function with a sink.
-func holdsNumber(path, src, name string) bool {
-	calls := 0
+// written out, in the function with a sink, and how many calls there are.
+func holdsNumber(path, src, name string) (sure bool, calls int) {
+	sure = true
 	for _, u := range extractUnitsAt(path, lexctx.LangFromPath(path), []byte(src)) {
 		for i := range u.stmts {
 			for call, info := range u.stmts[i].sinkArgs {
@@ -338,12 +349,12 @@ func holdsNumber(path, src, name string) bool {
 				}
 				calls++
 				if !info.textless[name] {
-					return false
+					sure = false
 				}
 			}
 		}
 	}
-	return calls > 0
+	return sure && calls > 0, calls
 }
 
 func TestPassedItself(t *testing.T) {
