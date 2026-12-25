@@ -77,3 +77,42 @@ func TestNestedPinLeavesTheOuterOne(t *testing.T) {
 		t.Error("the content is still pinned after the outer release")
 	}
 }
+
+type memoKey struct{}
+
+func TestMemoComputesOncePerPin(t *testing.T) {
+	content := []byte("a\nb\n")
+	n := 0
+	count := func() int { n++; return n }
+	if Memo(content, memoKey{}, count) != 1 || Memo(content, memoKey{}, count) != 2 {
+		t.Error("without a pin every call computes")
+	}
+	release := Pin(content)
+	for range 2 {
+		if Memo(content, memoKey{}, count) != 3 {
+			t.Error("a pinned file computes once")
+		}
+	}
+	if Memo(content, "another key", count) != 4 {
+		t.Error("another key has its own answer")
+	}
+	release()
+	if Memo(content, memoKey{}, count) != 5 {
+		t.Error("the answer outlived the pin")
+	}
+}
+
+// An answer of nil is an answer too, also for an interface type.
+func TestMemoKeepsNil(t *testing.T) {
+	content := []byte("a\n")
+	defer Pin(content)()
+	calls := 0
+	for range 2 {
+		if err := Memo(content, "nil", func() error { calls++; return nil }); err != nil {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("computed %d times", calls)
+	}
+}
