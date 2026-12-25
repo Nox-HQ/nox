@@ -214,6 +214,9 @@ func userURL(expr, window string, depth int) bool {
 	if m := nullDefault.FindStringSubmatch(e); m != nil && depth < 3 {
 		return userURL(m[1]+m[2], window, depth+1)
 	}
+	if fixedHost(e, window, false) {
+		return false
+	}
 	if urlField.MatchString(e) || requestKeyed(e, window) {
 		return true
 	}
@@ -237,6 +240,43 @@ func userURL(expr, window string, depth int) bool {
 		return false
 	}
 	return userURL(as[len(as)-1][1], window, depth+1)
+}
+
+// fixedStart is a literal address whose host is finished, so that what follows
+// it cannot change the host.
+var (
+	fixedStart = regexp.MustCompile(`^[fF]?["'` + "`" + `]https?://[\w.-]+(?::\d+)?/`)
+	statement  = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:[\w.<>\[\]]+[ \t]+){0,3}$`)
+	defaultEnd = regexp.MustCompile(`^\s*[})]`)
+)
+
+// fixedHost reports whether name is a local whose only value in the window
+// starts with a literal host: assetUrl = f"{root}/a.zip", with root a literal
+// too. A parameter with a default, or a name used before it is set, may hold
+// something else. root is set when name is such a root.
+func fixedHost(name, window string, root bool) bool {
+	if !identRe.MatchString(name) {
+		return false
+	}
+	uses := regexp.MustCompile(`(?:^|[^\w$.])(`+regexp.QuoteMeta(name)+`)(?:\s*=\s*([^=;\n][^;\n]*)|[^\w$]|$)`).FindAllStringSubmatchIndex(window, -1)
+	value := ""
+	for i, u := range uses {
+		if u[4] < 0 {
+			continue
+		}
+		if i > 0 || !statement.MatchString(window[:u[2]]) || parenDepths(window[:u[2]])[u[2]] > 0 {
+			return false
+		}
+		value = strings.TrimSpace(window[u[4]:u[5]])
+		if strings.HasSuffix(value, ",") || defaultEnd.MatchString(window[u[5]:]) {
+			return false // a default, in a list of parameters or fields
+		}
+	}
+	if fixedStart.MatchString(value) {
+		return true
+	}
+	lead, ok := hostLead(value)
+	return ok && !root && fixedHost(lead, window, true)
 }
 
 // configured is a URL the operator sets, not a user: configuration, the
@@ -1228,7 +1268,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			url := strings.TrimSpace(args[sp.arg])
-			if sp.parse && (requestedLater(mask, text, specs, m[0], end) || readForHost(mask, end)) {
+			if sp.parse && (requestedLater(mask, text, specs, m[0], end) || readForHost(mask, end) || notRequested(mask, m[0], end)) {
 				continue
 			}
 			window := windowAbove(text, m[0], 40)
@@ -1327,15 +1367,50 @@ func splitTop(mask []byte, text string, from, to int) []string {
 	return out
 }
 
-// hostRead is a parsed URL read only for where it points.
-var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getPort)\s*\(`)
+// hostRead is a parsed URL of which one part is read.
+var hostRead = regexp.MustCompile(`^\s*\.\s*(?:getHost|getAuthority|getScheme|getProtocol|getPort|getPath|getFile|getQuery)\s*\(`)
 
 // readForHost reports whether the parse call closing at end is read only for
-// its host: URI.create(u).getHost() feeds a check, it requests nothing
+// a part, as its host: URI.create(u).getHost() feeds a check, it requests nothing
 // (#1368).
 func readForHost(mask []byte, end int) bool {
 	return hostRead.Match(mask[end+1:])
 }
+
+// redirectCall is a call that sends the browser to an address: seeOther(uri).
+var redirectCall = regexp.MustCompile(`\.\s*(?:seeOther|temporaryRedirect|permanentRedirect|redirect|created|location|setLocation)\s*\(\s*$`)
+
+// notRequested reports whether nothing requests the URL built by the parse
+// call at [at, end]: it goes into a redirect, or into a local of which only
+// parts are read.
+func notRequested(mask []byte, at, end int) bool {
+	ls := bytes.LastIndexAny(mask[:at], ";{}\n") + 1
+	if redirectCall.Match(mask[ls:at]) {
+		return true
+	}
+	m := declaredInto.FindSubmatch(mask[ls:at])
+	if m == nil {
+		return false
+	}
+	limit := len(mask)
+	if o := enclosingBrace(string(mask), at); o >= 0 {
+		if c := matchBrace(string(mask), o); c > end {
+			limit = c
+		}
+	}
+	rest := mask[end+1 : limit]
+	uses := regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(string(m[1]))+`\b`).FindAllIndex(rest, -1)
+	for _, u := range uses {
+		if !hostRead.Match(rest[u[1]:]) {
+			return false
+		}
+	}
+	return uses != nil
+}
+
+// declaredInto is the local a URL is stored in where it is declared, so that
+// every use of it is in the same block.
+var declaredInto = regexp.MustCompile(`^\s*(?:final\s+)?(?:val|var|URL|URI|java\.net\.UR[LI])\s+([A-Za-z_$][\w$]*)\s*=\s*$`)
 
 // hostLead is the operand that names the host after a literal scheme
 // ('http://' + h + '/x'), or that leads an f-string or a template literal
