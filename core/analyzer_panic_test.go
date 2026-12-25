@@ -115,7 +115,7 @@ func TestAnalyzerPanic(t *testing.T) {
 		{"two files", []string{"index", "one", "index"}, "one",
 			[]string{"stopped on a.txt: runtime error", "stopped on c.txt: runtime error"}, "for this file"},
 		{"a pattern that quotes the file", []string{"(hunter2", "one"}, "one", []string{"stopped on a.txt: panic in core.odd:"}, "for this file"},
-		{"on every file", many, "", slices.Repeat([]string{"stopped on "}, maxPanics+1), "all its findings"},
+		{"on every file", many, "", append(slices.Repeat([]string{"stopped on "}, maxPanics), "stopped: "), "all its findings"},
 	} {
 		for way, analyzer := range map[string]func() analyzerRun{"in order": inOrder, "afterwards": afterwards, "at once": atOnce} {
 			t.Run(tc.name+" "+way, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestAnalyzerPanicWithoutFile(t *testing.T) {
 	}
 	var d degrade.Degradations
 	panics.record(&d)
-	if items := d.Items(); runs != 2 || len(items) != 1 || items[0].Detail != "the odd analyzer stopped: panic" || !strings.Contains(items[0].Impact, "all its findings") {
+	if items := d.Items(); runs != 3 || len(items) != 1 || items[0].Detail != "the odd analyzer stopped: panic" || !strings.Contains(items[0].Impact, "all its findings") {
 		t.Errorf("%d runs, %+v", runs, items)
 	}
 	broken := errors.New("broken")
@@ -204,21 +204,158 @@ func TestAnalyzerPanicWithoutFile(t *testing.T) {
 	}
 }
 
-// A baseline or a badge is made from what a scan did not find, so RunScan gives
-// no result when an analyzer stopped.
-func TestOnlyComplete(t *testing.T) {
-	stopped := &ScanResult{Degradations: []Degradation{{Kind: degrade.OSV, Detail: "no OSV"}, {Kind: DegradeAnalyzerPanic, Detail: "the odd analyzer stopped on a.txt"}}}
-	if r, err := onlyComplete(stopped, nil); r != nil || err == nil || !strings.Contains(err.Error(), "the odd analyzer stopped on a.txt") {
-		t.Errorf("%v, %v", r, err)
+// The file read last may have a defect of its own. It is not the one that stopped the
+// analyzer, which looks at the first file only after it has read them all.
+func TestAnalyzerPanicOfAnotherPlace(t *testing.T) {
+	run := func(_ context.Context, arts []discovery.Artifact, add func(*findings.FindingSet)) error {
+		var files srcfile.Reader
+		defer files.Close()
+		var contents []string
+		for _, a := range arts {
+			content, err := files.Next(a.AbsPath)
+			if err != nil {
+				return err
+			}
+			contents = append(contents, string(content))
+		}
+		for _, c := range contents {
+			odd(c)
+			if c == "elsewhere" {
+				panic(c)
+			}
+		}
+		add(setOf(contents))
+		return nil
 	}
-	ok := &ScanResult{Degradations: stopped.Degradations[:1]}
-	if r, err := onlyComplete(ok, nil); r != ok || err != nil {
-		t.Errorf("%v, %v", r, err)
+	var panics analyzerPanics
+	var found []findings.Finding
+	arts := filesOf(t, "one", "index", "two", "elsewhere")
+	if err := panics.guard("odd", arts, func(fs *findings.FindingSet) { found = append(found, fs.Findings()...) }, run)(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if notes := stopped.SARIFReporter("1").Stopped; !slices.Equal(notes, []string{"the odd analyzer stopped on a.txt"}) {
-		t.Errorf("SARIF: %v", notes)
+	if len(panics.all) != 2 || panics.all[0].path != "b.txt" || panics.all[1].path != "d.txt" || len(found) != 2 {
+		t.Errorf("%+v, found %v", panics.all, found)
 	}
-	if notes := stopped.HTMLReporter("1").Stopped; len(notes) != 1 {
-		t.Errorf("HTML: %v", notes)
+}
+
+// Given up, an analyzer leaves nothing in the scan: what an attempt collected is of
+// some files only and would pass for all of them.
+func TestAnalyzerPanicGivesUpClean(t *testing.T) {
+	var panics analyzerPanics
+	inventory := 0
+	arts := filesOf(t, slices.Repeat([]string{"one", "index"}, maxPanics+1)...)
+	err := panics.guard("odd", arts, func(*findings.FindingSet) { t.Error("findings") }, func(_ context.Context, some []discovery.Artifact, add func(*findings.FindingSet)) error {
+		inventory = 0
+		var files srcfile.Reader
+		defer files.Close()
+		for _, a := range some {
+			content, err := files.Next(a.AbsPath)
+			if err != nil {
+				return err
+			}
+			inventory++
+			odd(string(content))
+		}
+		add(setOf([]string{"x"}))
+		return nil
+	})(context.Background())
+	if err != nil || inventory != 0 || !panics.all[len(panics.all)-1].gaveUp {
+		t.Errorf("error %v, inventory of %d files, %+v", err, inventory, panics.all)
+	}
+}
+
+// Two analyzers over one walk: a defect of the second costs nothing of the first.
+func TestAnalyzerPanicTogether(t *testing.T) {
+	for _, c := range []struct {
+		name, contents string
+		runs           string
+		stopped        string
+	}{
+		{"none", "one two", "both", ""},
+		{"second", "one index", "both first second second", "second b.txt"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var runs, found []string
+			reading := func(name string, defect bool) analyzerRun {
+				return func(_ context.Context, arts []discovery.Artifact, add func(*findings.FindingSet)) error {
+					if len(arts) != 1 {
+						runs = append(runs, name)
+					}
+					var files srcfile.Reader
+					defer files.Close()
+					for _, a := range arts {
+						content, err := files.Next(a.AbsPath)
+						if err != nil {
+							return err
+						}
+						if defect {
+							odd(string(content))
+						}
+						add(setOf([]string{name + ":" + string(content)}))
+					}
+					return nil
+				}
+			}
+			var panics analyzerPanics
+			add := func(fs *findings.FindingSet) { found = append(found, fs.Findings()[0].Message) }
+			arts := filesOf(t, append(strings.Fields(c.contents), "three")...)
+			err := panics.together(arts, add, reading("both", true), panics.guard("first", arts, add, reading("first", false)), panics.guard("second", arts, add, reading("second", true)))(context.Background())
+			if err != nil || strings.Join(runs, " ") != c.runs {
+				t.Errorf("error %v, runs %v, want %s", err, runs, c.runs)
+			}
+			stopped := ""
+			for _, p := range panics.all {
+				stopped += p.analyzer + " " + p.path
+			}
+			if stopped != c.stopped {
+				t.Errorf("stopped %q, want %q", stopped, c.stopped)
+			}
+			if c.stopped != "" && strings.Join(found, " ") != "first:one first:index first:three second:one second:three" {
+				t.Errorf("found %v", found)
+			}
+		})
+	}
+}
+
+func TestVisible(t *testing.T) {
+	for path, want := range map[string]string{"a b/é.go": "a b/é.go", "a\tb.go": `"a\tb.go"`} {
+		if got := visible(path); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// Every report format says that something is missing.
+func TestStoppedInReports(t *testing.T) {
+	r := &ScanResult{Degradations: []Degradation{{Kind: degrade.OSV, Detail: "no OSV"}, {Kind: DegradeAnalyzerPanic, Detail: "the odd analyzer stopped on a.txt"}}}
+	want := []string{"the odd analyzer stopped on a.txt"}
+	if got := r.SARIFReporter("1").Stopped; !slices.Equal(got, want) {
+		t.Errorf("SARIF: %v", got)
+	}
+	if got := r.HTMLReporter("1").Stopped; !slices.Equal(got, want) {
+		t.Errorf("HTML: %v", got)
+	}
+}
+
+func TestPartialResult(t *testing.T) {
+	var none, odd analyzerPanics
+	odd.all = []analyzerPanic{{analyzer: "odd", path: "a.txt", reason: "panic"}}
+	for _, c := range []struct {
+		name    string
+		panics  *analyzerPanics
+		partial bool
+		err     bool
+		notes   int
+	}{
+		{"complete", &none, false, false, 0},
+		{"complete, partial asked for", &none, true, false, 0},
+		{"stopped", &odd, false, true, 0},
+		{"stopped, partial asked for", &odd, true, false, 1},
+	} {
+		var d degrade.Degradations
+		err := c.panics.settle(c.partial, &d)
+		if (err != nil) != c.err || err != nil && !strings.Contains(err.Error(), "the odd analyzer stopped on a.txt") || len(d.Items()) != c.notes {
+			t.Errorf("%s: error %v, %v", c.name, err, d.Items())
+		}
 	}
 }

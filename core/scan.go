@@ -441,6 +441,13 @@ type ScanOptions struct {
 	// telemetry. New network-capable features must honor this flag.
 	Offline bool
 
+	// Partial asks for the result also when an analyzer panicked on a file and its
+	// findings there are missing. Otherwise that is an error: most callers draw
+	// conclusions from what a scan does not find. A baseline is pruned of it, a fix
+	// counts as verified, a badge turns green. A caller that sets it has to report
+	// ScanResult.Stopped.
+	Partial bool
+
 	// VEXPath is a path to an OpenVEX document. When set, VEX statements
 	// are applied to VULN-001 findings after baseline matching.
 	VEXPath string
@@ -498,22 +505,8 @@ type ScanOptions struct {
 // applies inline suppressions, baseline matching, and policy evaluation,
 // and returns the combined results. If a .nox.yaml config file is present
 // in the target directory, its scan settings are applied.
-//
-// An analyzer that panics is an error here: the callers that give no options
-// draw conclusions from what is missing (a baseline is pruned of it, a badge
-// turns green), and few of them look at the degradations.
 func RunScan(target string) (*ScanResult, error) {
-	return onlyComplete(RunScanWithOptions(target, ScanOptions{}))
-}
-
-func onlyComplete(result *ScanResult, err error) (*ScanResult, error) {
-	if err != nil {
-		return nil, err
-	}
-	if stopped := result.Stopped(); len(stopped) > 0 {
-		return nil, fmt.Errorf("the scan is incomplete, a defect in nox: %s", strings.Join(stopped, "; "))
-	}
-	return result, nil
+	return RunScanWithOptions(target, ScanOptions{})
 }
 
 // RunScanWithOptions executes the full scan pipeline with the given options
@@ -1129,21 +1122,10 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			return nil
 		}},
 		{"taintflow", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			if flowsTogether {
-				*sourceUnits = *callgraph.NewSourceBuilder() // a second run starts afresh
-				return scanFlowsTogether(c, artifacts, taintflowAnalyzer, agentflowAnalyzer, addFindings, sourceUnits)
-			}
-			fs, err := taintflowAnalyzer.ScanArtifacts(c, artifacts)
-			if err != nil {
-				return err
-			}
-			addFindings(fs)
-			return nil
+			*sourceUnits = *callgraph.NewSourceBuilder() // a second run starts afresh
+			return scanFlowsTogether(c, artifacts, taintflowAnalyzer, nil, addFindings, sourceUnits)
 		}},
 		{"agentflow", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			if flowsTogether {
-				return nil // the taintflow task ran it
-			}
 			fs, err := agentflowAnalyzer.ScanArtifacts(c, artifacts)
 			if err != nil {
 				return err
@@ -1171,16 +1153,30 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// Only the analyzers of the scan's scopes run (see scope.go).
 	var tasks []analyzerTask
 	var panics analyzerPanics
+	var flows []analyzerTask
 	for _, t := range all {
-		if opts.Scopes.RunsAnalyzer(t.analyzer) {
-			tasks = append(tasks, panics.guard(t.analyzer, artifacts, addFindings, t.run))
+		if !opts.Scopes.RunsAnalyzer(t.analyzer) {
+			continue
 		}
+		task := panics.guard(t.analyzer, artifacts, addFindings, t.run)
+		if flowsTogether && (t.analyzer == "taintflow" || t.analyzer == "agentflow") {
+			flows = append(flows, task)
+			continue
+		}
+		tasks = append(tasks, task)
+	}
+	if flowsTogether {
+		tasks = append(tasks, panics.together(artifacts, addFindings, func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
+			return scanFlowsTogether(c, artifacts, taintflowAnalyzer, agentflowAnalyzer, addFindings, sourceUnits)
+		}, flows...))
 	}
 	extractPanicsBefore := taintengine.ExtractPanics()
 	if err := runAnalyzerTasks(ctx, tasks, opts.Sequential); err != nil {
 		return nil, err
 	}
-	panics.record(degradations)
+	if err := panics.settle(opts.Partial, degradations); err != nil {
+		return nil, err
+	}
 	// A file whose taint extraction panicked was skipped rather than taking
 	// the scan down (taintengine.ExtractUnits); its absence is recorded, not
 	// silent. The counter is process-wide, so concurrent scans in one
@@ -2244,12 +2240,14 @@ type analyzerTask func(context.Context) error
 
 // scanFlowsTogether runs taintflow and agentflow over one walk of the source
 // files (see flowunits), each into its own FindingSet, so the findings are
-// what each would report on its own.
+// what each would report on its own. Without af it is taintflow on its own.
 func scanFlowsTogether(ctx context.Context, artifacts []discovery.Artifact, tf *taintflow.Analyzer, af *agentflow.Analyzer, addFindings func(*findings.FindingSet), unitsOut *callgraph.SourceBuilder) error {
 	taintFS, agentFS := findings.NewFindingSet(), findings.NewFindingSet()
 	err := flowunits.WalkContent(ctx, artifacts, func(path string, content []byte, units []taint.Unit) {
 		tf.ScanUnits(taintFS, path, units)
-		af.ScanUnits(agentFS, units)
+		if af != nil {
+			af.ScanUnits(agentFS, units)
+		}
 		unitsOut.Add(path, content, units)
 	})
 	if err != nil {

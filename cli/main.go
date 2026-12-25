@@ -730,6 +730,7 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	}
 
 	opts := nox.ScanOptions{
+		Partial:            true, // named below, and exit 2
 		Scopes:             scopes,
 		CustomRulesPath:    rulesPath,
 		DisableOSV:         noOSVFlag,

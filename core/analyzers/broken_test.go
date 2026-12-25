@@ -151,7 +151,7 @@ func scanFiles(t *testing.T, write func(add func(path, src string))) *core.ScanR
 			t.Fatal(err)
 		}
 	})
-	res, err := core.RunScanWithOptions(dir, core.ScanOptions{Offline: true})
+	res, err := core.RunScanWithOptions(dir, core.ScanOptions{Offline: true, Partial: true})
 	if err != nil {
 		t.Fatal(err)
 	}
