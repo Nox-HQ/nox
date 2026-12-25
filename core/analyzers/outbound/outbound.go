@@ -229,7 +229,10 @@ func userURL(expr, window string, depth int) bool {
 		return true
 	}
 	q := srcfile.Quote(e)
-	if regexp.MustCompile(`@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
+	if regexp.MustCompile(requestAnnotation + `\s+(?:final\s+)?[\w.<>]+\s+` + q + `\b`).MatchString(window) {
+		return true
+	}
+	if annotatedKotlin(q, window) {
 		return true
 	}
 	as := regexp.MustCompile(`(?:^|[^\w$.])`+q+`\s*=\s*([^=;\n][^;\n]*)`).FindAllStringSubmatch(window, -1)
@@ -237,6 +240,17 @@ func userURL(expr, window string, depth int) bool {
 		return false
 	}
 	return userURL(as[len(as)-1][1], window, depth+1)
+}
+
+// requestAnnotation marks a parameter the framework fills from the request.
+const requestAnnotation = `@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?`
+
+// annotatedKotlin reports whether the last declaration of the name in the window,
+// written name: Type as in Kotlin, is a parameter filled from the request (#1425).
+// quoted is the name, quoted for a pattern.
+func annotatedKotlin(quoted, window string) bool {
+	decls := regexp.MustCompile(`(`+requestAnnotation+`\s+)?\b`+quoted+`\s*:\s*[A-Z]`).FindAllStringSubmatch(window, -1)
+	return len(decls) > 0 && decls[len(decls)-1][1] != ""
 }
 
 // configured is a URL the operator sets, not a user: configuration, the
@@ -597,15 +611,25 @@ func parenDepths(w string) []int {
 }
 
 // stmtStart and stmtEnd bound the statement holding position i: a ;, {, }
-// or line break outside any parenthesis.
+// or line break outside any parenthesis. Braces the statement goes on after
+// are part of it: x not in {'a'} or y (#1425).
 func stmtStart(w string, depth []int, i int) int {
 	for j := i - 1; j >= 0; j-- {
+		if w[j] == '}' && goesOn.MatchString(w[j+1:]) {
+			if open := enclosingBrace(w, j); open >= 0 {
+				j = open
+				continue
+			}
+		}
 		if strings.IndexByte(";{}\n", w[j]) >= 0 && depth[j] == 0 {
 			return j + 1
 		}
 	}
 	return 0
 }
+
+// goesOn is what only an expression has after its closing brace, never a block.
+var goesOn = regexp.MustCompile(`^\s*(?:[!=]=|[)\],.|&\[]|(?:or|and)\b)`)
 
 func stmtEnd(w string, depth []int, i int) int {
 	for j := i; j < len(w); j++ {
@@ -655,7 +679,7 @@ func guardOperand(head string) bool {
 	case "if", "elif", "elsif", "unless", "while", "until":
 		t := strings.TrimLeft(rest, " \t")
 		if strings.HasPrefix(t, "(") {
-			if closeParen(t, 0) >= 0 {
+			if shut := closeParen(t, 0); shut >= 0 && !moreCondition.MatchString(strings.TrimLeft(t[shut+1:], " \t\r\n")) {
 				return false // the condition closed before the check
 			}
 		} else if colonAtTopLevel(t) {
