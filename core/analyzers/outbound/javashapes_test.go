@@ -33,6 +33,7 @@ func javaShapeCases() []ssrfCase {
 		{"record called config, in a loop", "A.java", java("", "    for (FeedSettings settings : feeds.findAll()) {\n      b.uri(settings.getUrl());\n    }\n"), true},
 		{"record called config, Kotlin", "A.kt", "class A {\n  fun send(config: WebhookConfig) {\n    b.uri(config.url)\n  }\n}\n", true},
 		{"record in a method on one line", "A.java", "class A {\n  void send(WebhookConfig config) { restTemplate.getForObject(config.getUrl(), String.class); }\n}\n", true},
+		{"field beside a method on the same line", "A.java", "class A {\n  AppSettings config;\n  void send(WebhookConfig config) { log(config); } void go() { b.uri(config.getUrl()); }\n}\n", false},
 		{"field below a method on one line", "A.java", "class A {\n  AppSettings config;\n  void send(WebhookConfig config) { log(config.getUrl()); }\n  void go() { b.uri(config.getUrl()); }\n}\n", false},
 		{"injected config", "A.java", "class A {\n  private final WebhookConfig config;\n  void send() {\n    b.uri(config.getUrl());\n  }\n}\n", false},
 		{"settings passed to a constructor", "A.java", "class Sender {\n  public Sender(WebhookConfig config) {\n    this.target = client.target(config.getUrl());\n  }\n}\n", false},

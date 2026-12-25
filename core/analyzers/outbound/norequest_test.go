@@ -63,6 +63,8 @@ func noRequestCases() []ssrfCase {
 		{"parsed, then given to a request with more", "A.java", java("    URL u = new URL(redirectUrl);\n    return new Request.Builder().url(u + \"/x\").build();\n"), true},
 		{"a part that is the address requested", "A.java", java("    return restTemplate.getForObject(new URL(redirectUrl).getQuery(), String.class);\n"), true},
 		{"a part of the local that is the address requested", "A.java", java("    URL u = new URL(redirectUrl);\n    return restTemplate.getForObject(u.getQuery(), String.class);\n"), true},
+		{"a part in a header of the request", "A.java", java("    return new Request.Builder().header(\"A\", new URL(redirectUrl).getPath()).url(FIXED).build();\n"), false},
+		{"a part in a request's URL, after another request", "A.java", java("    return b.uri(join(client.target(FIXED), new URL(redirectUrl).getQuery()));\n"), true},
 		{"a part in a request's other argument", "A.java", java("    return restTemplate.postForObject(FIXED, new URL(redirectUrl).getQuery(), String.class);\n"), false},
 		// A parsed address of which only parts are read.
 		{"part of it read at once", "A.java", java("    return new URL(redirectUrl).getPath();\n"), false},
