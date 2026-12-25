@@ -7,6 +7,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Go says which names are constants, and the parser says which one a name means. SQL put
@@ -42,8 +44,9 @@ func (n goNames) addFile(f *ast.File) {
 }
 
 // inFunction returns every name a function declares, in whatever block: a name that is a
-// variable anywhere in it is not trusted to be the constant elsewhere.
-func inFunction(fn *ast.FuncDecl) goNames {
+// variable anywhere in it is not trusted to be the constant elsewhere. fn is a declaration
+// or a function value.
+func inFunction(fn ast.Node) goNames {
 	n := goNames{}
 	ast.Inspect(fn, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -74,18 +77,18 @@ func inFunction(fn *ast.FuncDecl) goNames {
 }
 
 // goText is a name joined to other text: the outermost expression around it that joins,
-// and the function it stands in.
+// and the outermost function it stands in, a declaration or a value at package level.
 type goText struct {
 	line  int
 	whole ast.Expr
-	fn    *ast.FuncDecl
+	fn    ast.Node
 }
 
 // goConstants answers for one Go file which joined texts are constant.
 type goConstants struct {
 	pkg    goNames
 	texts  map[string][]goText // by name, in the order of the file
-	inFunc map[*ast.FuncDecl]goNames
+	inFunc map[ast.Node]goNames
 	known  map[ast.Expr]bool
 }
 
@@ -97,7 +100,7 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 	if err != nil {
 		return nil
 	}
-	c := &goConstants{pkg: goNames{}, texts: map[string][]goText{}, inFunc: map[*ast.FuncDecl]goNames{}, known: map[ast.Expr]bool{}}
+	c := &goConstants{pkg: goNames{}, texts: map[string][]goText{}, inFunc: map[ast.Node]goNames{}, known: map[ast.Expr]bool{}}
 	c.pkg.addFile(f)
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)
@@ -111,7 +114,7 @@ type goTexts struct {
 	c     *goConstants
 	fset  *token.FileSet
 	whole ast.Expr
-	fn    *ast.FuncDecl
+	fn    ast.Node
 }
 
 // Visit is ast.Visitor.
@@ -119,8 +122,10 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 	switch n := n.(type) {
 	case nil:
 		return nil
-	case *ast.FuncDecl:
-		t.fn = n
+	case *ast.FuncDecl, *ast.FuncLit:
+		if t.fn == nil {
+			t.fn = n
+		}
 	case *ast.ParenExpr:
 		return t
 	case *ast.BinaryExpr, *ast.CallExpr:
@@ -177,7 +182,7 @@ func (c *goConstants) only(names []string, first, last int) bool {
 	return true
 }
 
-func (c *goConstants) constant(e ast.Expr, fn *ast.FuncDecl) (yes bool) {
+func (c *goConstants) constant(e ast.Expr, fn ast.Node) (yes bool) {
 	if known, ok := c.known[e]; ok {
 		return known
 	}
@@ -199,7 +204,7 @@ func (c *goConstants) constant(e ast.Expr, fn *ast.FuncDecl) (yes bool) {
 	return false
 }
 
-func (c *goConstants) names(fn *ast.FuncDecl) goNames {
+func (c *goConstants) names(fn ast.Node) goNames {
 	if fn == nil {
 		return nil
 	}
@@ -212,8 +217,7 @@ func (c *goConstants) names(fn *ast.FuncDecl) goNames {
 // goPackages reads the package-level names of a scan's Go files, a directory at a time
 // and only when a finding asks.
 type goPackages struct {
-	files map[string][]string // by directory: the files to read
-	read  func(file string) ([]byte, error)
+	files map[string][]string           // by directory: the files to read
 	names map[string]map[string]goNames // by directory, then package name
 }
 
@@ -239,12 +243,8 @@ func (p *goPackages) of(file, pkg string) goNames {
 	if p.names[dir] == nil {
 		p.names[dir] = map[string]goNames{}
 		for _, abs := range p.files[dir] {
-			content, err := p.read(abs)
-			if err != nil {
-				continue
-			}
-			f, err := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
-			if f == nil || err != nil {
+			f := parsePackageLevel(abs)
+			if f == nil {
 				continue
 			}
 			names := p.names[dir][f.Name.Name]
@@ -256,4 +256,20 @@ func (p *goPackages) of(file, pkg string) goNames {
 		}
 	}
 	return p.names[dir][pkg]
+}
+
+// parsePackageLevel parses a file, or returns nil. It has a Reader of its own, so that a
+// panic names this file and not the one a finding is in.
+func parsePackageLevel(abs string) *ast.File {
+	var r srcfile.Reader
+	defer r.Close()
+	content, err := r.Next(abs)
+	if err != nil {
+		return nil
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	return f
 }

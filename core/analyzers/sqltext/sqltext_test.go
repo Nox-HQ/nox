@@ -169,6 +169,13 @@ func TestGoConstants(t *testing.T) {
 		"local var":                  {[]string{head + cols + get("", "\tvar cols = id\n", "cols+` WHERE id = ?`")}, true},
 		"parameter":                  {[]string{head + cols + get(", cols string", "", "cols+` WHERE id = ?`")}, true},
 		"range":                      {[]string{head + cols + "func all(db *sql.DB, cs []string) {\n\tfor _, cols := range cs {\n\t\tdb.Exec(cols + ` WHERE id = 1`)\n\t}\n}\n"}, true},
+		"in a function value":        {[]string{head + cols + "var get = func(db *sql.DB, id string) {\n\tdb.QueryRow(cols+` WHERE id = ?`, id)\n}\n"}, false},
+		"local in a function value":  {[]string{head + cols + "var get = func(db *sql.DB, id string) {\n\tcols := id\n\tdb.QueryRow(cols + ` WHERE id = 1`)\n}\n"}, true},
+		"parameter of a value":       {[]string{head + cols + "var get = func(db *sql.DB, cols string) {\n\tdb.QueryRow(cols + ` WHERE id = 1`)\n}\n"}, true},
+		"function in a value":        {[]string{head + cols + "var get = func(db *sql.DB, cols string) func() {\n\treturn func() { db.QueryRow(cols + ` WHERE id = 1`) }\n}\n"}, true},
+		"function value in a map":    {[]string{head + cols + "var all = map[string]func(*sql.DB, string){\n\t\"a\": func(db *sql.DB, cols string) { db.QueryRow(cols + ` WHERE id = 1`) },\n}\n"}, true},
+		"function value in a method": {[]string{head + cols + "func run(db *sql.DB) {\n\tf := func(cols string) { db.QueryRow(cols + ` WHERE id = 1`) }\n\tf(``)\n}\n"}, true},
+		"type switch":                {[]string{head + cols + "func run(db *sql.DB, v any) {\n\tswitch cols := v.(type) {\n\tcase string:\n\t\tdb.QueryRow(cols + ` WHERE id = 1`)\n\t}\n}\n"}, true},
 		"local constant, global var": {[]string{head + "var cols = `x`\n\n" + get("", "\t{\n\t\tconst cols = `y`\n\t\t_ = cols\n\t}\n", "cols+` WHERE id = ?`")}, true},
 		// The rule names the value beside the quote only. The others count as well.
 		"a value behind the constant": {[]string{head + cols + get("", "", "`SELECT x WHERE a = `+cols+id")}, true},
@@ -204,12 +211,16 @@ func TestGoConstants(t *testing.T) {
 // A constant of a test file is not there when the program runs.
 func TestGoConstantsOfTestFiles(t *testing.T) {
 	var p goPackages
-	p.read = func(string) ([]byte, error) { return []byte("package a\n\nconst cols = `x`\n"), nil }
-	p.add("store/a_test.go", "a_test.go")
+	abs := filepath.Join(t.TempDir(), "x.go")
+	if err := os.WriteFile(abs, []byte("package a\n\nconst cols = `x`\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.add("store/a_test.go", abs)
 	if got := p.of("store/a.go", "a"); len(got) != 0 {
 		t.Errorf("names %v, want none", got)
 	}
-	p.add("other/b.go", "b.go")
+	p.add("other/gone.go", abs+".gone")
+	p.add("other/b.go", abs)
 	if got := p.of("store/c.go", "a"); len(got) != 0 {
 		t.Errorf("names of another directory: %v", got)
 	}

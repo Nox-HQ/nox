@@ -24,7 +24,6 @@ package sqltext
 
 import (
 	"context"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -78,7 +77,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
-	packages := goPackages{read: os.ReadFile}
+	var packages goPackages
 	for _, art := range artifacts {
 		if lexctx.LangFromPath(art.Path) == lexctx.LangGo {
 			packages.add(art.Path, art.AbsPath)
