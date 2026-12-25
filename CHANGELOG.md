@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A source file that is not valid UTF-8 no longer stops the whole scan when CMDI-001 (command injection) follows a name or key with such a byte in it, as in Latin-1 files.
+- CMDI-001 (command injection) no longer reads the whole file again for every JavaScript call, and four other rules no longer do so for every finding: disabled TLS checks in Python, client-supplied identity in Ruby, loop limits from a request, and logged prompts ([#1407](https://github.com/Nox-HQ/nox/issues/1407)). Findings are the same, except that DOS-001 now reads JavaScript names with a `$` correctly.
 - Files full of findings no longer take time with the square of their size to count the lines of those findings, in any analyzer ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.
 - Files full of imports, and Dockerfiles or manifests full of findings, no longer take time with the square of their size ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.
 - Files full of password hashes or `Math.random` draws no longer take time with the square of their size in CRYPTO-002 and CRYPTO-003 ([#1421](https://github.com/Nox-HQ/nox/issues/1421)). Findings are the same.

@@ -34,6 +34,7 @@ import (
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 	"github.com/nox-hq/nox/core/source"
@@ -125,6 +126,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	}
 	if len(byName) == 0 {
 		return nil
+	}
+	for _, ts := range byName {
+		sort.SliceStable(ts, func(i, j int) bool { return ts[i].at < ts[j].at })
 	}
 
 	type hit struct {
@@ -229,17 +233,26 @@ func loopHeader(s string, start, end int) string {
 // nearestBefore returns the latest read of the name that precedes the sink
 // within the window.
 func nearestBefore(s string, ts []taint, sink int) (taint, bool) {
-	var best taint
-	found := false
-	for _, t := range ts {
-		if t.at >= sink || strings.Count(s[t.at:sink], "\n") > window {
-			continue
+	i := sort.Search(len(ts), func(i int) bool { return ts[i].at >= sink }) - 1
+	if i < 0 {
+		return taint{}, false
+	}
+	for at, lines := ts[i].at, 0; ; lines++ {
+		nl := strings.IndexByte(s[at:sink], '\n')
+		if nl < 0 {
+			workcount.Add(workcount.Rescan, sink-at)
+			break
 		}
-		if !found || t.at > best.at {
-			best, found = t, true
+		workcount.Add(workcount.Rescan, nl+1)
+		at += nl + 1
+		if lines == window {
+			return taint{}, false // every other one is farther still
 		}
 	}
-	return best, found
+	for i > 0 && ts[i-1].at == ts[i].at {
+		i-- // the first of those read by the same statement
+	}
+	return ts[i], true
 }
 
 // capped reports whether the text between the read and the sink limits the
@@ -290,11 +303,15 @@ func statementEnd(lang lexctx.Lang, s string, i int) int {
 // request, uncapped at the read.
 func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 	var out []taint
+	var zod map[string]bool
+	if lang == lexctx.LangJavaScript {
+		zod = zodCapped(s)
+	}
 	addSpan := func(name string, at, end int) {
 		if name == "_" || stopName[name] || capInStatement.MatchString(s[at:end]) {
 			return
 		}
-		if lang == lexctx.LangJavaScript && regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\s*:\s*z\s*\.[^,}\n]*\.\s*(?:max|lte|lt)\s*\(`).MatchString(s) {
+		if zod[name] {
 			return // zod schema caps the field
 		}
 		out = append(out, taint{name: name, at: at, end: end})
@@ -339,11 +356,8 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 			if directAt[m[0]] || strings.HasPrefix(rhs, "=") || !convert.MatchString(rhs) {
 				continue
 			}
-			for src := range direct {
-				if regexp.MustCompile(`(?:^|[^\w$])\$?` + regexp.QuoteMeta(src) + `\b`).MatchString(rhs) {
-					add(name, m[0])
-					break
-				}
+			if namesOneOf(rhs, direct) {
+				add(name, m[0])
 			}
 		}
 	}
@@ -361,6 +375,68 @@ func tainted(lang lexctx.Lang, spec *langSpec, s string) []taint {
 		fastAPIParams(s, addSpan)
 	}
 	return out
+}
+
+var (
+	zodField = regexp.MustCompile(`([\w$]+)\s*:\s*z\s*\.`)
+	zodCap   = regexp.MustCompile(`\.\s*(?:max|lte|lt)\s*\(`)
+	word     = regexp.MustCompile(`[\w$]+`)
+)
+
+// maxFieldName is the longest field name of which the ends count too.
+const maxFieldName = 256
+
+// zodCapped returns the names a zod schema in the file limits:
+// `count: z.number().max(100)`. The limit has to follow before the next comma,
+// brace or line. Fields, limits and those three are walked side by side, so a
+// long line with many fields is read once.
+func zodCapped(s string) map[string]bool {
+	capped := map[string]bool{}
+	fields := zodField.FindAllStringSubmatchIndex(s, -1)
+	if len(fields) == 0 {
+		return capped
+	}
+	workcount.Add(workcount.Rescan, 2*len(s))
+	limits, stop := zodCap.FindAllStringIndex(s, -1), 0
+	for _, m := range fields {
+		for len(limits) > 0 && limits[0][0] < m[1] {
+			limits = limits[1:]
+		}
+		if len(limits) == 0 {
+			return capped
+		}
+		from := max(stop, m[1])
+		for stop = from; stop < limits[0][0] && s[stop] != ',' && s[stop] != '}' && s[stop] != '\n'; {
+			stop++
+		}
+		workcount.Add(workcount.Rescan, stop-from)
+		if stop < limits[0][0] {
+			continue
+		}
+		// `a$count` limits count as well, at every place a name can start.
+		name := s[m[2]:m[3]]
+		for i := range name {
+			if (i > 0 && name[i-1] != '$') != (name[i] != '$') {
+				workcount.Add(workcount.Rescan, len(name)-i)
+				capped[name[i:]] = true
+			}
+			if len(name) > maxFieldName {
+				break
+			}
+		}
+	}
+	return capped
+}
+
+// namesOneOf reports whether code uses one of names, a `$` before it or not.
+func namesOneOf(code string, names map[string]bool) bool {
+	workcount.Add(workcount.Rescan, len(code))
+	for _, w := range word.FindAllString(code, -1) {
+		if names[w] || names[strings.TrimPrefix(w, "$")] {
+			return true
+		}
+	}
+	return false
 }
 
 // fastAPIParams taints the int parameters of a function registered as a

@@ -41,6 +41,9 @@ const (
 	// CookieScan is bytes read to follow the value of a cookie back through
 	// brackets, statements and locals to what it states.
 	CookieScan
+	// Rescan is bytes read to look through a file for one finding, call or
+	// name: a second search for the same thing has to come from an index.
+	Rescan
 	numKinds
 )
 
@@ -102,6 +105,8 @@ func (k Kind) String() string {
 		return "use scan bytes"
 	case CookieScan:
 		return "cookie scan bytes"
+	case Rescan:
+		return "rescanned bytes"
 	}
 	return "unknown"
 }
