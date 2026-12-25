@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/nox-hq/nox/core/taint"
@@ -76,7 +77,8 @@ type argSink struct {
 // effect for that parameter" (fail safe: we never assume an effect we did not
 // derive).
 type funcSummary struct {
-	name string
+	name   string
+	params []string
 	// sinksArg[i] lists the sinks parameter i reaches unsanitized.
 	sinksArg map[int][]argSink
 	// returnsTaintedIf[i] is true when parameter i flows unsanitized to a return.
@@ -110,10 +112,11 @@ func newFuncSummary(name string) *funcSummary {
 	}
 }
 
-// maxFixpointIterations bounds summary refinement. The lattice is monotone
-// (taint only spreads), so convergence is guaranteed within one pass per
-// function-graph depth; capping at the function count (plus a small constant)
-// makes even a fully-connected or recursive graph terminate deterministically.
+// maxFixpointIterations bounds summary refinement, which passes a function's
+// answer on by at least one call a round. Taint only spreads, so for that a
+// chain cut off at the bound is incomplete, not wrong. What a function clears
+// shrinks as taint spreads, and there the last answer may be too good: see
+// computeSummariesWith.
 const maxFixpointIterations = 64
 
 // AnalyzeFile runs SAME-FILE interprocedural taint analysis over all units of a
@@ -325,24 +328,80 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 		}
 	}
 
+	if changing := e.refine(lang, units, summaries, nil); len(changing) > 0 {
+		// Cut off while still changing: these functions, and all that call them,
+		// may yet turn out to return a raw value, so they clear nothing (#1408).
+		e.refine(lang, units, summaries, withCallers(units, summaries, changing))
+	}
+	return summaries
+}
+
+// refine recomputes the summaries until none changes, or up to the bound, and
+// returns the functions that changed in its last round. Those in unsure clear nothing.
+func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map[string]*funcSummary, unsure map[string]bool) map[string]bool {
+	// Two functions may share a name (overloads, methods of two classes), and the
+	// last one's summary is kept. Each is compared with its own answer of the round
+	// before: compared with its namesake's, the two would never settle.
+	last := make([]*funcSummary, len(units))
+	for i := range units {
+		last[i] = summaries[units[i].FuncName]
+	}
+	var changing map[string]bool
 	for iter := 0; iter < maxFixpointIterations; iter++ {
-		changed := false
+		changing = map[string]bool{}
 		for i := range units {
 			u := &units[i]
 			if u.FuncName == "" {
 				continue
 			}
 			next := e.summarize(lang, u, summaries)
+			if unsure[u.FuncName] {
+				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
+			}
+			if !summaryEqual(last[i], next) {
+				changing[u.FuncName] = true
+			}
+			last[i] = next
 			if !summaryEqual(summaries[u.FuncName], next) {
 				summaries[u.FuncName] = next
-				changed = true
 			}
 		}
-		if !changed {
+		if len(changing) == 0 {
 			break
 		}
 	}
-	return summaries
+	return changing
+}
+
+// withCallers returns the named functions and every function of units that
+// reaches one of them through calls.
+func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named map[string]bool) map[string]bool {
+	callers := map[string][]string{}
+	for i := range units {
+		if units[i].FuncName == "" {
+			continue
+		}
+		for j := range units[i].Stmts {
+			for _, call := range units[i].Stmts[j].Calls {
+				if sum := resolveLocalCallee(call, summaries); sum != nil {
+					callers[sum.name] = append(callers[sum.name], units[i].FuncName)
+				}
+			}
+		}
+	}
+	out := maps.Clone(named)
+	queue := slices.Collect(maps.Keys(named))
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		for _, c := range callers[name] {
+			if !out[c] {
+				out[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+	return out
 }
 
 // summarize computes the summary of one function by seeding each parameter as a
@@ -352,6 +411,7 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 // return, and which classes it was sanitized for.
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
+	sum.params = u.Params
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values
@@ -400,23 +460,34 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			}
 			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
 		}
-		// Did the parameter's taint reach a return unsanitized?
-		for _, rv := range res.returned {
-			ti, ok := res.state[rv]
-			if !ok || ti.src.Call != u.FuncName+":"+param {
+		// Did the parameter's taint reach a return unsanitized? A value is judged as
+		// it was at its return and as it was at the end: in a loop, what is set
+		// below a return is what the next round returns.
+		var cleared map[taint.VulnClass]bool
+		own := func(ti taintInfo) bool { return ti.src.Call == u.FuncName+":"+param }
+		for i, rv := range res.returned {
+			ti, last := res.returnedAs[i], res.state[rv]
+			if !own(ti) {
+				ti = last
+			}
+			if !own(ti) {
 				continue
 			}
 			sum.returnsTaintedIf[idx] = true
 			sum.returnsParsed[idx] = sum.returnsParsed[idx] || ti.parsed || res.returnedParsed[rv]
 			sum.returnVia[idx] = append([]string(nil), ti.via...)
-			// Classes the value was sanitized for on the way to the return.
-			if len(ti.cleared) > 0 {
-				cls := map[taint.VulnClass]bool{}
-				for c, v := range ti.cleared {
+			// Classes the value was sanitized for on the way to every return: one
+			// path that returns it raw leaves the caller with a raw value (#1408).
+			cls := map[taint.VulnClass]bool{}
+			for c, v := range ti.cleared {
+				if (cleared == nil || cleared[c]) && (!own(last) || last.cleared[c]) {
 					cls[c] = v
 				}
-				sum.sanitizesClass[idx] = cls
 			}
+			cleared = cls
+		}
+		if len(cleared) > 0 {
+			sum.sanitizesClass[idx] = cleared
 		}
 	}
 	return sum
@@ -442,6 +513,11 @@ func summaryEqual(a, b *funcSummary) bool {
 		if b.returnsTaintedIf[k] != v || a.returnsParsed[k] != b.returnsParsed[k] {
 			return false
 		}
+	}
+	// What a function clears can shrink from one round to the next: a return is
+	// found raw only once the function it goes through is known (#1408).
+	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) {
+		return false
 	}
 	if len(a.sinksArg) != len(b.sinksArg) {
 		return false

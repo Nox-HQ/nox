@@ -30,8 +30,10 @@ type CalleeRef struct {
 }
 
 // maxCrossFileRounds bounds the fixpoint across files. Each round recomputes
-// the summaries of every file with a resolved cross-file call; the lattice is
-// monotone, so stopping at the bound leaves summaries incomplete, never wrong.
+// the summaries of every file with a resolved cross-file call; a call
+// whose answer has not arrived yet counts as handing its argument on raw, so
+// stopping at the bound can report a value checked further away, but never
+// takes a raw one for checked.
 const maxCrossFileRounds = 4
 
 // externalKey is the summary-map key of a call bound to another file. The NUL

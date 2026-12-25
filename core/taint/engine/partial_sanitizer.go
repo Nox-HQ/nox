@@ -102,21 +102,26 @@ func (e *StructuralEngine) checkClasses(lang, rawCall string) []taint.VulnClass 
 	return out
 }
 
-// covers reports whether a check for class reads v at or after line.
-func (idx checkIndex) covers(class taint.VulnClass, v string, line int) bool {
+// firstCheck is the line of the first check for class that reads v at or after
+// line, or 0.
+func (idx checkIndex) firstCheck(class taint.VulnClass, v string, line int) int {
+	first := 0
 	for _, l := range idx[class][v] {
-		if l >= line {
-			return true
+		if l >= line && (first == 0 || l < first) {
+			first = l
 		}
 	}
-	return false
+	return first
 }
 
-// admit adds to cleared each candidate class that a check covers for v.
-func (idx checkIndex) admit(cleared map[taint.VulnClass]bool, v string, line int, candidates map[taint.VulnClass]bool) {
+// admit adds to cleared each candidate class that a check covers for v, and to
+// checkedAt the line of that check: a return above it hands on an unchecked value
+// (#1408).
+func (idx checkIndex) admit(cleared map[taint.VulnClass]bool, checkedAt map[taint.VulnClass]int, v string, line int, candidates map[taint.VulnClass]bool) {
 	for class := range candidates {
-		if !cleared[class] && idx.covers(class, v, line) {
+		if at := idx.firstCheck(class, v, line); at > 0 && !cleared[class] {
 			cleared[class] = true
+			checkedAt[class] = at
 		}
 	}
 }
