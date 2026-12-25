@@ -457,6 +457,7 @@ func TestPassedInHost(t *testing.T) {
 		// A text in the condition is no part of the address.
 		`a.equals("x/y") ? "http://h:" + n : ""`:        true,
 		`if (a == "x/y") "http://h:" + n else ""`:       true,
+		`"http://h/" + if (a) n else ""`:                false,
 		`when (a) { "x/y" -> "http://h:" + n }`:         false, // not itself
 		`"http://h/" + u?.x + n`:                        false,
 		`"http://h/" + (a ? "100% " : "http://h/") + n`: true,

@@ -509,7 +509,7 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 			case name == "else":
 				lit.path = false
 			case name == "if":
-				lit.path, lit.vague = false, true // "x/y" in its condition is no path
+				lit.vague = true // "x/y" in its condition is no path
 			case name == "char" || name == "Char":
 				return nil, nil, nil // a cast, of anything in reach
 			case !clean[name]:
