@@ -155,7 +155,7 @@ func searchFor(ctx context.Context, artifacts []discovery.Artifact, stop *srcfil
 			return from + n
 		}
 	}
-	if to == from || !again(ctx, artifacts[from:to], stop, run) {
+	if !again(ctx, artifacts[from:to], stop, run) {
 		return -1
 	}
 	return from

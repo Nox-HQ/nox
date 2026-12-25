@@ -276,8 +276,35 @@ func TestAnalyzerPanicSearch(t *testing.T) {
 			t.Errorf("%s: %d, want %d, with %d files read, want at most %d", c.name, got, c.want, read, c.most)
 		}
 	}
-	if got := searchFor(context.Background(), nil, stop, func(context.Context, []discovery.Artifact, func(*findings.FindingSet)) error { return nil }); got != -1 {
-		t.Errorf("no files: %d", got)
+	for n := range 2 {
+		if got := searchFor(context.Background(), arts[:n], stop, func(context.Context, []discovery.Artifact, func(*findings.FindingSet)) error { return nil }); got != -1 {
+			t.Errorf("it does not happen again, with %d files: %d", n, got)
+		}
+	}
+}
+
+// An analyzer for which the file has to be searched each time is given up sooner.
+func TestAnalyzerPanicSearchesFew(t *testing.T) {
+	var panics analyzerPanics
+	arts := filesOf(t, append(slices.Repeat([]string{"index"}, maxSearches+2), "one")...)
+	err := panics.guard("odd", arts, func(*findings.FindingSet) {}, func(_ context.Context, some []discovery.Artifact, _ func(*findings.FindingSet)) error {
+		var files srcfile.Reader
+		defer files.Close()
+		var contents []string
+		for _, a := range some {
+			content, err := files.Next(a.AbsPath)
+			if err != nil {
+				return err
+			}
+			contents = append(contents, string(content))
+		}
+		for _, c := range contents {
+			odd(c)
+		}
+		return nil
+	})(context.Background())
+	if err != nil || len(panics.all) != maxSearches+1 || !panics.all[maxSearches].gaveUp {
+		t.Errorf("error %v, %+v", err, panics.all)
 	}
 }
 
@@ -357,6 +384,13 @@ func TestAnalyzerPanicTogether(t *testing.T) {
 				t.Errorf("found %v", found)
 			}
 		})
+	}
+}
+
+func TestPanicNamesPathVisibly(t *testing.T) {
+	p := analyzerPanics{all: []analyzerPanic{{analyzer: "odd", path: "a\tb.go", reason: "panic"}}}
+	if got := p.of("odd"); len(got) != 1 || !strings.Contains(got[0], `a\tb.go`) {
+		t.Errorf("%q", got)
 	}
 }
 
