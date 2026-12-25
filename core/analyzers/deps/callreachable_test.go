@@ -92,12 +92,12 @@ import "crypto/sha256"
 func main() { sha256.Sum256([]byte("x")) }
 `,
 	})
-	linked, known, _ := goImportedPackages(t.Context(), dir)
+	linked, known, _, _ := goImportedPackages(t.Context(), dir)
 	if !known {
 		t.Skip("the toolchain could not enumerate this module")
 	}
 
-	r, ok := goSymbolReferenced([]string{"golang.org/x/text/language"}, linked, known)
+	r, ok := goSymbolReferenced([]string{"golang.org/x/text/language"}, linked, known, "")
 	if !ok {
 		t.Fatalf("expected a conclusive answer, got %s", r.Outcome)
 	}
