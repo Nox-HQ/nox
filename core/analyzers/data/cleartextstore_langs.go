@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Go, C#, PHP and Ruby. The proposition, the identifier words, the protections
@@ -229,7 +230,7 @@ func (t *storeText) persistsRecvX(from, to int, recv string) bool {
 	if recv == "self" {
 		return regexp.MustCompile(`(?:^|[^\w$.])(?:self\s*\.\s*)?(?:save|persist|update)!?\b`).Match(seg)
 	}
-	q := regexp.QuoteMeta(recv)
+	q := srcfile.Quote(recv)
 	re := regexp.MustCompile(`(?i)(?:(?:\.|->|::)\s*(?:save|persist|merge|add|addrange|store|insert|update|updates|put|create|upsert|saveall)\w*!?\s*\(\s*(?:[^;\n]{0,200}?[^\w$.])?` + q + `\b)|(?:(?:^|[^\w$.])` + q + `\s*(?:\.|->)\s*(?:save|persist|merge|store|update|insert|create|upsert)\w*!?)`)
 	return re.Match(seg)
 }

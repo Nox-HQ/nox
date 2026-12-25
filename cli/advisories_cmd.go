@@ -87,7 +87,7 @@ func runAdvisories(args []string) int {
 		return 2
 	}
 
-	rep, err := report.LoadFindingsFileReport(*input)
+	rep, err := report.LoadPartialFindingsFile(*input)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", *input, err)
 		return 2

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/infra"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // tfFile is the Terraform a single file declares, kept until every file has
@@ -31,7 +32,7 @@ type tfIndex map[string][]tfRes
 // referencing returns the resources of a type whose attr points at target
 // ("aws_s3_bucket.uploads"), as a reference and not as a longer name.
 func (ix tfIndex) referencing(typ, attr, target string) []tfRes {
-	re := regexp.MustCompile(`(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(target) + `([^A-Za-z0-9_-]|$)`)
+	re := regexp.MustCompile(`(^|[^A-Za-z0-9_.-])` + srcfile.Quote(target) + `([^A-Za-z0-9_-]|$)`)
 	var out []tfRes
 	for _, l := range ix[typ] {
 		if re.MatchString(l.b.attrs[attr]) {

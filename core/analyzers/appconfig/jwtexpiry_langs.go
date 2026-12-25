@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // ---------------------------------------------------------------------------
@@ -120,7 +121,7 @@ func (t *jwtText) jsMissingExpiry(c jsSignCall) bool {
 			return false
 		}
 		if t.assignsKey(fn, c.open, name, `exp|expiresIn`) ||
-			regexp.MustCompile(`Object\s*\.\s*assign\s*\(\s*`+regexp.QuoteMeta(name)+`\b[^;]{0,200}\bexp`).Match(t.code[fn:c.open]) {
+			regexp.MustCompile(`Object\s*\.\s*assign\s*\(\s*`+srcfile.Quote(name)+`\b[^;]{0,200}\bexp`).Match(t.code[fn:c.open]) {
 			return false
 		}
 	default:
@@ -334,7 +335,7 @@ func (t *jwtText) pyHasExpiry(pay span, call int) bool {
 			}
 		}
 		if t.assignsKey(fn, call, name, `exp`) ||
-			regexp.MustCompile(regexp.QuoteMeta(name)+`\s*\.\s*update\s*\([^)]{0,300}\bexp\b`).Match(t.code[fn:call]) {
+			regexp.MustCompile(srcfile.Quote(name)+`\s*\.\s*update\s*\([^)]{0,300}\bexp\b`).Match(t.code[fn:call]) {
 			return true
 		}
 		return false
@@ -470,7 +471,7 @@ type goDecl struct {
 
 // lastDeclGo finds `name := T{...}`, `name := &T{...}` or `var name T`.
 func (t *jwtText) lastDeclGo(from, to int, name string) goDecl {
-	n := regexp.QuoteMeta(name)
+	n := srcfile.Quote(name)
 	lit := regexp.MustCompile(`(?:^|[^.\w])` + n + `\s*:?=\s*&?\s*((?:\w+\s*\.\s*)?\w+)\s*\{`)
 	vr := regexp.MustCompile(`\bvar\s+` + n + `\s+\*?((?:\w+\s*\.\s*)?\w+)\s*(?:$|\n|=)`)
 	var d goDecl
@@ -508,7 +509,7 @@ func (t *jwtText) goReadableType(typ string) bool {
 	if isGoMapClaims(typ) || isGoRegistered(typ) {
 		return true
 	}
-	loc := regexp.MustCompile(`\btype\s+` + regexp.QuoteMeta(typ) + `\s+struct\s*\{`).FindIndex(t.masked)
+	loc := regexp.MustCompile(`\btype\s+` + srcfile.Quote(typ) + `\s+struct\s*\{`).FindIndex(t.masked)
 	if loc == nil {
 		return false
 	}
@@ -529,7 +530,7 @@ func (t *jwtText) goLiteralLacksExpiry(typ string, body span) bool {
 // its declaration and a little past the call.
 func (t *jwtText) goAssignsExpiry(from, callEnd int, name string) bool {
 	to := min(len(t.code), callEnd+1500)
-	n := regexp.QuoteMeta(name)
+	n := srcfile.Quote(name)
 	return regexp.MustCompile(n + `\s*\[\s*"exp"\s*\]\s*=[^=]|\b` + n + `\s*\.\s*(?:\w+\s*\.\s*)?ExpiresAt\s*=[^=]`).Match(t.code[from:to])
 }
 

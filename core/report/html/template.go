@@ -70,6 +70,9 @@ footer{text-align:center;padding:24px 0;color:#484f58;font-size:12px;border-top:
 <div>{{.GeneratedAt}}</div>
 </div>
 </header>
+{{range .Stopped}}
+<div class="scope-note">Incomplete: {{.}}. What it would have found is missing from this report.</div>
+{{end}}
 {{if .NotScanned}}
 <div class="scope-note">Not scanned: {{.NotScanned}}. This was a scoped scan; no findings for these is not an all-clear.</div>
 {{end}}

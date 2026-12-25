@@ -3,6 +3,8 @@ package engine
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Key-sensitive container taint for literal keys.
@@ -160,7 +162,7 @@ func keyedEligible(kl *keyedLang, lines []logicalLine) map[string]bool {
 	// Every occurrence of the name, anywhere, must have been accounted for.
 	total := map[string]int{}
 	for name := range inits {
-		word := regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(name) + `\b`)
+		word := regexp.MustCompile(`(?:^|[^\w.])` + srcfile.Quote(name) + `\b`)
 		for _, ll := range lines {
 			total[name] += len(word.FindAllStringIndex(ll.code, -1))
 		}

@@ -33,6 +33,8 @@ func TestActionStoppedScan(t *testing.T) {
 			count: "2", outputs: []string{"findings-file"}, left: []string{"findings.json", "results.sarif"}, annotates: true, summary: "2 finding(s) detected"},
 		{name: "incomplete, with a report", format: "sarif", scan: report + `echo '"ruleId"' > "$out/results.sarif"; exit 2`, older: all[:4], code: 2,
 			count: "2", outputs: []string{"findings-file", "sarif-file"}, left: []string{"findings.json", "results.sarif"}, annotates: true, summary: "2 finding(s) detected"},
+		{name: "an analyzer stopped", format: "sarif", scan: `printf '"RuleID"\n{\n  "kind": "analyzer_panic",\n' > "$out/findings.json"; echo > "$out/results.sarif"; exit 2`, code: 2,
+			left: []string{"findings.json", "results.sarif"}, annotates: true, summary: "Incomplete: a check stopped"},
 		{name: "clean", format: "json", scan: `echo '{}' > "$out/findings.json"`, older: all[:1],
 			count: "0", outputs: []string{"findings-file"}, left: []string{"findings.json"}, annotates: true, summary: "No findings detected"},
 	} {

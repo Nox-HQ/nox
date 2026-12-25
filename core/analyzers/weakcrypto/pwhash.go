@@ -46,6 +46,7 @@ import (
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 const pwHashRuleID = "CRYPTO-003"
@@ -348,7 +349,7 @@ func flowsToCredentialDigest(code string, at int) bool {
 	if local == "" {
 		return false
 	}
-	mention := regexp.MustCompile(`\b` + regexp.QuoteMeta(local) + `\b`)
+	mention := regexp.MustCompile(`\b` + srcfile.Quote(local) + `\b`)
 	limit := min(len(code), at+600)
 	for pos, depth := statementEnd(code, at), 0; pos < limit; {
 		next := statementEnd(code, pos+1)
@@ -392,7 +393,7 @@ var assignedNameRe = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>\[\]
 // that assigns name, or "".
 func assignmentBefore(code string, before int, name string) string {
 	from := max(0, before-600)
-	re := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*=[^=]`)
+	re := regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(name) + `\s*=[^=]`)
 	locs := re.FindAllStringIndex(code[from:before], -1)
 	if len(locs) == 0 {
 		return ""
@@ -588,7 +589,7 @@ func intValueDepth(code, expr string, depth int) (int, bool) {
 		}
 	}
 	if m := identOnlyRe.FindStringSubmatch(expr); m != nil {
-		def := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\s*(?::\s*\w+\s*)?=([^=;\n][^;\n]*)`)
+		def := regexp.MustCompile(`\b` + srcfile.Quote(m[1]) + `\s*(?::\s*\w+\s*)?=([^=;\n][^;\n]*)`)
 		if d := def.FindStringSubmatch(code); d != nil {
 			return intValueDepth(code, d[1], depth+1)
 		}

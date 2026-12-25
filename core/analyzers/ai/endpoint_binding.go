@@ -2,6 +2,8 @@ package ai
 
 import (
 	"regexp"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Endpoint binding: the non-default URL the client a model call is made on was
@@ -46,7 +48,7 @@ func endpointFor(content []byte, pos int) string {
 		seen[endpointInArgs(args)] = true
 	}
 	// Module-level configuration: `openai.base_url = "https://..."`.
-	attr := regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(recv) + `\.(?:base_?url|api_?base|baseURL)\s*=\s*["']([^"']+)["']`)
+	attr := regexp.MustCompile(`(?:^|[^\w$])` + srcfile.Quote(recv) + `\.(?:base_?url|api_?base|baseURL)\s*=\s*["']([^"']+)["']`)
 	for _, m := range attr.FindAllStringSubmatch(text, -1) {
 		seen[m[1]] = true
 	}

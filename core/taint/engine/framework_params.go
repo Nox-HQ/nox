@@ -3,6 +3,8 @@ package engine
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // Handler parameters that JavaScript and Python web frameworks bind from the
@@ -182,6 +184,6 @@ func nestWholeBody(raw, name string) bool {
 	if !isSimpleIdent(name) {
 		return false
 	}
-	re := regexp.MustCompile(`@Body\s*\(\s*\)\s*(?:(?:public|private|protected|readonly)\s+)*` + regexp.QuoteMeta(name) + `\b`)
+	re := regexp.MustCompile(`@Body\s*\(\s*\)\s*(?:(?:public|private|protected|readonly)\s+)*` + srcfile.Quote(name) + `\b`)
 	return re.MatchString(raw)
 }

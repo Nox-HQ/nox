@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // jsFile is one JavaScript/TypeScript file as the Express reader sees it.
@@ -470,7 +472,7 @@ func routeRegistrar(files map[string]*jsFile) func(file, fn string) bool {
 			}
 			receivers[file] = r
 		}
-		name := regexp.QuoteMeta(fn)
+		name := srcfile.Quote(fn)
 		re := regexp.MustCompile(`\bfunction\s+` + name + `\s*\(\s*([A-Za-z_$][\w$]*)` +
 			`|\b` + name + `\s*(?::[^=]+)?=\s*(?:async\s*)?\(\s*([A-Za-z_$][\w$]*)` +
 			`|\b` + name + `\s*(?::[^=]+)?=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>`)

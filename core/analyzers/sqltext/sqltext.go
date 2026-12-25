@@ -291,7 +291,7 @@ func flowsToSink(lines []string, i, end int) int {
 	if m == nil {
 		return 0
 	}
-	name := regexp.QuoteMeta(m[1])
+	name := srcfile.Quote(m[1])
 	use := regexp.MustCompile(`(?:\.|\b)\w*\s*[(<][^\n]{0,80}?\b` + name + `\b`)
 	for j := end + 1; j < min(len(lines), end+25); j++ {
 		ctx := strings.Join(lines[j:min(len(lines), j+3)], "\n")

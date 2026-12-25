@@ -81,6 +81,9 @@ func ParseFindings(name string, data []byte) (report.JSONReport, Artifact, error
 	if rep.Meta.ToolName == "" {
 		return rep, Artifact{}, fmt.Errorf("%s has no meta block; it is not a findings.json written by nox scan", name)
 	}
+	if err := rep.Incomplete(); err != nil {
+		return rep, Artifact{}, fmt.Errorf("%s: %w", name, err)
+	}
 	return rep, Artifact{Name: name, Kind: "findings", SHA256: Digest(data)}, nil
 }
 

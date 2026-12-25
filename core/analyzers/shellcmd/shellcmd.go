@@ -313,7 +313,7 @@ func (d *declared) ownFunction(open int) bool {
 		return own
 	}
 	workcount.Add(workcount.Rescan, len(mask))
-	q := regexp.QuoteMeta(name)
+	q := srcfile.Quote(name)
 	defined := regexp.MustCompile(`\bfunction\s*\*?\s*` + q + `\s*\(|\b(?:const|let|var)\s+` + q + `\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`)
 	if d.functions == nil {
 		d.functions = map[string]bool{}
@@ -713,7 +713,7 @@ func requestBound(name, above string) bool {
 	if root := rootName.FindString(name); root != "" && root != name {
 		return requestBound(root, above)
 	}
-	q := regexp.QuoteMeta(name)
+	q := srcfile.Quote(name)
 	if regexp.MustCompile(requestAnnotation + `(?:final\s+)?(?:[\w.<>\[\]?]+\s+)?` + q + `\b`).MatchString(above) {
 		return true
 	}

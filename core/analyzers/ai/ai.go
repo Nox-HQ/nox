@@ -59,6 +59,8 @@ type Inventory struct {
 	// not run, so empty Components then means "did not look", not "found
 	// nothing".
 	Checks []string `json:"checks"`
+	// Incomplete says why something may be missing: the analyzer stopped on a file.
+	Incomplete string `json:"incomplete,omitempty"`
 }
 
 // NewInventory returns an empty inventory with the current schema version.

@@ -55,3 +55,20 @@ func TestMapEmpty(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+// A panic of fn has to reach the caller's goroutine, or nobody can recover it. It is
+// the one a loop would have stopped at.
+func TestMapPanic(t *testing.T) {
+	defer func() {
+		if v := recover(); v != 3 {
+			t.Errorf("recovered %v, want 3", v)
+		}
+	}()
+	_, err := Map(context.Background(), 100, func(i int) (int, error) {
+		if i >= 3 {
+			panic(i)
+		}
+		return i, nil
+	})
+	t.Errorf("no panic, error %v", err)
+}

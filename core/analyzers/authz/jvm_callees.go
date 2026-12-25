@@ -3,6 +3,8 @@ package authz
 import (
 	"regexp"
 	"strings"
+
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // A Spring or JAX-RS handler hands its work to a service: `authService.login(dto)`
@@ -53,7 +55,7 @@ func (ix *jvmIndex) classesByName() map[string][]jvmClassRef {
 // of that name and the classes that implement or extend it.
 func (ix *jvmIndex) implementations(typ string) []jvmClassRef {
 	var out []jvmClassRef
-	supertype := regexp.MustCompile(`\b(?:implements|extends)\b[^{]*\b` + regexp.QuoteMeta(typ) + `\b|:[^{]*\b` + regexp.QuoteMeta(typ) + `\b`)
+	supertype := regexp.MustCompile(`\b(?:implements|extends)\b[^{]*\b` + srcfile.Quote(typ) + `\b|:[^{]*\b` + srcfile.Quote(typ) + `\b`)
 	for name, refs := range ix.classesByName() {
 		for _, c := range refs {
 			if name == typ || supertype.MatchString(c.header) {
@@ -67,7 +69,7 @@ func (ix *jvmIndex) implementations(typ string) []jvmClassRef {
 // declaredType returns the type a field, parameter or local named recv has in
 // f: `AuthService recv` (Java) or `recv: AuthService` (Kotlin).
 func declaredType(f *jvmFile, recv string) string {
-	q := regexp.QuoteMeta(recv)
+	q := srcfile.Quote(recv)
 	if m := regexp.MustCompile(`\b([A-Z]\w*)(?:<[^>;]*>)?\s+` + q + `\b\s*[;,)=]`).FindStringSubmatch(f.code); m != nil {
 		return m[1]
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/source"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // RuleJWTExpiry (APPCFG-013) reports a JSON Web Token whose lifetime is not
@@ -544,7 +545,7 @@ type declInfo struct {
 // lastDecl finds the last `name = <value>` in [from, to) and says whether its
 // value is a literal opened by one of the given opening brackets or words.
 func (t *jwtText) lastDecl(from, to int, name string, opens ...string) declInfo {
-	re := regexp.MustCompile(`(?:^|[^.\w$@])(?:(?:const|let|var|val|final)\s+)?` + regexp.QuoteMeta(name) + `\s*(?::[^=\n]+)?:?=\s*`)
+	re := regexp.MustCompile(`(?:^|[^.\w$@])(?:(?:const|let|var|val|final)\s+)?` + srcfile.Quote(name) + `\s*(?::[^=\n]+)?:?=\s*`)
 	var info declInfo
 	for _, m := range re.FindAllIndex(t.masked[from:to], -1) {
 		at := from + m[1]
@@ -568,7 +569,7 @@ func (t *jwtText) lastDecl(from, to int, name string, opens ...string) declInfo 
 // assignsKey reports `name.key = ` or `name[key] = ` for any of the keys in
 // [from, to).
 func (t *jwtText) assignsKey(from, to int, name, keyRe string) bool {
-	n := regexp.QuoteMeta(name)
+	n := srcfile.Quote(name)
 	re := regexp.MustCompile(n + `\s*(?:\.\s*(?:` + keyRe + `)\b|\[\s*["':]?(?:` + keyRe + `)["']?\s*\])\s*=[^=>~]`)
 	return re.Match(t.code[from:to])
 }

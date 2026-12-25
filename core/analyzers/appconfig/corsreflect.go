@@ -8,6 +8,7 @@ import (
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // APPCFG-002, ORIGIN REFLECTION.
@@ -206,7 +207,7 @@ func reflected(content, masked []byte, value string, setAt int) bool {
 		return false
 	}
 	from := -1
-	assignRe := regexp.MustCompile(`(?:^|[^\w.$])\$?` + regexp.QuoteMeta(name) + `\s*(?::=|\?\?=|\|\|=|=)\s*([^=\n;][^\n;]*)`)
+	assignRe := regexp.MustCompile(`(?:^|[^\w.$])\$?` + srcfile.Quote(name) + `\s*(?::=|\?\?=|\|\|=|=)\s*([^=\n;][^\n;]*)`)
 	region := content[winStart:setAt]
 	for _, a := range assignRe.FindAllSubmatchIndex(region, -1) {
 		if readsOrigin(string(region[a[2]:a[3]])) {
@@ -228,7 +229,7 @@ func reflected(content, masked []byte, value string, setAt int) bool {
 // Origin header: Spring @RequestHeader("Origin"), JAX-RS @HeaderParam, a
 // FastAPI Header() parameter named origin.
 func boundToOriginHeader(region, name string) bool {
-	q := regexp.QuoteMeta(name)
+	q := srcfile.Quote(name)
 	ann := regexp.MustCompile(`@(?:RequestHeader|HeaderParam|Header)\s*\(\s*(?:(?:value|name)\s*=\s*)?"(?i:origin)"[^)]*\)\s*(?:final\s+)?[\w.<>?]+\s+` + q + `\b`)
 	if ann.MatchString(region) {
 		return true
@@ -268,7 +269,7 @@ var assignAnyRe = regexp.MustCompile(`(?:^|[^\w.$])\$?([A-Za-z_]\w*)\s*(?::=|=)\
 
 // derivedNames are the variables region assigns from an expression using name.
 func derivedNames(region []byte, name string) []string {
-	use := regexp.MustCompile(`\$?\b` + regexp.QuoteMeta(name) + `\b`)
+	use := regexp.MustCompile(`\$?\b` + srcfile.Quote(name) + `\b`)
 	var out []string
 	for _, m := range assignAnyRe.FindAllSubmatch(region, -1) {
 		if d := string(m[1]); d != name && use.Match(m[2]) {
@@ -283,7 +284,7 @@ var absentValue = map[string]bool{"null": true, "nil": true, "None": true, "unde
 
 // variableTested reports a test of name in region.
 func variableTested(region []byte, name string) bool {
-	q := regexp.QuoteMeta(name)
+	q := srcfile.Quote(name)
 	v := `\$?\b` + q + `\b`
 	for _, re := range []string{
 		`\b` + q + `\s+(?:not\s+)?in\s+[\w(\[{]`,

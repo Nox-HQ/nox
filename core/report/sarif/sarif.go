@@ -64,7 +64,7 @@ type Invocation struct {
 	// ExecutionSuccessful is required by the schema. It is true whenever nox
 	// produced a report at all: a capability nox never had is not a failed
 	// execution, and saying otherwise would turn every installation without a
-	// call graph into a broken run.
+	// call graph into a broken run. An analyzer that panicked is one.
 	ExecutionSuccessful bool `json:"executionSuccessful"`
 	// ToolExecutionNotifications reports conditions about the run itself
 	// rather than about the code — SARIF §3.20.21.
@@ -202,6 +202,9 @@ type Reporter struct {
 	// a secrets-only run with no dependency alerts exactly like a full run
 	// whose dependencies are clean, and this is the difference.
 	NotScanned []string
+	// Stopped are the analyzers that panicked, and on which file. With any, the
+	// execution was not successful.
+	Stopped []string
 
 	// CompetenceProfiles resolves each finding's CompetenceProfile ID into the
 	// capabilities that did not conclude about it.
@@ -337,15 +340,22 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 // These notifications are the difference, and they are the reason this milestone
 // exists: the state was already computed, and it died at the artifact boundary.
 //
-// Every notification is level "note". None of these is an execution failure — a
+// Every other notification is level "note". None of those is an execution failure — a
 // capability nobody implements is a permanent, honest limit — and levelling a
 // limit as a warning is how a signal gets filtered out by the people who most
 // need to read it.
 func (r *Reporter) buildInvocations() []Invocation {
-	if len(r.Capabilities) == 0 && len(r.NotScanned) == 0 {
+	if len(r.Capabilities) == 0 && len(r.NotScanned) == 0 && len(r.Stopped) == 0 {
 		return nil
 	}
 	var notes []Notification
+	for _, s := range r.Stopped {
+		notes = append(notes, Notification{
+			Descriptor: &ReportingDescriptorReference{ID: "nox/analyzer/stopped"},
+			Level:      "error",
+			Message:    Message{Text: s + ". What it would have found is missing from this report."},
+		})
+	}
 	for _, s := range r.NotScanned {
 		notes = append(notes, Notification{
 			Descriptor: &ReportingDescriptorReference{ID: "nox/scope/not-scanned"},
@@ -385,7 +395,7 @@ func (r *Reporter) buildInvocations() []Invocation {
 	if len(notes) == 0 {
 		return nil
 	}
-	return []Invocation{{ExecutionSuccessful: true, ToolExecutionNotifications: notes}}
+	return []Invocation{{ExecutionSuccessful: len(r.Stopped) == 0, ToolExecutionNotifications: notes}}
 }
 
 // Write generates the SARIF report and writes it to w. Nothing is written when

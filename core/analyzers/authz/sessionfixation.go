@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // AUTHN-008, THE PROPOSITION.
@@ -356,7 +357,7 @@ func (f *functionFinder) callerRenews(s signInSpan) bool {
 	if s.name == "" || s.start == 0 {
 		return false
 	}
-	for _, m := range regexp.MustCompile(`\b`+regexp.QuoteMeta(s.name)+`\s*\(`).FindAllStringIndex(f.code, -1) {
+	for _, m := range regexp.MustCompile(`\b`+srcfile.Quote(s.name)+`\s*\(`).FindAllStringIndex(f.code, -1) {
 		if c, ok := f.at(m[0]); ok && renewsSession(f.lang, f.code[c.start:c.end]) {
 			return true
 		}
