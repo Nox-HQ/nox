@@ -255,7 +255,10 @@ func classifyLaunchGrant(ev *ToolGrantEvidence, args []string) {
 			i++
 			value = args[i]
 			// `--tools a b` may grant b as well, or b may be an operand.
-			ambiguous = i+1 < len(args) && toolNameRe.MatchString(args[i+1])
+			if i+1 < len(args) {
+				more, all, _ := parseToolList(args[i+1])
+				ambiguous = all || len(more) > 0
+			}
 		}
 		named, isBroad, ok := parseToolList(value)
 		tools = append(tools, named...)

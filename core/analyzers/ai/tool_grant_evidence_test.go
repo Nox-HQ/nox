@@ -67,6 +67,8 @@ func TestToolGrant_Reasons(t *testing.T) {
 		{"named and an unreadable value", []string{"--tools", "a", "--tools", "${MORE}"}, GrantUnresolved, grantDetailUnresolvableValue, nil},
 		// `--tools a b` may grant b as well; naming only a would claim too little.
 		{"a second bare name", []string{"--tools", "a", "b"}, GrantUnresolved, grantDetailAmbiguousValue, nil},
+		{"a star after the value", []string{"--tools", "a", "*"}, GrantUnresolved, grantDetailAmbiguousValue, nil},
+		{"a list after the value", []string{"--tools", "a", "b,c"}, GrantUnresolved, grantDetailAmbiguousValue, nil},
 
 		{"unknown tool option", []string{"--exclude-tools", "x"}, GrantUnresolved, grantDetailUnrecognized, nil},
 		{"named and an unknown tool option", []string{"--tools", "a", "--exclude-tools=x"}, GrantUnresolved, grantDetailUnrecognized, nil},
