@@ -508,6 +508,8 @@ func passedItself(kotlin bool, code, raw string, clean map[string]bool) (itself,
 			switch {
 			case name == "else":
 				lit.path = false
+			case name == "if":
+				lit.path, lit.vague = false, true // "x/y" in its condition is no path
 			case name == "char" || name == "Char":
 				return nil, nil, nil // a cast, of anything in reach
 			case !clean[name]:
@@ -538,7 +540,7 @@ type literal struct {
 	escape bool // the last byte in it escapes the next
 	field  int  // its open braces, those of a template
 	path   bool // the text has come to a URL's path or query
-	format bool // the text has come to a value's place in a format
+	vague  bool // what follows may stand anywhere: behind a value's place in a format, or an if
 	minus  bool // a minus has stood where a value follows: "10-", "10-%d"
 }
 
@@ -566,9 +568,9 @@ func (l *literal) read(raw string, i int) byte {
 		next := raw[i+1 : min(i+2, len(raw))]
 		l.minus = l.minus || next == "%" || next == string(l.quote)
 	case c == '%':
-		l.format = true
+		l.vague = true
 	case c == '/' && raw[i-1] != '/' && raw[i+1:min(i+2, len(raw))] != "/", c == '?' || c == '#' || c == '&' || c == '=':
-		l.path = l.path || !l.format
+		l.path = l.path || !l.vague
 	}
 	return 0
 }

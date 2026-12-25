@@ -418,6 +418,7 @@ func TestPassedAfterMinus(t *testing.T) {
 		`"a = 10-" + (n)`:               true,
 		`'-' + n`:                       true,
 		`"a = 10-" + x + n`:             true,
+		`"a = 10-" + x + "-1+" + n`:     true,
 		`String.format("a = 10-%d", n)`: true,
 		`"a = 10 - " + n`:               false,
 		`"a-b = " + n`:                  false,
@@ -447,12 +448,16 @@ func TestPassedInHost(t *testing.T) {
 		`"http://h#" + n`:    false,
 		`"/a" + x + ":" + n`: false,
 		// Each branch starts at the host again.
-		`a ? "http://h/x" : "http://h:" + n`:            true,
-		`(a ? "http://h/x" : "http://h:") + n`:          true,
-		`if (a) "http://h/x" else "http://h:" + n`:      true,
-		`"http://h/" + (a ? 1 : 2) + "/" + n`:           false,
-		`a ? "http://h:" + 1 : "http://h/" + n`:         false,
-		`u?.x + "http://h/" + n`:                        false,
+		`a ? "http://h/x" : "http://h:" + n`:       true,
+		`(a ? "http://h/x" : "http://h:") + n`:     true,
+		`if (a) "http://h/x" else "http://h:" + n`: true,
+		`"http://h/" + (a ? 1 : 2) + "/" + n`:      false,
+		`a ? "http://h:" + 1 : "http://h/" + n`:    false,
+		`u?.x + "http://h/" + n`:                   false,
+		// A text in the condition is no part of the address.
+		`a.equals("x/y") ? "http://h:" + n : ""`:        true,
+		`if (a == "x/y") "http://h:" + n else ""`:       true,
+		`when (a) { "x/y" -> "http://h:" + n }`:         false, // not itself
 		`"http://h/" + u?.x + n`:                        false,
 		`"http://h/" + (a ? "100% " : "http://h/") + n`: true,
 	} {
