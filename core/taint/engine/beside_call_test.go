@@ -248,6 +248,8 @@ func TestEveryValueInAnExpressionCounts(t *testing.T) {
 		{"raw, then cleaned", "    z = shlex.quote(p)\n    q = z + r\n    os.system(q)\n", true},
 		{"both cleaned", "    a = shlex.quote(p)\n    b = shlex.quote(r)\n    q = a + b\n    os.system(q)\n", false},
 		{"raw only in the condition", "    a = shlex.quote(p)\n    q = a if r else ''\n    os.system(q)\n", false},
+		{"cleaned, beside a row", "    row = o.find(r)\n    a = shlex.quote(p)\n    q = a + row.name\n    os.system(q)\n", false},
+		{"cleaned, beside a row and raw", "    row = o.find(r)\n    a = shlex.quote(p)\n    q = a + row.name + r\n    os.system(q)\n", true},
 		{"raw only as an index", "    a = shlex.quote(p)\n    q = a + TABLE[r]\n    os.system(q)\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

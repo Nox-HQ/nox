@@ -737,13 +737,14 @@ func (e *StructuralEngine) forwardPass(
 			cleared[k] = v
 		}
 		// Every other tainted value whose text goes in as well counts: the result is
-		// clean only of what all of them are, and handed on if one is (#1445).
+		// clean only of what all of them are, and handed on if one is. A call's result,
+		// such as a row found by a value, is not that value and does not (#1445).
 		for _, v := range st.Reads {
 			ti, ok := tainted[v]
-			if !ok || v == first || !standsBeside(lang, st, v) {
+			if !ok || v == first || ti.throughCall || !standsBeside(lang, st, v) {
 				continue
 			}
-			carried.throughCall = carried.throughCall && ti.throughCall
+			carried.throughCall = false
 			maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return !ti.cleared[c] })
 		}
 		// An HTML decoder in the statement undoes an escaper beside it
