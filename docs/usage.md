@@ -2406,6 +2406,77 @@ inventory is not an all-clear.
 }
 ```
 
+#### What a `.mcp.json` declares about tools
+
+`tool_permission_matrix` lists the tools of each agent and MCP server. For a
+server it can't read a restriction from, it says `*`, whether the file grants
+everything, names no tools or could not be read. `tool_grant_evidence` tells
+these cases apart. It has one entry per server of a `.mcp.json`, the file in
+which Claude Code keeps a project's MCP servers, and changes nothing in the
+matrix. No other client's configuration is read for it yet.
+
+| `reason` | Meaning |
+|---|---|
+| `explicit_named_grant` | An option names the tools; they are in `tools` |
+| `explicit_broad_grant` | An option grants all tools (`*` or `all`) |
+| `unresolved_restriction` | The server was read, but which tools it exposes was not found out. This says neither "all" nor "none" |
+| `parse_failure` | The entry, or the whole file, could not be read. Nothing is known about its tools |
+
+```json
+"tool_grant_evidence": [
+  {
+    "provider": "claude_code_project_mcp_json",
+    "path": ".mcp.json",
+    "line": 3,
+    "scope": "server",
+    "server": "files",
+    "reason": "explicit_named_grant",
+    "detail": "tool_argument",
+    "flags": ["--tools"],
+    "tools": ["list_directory", "read_file"],
+    "inferred": true,
+    "runtime_enforcement": "not_verified"
+  }
+]
+```
+
+- The options read are `--tools`, `--toolsets`, `--allowed-tools` and
+  `--enabled-tools`. Their meaning is taken from their name, not from the
+  server, so every such entry has `inferred: true`. Limits set elsewhere, such
+  as in `env` or in the client's own permissions, are not read, and the
+  server's entry stays unresolved.
+- `detail` says why, for example `no_tool_argument`, `unrecognized_tool_argument`
+  (`--exclude-tools`), `unresolvable_value` (`--tools=` or `${TOOLS}`) or
+  `ambiguous_value` (`--tools a b`).
+- `scope: "file"` is about the whole file: it is not valid JSON, its
+  `mcpServers` is not an object, or it is larger than 256 KB. After 200 servers
+  the rest are only counted, in `omitted_servers`.
+- A tool or server name that the secrets rules take for a secret is not repeated
+  in the evidence. The grant is then unresolved (`secret_like_value`), or
+  `server_omitted` stands in place of the name. A password made of ordinary
+  words can't be told from a name.
+- The field is absent when no `.mcp.json` with servers was found. Older readers
+  can ignore it; `schema_version` is still `2.1.0`.
+
+**What this covers of OWASP's
+[Securing Agentic Applications](https://genai.owasp.org/resource/securing-agentic-applications-v2/)
+guide.** Only what a checked-in file declares, for these topics:
+
+| Topic | What nox reads | What it doesn't show |
+|---|---|---|
+| Human approval | `AGENT-002` reports settings that turn the approval step off (`bypassPermissions`, `autoApprove`) | That a person is asked when the setting is absent, or that anyone looks at what they approve |
+| What one agent may do | `AGENT-003` reports a tool allowed with any argument (`"Bash(*)"`); `tool_grant_evidence` says which tools a server is asked to expose | Whether the grant is appropriate, what a tool can reach, and permissions set outside the repository |
+| Enforcement | Nothing: `runtime_enforcement` is always `not_verified` | Whether the server or the client refuses a tool that was not granted |
+| Traceability | Path and line of each declaration | Which tools were called, by whom, and with what result |
+
+An entry is evidence about a file, not a finding and not a statement of
+compliance. It raises no severity and does not change the exit code.
+
+Checking enforcement is planned as separate work: it will take recorded allowed
+and denied calls for a given scope. The calls that have to appear are set
+beforehand, independently of the ones recorded, so that a denial nobody observed
+counts as missing and never as passed.
+
 ---
 
 ## CI/CD Integration

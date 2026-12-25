@@ -43,13 +43,28 @@ const (
 // Grant details: why an entry has its reason. A fixed vocabulary, so nothing
 // from the configuration file is echoed through it.
 const (
-	grantDetailToolArgument      = "tool_argument"            // a recognised flag with a readable value
-	grantDetailNoToolArgument    = "no_tool_argument"         // nothing in the launch selects tools
-	grantDetailUnrecognized      = "unrecognized_tool_argument"
-	grantDetailUnresolvableValue = "unresolvable_value"       // a recognised flag whose value is missing or not a list of names
-	grantDetailServerDefinition  = "server_definition_invalid" // one server entry did not decode
-	grantDetailFileInvalid       = "file_invalid_json"         // the whole file did not parse
-	grantDetailServersNotObject  = "servers_not_object"        // the servers key holds something other than a table
+	grantDetailToolArgument      = "tool_argument"              // a recognised option with a readable value
+	grantDetailNoToolArgument    = "no_tool_argument"           // no option in the launch selects tools
+	grantDetailUnrecognized      = "unrecognized_tool_argument" // an option names tools in a way nox does not know
+	grantDetailUnresolvableValue = "unresolvable_value"         // the value is missing, empty or not a list of names
+	grantDetailAmbiguousValue    = "ambiguous_value"            // a name follows the value and may belong to it
+	grantDetailSecretLikeValue   = "secret_like_value"          // a value looks like a credential, so none is repeated
+	grantDetailServerDefinition  = "server_definition_invalid"  // one server entry did not decode
+	grantDetailServerLimit       = "server_limit"               // more than maxGrantServers; the rest are only counted
+	grantDetailFileInvalid       = "file_invalid_json"          // the file is not JSON
+	grantDetailFileNotObject     = "file_not_object"            // valid JSON, but not an object
+	grantDetailFileTooLarge      = "file_too_large"             // larger than maxGrantFileBytes, so not read
+	grantDetailServersNotObject  = "servers_not_object"         // the servers key holds something other than a table
+)
+
+// serverOmittedSecretLike is why an entry has no server name.
+const serverOmittedSecretLike = "secret_like_name"
+
+// Bounds. A checked-in .mcp.json holds a handful of servers in a few KB; these
+// keep a hostile one from deciding how long a scan takes or how much it writes.
+const (
+	maxGrantFileBytes = 256 << 10
+	maxGrantServers   = 200
 )
 
 // Grant scopes.
@@ -74,20 +89,24 @@ type ToolGrantEvidence struct {
 	Provider string `json:"provider"`
 	Path     string `json:"path"`
 	// Line is the 1-based line of the server's key, or of the parse error for
-	// a file that does not parse. 0 (omitted) when it cannot be located.
+	// a file that does not parse. Omitted when there is no such line.
 	Line int `json:"line,omitempty"`
-	// Scope is "server" for one server entry, "file" for a file whose servers
-	// could not be read at all.
+	// Scope is "server" for one server entry, "file" for a statement about the
+	// whole file: its servers could not be read, or not all are listed.
 	Scope  string `json:"scope"`
 	Server string `json:"server,omitempty"`
-	Reason string `json:"reason"`
-	Detail string `json:"detail"`
+	// ServerOmitted says why Server is empty in a server entry.
+	ServerOmitted string `json:"server_omitted,omitempty"`
+	Reason        string `json:"reason"`
+	Detail        string `json:"detail"`
 	// Flags lists the recognised tool-selection arguments that were read. Only
 	// names from a fixed list appear here, never a value from the file.
 	Flags []string `json:"flags,omitempty"`
 	// Tools are the named tools of an explicit_named_grant, sorted. A value
-	// appears only when it has the shape of a tool name.
+	// appears only when it has the shape of a tool name and not of a secret.
 	Tools []string `json:"tools,omitempty"`
+	// OmittedServers counts the servers a server_limit entry stands for.
+	OmittedServers int `json:"omitted_servers,omitempty"`
 	// Inferred is true for every grant read from launch arguments: the meaning
 	// of the argument is inferred from its name, it is not resolved policy.
 	Inferred bool `json:"inferred"`
@@ -123,27 +142,34 @@ func extractToolGrantEvidence(path string, content []byte) []ToolGrantEvidence {
 	if !isGrantEvidencePath(path) {
 		return nil
 	}
+	if len(content) > maxGrantFileBytes {
+		return []ToolGrantEvidence{newFileEvidence(path, GrantParseFailure, grantDetailFileTooLarge, 0)}
+	}
 	servers, err := mcpconfig.ParseServersAt(path, content)
 	if err != nil {
-		return []ToolGrantEvidence{newFileFailure(path, grantDetailFileInvalid, errorLine(content, err))}
+		detail, line := describeJSONError(content, err)
+		return []ToolGrantEvidence{newFileEvidence(path, GrantParseFailure, detail, line)}
 	}
-	if servers == nil {
+	if servers == nil && serversNotObject(path, content) {
 		// ParseServersAt answers nil both for a file with no servers key and for
 		// a servers key that is not a table. Only the first is an absence.
-		if line, bad := serversNotObject(path, content); bad {
-			return []ToolGrantEvidence{newFileFailure(path, grantDetailServersNotObject, line)}
-		}
+		line, _ := grantKeyLines(path, content)
+		return []ToolGrantEvidence{newFileEvidence(path, GrantParseFailure, grantDetailServersNotObject, line)}
+	}
+	if len(servers) == 0 {
 		return nil
 	}
 
-	lines := serverKeyLines(path, content)
 	names := make([]string, 0, len(servers))
 	for name := range servers {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	omitted := max(0, len(names)-maxGrantServers)
+	names = names[:len(names)-omitted]
 
-	out := make([]ToolGrantEvidence, 0, len(names))
+	_, lines := grantKeyLines(path, content)
+	out := make([]ToolGrantEvidence, 0, len(names)+1)
 	for _, name := range names {
 		ev := ToolGrantEvidence{
 			Provider:           grantProviderClaudeCodeProject,
@@ -153,27 +179,54 @@ func extractToolGrantEvidence(path string, content []byte) []ToolGrantEvidence {
 			Server:             name,
 			RuntimeEnforcement: RuntimeNotVerified,
 		}
-		launch, err := mcpconfig.ParseLaunch(servers[name])
-		if err != nil {
-			ev.Reason, ev.Detail = GrantParseFailure, grantDetailServerDefinition
+		if args, ok := launchArgs(servers[name]); ok {
+			classifyLaunchGrant(&ev, args)
 		} else {
-			classifyLaunchGrant(&ev, launch.Args)
+			ev.Reason, ev.Detail = GrantParseFailure, grantDetailServerDefinition
 		}
+		out = append(out, ev)
+	}
+	withholdSecrets(out)
+	if omitted > 0 {
+		ev := newFileEvidence(path, GrantUnresolved, grantDetailServerLimit, 0)
+		ev.OmittedServers = omitted
 		out = append(out, ev)
 	}
 	return out
 }
 
-func newFileFailure(path, detail string, line int) ToolGrantEvidence {
+func newFileEvidence(path, reason, detail string, line int) ToolGrantEvidence {
 	return ToolGrantEvidence{
 		Provider:           grantProviderClaudeCodeProject,
 		Path:               path,
 		Line:               line,
 		Scope:              grantScopeFile,
-		Reason:             GrantParseFailure,
+		Reason:             reason,
 		Detail:             detail,
 		RuntimeEnforcement: RuntimeNotVerified,
 	}
+}
+
+// launchArgs reads the arguments of one server definition; ok is false when the
+// definition does not decode. mcpconfig.ParseLaunch is not used because it takes
+// what any client accepts: another client's `command` object, and `ARGS` for
+// `args`, which Claude Code ignores and which could make a grant look narrower
+// than it is.
+func launchArgs(raw json.RawMessage) (args []string, ok bool) {
+	var def map[string]json.RawMessage
+	if json.Unmarshal(raw, &def) != nil || def == nil {
+		return nil, false
+	}
+	for _, key := range []string{"command", "url"} {
+		var text string
+		if v, has := def[key]; has && json.Unmarshal(v, &text) != nil {
+			return nil, false
+		}
+	}
+	if v, has := def["args"]; has && json.Unmarshal(v, &args) != nil {
+		return nil, false
+	}
+	return args, true
 }
 
 // classifyLaunchGrant sets the reason of a decoded server from its arguments.
@@ -181,68 +234,64 @@ func newFileFailure(path, detail string, line int) ToolGrantEvidence {
 // server broad, and anything unresolved keeps named tools from being claimed.
 func classifyLaunchGrant(ev *ToolGrantEvidence, args []string) {
 	var (
-		flags                    []string
-		tools                    = map[string]bool{}
-		broad, unresolvedValue   bool
-		unrecognized, recognised bool
+		flags, tools []string
+		broad        bool
+		unresolved   string // the detail of the first thing that could not be read
+		unrecognized bool
 	)
 	for i := 0; i < len(args); i++ {
 		flag, value, hasValue := strings.Cut(args[i], "=")
-		if toolGrantFlags[flag] {
-			recognised = true
-			flags = append(flags, flag)
-			if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				value, hasValue = args[i+1], true
-				i++
-			}
-			named, isBroad, ok := parseToolList(value, hasValue)
-			switch {
-			case !ok:
-				unresolvedValue = true
-			case isBroad:
-				broad = true
-			default:
-				for _, t := range named {
-					tools[t] = true
-				}
+		if !toolGrantFlags[flag] {
+			// Only an option's own name says that it selects tools. A package
+			// called my-tool-server, or an option's value, does not.
+			if strings.HasPrefix(flag, "-") && strings.Contains(strings.ToLower(flag), "tool") {
+				unrecognized = true
 			}
 			continue
 		}
-		if strings.Contains(strings.ToLower(args[i]), "tool") {
-			unrecognized = true
+		flags = append(flags, flag)
+		ambiguous := false
+		if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			i++
+			value = args[i]
+			// `--tools a b` may grant b as well, or b may be an operand.
+			ambiguous = i+1 < len(args) && toolNameRe.MatchString(args[i+1])
+		}
+		named, isBroad, ok := parseToolList(value)
+		tools = append(tools, named...)
+		broad = broad || isBroad
+		if unresolved == "" {
+			switch {
+			case !ok:
+				unresolved = grantDetailUnresolvableValue
+			case ambiguous:
+				unresolved = grantDetailAmbiguousValue
+			}
 		}
 	}
 
-	if recognised {
-		ev.Inferred = true
-		ev.Flags = uniqueSorted(flags)
-	}
+	ev.Inferred = len(flags) > 0
+	ev.Flags = uniqueSorted(flags)
 	switch {
 	case broad:
 		ev.Reason, ev.Detail = GrantExplicitBroad, grantDetailToolArgument
-	case unresolvedValue:
-		ev.Reason, ev.Detail = GrantUnresolved, grantDetailUnresolvableValue
+	case unresolved != "":
+		ev.Reason, ev.Detail = GrantUnresolved, unresolved
 	case unrecognized:
 		ev.Reason, ev.Detail = GrantUnresolved, grantDetailUnrecognized
-	case recognised:
+	case len(flags) > 0:
 		ev.Reason, ev.Detail = GrantExplicitNamed, grantDetailToolArgument
-		ev.Tools = make([]string, 0, len(tools))
-		for t := range tools {
-			ev.Tools = append(ev.Tools, t)
-		}
-		sort.Strings(ev.Tools)
+		ev.Tools = uniqueSorted(tools)
 	default:
 		ev.Reason, ev.Detail = GrantUnresolved, grantDetailNoToolArgument
 	}
 }
 
-// parseToolList reads a comma-separated tool selection. ok is false when there
-// is no value, or when any element is not shaped like a tool name; broad is
-// true when an element is `*` or `all`.
-func parseToolList(value string, hasValue bool) (named []string, broad, ok bool) {
-	if !hasValue {
-		return nil, false, false
-	}
+// parseToolList reads a comma-separated tool selection. ok is false when any
+// element, an empty one included, is not shaped like a tool name; broad is true
+// when an element is `*` or `all`, whatever the others are.
+func parseToolList(value string) (named []string, broad, ok bool) {
+	ok = true
 	for _, part := range strings.Split(value, ",") {
 		part = strings.TrimSpace(part)
 		switch {
@@ -251,10 +300,10 @@ func parseToolList(value string, hasValue bool) (named []string, broad, ok bool)
 		case toolNameRe.MatchString(part):
 			named = append(named, part)
 		default:
-			return nil, false, false
+			ok = false
 		}
 	}
-	return named, broad, true
+	return named, broad, ok
 }
 
 func uniqueSorted(in []string) []string {
@@ -270,116 +319,103 @@ func uniqueSorted(in []string) []string {
 	return out
 }
 
-// errorLine is the 1-based line of a JSON decode error, or 0 when the error
-// carries no offset.
-func errorLine(content []byte, err error) int {
+// describeJSONError names what is wrong with a file that is not a JSON object,
+// and the 1-based line, or 0 when the error carries no offset.
+func describeJSONError(content []byte, err error) (detail string, line int) {
 	var syn *json.SyntaxError
 	var typ *json.UnmarshalTypeError
 	switch {
 	case errors.As(err, &syn):
-		return lineAt(content, syn.Offset)
+		return grantDetailFileInvalid, (&lineCounter{content: content}).at(syn.Offset)
 	case errors.As(err, &typ):
-		return lineAt(content, typ.Offset)
+		return grantDetailFileNotObject, (&lineCounter{content: content}).at(typ.Offset)
 	}
-	return 0
-}
-
-func lineAt(content []byte, offset int64) int {
-	if offset < 0 {
-		return 0
-	}
-	if offset > int64(len(content)) {
-		offset = int64(len(content))
-	}
-	return bytes.Count(content[:offset], []byte("\n")) + 1
+	return grantDetailFileInvalid, 0
 }
 
 // serversNotObject reports whether the file's servers key is present and holds
-// something other than an object or null, with the line of that key.
-func serversNotObject(path string, content []byte) (int, bool) {
+// something other than an object or null.
+func serversNotObject(path string, content []byte) bool {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(content, &top) != nil {
-		return 0, false
+		return false
 	}
-	raw, ok := top[mcpconfig.ServersKey(path)]
-	if !ok {
-		return 0, false
-	}
-	v := bytes.TrimSpace(raw)
-	if len(v) == 0 || v[0] == '{' || bytes.Equal(v, []byte("null")) {
-		return 0, false
-	}
-	return topLevelKeyLines(content)[mcpconfig.ServersKey(path)], true
+	v := bytes.TrimSpace(top[mcpconfig.ServersKey(path)])
+	return len(v) > 0 && v[0] != '{' && !bytes.Equal(v, []byte("null"))
 }
 
-// topLevelKeyLines maps each top-level key of a JSON object to the line it is
-// written on. The last occurrence wins, as it does when the object is decoded.
-func topLevelKeyLines(content []byte) map[string]int {
-	lines := map[string]int{}
+// lineCounter turns growing offsets into 1-based lines, reading the content
+// once however many it is asked for.
+type lineCounter struct {
+	content []byte
+	offset  int64
+	breaks  int
+}
+
+func (c *lineCounter) at(offset int64) int {
+	offset = min(offset, int64(len(c.content)))
+	if offset > c.offset {
+		c.breaks += bytes.Count(c.content[c.offset:offset], []byte("\n"))
+		c.offset = offset
+	}
+	return c.breaks + 1
+}
+
+// grantKeyLines returns the line of the file's servers key, and of each server's
+// key below it. The last of repeated keys wins, as it does when the object is
+// decoded. The content must be valid JSON; anything else ends the walk early.
+func grantKeyLines(path string, content []byte) (table int, servers map[string]int) {
+	servers = map[string]int{}
 	dec := json.NewDecoder(bytes.NewReader(content))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return lines
+	count := &lineCounter{content: content}
+	eachKey(dec, content, func(key string, offset int64) bool {
+		if key != mcpconfig.ServersKey(path) {
+			return false
+		}
+		table = count.at(offset)
+		eachKey(dec, content, func(name string, offset int64) bool {
+			servers[name] = count.at(offset)
+			return false
+		})
+		return true
+	})
+	return table, servers
+}
+
+// eachKey reads the next value of dec. If it is an object, visit gets every key
+// with the offset of its opening quote, and returns true when it has read the
+// key's value itself; otherwise the value is skipped.
+func eachKey(dec *json.Decoder, content []byte, visit func(key string, offset int64) bool) {
+	tok, err := dec.Token()
+	if err != nil {
+		return
+	}
+	if delim, nested := tok.(json.Delim); !nested {
+		return
+	} else if delim == '[' {
+		for dec.More() {
+			if !skipValue(dec) {
+				return
+			}
+		}
 	}
 	for dec.More() {
 		start := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
-			return lines
+			return
 		}
 		key, _ := tok.(string)
-		lines[key] = lineAt(content, keyOffset(content, start))
-		var skip json.RawMessage
-		if dec.Decode(&skip) != nil {
-			return lines
+		if !visit(key, keyOffset(content, start)) && !skipValue(dec) {
+			return
 		}
 	}
-	return lines
+	_, _ = dec.Token() // the closing bracket
 }
 
-// serverKeyLines maps each server name under the file's servers key to the line
-// its key is written on.
-func serverKeyLines(path string, content []byte) map[string]int {
-	lines := map[string]int{}
-	want := mcpconfig.ServersKey(path)
-	dec := json.NewDecoder(bytes.NewReader(content))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return lines
-	}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return lines
-		}
-		if key, _ := tok.(string); key != want {
-			var skip json.RawMessage
-			if dec.Decode(&skip) != nil {
-				return lines
-			}
-			continue
-		}
-		if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-			return lines
-		}
-		// A repeated servers key replaces the earlier table when decoded.
-		lines = map[string]int{}
-		for dec.More() {
-			start := dec.InputOffset()
-			tok, err := dec.Token()
-			if err != nil {
-				return lines
-			}
-			name, _ := tok.(string)
-			lines[name] = lineAt(content, keyOffset(content, start))
-			var skip json.RawMessage
-			if dec.Decode(&skip) != nil {
-				return lines
-			}
-		}
-		if _, err := dec.Token(); err != nil { // closing '}'
-			return lines
-		}
-	}
-	return lines
+func skipValue(dec *json.Decoder) bool {
+	var skip json.RawMessage
+	return dec.Decode(&skip) == nil
 }
 
 // keyOffset skips the separator and whitespace the decoder has not consumed

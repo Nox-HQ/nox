@@ -345,6 +345,24 @@ func TestResourceAIInventory_AfterScan(t *testing.T) {
 	}
 }
 
+func TestResourceAIInventory_ToolGrantEvidence(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".mcp.json", `{"mcpServers": {"files": {"command": "./files", "args": ["--tools=*"]}}}`)
+	s := New("0.1.0", nil)
+	if result, err := s.handleScan(context.Background(), scanInput{Path: dir}); err != nil || strings.HasPrefix(result, "Error:") {
+		t.Fatalf("scan: %s %v", result, err)
+	}
+	content, err := s.handleResourceAIInventory(context.Background(), "nox://ai-inventory", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"tool_grant_evidence"`, `"explicit_broad_grant"`} {
+		if !strings.Contains(content.Text, want) {
+			t.Errorf("no %s in: %s", want, content.Text)
+		}
+	}
+}
+
 func TestTruncate_Short(t *testing.T) {
 	input := "short string"
 	result := truncate(input)
