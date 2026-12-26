@@ -7,6 +7,7 @@
 package vex
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -103,42 +104,68 @@ func (s *Statement) UnmarshalJSON(data []byte) error {
 	if s.Products, err = scalarOrObjectIDs(aux.Products); err != nil {
 		return fmt.Errorf("products: %w", err)
 	}
-	if s.Subcomponents, err = scalarOrObjectIDs(aux.Subcomponents); err != nil {
+	if s.Subcomponents, err = componentIDs(aux.Subcomponents); err != nil {
 		return fmt.Errorf("subcomponents: %w", err)
 	}
 	return s.readProducts(aux.Products)
 }
 
-// readProducts keeps each product with its subcomponents. One without an identifier
-// stays in the list: dropped, the statement would seem to have no product at all and
-// count for everything.
+// readProducts keeps each product with its subcomponents.
 func (s *Statement) readProducts(raw json.RawMessage) error {
-	var items []json.RawMessage
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return fmt.Errorf("products: %w", err)
-		}
+	items, err := components(raw)
+	if err != nil {
+		return fmt.Errorf("products: %w", err)
 	}
 	for _, item := range items {
-		id, err := scalarOrObjectID(item)
-		if err != nil {
-			return fmt.Errorf("products: %w", err)
-		}
-		var more struct {
-			Subcomponents json.RawMessage   `json:"subcomponents"`
-			Identifiers   map[string]string `json:"identifiers"`
-		}
-		_ = json.Unmarshal(item, &more) // a string has neither
-		subs, err := scalarOrObjectIDs(more.Subcomponents)
+		subs, err := componentIDs(item.Subcomponents)
 		if err != nil {
 			return fmt.Errorf("subcomponents: %w", err)
 		}
-		if id == "" {
-			id = more.Identifiers["purl"]
-		}
-		s.read = append(s.read, product{id: id, subcomponents: subs})
+		s.read = append(s.read, product{id: item.id, subcomponents: subs})
 	}
 	return nil
+}
+
+// component is a product or a subcomponent as a document has it.
+type component struct {
+	id            string
+	Identifiers   map[string]string `json:"identifiers"`
+	Subcomponents json.RawMessage   `json:"subcomponents"`
+}
+
+// components reads a list of products or subcomponents. One that nox can't identify
+// stays in the list, with an empty id: dropped, the statement would seem to name
+// nothing and count for everything.
+func components(raw json.RawMessage) ([]component, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("expected an array: %w", err)
+	}
+	out := make([]component, len(items))
+	for i, item := range items {
+		_ = json.Unmarshal(item, &out[i]) // a string has none of the fields
+		id, err := scalarOrObjectID(item)
+		if err != nil {
+			return nil, err
+		}
+		out[i].id = cmp.Or(id, out[i].Identifiers["purl"])
+	}
+	return out, nil
+}
+
+func componentIDs(raw json.RawMessage) ([]string, error) {
+	items, err := components(raw)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, item := range items {
+		ids = append(ids, item.id)
+	}
+	return ids, nil
 }
 
 // scalarOrObjectID reads an identifier written either as a bare string or as an

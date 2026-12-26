@@ -317,6 +317,9 @@ func (p *placer) asPackage(s *Statement, id string, f *findings.Finding) int {
 	r := p.reference(id)
 	switch {
 	case !r.isPackageInAnyVersion(f):
+		if !p.inScan("package "+id, r.isPackageInAnyVersion) {
+			p.notes.add(s, noteUnplaced, id)
+		}
 		return notHere
 	case r.version == "":
 		return byPackage
@@ -457,7 +460,7 @@ func (n *notes) list() []Note {
 		if len(n.seen[k]) == 1 {
 			count = "1 statement"
 		}
-		what := cmp.Or(k.what, "a product without an @id")
+		what := cmp.Or(k.what, "a product or package without an @id")
 		switch k.kind {
 		case noteUnplaced:
 			out = append(out, Note{count + " for " + what + ", which this scan does not contain", "Not applied: the findings stay visible."})
