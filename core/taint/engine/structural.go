@@ -386,12 +386,17 @@ func (e *StructuralEngine) forwardPass(
 
 		// A host-pinning guard that ended before this statement clears SSRF on
 		// what it checked. Applied to the taint state as it stands, so a value
-		// re-read from the source after the guard is tainted again.
+		// re-read from the source after the guard is tainted again. A guard in
+		// a branch that may not run holds only to the end of its block, so a
+		// statement past Until is not cleared (Nox-HQ/nox#1471).
 		for gi, g := range unit.HostAllowlists {
 			if applied[gi] || g.Line >= st.Line {
 				continue
 			}
 			applied[gi] = true
+			if g.Until > 0 && st.Line > g.Until {
+				continue
+			}
 			for _, v := range hostAllowlistClears(unit, g) {
 				if ti, ok := tainted[v]; ok {
 					c := cloneTaintInfo(ti)

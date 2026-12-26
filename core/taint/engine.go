@@ -187,10 +187,13 @@ type Unit struct {
 }
 
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
-// code names.
+// code names. The guard holds only to Until, the last line of the block it
+// stands in: a check nested in a branch that may not run defends nothing after
+// that branch closes (Nox-HQ/nox#1471).
 type HostAllowlist struct {
-	Line int
-	Var  string
+	Line  int
+	Until int
+	Var   string
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.

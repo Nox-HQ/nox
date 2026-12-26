@@ -40,16 +40,48 @@ import (
 
 // hostAllowlistsFor returns the host allowlist guards in content.
 func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
-	lines := strings.Split(string(content), "\n")
+	src := newGuardSource(lang, content)
 	switch lang {
 	case lexctx.LangJavaScript:
-		return jsHostAllowlists(lines)
+		return jsHostAllowlists(src.lines)
 	case lexctx.LangPython:
-		return pyHostAllowlists(lines)
+		return pyHostAllowlists(src.lines)
 	case lexctx.LangShell:
-		return shellHostAllowlists(lines)
+		return shellHostAllowlists(src)
 	}
 	return nil
+}
+
+// guardSource is the guard text of one file: the lines as the scanners read
+// them, plus the regions lexctx found in the original, so a keyword the mask
+// had to leave in place can still be required to be code.
+type guardSource struct {
+	lines   []string
+	at      []int // byte offset in the original where each line begins
+	regions []lexctx.Region
+}
+
+func newGuardSource(lang lexctx.Lang, content []byte) *guardSource {
+	regions := lexctx.Classify(lang, content)
+	src := &guardSource{
+		lines:   strings.Split(string(guardText(lang, content, regions)), "\n"),
+		regions: regions,
+	}
+	off := 0
+	for _, l := range src.lines {
+		src.at = append(src.at, off)
+		off += len(l) + 1 // the line's own bytes and its newline
+	}
+	return src
+}
+
+// code reports whether column col of line i is code in the original content
+// rather than a comment or a string.
+func (g *guardSource) code(i, col int) bool {
+	if i < 0 || i >= len(g.at) {
+		return false
+	}
+	return lexctx.KindAt(g.regions, g.at[i]+col) == lexctx.KindCode
 }
 
 var (
@@ -148,6 +180,61 @@ func pinnedVar(terms []string, match func(string) (v, prop string, ok bool), hos
 	return v, host && v != ""
 }
 
+// guardText returns content with its comments blanked, and outside shell its
+// string bodies too, so a check written in a comment or a literal is not read
+// as a check (Nox-HQ/nox#1471). Newlines, offsets and string delimiters are
+// kept, so the result lines up with content line for line and a quoted host
+// literal still reads as one. Shell string bodies are kept: a case arm's
+// pattern may be quoted and the host is the pattern. Keeping them means a
+// `case` written inside a quoted block still reads as one, so the shell reader
+// also asks guardSource.code whether the keyword is really code.
+func guardText(lang lexctx.Lang, content []byte, regions []lexctx.Region) []byte {
+	masked := lexctx.MaskNonCode(lang, content)
+	if lang == lexctx.LangShell {
+		for _, r := range regions {
+			if r.Kind == lexctx.KindString {
+				copy(masked[r.Start:r.End], content[r.Start:r.End])
+			}
+		}
+	}
+	return masked
+}
+
+// blockEnd returns the line a guard at depths[at] still holds to: the line
+// before the first one past end that starts outside the block the guard stands
+// in, or the file's last line when nothing leaves it. end is the 0-based line
+// the guard's own branch ends on, so the answer reads as a 1-based line.
+func blockEnd(depths []int, at, end int) int {
+	d := depths[at]
+	for j := end + 1; j < len(depths); j++ {
+		if depths[j] < d {
+			return j
+		}
+	}
+	return len(depths)
+}
+
+// braceDepths returns, for each line, the brace depth the line starts at. It
+// reads masked text, so a brace in a comment or a string does not count.
+func braceDepths(lines []string) []int {
+	out := make([]int, len(lines))
+	depth := 0
+	for i, line := range lines {
+		out[i] = depth
+		for k := 0; k < len(line); k++ {
+			switch line[k] {
+			case '{':
+				depth++
+			case '}':
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+	}
+	return out
+}
+
 var jsHostProps = map[string]bool{"hostname": true, "host": true, "origin": true}
 
 func jsTerm(t string) (v, prop string, ok bool) {
@@ -162,6 +249,7 @@ func jsTerm(t string) (v, prop string, ok bool) {
 
 func jsHostAllowlists(lines []string) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
+	depths := braceDepths(lines)
 	for i, line := range lines {
 		code := strings.TrimSpace(line)
 		code = strings.TrimSpace(strings.TrimPrefix(code, "}"))
@@ -184,7 +272,7 @@ func jsHostAllowlists(lines []string) []taint.HostAllowlist {
 		after := strings.TrimSpace(rest[closeAt+1:])
 		end, terminates := jsBranchTerminates(lines, i, after)
 		if terminates {
-			out = append(out, taint.HostAllowlist{Line: end + 1, Var: v})
+			out = append(out, taint.HostAllowlist{Line: end + 1, Until: blockEnd(depths, i, end), Var: v})
 		}
 	}
 	return out
@@ -258,21 +346,29 @@ func pyHostAllowlists(lines []string) []taint.HostAllowlist {
 		if !ok {
 			continue
 		}
-		indent := len(m[1])
+		indent := pyIndent(line)
 		last, lastLine := "", -1
 		for j := i + 1; j < len(lines); j++ {
 			s := strings.TrimSpace(lines[j])
-			if s == "" || strings.HasPrefix(s, "#") {
+			if s == "" {
 				continue
 			}
-			if len(lines[j])-len(strings.TrimLeft(lines[j], " \t")) <= indent {
+			if pyIndent(lines[j]) <= indent {
 				break
 			}
 			last, lastLine = s, j
 		}
-		if lastLine >= 0 && pyTermRe.MatchString(last) {
-			out = append(out, taint.HostAllowlist{Line: lastLine + 1, Var: v})
+		if lastLine < 0 || !pyTermRe.MatchString(last) {
+			continue
 		}
+		until := len(lines)
+		for j := lastLine + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) != "" && pyIndent(lines[j]) < indent {
+				until = j
+				break
+			}
+		}
+		out = append(out, taint.HostAllowlist{Line: lastLine + 1, Until: until, Var: v})
 	}
 	return out
 }
@@ -287,11 +383,16 @@ func pyHostAllowlists(lines []string) []taint.HostAllowlist {
 // Every arm but the default must match only URLs on a literal host (the host
 // is followed by '/', so `https://good.example*` — which also matches
 // good.example.attacker.net — does not count), and the default arm must exit.
-func shellHostAllowlists(lines []string) []taint.HostAllowlist {
+func shellHostAllowlists(src *guardSource) []taint.HostAllowlist {
+	lines := src.lines
 	var out []taint.HostAllowlist
+	depths := shellBlockDepths(lines)
 	for i := 0; i < len(lines); i++ {
 		m := shCaseRe.FindStringSubmatch(lines[i])
-		if m == nil {
+		// The shell mask keeps string bodies (see guardText), so a `case`
+		// inside a quoted block still reads as one here; only a code `case`
+		// is a check.
+		if m == nil || !src.code(i, len(lines[i])-len(strings.TrimLeft(lines[i], " \t"))) {
 			continue
 		}
 		v := m[1]
@@ -332,7 +433,7 @@ func shellHostAllowlists(lines []string) []taint.HostAllowlist {
 			}
 		}
 		if esac >= 0 && armsOK && sawFixed && defaultExit {
-			out = append(out, taint.HostAllowlist{Line: esac + 1, Var: v})
+			out = append(out, taint.HostAllowlist{Line: esac + 1, Until: blockEnd(depths, i, esac), Var: v})
 		}
 		if esac > i {
 			i = esac
@@ -340,6 +441,37 @@ func shellHostAllowlists(lines []string) []taint.HostAllowlist {
 	}
 	return out
 }
+
+// shellBlockDepths returns, for each line, the shell block nesting depth the
+// line starts at: `if`/`fi`, `for`/`while`/`until`/`done`, `case`/`esac` and
+// `{`/`}`. `then` and `do` belong to the opener they follow and are not counted
+// on their own. It reads masked text, so a keyword in a comment or a string
+// does not count.
+func shellBlockDepths(lines []string) []int {
+	out := make([]int, len(lines))
+	depth := 0
+	for i, line := range lines {
+		out[i] = depth
+		for _, w := range shellWordRe.FindAllString(line, -1) {
+			switch w {
+			case "if", "for", "while", "until", "case":
+				depth++
+			case "fi", "done", "esac":
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		depth += strings.Count(line, "{")
+		depth -= strings.Count(line, "}")
+		if depth < 0 {
+			depth = 0
+		}
+	}
+	return out
+}
+
+var shellWordRe = regexp.MustCompile(`\b(?:if|for|while|until|case|fi|done|esac)\b`)
 
 // inBodyLine reports whether s is an ordinary command line inside an arm
 // rather than a new pattern: a pattern line's ')' precedes any space.
