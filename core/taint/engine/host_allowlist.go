@@ -46,7 +46,7 @@ func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
 	case lexctx.LangPython:
 		return guardHostAllowlists(lang, content, pyTerm, pyHostProps)
 	case lexctx.LangShell:
-		return shellHostAllowlists(strings.Split(string(content), "\n"))
+		return shellHostAllowlists(content)
 	}
 	return nil
 }
@@ -61,11 +61,6 @@ var (
 
 	pyHostTermRe = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s*!=\s*` + litRe + `$`)
 	pyHostInRe   = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s+not\s+in\s+[\(\[\{]\s*(` + litRe + `(?:\s*,\s*` + litRe + `)*)\s*,?\s*[\)\]\}]$`)
-
-	shCaseRe    = regexp.MustCompile(`^\s*case\s+"?\$\{?([A-Za-z_]\w*)\}?"?\s+in\s*$`)
-	shArmRe     = regexp.MustCompile(`^\s*\(?([^)]*)\)\s*(.*)$`)
-	shFixedHost = regexp.MustCompile(`^['"]?https?://[A-Za-z0-9.\-]+(?::\d+)?/`)
-	shExitRe    = regexp.MustCompile(`(?:^|[;\s])(?:exit|return)\b`)
 )
 
 // splitTop splits s on sep outside parentheses and string literals.
@@ -182,78 +177,6 @@ func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v
 		}
 	}
 	return out
-}
-
-// shellHostAllowlists recognizes
-//
-//	case "$url" in
-//	  https://raw.githubusercontent.com/*) ;;
-//	  *) echo "bad host" >&2; exit 2 ;;
-//	esac
-//
-// Every arm but the default must match only URLs on a literal host (the host
-// is followed by '/', so `https://good.example*` — which also matches
-// good.example.attacker.net — does not count), and the default arm must exit.
-func shellHostAllowlists(lines []string) []taint.HostAllowlist {
-	var out []taint.HostAllowlist
-	for i := 0; i < len(lines); i++ {
-		m := shCaseRe.FindStringSubmatch(lines[i])
-		if m == nil {
-			continue
-		}
-		v := m[1]
-		var (
-			armsOK      = true
-			defaultExit bool
-			sawFixed    bool
-			esac        = -1
-			inDefault   bool
-		)
-		for j := i + 1; j < len(lines); j++ {
-			s := strings.TrimSpace(lines[j])
-			if s == "esac" || strings.HasPrefix(s, "esac ") || strings.HasPrefix(s, "esac;") {
-				esac = j
-				break
-			}
-			if s == "" || strings.HasPrefix(s, "#") {
-				continue
-			}
-			if am := shArmRe.FindStringSubmatch(s); am != nil && !strings.HasPrefix(s, ";;") && !inBodyLine(s) {
-				pat := strings.TrimSpace(am[1])
-				body := am[2]
-				inDefault = pat == "*"
-				if inDefault {
-					defaultExit = defaultExit || shExitRe.MatchString(body)
-				} else {
-					for _, alt := range strings.Split(pat, "|") {
-						if !shFixedHost.MatchString(strings.TrimSpace(alt)) {
-							armsOK = false
-						}
-					}
-					sawFixed = true
-				}
-				continue
-			}
-			if inDefault && shExitRe.MatchString(s) {
-				defaultExit = true
-			}
-		}
-		if esac >= 0 && armsOK && sawFixed && defaultExit {
-			out = append(out, taint.HostAllowlist{Line: esac + 1, Var: v})
-		}
-		if esac > i {
-			i = esac
-		}
-	}
-	return out
-}
-
-// inBodyLine reports whether s is an ordinary command line inside an arm
-// rather than a new pattern: a pattern line's ')' precedes any space.
-func inBodyLine(s string) bool {
-	p := strings.IndexByte(s, ')')
-	sp := strings.IndexAny(s, " \t")
-	return p < 0 || (sp >= 0 && sp < p && !strings.HasPrefix(s, "("))
 }
 
 // attachHostAllowlists gives each guard to the unit holding the closest

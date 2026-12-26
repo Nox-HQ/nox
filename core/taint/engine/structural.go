@@ -140,6 +140,8 @@ func toStatement(d *stmtDraft) taint.Statement {
 		FieldBinding: d.fieldBinding,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
+		Text:         d.text,
+		FixedHost:    d.fixedHost,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {
@@ -158,6 +160,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 				ShellProgram:          a.shellProgram,
 				PositionalVars:        copyPositional(a.positionalVars),
 				PositionalArgs:        append([]string(nil), a.positionalArgs...),
+				ArgTexts:              a.argTexts,
 				KeywordVars:           copyKeywordVars(a.keywordVars),
 				KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 				PromptRoles:           copyRoles(a.promptRoles),
@@ -533,7 +536,7 @@ func (e *StructuralEngine) forwardPass(
 				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, unit, info, v, ti) {
 					continue // a string, or a slot other than the filter
 				}
-				if inlineCleared[v][sink.VulnClass] {
+				if e.clearedInCall(lang, &sink, info, valueSlots, slotted, v, inlineCleared[v][sink.VulnClass]) {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
 						"a sanitizer wrapping the value at the call cleared it for "+
 							string(sink.VulnClass)))
@@ -748,7 +751,7 @@ func (e *StructuralEngine) forwardPass(
 		decodes := len(htmlDecoded(st)) > 0
 		for _, rawCall := range st.Calls {
 			for _, class := range e.sanitizerClasses(lang, rawCall) {
-				if class == taint.VulnXSS && decodes {
+				if class == taint.VulnXSS && decodes || !cleared[class] && e.anyRaw(lang, st, tainted, class) {
 					continue
 				}
 				cleared[class] = true
@@ -964,7 +967,7 @@ var ownObject = map[string]bool{"self": true, "this": true, "cls": true}
 
 // textJoiners put texts together and leave each as it is.
 var textJoiners = map[string]bool{
-	"os.path.join": true, "path.join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
+	"os.path.join": true, "path.join": true, "path.Join": true, "filepath.Join": true, "strings.Join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
 }
 
 // joinsText reports whether the call puts texts together: a known function, or format
@@ -2343,7 +2346,7 @@ var sinkValueSlot = map[string]int{
 	"fetch": 0, "axios.get": 0, "axios.post": 0, "axios.put": 0, "axios.patch": 0, "axios.delete": 0, "axios.head": 0,
 	"http.get": 0, "https.get": 0,
 	// Go
-	"http.Get": 0, "http.Post": 0, "http.Head": 0, "http.NewRequest": 1,
+	"http.Get": 0, "http.Post": 0, "http.PostForm": 0, "http.Head": 0, "http.NewRequest": 1,
 	// C# / Ruby
 	"HttpClient.GetAsync": 0, "GetAsync": 0, "WebClient.DownloadString": 0, "DownloadString": 0,
 	"HTTParty.get": 0, "Faraday.get": 0, "URI.open": 0,

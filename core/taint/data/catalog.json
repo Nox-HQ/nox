@@ -2856,6 +2856,12 @@
           "rule_id": "TAINT-006"
         },
         {
+          "call": "http.PostForm",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
           "call": "http.NewRequest",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",

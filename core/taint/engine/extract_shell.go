@@ -638,8 +638,17 @@ func shellCommand(ll logicalLine, piped *shellPipe) (stmtDraft, bool) {
 	// reported the wrong thing entirely, so those slots carry no tainted arg.
 	fetch := shellFetchCommands[callee]
 	skipNext := false
+	var plain []bool
+	if callee == "exec" {
+		plain = execPlainArgs(args)
+	}
 	for idx, a := range args {
 		vars := shellArgVars(a)
+		if idx < len(plain) && plain[idx] {
+			info.positionalVars = append(info.positionalVars, nil)
+			info.positionalArgs = append(info.positionalArgs, "")
+			continue
+		}
 		if skipNext {
 			skipNext = false
 			info.positionalVars = append(info.positionalVars, nil)

@@ -101,7 +101,7 @@ waivers, GitHub Action, MCP server for Claude Desktop / Cursor.
 Try it:
 
 ```bash
-brew install felixgeelhaar/tap/nox
+brew install --cask felixgeelhaar/tap/nox
 git clone https://github.com/nox-hq/nox && cd nox
 nox scan examples/ai-app
 ```
@@ -136,7 +136,7 @@ ships TAINT-AI-001 / TAINT-AI-002 today.
 jailbreak/prompt-leak/role-confusion corpus at your running app
 and reports which attacks succeed. Static + dynamic in one tool.
 
-6/ `brew install felixgeelhaar/tap/nox` then `nox scan .` Done.
+6/ `brew install --cask felixgeelhaar/tap/nox` then `nox scan .` Done.
 GitHub Action available, MCP server for Claude/Cursor included.
 
 7/ Repo + marketplace: github.com/nox-hq/nox

@@ -26,6 +26,7 @@ import (
 //	*gin.Context                      -> gin
 //	echo.Context                      -> echo
 //	*fiber.Ctx                        -> fiber
+//	*http.Client                      -> http
 //	a struct embedding a Beego controller -> beego
 //
 // and a framework's request or response field is rewritten to the role it
@@ -52,6 +53,7 @@ var goTypeRoles = map[string]string{
 	"gin.Context":         "gin",
 	"echo.Context":        "echo",
 	"fiber.Ctx":           "fiber",
+	"http.Client":         "http", // its requests are those of the package
 }
 
 // goRoleFields rewrites a framework field or accessor to the role it holds,
@@ -255,7 +257,7 @@ func (g *goRoles) exprRole(e ast.Expr) string {
 
 func isGoRoleName(s string) bool {
 	switch s {
-	case "r", "w", "db", "gin", "echo", "fiber", "beego":
+	case "r", "w", "db", "gin", "echo", "fiber", "beego", "http":
 		return true
 	}
 	return false
@@ -266,6 +268,9 @@ func isGoRoleName(s string) bool {
 func (g *goRoles) canon(chain string) string {
 	if chain == "" {
 		return chain
+	}
+	if rest, ok := strings.CutPrefix(chain, "http.DefaultClient"); ok && (rest == "" || rest[0] == '.') {
+		return "http" + rest
 	}
 	head, rest, _ := strings.Cut(chain, ".")
 	role := g.fn[head]
