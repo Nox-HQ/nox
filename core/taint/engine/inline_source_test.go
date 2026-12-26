@@ -104,3 +104,13 @@ func TestRustPathOfTheFileSystem(t *testing.T) {
 		})
 	}
 }
+
+// Only a call with fixed arguments is a request value itself. One that takes a variable
+// changes the value, and the finding names that variable.
+func TestGoCallThatTakesAVariableIsNoSource(t *testing.T) {
+	const src = "package a\n\nfunc h(r *http.Request) {\n\tu := r.FormValue(\"u\")\n\tos.ReadFile(strings.TrimSpace(u).String())\n}\n"
+	found := NewStructuralEngine(nil).AnalyzeFile(ExtractUnits("a.go", lexctx.LangGo, []byte(src)))
+	if len(found) != 1 || found[0].SourceVar != "u" {
+		t.Errorf("found %+v, want one flow of u", found)
+	}
+}
