@@ -1338,6 +1338,23 @@ func applyASIMapping(out []*rules.Rule) {
 // (which quotes a SQL-execute sink when documenting a past AI-012 precision
 // fix) tripped AI-012 on every PR that edits the changelog. Generated/vendored
 // files are handled separately by the scan.generated_paths filter.
+//
+// AI-013, AI-038 and AI-049 belong here for the same reason (#1469). Their
+// patterns are word sequences — "embedding … secret … vector", "traceback …
+// response", "exec( … prompt" — and running text satisfies a word sequence
+// without saying anything about code. A document that *describes* one of these
+// weaknesses was therefore reported for having it: nox's own README tripped
+// AI-013 on the ERRLEAK-001 table row and AI-038 on the bullet for AI-EMBED-*,
+// and the CHANGELOG tripped AI-049 on a quoted `db.Exec(... prompt ...)`
+// example inside a sentence. The rules still fire in source, where the same
+// words are an actual call or assignment.
+//
+// Skipping by file type rather than by match shape means a fenced code block
+// in a document is skipped too: a snippet in a README is an illustration that
+// no interpreter runs, and half-parsing Markdown for fences would buy nothing.
+// Agent-instruction Markdown (CLAUDE.md, AGENTS.md, SKILL.md, .cursorrules) is
+// untouched — AGENT-001/004 keep firing there, because that prose *does*
+// steer an agent.
 func applyAINoiseGlobs(out []*rules.Rule) {
 	noisy := map[string]bool{
 		"AI-006": true, "AI-008": true, "AI-026": true, "AI-030": true,
@@ -1345,6 +1362,8 @@ func applyAINoiseGlobs(out []*rules.Rule) {
 		// Unsafe-output-handling rules: real code sinks, but they match prose
 		// in docs that quote the sink. Skip docs/tests, keep real source.
 		"AI-009": true, "AI-012": true, "AI-015": true, "AI-018": true,
+		// Word-sequence patterns that ordinary sentences satisfy (#1469).
+		"AI-013": true, "AI-038": true, "AI-049": true,
 	}
 	globs := []string{
 		"*_test.go", "*_test.py", "*.test.ts", "*.test.js", "*.spec.ts", "*.spec.js", "testdata/*",
