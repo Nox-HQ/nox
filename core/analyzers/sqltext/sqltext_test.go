@@ -208,6 +208,46 @@ func TestGoConstants(t *testing.T) {
 	}
 }
 
+// The other languages say the same thing as Go's declarations: a name the file gives text
+// and never anything else is a constant (#1467).
+func TestConstantsOfOtherLanguages(t *testing.T) {
+	const js = "src/repo.ts"
+	const java = "src/main/java/Repo.java"
+	const py = "app/db.py"
+	cases := []struct {
+		name, path, src string
+		want            []int
+	}{
+		{"ts const above", js, "const cols = `SELECT id, name FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const below", js, "const rows = await db.query(cols + ` WHERE id = ?`, [id]);\nconst cols = `SELECT id, name FROM projects`;\n", nil},
+		{"ts const with a type", js, "const cols: string = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const from constants", js, "const table = `projects`;\nconst cols = `SELECT id FROM ` + table;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const in a template value", js, "const cols = `SELECT id FROM projects`;\nconst rows = await db.query(`${cols} WHERE id = ?`, [id]);\n", nil},
+		{"java final", java, "static final String cols = \"SELECT id FROM projects\";\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", nil},
+		{"kotlin const val", "src/Repo.kt", "const val projectColumns = \"SELECT id, name FROM projects\"\nval rows = conn.query(projectColumns + \" WHERE id = ?\")\n", nil},
+		{"csharp const", "src/Repo.cs", "private const string Cols = \"SELECT id FROM projects\";\nvar rows = db.Query(Cols + \" WHERE id = ?\");\n", nil},
+		{"csharp not const", "src/Repo.cs", "private string Cols = \"SELECT id FROM projects\";\nvar rows = db.Query(Cols + \" WHERE id = ?\");\n", []int{2}},
+		{"python module constant", py, "project_columns = \"SELECT id, name FROM projects\"\nq = project_columns + \" WHERE id = %s\"\ncursor.execute(q, (i,))\n", nil},
+		{"ruby constant", "app/models/user.rb", "Cols = \"SELECT id FROM projects\"\nUser.find_by_sql(\"#{Cols} WHERE id = 1\").where(x)\n", nil},
+		{"ts let", js, "let cols = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{2}},
+		{"ts let shadowing the const", js, "const cols = `SELECT id FROM projects`;\nfunction get(req) {\n  let cols = req.query.cols;\n  return db.query(cols + ` WHERE id = ?`, [req.id]);\n}\n", []int{4}},
+		{"ts destructured shadow", js, "const cols = `SELECT id FROM projects`;\nconst { cols } = req.query;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{3}},
+		{"ts constant from a call", js, "const cols = build();\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{2}},
+		{"ts value beside the constant", js, "const cols = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ` + id, [id]);\n", []int{2}},
+		{"java not final", java, "String cols = \"SELECT id FROM projects\";\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", []int{2}},
+		{"java parameter", java, "static final String cols = \"SELECT id FROM projects\";\nvoid get(String cols) {\n\tst.executeQuery(cols + \" WHERE id = ?\");\n}\n", []int{3}},
+		{"python constant reassigned", py, "project_columns = \"SELECT id FROM projects\"\nproject_columns = os.environ[\"COLS\"]\nq = project_columns + \" WHERE id = %s\"\ncursor.execute(q, (i,))\n", []int{4}},
+		{"python parameter", py, "project_columns = \"SELECT id FROM projects\"\ndef get(project_columns):\n    q = project_columns + \" WHERE id = %s\"\n    cursor.execute(q, (i,))\n", []int{4}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := lines(c.path, c.src); !equal(got, c.want) {
+				t.Errorf("lines %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // A constant of a test file is not there when the program runs.
 func TestGoConstantsOfTestFiles(t *testing.T) {
 	var p goPackages

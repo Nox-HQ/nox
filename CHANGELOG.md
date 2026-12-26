@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **One HTTP 503 of the plugin registry no longer ends `nox plugin install`** ([#1453](https://github.com/Nox-HQ/nox/issues/1453)). The index, the archive and the signature are asked for up to three times after 429, 502, 503, 504, a timeout or a dropped connection, with a growing pause or the one `Retry-After` names. After a minute no further attempt starts. Other answers, such as 404, and a wrong checksum or signature are final, as before.
+- SQLI-001 no longer reports SQL put together from a constant in the other languages it reads, not only in Go: `const cols = "SELECT id FROM t"` with `cols + " WHERE id = ?"` in JavaScript, TypeScript, Python, Java, Kotlin, C#, Ruby and PHP. A `let`, a `var`, a reassigned name, a parameter or a local that shadows the constant is still reported ([#1467](https://github.com/Nox-HQ/nox/issues/1467))
 
 ## [1.75.0] - 2026-12-26
 
