@@ -970,7 +970,7 @@ func builtinExpandedIaCRules() []rules.Rule {
 		},
 		{
 			id: "IAC-354", severity: findings.SeverityLow, confidence: findings.ConfidenceHigh,
-			pattern:      `(?i)GIT_STRATEGY:\s*['"]?none`,
+			pattern:      `(?i)GIT_STRATEGY["']?\s*:\s*['"]?none`,
 			description:  "CI disables git checkout strategy",
 			cwe:          "CWE-693",
 			keywords:     []string{"GIT_STRATEGY", "none"},

@@ -1066,7 +1066,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 						meta["image"] = imageRef
 						if pin != nil {
 							meta["version_source"] = "dockerfile_pin"
-							meta["pinned_package"] = pin.binary + "=" + pin.version
+							meta["pinned_package"] = pin.binary + pin.op + pin.version
 							meta["base_image_version"] = pin.baseVersion
 						}
 					}
@@ -1124,8 +1124,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					// fingerprint a baseline or VEX statement names must not
 					// move because a note about the build was added.
 					if pin != nil {
-						text.show(fmt.Sprintf(" [version set by the Dockerfile's %s=%s at line %d; the base image has %s]",
-							pin.binary, pin.version, pin.line, pin.baseVersion))
+						text.show(fmt.Sprintf(" [version set by the Dockerfile's %s%s%s at line %d; the base image has %s]",
+							pin.binary, pin.op, pin.version, pin.line, pin.baseVersion))
 					}
 					if pkg.Origin == OriginImage {
 						text.show(blindNote(meta, imageRef, changedBy))
