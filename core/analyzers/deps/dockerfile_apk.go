@@ -33,6 +33,25 @@ var (
 	apkValueOptions = map[string]bool{"-t": true, "--virtual": true, "-X": true, "--repository": true}
 )
 
+// apkFiles is a mention of apk's settings; its cache and its keys name no repository.
+var apkFiles = regexp.MustCompile(`etc/apk(?:/(?:cache|keys)\b)?|setup-apkrepos`)
+
+// changesApkRepositories reports whether an instruction may change where apk gets its
+// packages from: it names the directory of apk's settings, or copies onto it.
+func changesApkRepositories(ins dockerInstruction, workdir, ctxDir string) bool {
+	text := joinSegs(ins.segs)
+	if (ins.keyword == "COPY" || ins.keyword == "ADD") &&
+		coversPath(copyWrites(ins.keyword, text, ctxDir), workdir, []string{"/etc/apk/repositories"}) {
+		return true
+	}
+	for _, body := range ins.bodies {
+		text += joinSegs(body)
+	}
+	return slices.ContainsFunc(apkFiles.FindAllString(text, -1), func(s string) bool {
+		return !strings.HasPrefix(s, "etc/apk/")
+	})
+}
+
 // addApk records an apk command: the floors it sets, and whether it changes packages
 // without naming a version.
 func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
@@ -60,7 +79,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 		st.blind = append(st.blind, aptBlind{line: line, what: "apk " + sub, manager: "apk", all: true, seq: seq})
 	}
 	if elsewhere {
-		st.repositories = append(st.repositories, st.run)
+		st.elsewhere = append(st.elsewhere, st.run)
 	}
 	switch sub {
 	case "upgrade":
@@ -129,7 +148,8 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 		for _, j := range named[p.Origin] {
 			q, run := apks[j], by[j].run
-			together := slices.Contains(steps.upgraded, run) && !slices.Contains(steps.repositories, run)
+			together := slices.Contains(steps.upgraded, run) && !slices.Contains(steps.elsewhere, run) &&
+				(steps.repositories == 0 || steps.repositories > run)
 			if together || slices.Contains(p.Depends, q.Name+"="+q.Version) {
 				by[i] = by[j]
 				break

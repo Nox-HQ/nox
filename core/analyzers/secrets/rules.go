@@ -44,10 +44,10 @@ type secretRule struct {
 	// shapeGroup names the capture group the secret-shape filter scores, so
 	// a keyword-bound rule is judged on its value rather than its key.
 	shapeGroup string
+	// startsAtLast: see rules.StartsAtLastKey.
+	startsAtLast string
 	// genericFallback ranks the rule below every other on a shared span (see
 	// classifyRuleSpecificity), so it only reports what nothing else does.
-	// startsAtLast: see rules.StartsAtLastKey.
-	startsAtLast    string
 	genericFallback bool
 	// filePatterns restricts the rule to files matching these globs (see
 	// rules.Rule.FilePatterns). For a rule whose format is only meaningful in

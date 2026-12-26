@@ -80,19 +80,39 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN apk add 'busybox>=1.38.0-r15' 'ssl_client>=1.38.0-r15'":                    "",
 		"RUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nRUN apk add --no-cache curl": second,
 
+		// These leave the repositories of the upgrade as they were.
+		"RUN --mount=type=cache,target=/etc/apk/cache apk upgrade && apk add 'busybox>=1.38.0-r13'":            second,
+		"COPY k.pub /etc/apk/keys/\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                          second,
+		"WORKDIR /app\nCOPY . .\nCOPY x /etc/nginx/\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":         second,
+		"RUN apk add -X https://a.b/edge curl\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":               second,
+		"RUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nRUN echo https://a.b/edge >> /etc/apk/repositories": second,
+
 		"RUN apk add 'busybox=1.38.0-r2' 'ssl_client=1.38.0-r2'":                     "", // older, and not affected
 		"RUN apk add curl>log 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'":        second,
 		"RUN apk add --virtual=.deps 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'": second,
 
 		// ssl_client is built from busybox and stays where it is.
-		"RUN apk add --no-cache 'busybox>=1.38.0-r13'":                                                       all,
-		"RUN apk upgrade --no-cache\nRUN apk add --no-cache 'busybox>=1.38.0-r13'":                           all,
-		"RUN apk upgrade busybox && apk add 'busybox>=1.38.0-r13'":                                           all,
-		"RUN apk upgrade && apk add -X https://a.b/edge 'busybox>=1.38.0-r13'":                               all,
-		"RUN apk upgrade && apk add --repository=https://a.b/edge 'busybox>=1.38.0-r13'":                     all,
-		"RUN apk upgrade && echo https://a.b/edge >> /etc/apk/repositories && apk add 'busybox>=1.38.0-r13'": all,
-		"RUN apk upgrade --simulate && apk add 'busybox>=1.38.0-r13'":                                        all,
-		"RUN apk upgrade || true; apk add 'busybox>=1.38.0-r13'":                                             all,
+		"RUN apk add --no-cache 'busybox>=1.38.0-r13'":                                                                         all,
+		"RUN apk upgrade --no-cache\nRUN apk add --no-cache 'busybox>=1.38.0-r13'":                                             all,
+		"RUN apk upgrade busybox && apk add 'busybox>=1.38.0-r13'":                                                             all,
+		"RUN apk upgrade && apk add -X https://a.b/edge 'busybox>=1.38.0-r13'":                                                 all,
+		"RUN apk upgrade && apk add --repository=https://a.b/edge 'busybox>=1.38.0-r13'":                                       all,
+		"RUN apk upgrade && echo https://a.b/edge >> /etc/apk/repositories && apk add 'busybox>=1.38.0-r13'":                   all,
+		"RUN echo https://a.b/edge >> /etc/apk/repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                 all,
+		"RUN cd /etc/apk && echo https://a.b/edge >> repositories\nRUN true\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'": all,
+		"RUN <<E\necho https://a.b/edge >> /etc/apk/repositories\nE\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":         all,
+		"COPY r /etc/apk/repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nCOPY s /etc/apk/repositories":         all,
+		"RUN setup-apkrepos -1\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                              all,
+		"RUN --mount=type=bind,source=r,target=/etc/apk/repositories apk upgrade && apk add 'busybox>=1.38.0-r13'":             all,
+		"COPY repositories /etc/apk/repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                            all,
+		"COPY a b \\\n  /etc/apk/\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                           all,
+		"ADD rootfs.tar /\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                                   all,
+		"COPY --from=x /out/etc /etc\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                        all,
+		"WORKDIR /etc/apk\nCOPY x repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                              all,
+		"WORKDIR /etc/apk\nRUN echo https://a.b/edge >> repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":        all,
+		"COPY x $DIR/\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                                       all,
+		"RUN apk upgrade --simulate && apk add 'busybox>=1.38.0-r13'":                                                          all,
+		"RUN apk upgrade || true; apk add 'busybox>=1.38.0-r13'":                                                               all,
 
 		// A constraint that may not hold.
 		"RUN apk add 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13' || true":                         all,

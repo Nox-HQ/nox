@@ -79,11 +79,13 @@ type stageSteps struct {
 	pins  []aptPin
 	blind []aptBlind
 	// floors are the apk constraints, see dockerfile_apk.go; upgraded are the RUNs, by
-	// line, that upgrade every apk package or fail, and repositories those that read
-	// or change where packages come from.
-	floors                 []aptPin
-	upgraded, repositories []int
-	run                    int // the line of the RUN being read
+	// line, that upgrade every apk package or fail, and elsewhere those that name a
+	// repository of their own. repositories is the first line that may change the
+	// stage's repositories, or 0: from there on, the change stays.
+	floors              []aptPin
+	upgraded, elsewhere []int
+	repositories        int
+	run                 int // the line of the RUN being read
 }
 
 // packageSteps returns, index-aligned with ParseDockerfile's packages, the
@@ -122,6 +124,9 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		}
 		instr := ins.keyword
 		isRun := instr == "RUN"
+		if cur != nil && cur.repositories == 0 && changesApkRepositories(ins, writes.workdir, ctxDir) {
+			cur.repositories = ins.line
+		}
 		segs := slices.Clone(ins.segs)
 		switch instr {
 		case "SHELL":
@@ -1934,9 +1939,6 @@ func commandPositions(ws []shellWord) map[int]bool {
 
 // addPackageStep records cmd in st if it changes installed packages.
 func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
-	if slices.ContainsFunc(sc.raw, func(w shellWord) bool { return strings.Contains(w.text, "etc/apk") }) {
-		st.repositories = append(st.repositories, st.run)
-	}
 	cmd, viaXargs := unwrapAll(sc.words)
 	if len(cmd) == 0 {
 		return

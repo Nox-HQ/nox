@@ -1354,7 +1354,7 @@ func applyAINoiseGlobs(out []*rules.Rule) {
 	// These look for a few words on a line, in code. In a document that line is a
 	// sentence, or an example in a code block, which runs no more than the sentence does
 	// (#1469). In tests they count.
-	words := map[string]bool{"AI-007": true, "AI-013": true, "AI-038": true, "AI-049": true}
+	words := map[string]bool{"AI-007": true, "AI-013": true, "AI-038": true}
 	for _, r := range out {
 		if noisy[r.ID] {
 			r.IgnoreFilePatterns = append(r.IgnoreFilePatterns, globs...)

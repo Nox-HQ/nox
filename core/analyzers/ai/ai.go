@@ -452,9 +452,10 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"the call puts a text together in memory and writes it nowhere")
 			continue
 		}
-		// AI-045 is about an agent, also in the files that instruct one. In any other
-		// document its words are a sentence (#1469).
-		if results[i].RuleID == "AI-045" && isDocument(artifact.Path) && !instructsAnAgent(artifact.Path) {
+		// AI-045 is about an agent, and AI-049 about code: a file that instructs an agent
+		// holds both, as the agent runs its code blocks. In any other document the words
+		// are a sentence (#1469).
+		if id := results[i].RuleID; (id == "AI-045" || id == "AI-049") && isDocument(artifact.Path) && !instructsAnAgent(artifact.Path) {
 			a.refute(candidate, evidence.KindHeuristic,
 				"the words are a sentence in a document that instructs no agent")
 			continue
