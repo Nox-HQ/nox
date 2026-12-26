@@ -184,13 +184,26 @@ type Unit struct {
 	// assigns: a value drawn only from the code's own literals (see
 	// engine/allowlist_select.go). That assignment leaves the variable clean.
 	AllowlistSelects map[int]string
+	// FixedValues are checks against a list of literals that leave when the value
+	// is anything else (see engine/fixed_list.go).
+	FixedValues []FixedValue
+}
+
+// FixedValue is one check against a fixed list: after Line, up to and including
+// Until, Var is one of the code's own literals.
+type FixedValue struct {
+	Line, Until int
+	Var         string
 }
 
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
 // code names.
 type HostAllowlist struct {
 	Line int
-	Var  string
+	// Until is the last line of the block the guard stands in, where it stops
+	// counting; 0 when it counts to the end of the function.
+	Until int
+	Var   string
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.
