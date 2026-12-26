@@ -12,6 +12,8 @@
 | a rule ID, such as `SEC-161` | the findings of this rule |
 | a CVE, GHSA or distribution ID | the findings of this advisory |
 
+Findings of a rule with a fixed message share a fingerprint within a file. `_nox_locations` says how many of them are meant: each line counts once, also with two findings on it, and a file without a line counts only if no line of it is named. A finding on a named line goes first, then the others by line. nox names the findings that are left over; they stay visible.
+
 `products` narrow a statement without a fingerprint:
 
 | Product | Counts for |

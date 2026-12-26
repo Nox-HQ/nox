@@ -69,13 +69,14 @@ func overCount(items []findings.Finding, pinned map[string][]candidate) map[stri
 }
 
 // namedPlaces are the different places the hiding statements name in the files of the
-// findings at, as locationLine writes them.
+// findings at, as locationLine writes them. A file without a line is a place only if no
+// line of it is named: beside one, it names the same spot again.
 func namedPlaces(statements []candidate, items []findings.Finding, at []int) map[string]bool {
 	files := map[string]bool{}
 	for _, i := range at {
 		files[items[i].Location.FilePath] = true
 	}
-	places := map[string]bool{}
+	places, whole, lined := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i := range statements {
 		if !statements[i].hides() {
 			continue
@@ -85,8 +86,8 @@ func namedPlaces(statements []candidate, items []findings.Finding, at []int) map
 			if where == "" {
 				continue
 			}
-			if whole := path.Clean(where); files[whole] {
-				places[whole] = true
+			if file := path.Clean(where); files[file] {
+				whole[file] = true
 				continue
 			}
 			colon := strings.LastIndexByte(where, ':')
@@ -96,7 +97,13 @@ func namedPlaces(statements []candidate, items []findings.Finding, at []int) map
 			line, err := strconv.Atoi(where[colon+1:])
 			if file := path.Clean(where[:colon]); err == nil && line > 0 && files[file] {
 				places[fmt.Sprintf("%s:%d", file, line)] = true
+				lined[file] = true
 			}
+		}
+	}
+	for file := range whole {
+		if !lined[file] {
+			places[file] = true
 		}
 	}
 	return places
