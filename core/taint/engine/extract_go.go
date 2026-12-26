@@ -284,6 +284,7 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 	st.assigns = ex.primaryLHS(lhs)
 	st.conditional = ex.cond > 0
 	st.beside = goBeside(rhs)
+	st.text = strings.Join(textsWithCalls(rhs), ", ")
 
 	ex.collectExprs(&st, rhs)
 	ex.roles.canonStmt(&st)
@@ -691,8 +692,31 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 		info.argsRaw = strings.Join(texts, ", ")
 		info.argsCode = blankLiterals(info.argsRaw)
 	}
+	info.argTexts = textsWithCalls(call.Args)
 	sort.Strings(info.taintedArgVars)
 	return info
+}
+
+// textsWithCalls returns the text of the expressions, with literals blank, if there is a
+// call among them; else there is nothing that could clean a value, and nil will do.
+func textsWithCalls(exprs []ast.Expr) []string {
+	call := false
+	for _, e := range exprs {
+		ast.Inspect(e, func(n ast.Node) bool {
+			if _, ok := n.(*ast.CallExpr); ok {
+				call = true
+			}
+			return !call
+		})
+	}
+	if !call {
+		return nil
+	}
+	texts := make([]string, len(exprs))
+	for i, e := range exprs {
+		texts[i] = blankLiterals(types.ExprString(e))
+	}
+	return texts
 }
 
 // exprVars returns the free variable identifiers read in an expression argument,
