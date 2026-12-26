@@ -180,6 +180,11 @@ type Unit struct {
 	// when it is anything else (see engine/host_allowlist.go). From Line on,
 	// the value Var holds can reach only those hosts, so SSRF is cleared on it.
 	HostAllowlists []HostAllowlist
+	// ValueAllowlists are guards that pin a value to a fixed set of literals
+	// and leave when it is anything else (see engine/value_allowlist.go).
+	// From Line on, Var can only hold one of those literals, so every class
+	// is cleared on it.
+	ValueAllowlists []ValueAllowlist
 	// AllowlistSelects maps a line to the variable an allowlist select there
 	// assigns: a value drawn only from the code's own literals (see
 	// engine/allowlist_select.go). That assignment leaves the variable clean.
@@ -189,6 +194,13 @@ type Unit struct {
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
 // code names.
 type HostAllowlist struct {
+	Line int
+	Var  string
+}
+
+// ValueAllowlist is one fixed-list guard: after Line, Var can only hold one of
+// the literals the guard lists.
+type ValueAllowlist struct {
 	Line int
 	Var  string
 }

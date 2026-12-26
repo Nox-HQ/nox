@@ -98,6 +98,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
 	attachAllowlistSelects(units, allowlistSelects(content))
+	attachValueAllowlists(units, valueAllowlistsFor(lang, content))
 	return units
 }
 
@@ -380,6 +381,7 @@ func (e *StructuralEngine) forwardPass(
 	var returnedParsed map[string]bool
 	checked := e.checkedValues(lang, unit)
 	applied := make([]bool, len(unit.HostAllowlists))
+	appliedValues := make([]bool, len(unit.ValueAllowlists))
 
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
@@ -401,6 +403,27 @@ func (e *StructuralEngine) forwardPass(
 					c.cleared[taint.VulnSSRF] = true
 					tainted[v] = c
 				}
+			}
+		}
+
+		// A value-pinning guard that ended before this statement clears every
+		// class on what it checked: the value can only hold one of the
+		// literals the guard names. Applied to the taint state as it stands,
+		// so a value re-read from the source after the guard is tainted again.
+		for gi, g := range unit.ValueAllowlists {
+			if appliedValues[gi] || g.Line >= st.Line {
+				continue
+			}
+			appliedValues[gi] = true
+			if ti, ok := tainted[g.Var]; ok {
+				c := cloneTaintInfo(ti)
+				if c.cleared == nil {
+					c.cleared = map[taint.VulnClass]bool{}
+				}
+				for _, class := range allVulnClasses {
+					c.cleared[class] = true
+				}
+				tainted[g.Var] = c
 			}
 		}
 
