@@ -18,11 +18,10 @@ type leavingIf struct {
 	cond string // as written, comments blanked
 	// or splits cond into its alternatives, and into its conjuncts.
 	or, and string
-	// literalFor is the variable the branch gives a literal instead of leaving
-	// (`kind = "photo"`), or "".
-	literalFor string
-	line       int // 1-based line the branch ends on
-	until      int // 1-based last line of the block the guard stands in
+	// set is what the branch does instead of leaving, or empty.
+	set   literalSet
+	line  int // 1-based line the branch ends on
+	until int // 1-based last line of the block the guard stands in
 }
 
 const (
@@ -31,21 +30,48 @@ const (
 )
 
 var (
-	leavesRe     = regexp.MustCompile(`^(?:return|throw|raise|continue|next|panic|exit|die)\b|^(?:abort|process\.exit|Deno\.exit|sys\.exit|os\._exit|os\.Exit|System\.exit|Environment\.Exit|log\.Fatal(?:f|ln)?)\s*\(|\band\s+return$`)
 	literalSetRe = regexp.MustCompile(`^(\$?[A-Za-z_]\w*)\s*=\s*` + selLit + `$`)
 	branchingRe  = regexp.MustCompile(`\b(?:if|elseif|elsif|for|foreach|while|switch|catch|using|lock|when|with|synchronized)\s*$`)
 	casesRe      = regexp.MustCompile(`\b(?:switch|select|when|match)\b[^{};]*$`)
+	// headRe is a statement without braces whose body is still to come.
+	headRe        = regexp.MustCompile(`(?s)^(?:else\s+)?(?:if|for|foreach|while|using|lock)\b.*\)$|(?:^|\s)(?:else|do)$`)
+	rubySometimes = regexp.MustCompile(`\s(?:if|unless)\s`)
+	importsAbort  = regexp.MustCompile(`(?m)^from\s+(?:flask|quart|werkzeug\.exceptions|bottle)\s+import\b.*\babort\b`)
 )
+
+// leaves is what ends the function, or the round of a loop, in each language: its own
+// keywords, and calls that can only be the standard ones. `next(err)`, or a function
+// that is merely called exit, comes back.
+var leaves = map[lexctx.Lang]*regexp.Regexp{
+	lexctx.LangPython:     regexp.MustCompile(`^(?:return|raise|continue)\b|^(?:sys\.exit|os\._exit)\s*\(`),
+	lexctx.LangRuby:       regexp.MustCompile(`^(?:return|raise|next)\b|\band\s+return$`),
+	lexctx.LangJavaScript: regexp.MustCompile(`^(?:return|throw|continue)\b|^(?:process|Deno)\.exit\s*\(`),
+	lexctx.LangJava:       jvmLeaves,
+	lexctx.LangKotlin:     jvmLeaves,
+	lexctx.LangGroovy:     jvmLeaves,
+	lexctx.LangScala:      jvmLeaves,
+	lexctx.LangCSharp:     regexp.MustCompile(`^(?:return|throw|continue|yield\s+break)\b|^Environment\.Exit\s*\(`),
+	lexctx.LangGo:         regexp.MustCompile(`^(?:return|continue)\b|^(?:os\.Exit|log\.Fatal(?:f|ln)?)\s*\(`),
+	lexctx.LangPHP:        regexp.MustCompile(`^(?:return|throw|continue|exit|die)\b`),
+	lexctx.LangDart:       regexp.MustCompile(`^(?:return|throw|continue)\b`),
+	lexctx.LangRust:       regexp.MustCompile(`^(?:return|continue)\b|^panic!|^std::process::exit\s*\(`),
+	lexctx.LangSwift:      regexp.MustCompile(`^(?:return|throw|continue)\b`),
+}
+
+var jvmLeaves = regexp.MustCompile(`^(?:return|throw|continue)\b|^System\.exit\s*\(`)
 
 func leavingIfs(lang lexctx.Lang, content []byte) []leavingIf {
 	regions := lexctx.Classify(lang, content)
+	b := branches{lang: lang, leaves: leaves[lang]}
 	mask, text := blanked(content, regions, true), blanked(content, regions, false)
+	b.abort = lang == lexctx.LangPython && importsAbort.MatchString(mask) && !strings.Contains(mask, "def abort")
+	b.panic = lang == lexctx.LangGo && !strings.Contains(mask, "func panic")
 	switch lang {
 	case lexctx.LangPython, lexctx.LangRuby:
-		return indentedIfs(lang, text, mask)
+		return b.indentedIfs(text, mask)
 	case lexctx.LangJavaScript, lexctx.LangJava, lexctx.LangKotlin, lexctx.LangCSharp, lexctx.LangGo, lexctx.LangPHP,
 		lexctx.LangGroovy, lexctx.LangScala, lexctx.LangDart, lexctx.LangRust, lexctx.LangSwift:
-		return bracedIfs(text, mask)
+		return b.bracedIfs(text, mask)
 	}
 	return nil
 }
@@ -66,30 +92,47 @@ func blanked(content []byte, regions []lexctx.Region, strs bool) string {
 	return string(out)
 }
 
-// branchLeaves reports whether a branch's last statement leaves, or which variable
-// it sets to a literal.
-func branchLeaves(text, mask string) (literalFor string, ok bool) {
+// branches says when a branch of one file leaves.
+type branches struct {
+	lang         lexctx.Lang
+	leaves       *regexp.Regexp
+	abort, panic bool // the framework's abort, Go's own panic
+}
+
+// leave reports whether a branch's last statement leaves, or which variable it sets to
+// which literal.
+func (b *branches) leave(text, mask string) (set literalSet, ok bool) {
 	from, to := lastStatement(mask)
-	if leavesRe.MatchString(strings.TrimSpace(mask[from:to])) {
-		return "", true
+	last := strings.TrimSpace(mask[from:to])
+	if b.lang == lexctx.LangRuby && rubySometimes.MatchString(last) {
+		return literalSet{}, false
+	}
+	if b.leaves.MatchString(last) || b.abort && strings.HasPrefix(last, "abort(") || b.panic && strings.HasPrefix(last, "panic(") {
+		return literalSet{}, true
 	}
 	if m := literalSetRe.FindStringSubmatch(strings.TrimSpace(text[from:to])); m != nil {
-		return m[1], true
+		return literalSet{m[1], m[2]}, true
 	}
-	return "", false
+	return literalSet{}, false
 }
+
+// literalSet is a branch's `kind = "photo"`.
+type literalSet struct{ to, literal string }
 
 // lastStatement returns the span of the last statement at the top level of mask, up
 // to its end in the text, where a literal is blank in the mask. A
-// line that goes on with an operator (`.end()`) belongs to the one before it.
+// line that goes on with an operator (`.end()`) belongs to the one before it, and so does
+// the body of an `if (x)` without braces.
 func lastStatement(mask string) (from, to int) {
 	depth, start := 0, 0
+	bodyToCome := false
 	end := func(i int) {
 		if s := strings.TrimLeft(mask[start:i], " \t\r\n"); strings.TrimSpace(s) != "" {
-			if to == 0 || !strings.ContainsRune(".?:&|+-*/=,)", rune(s[0])) {
+			if to == 0 || !strings.ContainsRune(".?:&|+-*/=,)", rune(s[0])) && !bodyToCome {
 				from = i - len(s)
 			}
 			to = i
+			bodyToCome = headRe.MatchString(strings.TrimSpace(s))
 		}
 		start = i + 1
 	}
@@ -128,7 +171,7 @@ func closingBracket(mask string, open, limit int) int {
 }
 
 // bracedIfs reads the languages whose blocks are in braces, in one pass.
-func bracedIfs(text, mask string) []leavingIf {
+func (b *branches) bracedIfs(text, mask string) []leavingIf {
 	type block struct {
 		cases bool  // the body of a switch, whose cases have no braces
 		ifs   []int // guards standing directly in it
@@ -158,7 +201,7 @@ func bracedIfs(text, mask string) []leavingIf {
 			if here.cases || !keywordAt(mask, i, "if") || !startsStatement(text, mask, i) {
 				continue
 			}
-			if g, ok := bracedIf(text, mask, i, line); ok {
+			if g, ok := b.bracedIf(text, mask, i, line); ok {
 				here.ifs = append(here.ifs, len(out))
 				out = append(out, g)
 			}
@@ -217,7 +260,7 @@ func startsStatement(text, mask string, i int) bool {
 	return mask[p] == ']' || strings.IndexByte("'\"`>", text[p]) >= 0
 }
 
-func bracedIf(text, mask string, at, line int) (leavingIf, bool) {
+func (b *branches) bracedIf(text, mask string, at, line int) (leavingIf, bool) {
 	open := at + 2
 	for open < len(mask) && (mask[open] == ' ' || mask[open] == '\t') {
 		open++
@@ -271,16 +314,16 @@ func bracedIf(text, mask string, at, line int) (leavingIf, bool) {
 			}
 		}
 	}
-	literalFor, ok := branchLeaves(text[body:end], mask[body:end])
+	set, ok := b.leave(text[body:end], mask[body:end])
 	return leavingIf{
-		cond: text[from:to], or: "||", and: "&&", literalFor: literalFor,
+		cond: text[from:to], or: "||", and: "&&", set: set,
 		line: line + strings.Count(mask[at:end], "\n"),
 	}, ok
 }
 
 // indentedIfs reads Python, whose blocks are its indentation, and Ruby, where they
 // follow it by convention.
-func indentedIfs(lang lexctx.Lang, text, mask string) []leavingIf {
+func (b *branches) indentedIfs(text, mask string) []leavingIf {
 	type open struct{ indent, at int }
 	var out []leavingIf
 	var stack []open
@@ -307,10 +350,10 @@ func indentedIfs(lang lexctx.Lang, text, mask string) []leavingIf {
 		}
 		var g leavingIf
 		var ok bool
-		if lang == lexctx.LangRuby {
-			g, ok = rubyIf(text, mask, starts, l, indent)
+		if b.lang == lexctx.LangRuby {
+			g, ok = b.rubyIf(text, mask, starts, l, indent)
 		} else {
-			g, ok = pythonIf(text, mask, starts, l, indent)
+			g, ok = b.pythonIf(text, mask, starts, l, indent)
 		}
 		if ok {
 			stack = append(stack, open{indent, len(out)})
@@ -336,7 +379,7 @@ func bracketBalance(code string) int {
 	return n
 }
 
-func pythonIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
+func (b *branches) pythonIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
 	at := starts[l] + indent
 	if !keywordAt(mask, at, "if") {
 		return leavingIf{}, false
@@ -359,13 +402,13 @@ func pythonIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) 
 	}
 	g := leavingIf{cond: text[at+2 : colon], or: " or ", and: " and "}
 	var ok bool
-	g.line, g.literalFor, ok = indentedBranch(text, mask, starts, l, indent, colon+1)
+	g.line, g.set, ok = b.indentedBranch(text, mask, starts, l, indent, colon+1)
 	return g, ok
 }
 
 // indentedBranch reads the branch that starts at from, after the header that began
 // on line l, and returns the 1-based line it ends on.
-func indentedBranch(text, mask string, starts []int, l, indent, from int) (line int, literalFor string, ok bool) {
+func (b *branches) indentedBranch(text, mask string, starts []int, l, indent, from int) (line int, set literalSet, ok bool) {
 	for l+1 < len(starts) && starts[l+1] <= from {
 		l++
 	}
@@ -374,8 +417,8 @@ func indentedBranch(text, mask string, starts []int, l, indent, from int) (line 
 		end = starts[l+1] - 1
 	}
 	if strings.TrimSpace(mask[from:end]) != "" { // on the header's own line
-		literalFor, ok = branchLeaves(text[from:end], mask[from:end])
-		return l + 1, literalFor, ok
+		set, ok = b.leave(text[from:end], mask[from:end])
+		return l + 1, set, ok
 	}
 	depth, body, last, lastEnd := 0, -1, 0, 0
 	for j := l + 1; j < len(starts) && starts[j]-from < maxBranch; j++ {
@@ -404,15 +447,15 @@ func indentedBranch(text, mask string, starts []int, l, indent, from int) (line 
 		line, lastEnd = j+1, end
 	}
 	if body < 0 {
-		return 0, "", false
+		return 0, literalSet{}, false
 	}
 	// A deeper line after the last statement of the body is that statement's own
 	// body: `if strict:` does not leave, whatever stands in it.
-	literalFor, ok = branchLeaves(text[last:lastEnd], mask[last:lastEnd])
+	set, ok = b.leave(text[last:lastEnd], mask[last:lastEnd])
 	if strings.HasSuffix(strings.TrimSpace(firstLine(mask[last:lastEnd])), ":") {
 		ok = false
 	}
-	return line, literalFor, ok
+	return line, set, ok
 }
 
 func firstLine(s string) string {
@@ -422,7 +465,7 @@ func firstLine(s string) string {
 
 var rubyModifier = regexp.MustCompile(`\s(if|unless)\s`)
 
-func rubyIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
+func (b *branches) rubyIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
 	at, end := starts[l]+indent, len(mask)
 	if l+1 < len(starts) {
 		end = starts[l+1] - 1
@@ -438,7 +481,7 @@ func rubyIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
 			g.cond = "!(" + g.cond + ")"
 		}
 		var ok bool
-		g.line, g.literalFor, ok = indentedBranch(text, mask, starts, l, indent, end)
+		g.line, g.set, ok = b.indentedBranch(text, mask, starts, l, indent, end)
 		return g, ok
 	}
 	ms := rubyModifier.FindAllStringSubmatchIndex(mask[at:end], -1)
@@ -451,6 +494,6 @@ func rubyIf(text, mask string, starts []int, l, indent int) (leavingIf, bool) {
 		g.cond = "!(" + g.cond + ")"
 	}
 	var ok bool
-	g.literalFor, ok = branchLeaves(text[at:at+m[0]], mask[at:at+m[0]])
+	g.set, ok = b.leave(text[at:at+m[0]], mask[at:at+m[0]])
 	return g, ok
 }

@@ -38,7 +38,7 @@ func fixedListChecks(lang lexctx.Lang, content []byte) []fixedListCheck {
 			lists.text = blanked(content, lexctx.Classify(lang, content), false)
 		}
 		v, list, ok := lists.leftWith(&g)
-		if ok && (g.literalFor == "" || g.literalFor == v) {
+		if ok && (g.set.to == "" || g.set.to == v && lists.plain(g.set.literal)) {
 			v = strings.TrimPrefix(v, "$") // as the PHP extractor names it
 			out = append(out, fixedListCheck{taint.FixedValue{Line: g.line, Until: g.until, Var: v}, list})
 		}
@@ -274,6 +274,8 @@ func (l *literalLists) plain(s string) bool {
 		return !strings.Contains(s, "$")
 	case lexctx.LangRuby:
 		return !strings.Contains(s, "#{")
+	case lexctx.LangSwift:
+		return !strings.Contains(s, `\(`)
 	}
 	return true
 }

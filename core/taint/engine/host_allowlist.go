@@ -173,7 +173,7 @@ func pyTerm(t string) (v, prop string, ok bool) {
 func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
 	for _, g := range leavingIfs(lang, content) {
-		if g.literalFor != "" {
+		if g.set.to != "" {
 			continue
 		}
 		cond := strings.Join(strings.Fields(g.cond), " ")

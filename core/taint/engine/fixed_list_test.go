@@ -49,15 +49,15 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 	}{
 		{"python", "no check", "", "", true},
 		{"python", "inline set", "", "if kind not in {'photo', 'invoice'}:\n    raise ValueError('bad')", false},
-		{"python", "inline tuple", "", "if kind not in ('photo', 'invoice'):\n    abort(400)", false},
+		{"python", "inline tuple", "from flask import abort", "if kind not in ('photo', 'invoice'):\n    abort(400)", false},
 		{"python", "not … in", "", "if not kind in ['photo', 'invoice']:\n    return None", false},
 		{"python", "named", "KINDS = {'photo', 'invoice'}", "if kind not in KINDS:\n    log(kind)\n    raise ValueError('bad')", false},
 		{"python", "named, several lines", "KINDS = [\n    'photo',  # a picture\n    'invoice',\n]", "if kind not in KINDS:\n    raise ValueError('bad')", false},
 		{"python", "enum in the file", "class Kind(str, Enum):\n    PHOTO = 'photo'\n    INVOICE = 'invoice'\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", false},
 		{"python", "enum, bound first", "class Kind(Enum):\n    PHOTO = 'photo'\n\nKINDS = [k.value for k in Kind]", "if kind not in KINDS:\n    raise ValueError('bad')", false},
-		{"python", "missing or unknown", "", "if not kind or kind not in ('photo', 'invoice'):\n    abort(400)", false},
-		{"python", "given and unknown", "", "if kind is not None and kind not in ('photo', 'invoice'):\n    abort(400)", false},
-		{"python", "comparisons", "", "if kind != 'photo' and kind != 'invoice':\n    abort(400)", false},
+		{"python", "missing or unknown", "from flask import abort", "if not kind or kind not in ('photo', 'invoice'):\n    abort(400)", false},
+		{"python", "given and unknown", "from flask import abort", "if kind is not None and kind not in ('photo', 'invoice'):\n    abort(400)", false},
+		{"python", "comparisons", "from flask import abort", "if kind != 'photo' and kind != 'invoice':\n    abort(400)", false},
 		{"python", "replaced by a literal", "", "if kind not in ('photo', 'invoice'):\n    kind = 'photo'", false},
 		{"python", "on several lines", "", "if kind not in (\n    'photo',\n    'invoice',\n):\n    raise ValueError(\n        'bad',\n    )", false},
 		{"python", "in a try", "", "try:\n    if kind not in ('photo', 'invoice'):\n        raise ValueError('bad')\nexcept ValueError:\n    pass", true},
@@ -65,6 +65,10 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"python", "enum with a computed value", "class Kind(Enum):\n    PHOTO = os.environ['PHOTO']\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
 		{"python", "enum with one computed value", "class Kind(Enum):\n    PHOTO = 'photo'\n    MORE = os.environ['MORE']\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
 		{"python", "value of something else", "class Kind(Enum):\n    PHOTO = 'photo'\n", "if kind not in {j.value for k in Kind}:\n    raise ValueError('bad')", true},
+		{"python", "abort imported and defined", "from flask import abort\ndef abort(code):\n    log(code)\n", "if kind not in ('photo', 'invoice'):\n    abort(400)", true},
+		{"python", "abort of another module", "from tools import abort", "if kind not in ('photo', 'invoice'):\n    abort(400)", true},
+		{"python", "leaves only sometimes, on one line", "", "if kind not in ('photo', 'invoice'):\n    if strict: raise ValueError('bad')", true},
+		{"python", "gets another text", "", "if kind not in ('photo', 'invoice'):\n    kind = f'{other}'", true},
 		{"python", "goes on", "", "if kind not in ('photo', 'invoice'):\n    log('bad')", true},
 		{"python", "leaves only sometimes", "", "if kind not in ('photo', 'invoice'):\n    if strict:\n        raise ValueError('bad')", true},
 		{"python", "leaves in a nested function", "", "if kind not in ('photo', 'invoice'):\n    def f():\n        return None", true},
@@ -72,12 +76,12 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"python", "elif", "", "if strict:\n    pass\nelif kind not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
 		{"python", "and something else", "", "if strict and kind not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
 		{"python", "the other way round", "", "if kind in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
-		{"python", "comparisons with or", "", "if kind == 'photo' or kind == 'invoice':\n    abort(400)", true},
+		{"python", "comparisons with or", "", "if kind == 'photo' or kind == 'invoice':\n    raise ValueError('bad')", true},
 		{"python", "a part of it", "", "if kind[:5] not in ('photo', 'invoi'):\n    raise ValueError('bad')", true},
 		{"python", "changed for the check", "", "if kind.split('/')[0] not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
 		{"python", "another value", "", "if other not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
 		{"python", "another value gets a literal", "", "if kind not in ('photo', 'invoice'):\n    other = 'photo'", true},
-		{"python", "comparisons of two values", "", "if other != 'photo' and kind != 'invoice':\n    abort(400)", true},
+		{"python", "comparisons of two values", "", "if other != 'photo' and kind != 'invoice':\n    raise ValueError('bad')", true},
 		{"python", "set again", "", "if kind not in ('photo', 'invoice'):\n    raise ValueError('bad')\nkind = request.args.get('other')", true},
 		{"python", "in a comment", "", "# if kind not in ('photo', 'invoice'):\n#     raise ValueError('bad')", true},
 		{"python", "in a text", "", "x = '''\nif kind not in ('photo', 'invoice'):\n    raise ValueError('bad')\n'''", true},
@@ -108,6 +112,17 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"js", "later in a case of a switch", "function g(req) {\n  const kind = req.query.kind;\n  switch (req.query.mode) {\n    case 'a':\n      log(kind);\n      if (!['photo'].includes(kind)) { return; }\n      break;\n    case 'b':\n      exec('ls ' + kind);\n  }\n}", "if (!['photo'].includes(kind)) { return; }", true},
 		{"js", "else, if on the next line", "", "if (req.query.lax) {\n  log(kind);\n} else\n  if (!['photo'].includes(kind)) { return; }", true},
 		{"js", "parameter of an inner function", "function g(req) {\n  const kind = req.query.kind;\n  if (!['photo'].includes(kind)) { return; }\n  function run(kind) {\n    exec('ls ' + kind);\n  }\n  run(req.query.other);\n}", "if (!['photo'].includes(kind)) { return; }", true},
+		{"js", "next goes on", "", "if (!['photo'].includes(kind)) { next(new Error('bad')); }", true},
+		{"js", "next, returned", "", "if (!['photo'].includes(kind)) { return next(new Error('bad')); }", false},
+		{"js", "functions of its own", "function abort() {}\nfunction panic() {}\nfunction exit() {}\nfunction raise() {}\nfunction die() {}", "if (!['photo'].includes(kind)) { log('bad'); abort(); }", true},
+		{"js", "exit of its own", "function exit() {}", "if (!['photo'].includes(kind)) { exit(1); }", true},
+		{"js", "panic of its own", "function panic() {}", "if (!['photo'].includes(kind)) { panic('bad'); }", true},
+		{"js", "raise of its own", "function raise() {}", "if (!['photo'].includes(kind)) { raise('bad'); }", true},
+		{"js", "process.exit", "", "if (!['photo'].includes(kind)) { process.exit(1); }", false},
+		{"js", "leaves only sometimes, on two lines", "", "if (!['photo'].includes(kind)) {\n  if (strict)\n    return;\n}", true},
+		{"js", "leaves only in the other case", "", "if (!['photo'].includes(kind)) {\n  if (lax) {\n    log(kind);\n  } else\n    return;\n}", true},
+		{"js", "leaves in a loop", "", "if (!['photo'].includes(kind)) {\n  for (const x of xs)\n    return;\n}", true},
+		{"js", "leaves after a short if", "", "if (!['photo'].includes(kind)) {\n  if (strict)\n    log(kind);\n  return;\n}", false},
 		{"js", "in a comment", "", "/*\nif (!['photo'].includes(kind)) { return; }\n*/", true},
 		{"js", "in a callback", "", "later(() => {\n  if (!['photo'].includes(kind)) { return; }\n});", true},
 		{"js", "caught", "", "try {\n  if (!['photo'].includes(kind)) { throw new Error('bad'); }\n} catch (e) { log(e); }", true},
@@ -126,6 +141,8 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 
 		{"kotlin", "no check", "", "", true},
 		{"kotlin", "!in", "", "if (kind !in setOf(\"photo\", \"invoice\")) { throw IllegalArgumentException() }", false},
+		{"kotlin", "gets a literal", "", "if (kind !in setOf(\"photo\")) { kind = \"photo\" }", false},
+		{"kotlin", "gets a text with a place", "", "if (kind !in setOf(\"photo\")) { kind = \"$other\" }", true},
 		{"kotlin", "named, no braces", "val KINDS = listOf(\"photo\", \"invoice\")", "if (kind !in KINDS) return", false},
 		{"kotlin", "require in a when", "", "when (mode) {\n  \"a\" -> {\n    if (kind !in setOf(\"photo\")) { return }\n  }\n}", true},
 
@@ -133,6 +150,9 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"ruby", "unless", "KINDS = %w[photo invoice].freeze", "return head(:bad_request) unless KINDS.include?(kind)", false},
 		{"ruby", "raise if exclude", "KINDS = ['photo', 'invoice'].freeze", "raise ArgumentError if KINDS.exclude?(kind)", false},
 		{"ruby", "block", "", "unless ['photo', 'invoice'].include?(kind)\n  render plain: 'bad'\n  return\nend", false},
+		{"ruby", "leaves only sometimes", "", "unless ['photo'].include?(kind)\n  return if strict\nend", true},
+		{"ruby", "gets a literal", "", "unless ['photo'].include?(kind)\n  kind = 'photo'\nend", false},
+		{"ruby", "gets a text with a place", "", "unless ['photo'].include?(kind)\n  kind = \"#{params[:x]}\"\nend", true},
 		{"ruby", "only logs", "KINDS = %w[photo invoice].freeze", "logger.warn('bad') unless KINDS.include?(kind)", true},
 		{"ruby", "render goes on", "KINDS = %w[photo invoice].freeze", "render plain: 'bad' unless KINDS.include?(kind)", true},
 		{"ruby", "only in one case", "KINDS = %w[photo invoice].freeze", "if strict\n  return unless KINDS.include?(kind)\nend", true},
@@ -141,6 +161,8 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"php", "no check", "", "", true},
 		{"php", "in_array", "", "if (!in_array($kind, ['photo', 'invoice'], true)) { exit; }", false},
 		{"php", "in_array, named", "const KINDS = ['photo', 'invoice'];", "if (!in_array($kind, KINDS)) { http_response_code(400); die('bad'); }", false},
+		{"php", "gets a text with a place", "", "if (!in_array($kind, ['photo'], true)) { $kind = \"$other\"; }", true},
+		{"php", "abort of its own", "function abort() {}", "if (!in_array($kind, ['photo'], true)) { abort(); }", true},
 		{"php", "loose, with numbers", "", "if (!in_array($kind, ['1', 'invoice'])) { exit; }", true},
 		{"php", "loose comparison with a number", "", "if ($kind != '1' && $kind != 'invoice') { return; }", true},
 		{"php", "comparisons", "", "if ($kind !== 'photo' && $kind !== 'invoice') { return; }", false},
@@ -158,6 +180,10 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"go", "comparisons", "", "if kind != \"photo\" && kind != \"invoice\" {\n\treturn\n}", false},
 		{"go", "map that grows", "var kinds = map[string]bool{\"photo\": true}\n\nfunc add(k string) { kinds[k] = true }", "if !kinds[kind] {\n\treturn\n}", true},
 		{"go", "only in one case", "var kinds = []string{\"photo\"}", "if strict {\n\tif !slices.Contains(kinds, kind) {\n\t\treturn\n\t}\n}", true},
+		{"go", "panic", "", "if !slices.Contains([]string{\"photo\"}, kind) {\n\tpanic(\"bad\")\n}", false},
+		{"go", "functions of its own", "func abort() {}\n\nfunc exit() {}", "if !slices.Contains([]string{\"photo\"}, kind) {\n\tabort()\n}", true},
+		{"go", "exit of its own", "func exit() {}", "if !slices.Contains([]string{\"photo\"}, kind) {\n\texit()\n}", true},
+		{"go", "panic of its own", "func panic(s string) {}", "if !slices.Contains([]string{\"photo\"}, kind) {\n\tpanic(\"bad\")\n}", true},
 		{"go", "goes on", "var kinds = []string{\"photo\"}", "if !slices.Contains(kinds, kind) {\n\tlog.Print(\"bad\")\n}", true},
 	} {
 		t.Run(c.lang+"/"+c.name, func(t *testing.T) {
@@ -192,6 +218,22 @@ func TestLookingUpListsReadsAFileOnce(t *testing.T) {
 		}
 		if most := 40*len(src) + 3000*longestList; l.read == 0 || l.read > most {
 			t.Errorf("%s: read %d bytes of a file of %d, want at most %d", name, l.read, len(src), most)
+		}
+	}
+}
+
+// A text with a place for a value is no literal, in each language's own writing.
+func TestATextWithAPlaceIsNoLiteral(t *testing.T) {
+	for lang, text := range map[lexctx.Lang]string{
+		lexctx.LangKotlin: `"$x"`, lexctx.LangPHP: `"$x"`, lexctx.LangGroovy: `"$x"`, lexctx.LangDart: `'$x'`,
+		lexctx.LangRuby: `"#{x}"`, lexctx.LangSwift: `"\(x)"`,
+	} {
+		l := literalLists{lang: lang}
+		if l.plain(text) {
+			t.Errorf("%v: %s passes for a literal", lang, text)
+		}
+		if !l.plain(`"x"`) {
+			t.Errorf("%v: a plain text does not pass for a literal", lang)
 		}
 	}
 }
