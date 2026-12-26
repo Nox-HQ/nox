@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A user's value placed in a text is followed in Kotlin and C#** ([#1455](https://github.com/Nox-HQ/nox/issues/1455)). `"… where a = '$to'"` and `$"… where a = '{to}'"` hid the value from the taint rules; joined with `+` it was reported. This holds for SQL, commands, paths and addresses, and for raw and verbatim texts.
 - **A value used both cleaned and raw counts as raw** ([#1524](https://github.com/Nox-HQ/nox/issues/1524)). `echo htmlspecialchars($p) . $p` and `q = quote(p) + p` were not reported, as one cleaning call counted for the whole statement. Each place a value stands in is now judged by itself.
 - **A value made a number by its own method is clean where it stands** ([#1512](https://github.com/Nox-HQ/nox/issues/1512)). `"… id = " + id.toInt()` was an injection in Kotlin, as were `toInteger()` in Groovy and `to_i` in Ruby.
+- **Go: a value from the query is followed when it is written straight into the call** ([#1459](https://github.com/Nox-HQ/nox/issues/1459), [#1504](https://github.com/Nox-HQ/nox/issues/1504)). `http.Get(r.URL.Query().Get("u"))` was missed, for every taint rule and for calls of helpers; with a variable in between it was found. Requests of an `http.Client` and `http.PostForm` count for TAINT-006 now.
+- **Rust: `Path::new` is no value from a web request** ([#1466](https://github.com/Nox-HQ/nox/issues/1466)). A program run from a path of the file system was reported as command injection. Request types written with their full name, such as `axum::extract::Path`, are recognised now.
 
 ## [1.75.0] - 2026-12-26
 
