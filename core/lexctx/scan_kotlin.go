@@ -12,17 +12,16 @@ package lexctx
 //     whose matching `*/` does NOT close the outer one; scanKotlinBlockComment
 //     tracks depth so commented-out code containing `/*`…`*/` is fully consumed.
 //
-//   - Strings: ordinary `"..."` with backslash escapes (`\"`, `\\`) and `$var` /
-//     `${expr}` string TEMPLATES. The template markers do not end the string —
-//     the whole literal (interpolation holes included) is one string region,
-//     which is the safe degrade: an expression inside `${...}` is treated as
-//     string, never revealing a spurious code match. An ordinary string is closed
-//     at the matching unescaped `"` or defensively at a newline (a Kotlin ordinary
+//   - Strings: ordinary `"..."` with backslash escapes (`\"`, `\\`, `\$`) and
+//     values, `$name` and `${expr}`. The name or expression is code, the text and
+//     the markers around it are string (#1455). An ordinary string is closed at
+//     the matching unescaped `"` or defensively at a newline (a Kotlin ordinary
 //     string may not span a line), so a runaway quote cannot swallow real code.
 //
 //   - Raw strings `"""..."""`: opened and closed by a run of three `"`, may span
 //     many lines, and process NO escapes — a backslash and a `//` are literal and
-//     a single interior `"` (or a pair) does not close the literal. This is the
+//     a single interior `"` (or a pair) does not close the literal. Values are
+//     placed in them as in ordinary strings. This is the
 //     usual carrier of a base64/data-URI blob or a multi-line SQL string.
 //
 //   - Char literals `'x'` with backslash escapes, closed at the matching `'` or
@@ -34,6 +33,7 @@ func scanKotlin(content []byte) []Region {
 	var b regionBuilder
 	i := 0
 	n := len(content)
+	var open []kotlinText // the texts whose ${ } the scan is in, the innermost last
 	for i < n {
 		c := content[i]
 		switch {
@@ -48,13 +48,21 @@ func scanKotlin(content []byte) []Region {
 			b.emit(i, end, KindComment)
 			i = end
 		case c == '"' && i+2 < n && content[i+1] == '"' && content[i+2] == '"':
-			end := scanKotlinRawString(content, i+3)
-			b.emit(i, end, KindString)
-			i = end
+			i = scanKotlinText(content, i, i+3, kotlinText{raw: true}, &open, &b)
 		case c == '"':
-			end := scanKotlinInterpreted(content, i)
-			b.emit(i, end, KindString)
-			i = end
+			i = scanKotlinText(content, i, i+1, kotlinText{}, &open, &b)
+		case c == '{' && len(open) > 0:
+			open[len(open)-1].depth++
+			b.emit(i, i+1, KindCode)
+			i++
+		case c == '}' && len(open) > 0 && open[len(open)-1].depth > 0:
+			open[len(open)-1].depth--
+			b.emit(i, i+1, KindCode)
+			i++
+		case c == '}' && len(open) > 0:
+			t := open[len(open)-1]
+			open = open[:len(open)-1]
+			i = scanKotlinText(content, i, i+1, t, &open, &b)
 		case c == '\'':
 			end := scanKotlinChar(content, i)
 			b.emit(i, end, KindString)
@@ -95,43 +103,50 @@ func scanKotlinBlockComment(content []byte, bodyStart int) int {
 	return n
 }
 
-// scanKotlinInterpreted returns the offset just past an ordinary string literal
-// `"..."` opening at content[start]. Backslash escapes are honored (`\"`, `\\`).
-// `$var` / `${expr}` template markers do NOT end the string — the whole literal
-// stays one string region. A newline ends the scan because an ordinary Kotlin
-// string may not span a line, so a runaway quote cannot swallow real code.
-func scanKotlinInterpreted(content []byte, start int) int {
-	n := len(content)
-	i := start + 1
-	for i < n {
-		switch content[i] {
-		case '\\':
-			i += 2
-			continue
-		case '"':
-			return i + 1
-		case '\n':
-			return i
-		}
-		i++
-	}
-	return n
+// kotlinText is a string literal: raw is `"""`, depth counts the braces open in the
+// expression of its `${ }`.
+type kotlinText struct {
+	raw   bool
+	depth int
 }
 
-// scanKotlinRawString returns the offset just past a triple-quoted raw string
-// literal whose body begins at bodyStart (the byte after the opening `"""`). Raw
-// strings process NO escapes — a backslash is an ordinary byte — and are closed
-// by the first run of three `"`; a single or double interior `"` is literal. They
-// may span multiple lines. An unterminated raw string runs to EOF.
-func scanKotlinRawString(content []byte, bodyStart int) int {
+// scanKotlinText classifies a string literal, or the rest of one after a `${ }`. Its
+// opening is at from, its text at i. It returns the offset past the literal, or past
+// a `${`: the literal is then added to open, and the scan goes on with code.
+//
+// An ordinary string honors escapes and ends at a newline at the latest. A raw one
+// has no escapes, may span lines, and is closed by the first run of three `"`.
+func scanKotlinText(content []byte, from, i int, t kotlinText, open *[]kotlinText, b *regionBuilder) int {
 	n := len(content)
-	i := bodyStart
 	for i < n {
-		if content[i] == '"' && i+2 < n && content[i+1] == '"' && content[i+2] == '"' {
+		switch c := content[i]; {
+		case c == '\\' && !t.raw:
+			i++ // what is escaped is text
+		case c == '\n' && !t.raw:
+			b.emit(from, i, KindString)
+			return i
+		case c == '"' && !t.raw:
+			b.emit(from, i+1, KindString)
+			return i + 1
+		case c == '"' && i+2 < n && content[i+1] == '"' && content[i+2] == '"':
+			b.emit(from, i+3, KindString)
 			return i + 3
+		case c == '$' && i+1 < n && content[i+1] == '{':
+			b.emit(from, i+2, KindString)
+			*open = append(*open, kotlinText{raw: t.raw})
+			return i + 2
+		case c == '$' && i+1 < n && asciiIdentStart(content[i+1]):
+			b.emit(from, i+1, KindString)
+			from = i + 1
+			for i+1 < n && asciiIdentPart(content[i+1]) {
+				i++
+			}
+			b.emit(from, i+1, KindCode)
+			from = i + 1
 		}
 		i++
 	}
+	b.emit(from, n, KindString)
 	return n
 }
 
