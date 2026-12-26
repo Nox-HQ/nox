@@ -1,0 +1,139 @@
+package ai
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nox-hq/nox/core/discovery"
+)
+
+func reports(t *testing.T, rule, name, src string) bool {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), filepath.Base(name))
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := NewAnalyzer().ScanArtifacts(t.Context(), []discovery.Artifact{{Path: name, AbsPath: path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found.Findings() {
+		if f.RuleID == rule {
+			return true
+		}
+	}
+	return false
+}
+
+// What a call logs is a value, not a word in its text (#1487, #1488, #1520).
+func TestWhatALogCallHolds(t *testing.T) {
+	const goFile = "package a\n\nfunc other(w io.Writer) {}\n\nfunc f(p *strings.Builder, w io.Writer, c Case, n int) {\n\tvar b strings.Builder\n\tbuf := &bytes.Buffer{}\n\tBODY\n}\n"
+	for _, c := range []struct {
+		rule, name, line string
+		want             bool
+	}{
+		// A hint names the variable, a value is read by its name.
+		{"AI-007", "a.go", `fmt.Println("no provider. Set OPENAI_API_KEY or ANTHROPIC_API_KEY to use one.")`, false},
+		{"AI-007", "a.py", `print("Set OPENAI_API_KEY to use this.")`, false},
+		{"AI-007", "a.go", `fmt.Println(os.Getenv("OPENAI_API_KEY"))`, true},
+		{"AI-007", "a.py", `print(os.environ["OPENAI_API_KEY"])`, true},
+		{"AI-007", "a.py", `print(cfg["api_key"])  # openai_api_key`, true},
+		{"AI-007", "a.py", `print(key, "is the openai_api_key")`, true},
+		{"AI-007", "a.py", `print(f"openai_api_key={key}")`, true},
+		{"AI-007", "a.py", `print("openai_api_key: " + key)`, true},
+		{"AI-007", "a.go", `fmt.Println(openai_api_key)`, true},
+		{"AI-006", "a.py", `log.info(data["prompt"])`, true},
+		{"AI-006", "a.py", `log.info(data.get("prompt"))`, true},
+		{"AI-006", "a.py", `log.info(red("no prompt given"))`, false},
+		{"AI-006", "a.py", `log.info("no prompt given")`, false},
+
+		{"AI-006", "a.py", `log.info(name(1), "prompt")`, false},
+
+		// Counts.
+		{"AI-006", "a.go", `fmt.Fprintf(w, "first prompt after a start: %d\n", n)`, false},
+		{"AI-006", "a.go", `fmt.Printf("prompt %d of %5d, %.1f%%\n", n, n, x)`, false},
+		{"AI-006", "a.go", `fmt.Printf("prompt %d: %s\n", n, c.Text)`, true},
+		{"AI-006", "a.go", `fmt.Printf("%s is prompt %d\n", c.Text, n)`, true},
+		{"AI-006", "a.go", `fmt.Printf("prompt %x\n", c.Text)`, true},
+		{"AI-006", "a.go", `fmt.Printf("prompt %v\n", c.Text)`, true},
+		{"AI-006", "a.go", `fmt.Println("prompt %d", c.Text)`, true},
+		{"AI-006", "a.go", `fmt.Printf("prompt: %s\n", prompt)`, true},
+		{"AI-006", "a.py", `print("prompt %d", text)`, true},
+
+		// A text put together in memory.
+		{"AI-006", "a.go", `fmt.Fprintf(&b, "prompt %s", c.Text)`, false},
+		{"AI-006", "a.go", `fmt.Fprintln(buf, "prompt", c.Text)`, false},
+		{"AI-006", "a.go", `fmt.Fprintf(p, "prompt %s", c.Text)`, false},
+		{"AI-006", "a.go", `s := fmt.Sprintf("prompt %s", c.Text)`, false},
+		{"AI-006", "a.go", `fmt.Fprintf(w, "prompt %s", c.Text)`, true},
+		{"AI-006", "a.go", `fmt.Fprintf(os.Stdout, "prompt %s", c.Text)`, true},
+		{"AI-006", "a.go", "b := os.Stdout\n\tfmt.Fprintf(b, \"prompt %s\", c.Text)", true},
+		{"AI-006", "a.go", "}\n\nfunc g(b io.Writer) {\n\tfmt.Fprintf(b, \"prompt %s\", c.Text)", true},
+		{"AI-006", "a.go", `log.Println(p, "prompt", c.Text)`, true},
+		{"AI-006", "a.go", "}\n\nfunc g() {\n\tfmt.Fprintf(b, \"prompt %s\", c.Text)", true},
+		{"AI-006", "a.go", "xw := &strings.Builder{}\n\tfmt.Fprintf(w, \"prompt %s\", c.Text)", true},
+		{"AI-006", "a.go", `log.Print(fmt.Sprintf("prompt %s", c.Text))`, true},
+		{"AI-006", "a.go", "slog.Info(\n\t\tfmt.Sprintf(\"prompt %s\", c.Text))", true},
+		{"AI-006", "a.go", "slog.Info(\"x\",\n\t\tfmt.Sprintf(\"prompt %s\", c.Text))", true},
+	} {
+		src := c.line + "\n"
+		if strings.HasSuffix(c.name, ".go") {
+			src = strings.Replace(goFile, "BODY", c.line, 1)
+		}
+		if got := reports(t, c.rule, c.name, src); got != c.want {
+			t.Errorf("%s: %s: reported %v, want %v", c.rule, c.line, got, c.want)
+		}
+	}
+}
+
+// A sentence in a document is no code (#1469).
+func TestASentenceInADocument(t *testing.T) {
+	const (
+		trace   = "The stacktrace is written into the HTTP response."
+		vectors = "Embedding leakage: a secret or api_key lands in a vector store."
+		modify  = "The agent can self-modify its rules."
+		output  = "Never eval(prompt) in a tool."
+	)
+	for _, c := range []struct {
+		rule, path, src string
+		want            bool
+	}{
+		{"AI-013", "README.md", trace, false},
+		{"AI-013", "docs/a.rst", trace, false},
+		{"AI-013", "docs/a.adoc", trace, false},
+		{"AI-013", "README.md", "```python\nstacktrace = f(); return stacktrace\n```\n", false},
+		{"AI-013", "app.py", "return_value = traceback.format_exc(); send(return_value)\n", true},
+		{"AI-013", "app_test.py", "x = traceback.format_exc(); send(x)\n", true},
+		{"AI-038", "README.md", vectors, false},
+		{"AI-038", "app.py", "embedding = {'api_key': k, 'vector': v}\n", true},
+		{"AI-007", "README.md", "Run print(openai_api_key) to see it.", false},
+		{"AI-049", "README.md", output, false},
+		{"AI-049", "app.py", "eval(prompt)\n", true},
+		{"AI-045", "README.md", modify, false},
+		{"AI-045", "docs/PROMPTS/x.md", modify, true},
+		{"AI-045", "CLAUDE.md", modify, true},
+		{"AI-045", "sub/AGENTS.md", modify, true},
+		{"AI-045", ".claude/rules/x.md", modify, true},
+		{"AI-045", "review.prompt.md", modify, true},
+		{"AI-045", "agent.yaml", "agent: self-update\n", true},
+	} {
+		if got := reports(t, c.rule, c.path, c.src); got != c.want {
+			t.Errorf("%s in %s: %q: reported %v, want %v", c.rule, c.path, c.src, got, c.want)
+		}
+	}
+}
+
+// Nox's own README explains these weaknesses and has none of them.
+func TestNoxReadmeIsNoAIFinding(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"AI-007", "AI-013", "AI-038", "AI-045", "AI-049"} {
+		if reports(t, rule, "README.md", string(src)) {
+			t.Errorf("%s reports nox's own README", rule)
+		}
+	}
+}

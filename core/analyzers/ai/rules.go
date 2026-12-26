@@ -1,7 +1,9 @@
 package ai
 
 import (
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -1348,14 +1350,33 @@ func applyAINoiseGlobs(out []*rules.Rule) {
 	}
 	globs := []string{
 		"*_test.go", "*_test.py", "*.test.ts", "*.test.js", "*.spec.ts", "*.spec.js", "testdata/*",
-		"*.md", "*.mdx", "*.markdown", "*.rst",
 	}
+	// These look for a few words on a line, in code. In a document that line is a
+	// sentence, or an example in a code block, which runs no more than the sentence does
+	// (#1469). In tests they count.
+	words := map[string]bool{"AI-007": true, "AI-013": true, "AI-038": true, "AI-049": true}
 	for _, r := range out {
 		if noisy[r.ID] {
 			r.IgnoreFilePatterns = append(r.IgnoreFilePatterns, globs...)
 		}
+		if noisy[r.ID] || words[r.ID] {
+			r.IgnoreFilePatterns = append(r.IgnoreFilePatterns, documents...)
+		}
 	}
 }
+
+// documents are files of text for people, and agentFiles those among them, by their
+// name, that instruct an agent.
+var (
+	documents  = []string{"*.md", "*.mdx", "*.markdown", "*.rst", "*.adoc"}
+	agentFiles = regexp.MustCompile(`(?i)(?:^|/)(?:claude|agents|gemini|skill|copilot-instructions|[^/]*prompt[^/]*|[^/]*instructions)\.(?:md|mdx|markdown)$|(?:^|/)(?:\.claude|\.cursor|\.github/(?:agents|prompts|instructions|chatmodes)|prompts|agents|skills|commands)/`)
+)
+
+func isDocument(path string) bool {
+	return slices.ContainsFunc(documents, func(glob string) bool { return strings.HasSuffix(strings.ToLower(path), glob[1:]) })
+}
+
+func instructsAnAgent(path string) bool { return agentFiles.MatchString(filepath.ToSlash(path)) }
 
 // applyMCPProsePrecision hardens the MCP prose rules against false positives
 // (task-73). These rules scan general source and would otherwise fire on code
