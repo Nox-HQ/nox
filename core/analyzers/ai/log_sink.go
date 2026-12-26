@@ -1,6 +1,9 @@
 package ai
 
 import (
+	"bytes"
+	"regexp"
+
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 )
@@ -11,6 +14,9 @@ import (
 // running off the end of a 2 MB file to decide one match is not worth it, and
 // keeping is the safe direction.
 const maxLogCallScan = 4096
+
+// maxDeclarationScan bounds the search for where a writer is declared.
+const maxDeclarationScan = 1 << 16
 
 // logsOnlyConstantText reports whether an AI-006 match is a log call that
 // formats a constant sentence which merely contains the word "prompt" (or
@@ -48,6 +54,11 @@ const maxLogCallScan = 4096
 // all-code region for it, the noun then reads as code, and the match is kept.
 // That is lexctx's graceful-degrade contract, and it means this filter can only
 // ever remove matches whose text is provably constant.
+//
+// Text can name a value all the same: in log.info(data["prompt"]) and
+// print(os.environ["OPENAI_API_KEY"]) it is the key by which the value is read. Such a
+// match is kept. AI-007 uses this too; there, a value before the noun also counts, as in
+// print(key, "is the api_key").
 func logsOnlyConstantText(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
 	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
 	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
@@ -70,7 +81,116 @@ func logsOnlyConstantText(lang lexctx.Lang, content []byte, f *findings.Finding)
 	if closing < 0 || closing <= end {
 		return false
 	}
-	return !hasCodeWordByte(regions, content, end, closing)
+	if readsByKey(regions, content, open, end) {
+		return false
+	}
+	if f.RuleID == "AI-007" && hasCodeWordByte(regions, content, open+1, end) {
+		return false
+	}
+	return !hasCodeWordByte(regions, content, end, closing) || formatsNumbersOnly(regions, content, open, end)
+}
+
+var (
+	// keyRe is a string of one word, as a key is written.
+	keyRe = regexp.MustCompile("^[\"'`][\\w.-]+[\"'`]$")
+	// numberFormatRe is a printf format that writes nothing but numbers and truth values.
+	numberFormatRe = regexp.MustCompile("^[\"`](?:[^%]|%%|%[-+# 0]*\\d*(?:\\.\\d+)?[dfFgGeEt])*[\"`]$")
+	formatCallRe   = regexp.MustCompile(`[A-Za-z]f$`)
+	intoTextRe     = regexp.MustCompile(`(?i)(?:^|\.)v?sn?print(?:f|ln)?$`)
+	writeCallRe    = regexp.MustCompile(`(?:^|\.)Fprint(?:f|ln)?$`)
+	writerRe       = regexp.MustCompile(`^\s*&?([A-Za-z_]\w*)\s*,`)
+	// memoryWriterRe is what follows the name of a writer that keeps its text in memory.
+	memoryWriterRe = regexp.MustCompile(`^\s*(?::?=\s*(?:&|new\(\s*)?|\*?\s*)(?:strings\.Builder|bytes\.(?:Buffer|NewBuffer(?:String)?))\b`)
+	// declaredRe is what follows a name that is declared or set.
+	declaredRe = regexp.MustCompile(`^\s*(?::?=[^=]|\*?[A-Za-z_]\w*(?:\.\w+)?\s*[,)=\n])`)
+)
+
+// readsByKey reports whether the string that ends the match is a key: one word, in a
+// bracket of its own inside the call. A sentence there, as in red("no prompt given"), is
+// only text.
+func readsByKey(regions []lexctx.Region, content []byte, open, end int) bool {
+	i := lexctx.RegionAt(regions, end-1)
+	if i < 0 || !keyRe.Match(content[regions[i].Start:regions[i].End]) {
+		return false
+	}
+	depth := 0
+	for at := regions[i].Start - 1; at > open; at-- {
+		if lexctx.KindAt(regions, at) != lexctx.KindCode {
+			continue
+		}
+		switch content[at] {
+		case ')', ']':
+			depth++
+		case '(', '[':
+			if depth == 0 {
+				return true
+			}
+			depth--
+		}
+	}
+	return false
+}
+
+// formatsNumbersOnly reports whether the match ends in the format of a printf call that
+// writes only numbers: a count of prompts is no prompt (#1520).
+func formatsNumbersOnly(regions []lexctx.Region, content []byte, open, end int) bool {
+	i := lexctx.RegionAt(regions, end-1)
+	return i >= 0 && formatCallRe.Match(callee(content, open)) && numberFormatRe.Match(content[regions[i].Start:regions[i].End])
+}
+
+// callee returns the name of the call whose bracket is at open.
+func callee(content []byte, open int) []byte {
+	from := open
+	for from > 0 && (isWordByte(content[from-1]) || content[from-1] == '.') {
+		from--
+	}
+	return content[from:open]
+}
+
+// staysInMemory reports whether an AI-006 match is a call that puts a text together and
+// writes it nowhere: Sprintf (#1520), or Fprintf into a strings.Builder or a bytes.Buffer
+// (#1488). A Sprintf that is itself an argument may be one of a log call.
+func staysInMemory(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
+	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
+	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
+	if end <= start || end > len(content) {
+		return false
+	}
+	regions := lexctx.Classify(lang, content)
+	open := codeIndexOfByte(regions, content, start, end, '(')
+	if open < 0 {
+		return false
+	}
+	name := callee(content, open)
+	if intoTextRe.Match(name) {
+		before := bytes.TrimRight(content[:open-len(name)], " \t\r\n")
+		return len(before) == 0 || before[len(before)-1] != '(' && before[len(before)-1] != ','
+	}
+	if !writeCallRe.Match(name) {
+		return false
+	}
+	m := writerRe.FindSubmatch(content[open+1 : min(open+100, len(content))])
+	if m == nil {
+		return false
+	}
+	// The writer's last declaration before the call, in the same function.
+	from := max(0, open-maxDeclarationScan)
+	within := content[max(from, bytes.LastIndex(content[:open], []byte("\nfunc "))):open]
+	for at := len(within); ; {
+		if at = bytes.LastIndex(within[:at], m[1]); at < 0 {
+			return false
+		}
+		after := within[at+len(m[1]):]
+		if at > 0 && (isWordByte(within[at-1]) || within[at-1] == '.') || len(after) == 0 || isWordByte(after[0]) {
+			continue
+		}
+		if memoryWriterRe.Match(after) {
+			return true
+		}
+		if declaredRe.Match(after) {
+			return false
+		}
+	}
 }
 
 // codeIndexOfByte returns the offset of the first occurrence of b in

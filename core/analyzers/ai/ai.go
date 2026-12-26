@@ -442,9 +442,21 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		// (CWE-532). A call whose arguments are all constant text logs no
 		// value at all, so the word "prompt" in its message is a sentence,
 		// not a leak — see logsOnlyConstantText.
-		if results[i].RuleID == "AI-006" && logsOnlyConstantText(lang, content, &results[i]) {
+		if (results[i].RuleID == "AI-006" || results[i].RuleID == "AI-007") && logsOnlyConstantText(lang, content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"every argument to the logging call is constant text, so the call logs no value and there is no prompt to leak")
+			continue
+		}
+		if results[i].RuleID == "AI-006" && staysInMemory(lang, content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the call puts a text together in memory and writes it nowhere")
+			continue
+		}
+		// AI-045 is about an agent, also in the files that instruct one. In any other
+		// document its words are a sentence (#1469).
+		if results[i].RuleID == "AI-045" && isDocument(artifact.Path) && !instructsAnAgent(artifact.Path) {
+			a.refute(candidate, evidence.KindHeuristic,
+				"the words are a sentence in a document that instructs no agent")
 			continue
 		}
 		// The lexical check above sees text, not meaning: an argument that
