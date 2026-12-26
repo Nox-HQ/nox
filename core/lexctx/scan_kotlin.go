@@ -135,10 +135,10 @@ func scanKotlinText(content []byte, from, i int, t kotlinText, open *[]kotlinTex
 			b.emit(from, i+2, KindString)
 			*open = append(*open, kotlinText{raw: t.raw})
 			return i + 2
-		case c == '$' && i+1 < n && asciiIdentStart(content[i+1]):
+		case c == '$' && i+1 < n && (asciiIdentStart(content[i+1]) || content[i+1] >= 0x80):
 			b.emit(from, i+1, KindString)
 			from = i + 1
-			for i+1 < n && asciiIdentPart(content[i+1]) {
+			for i+1 < n && (asciiIdentPart(content[i+1]) || content[i+1] >= 0x80) {
 				i++
 			}
 			b.emit(from, i+1, KindCode)

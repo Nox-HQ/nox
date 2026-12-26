@@ -74,6 +74,8 @@ type stmtDraft struct {
 	// beside: see taint.Statement.Beside.
 	beside []string
 	text   string // see taint.Statement.Text
+	// fixedHost: see taint.Statement.FixedHost.
+	fixedHost bool
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`

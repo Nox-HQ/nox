@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -284,7 +285,10 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 	st.assigns = ex.primaryLHS(lhs)
 	st.conditional = ex.cond > 0
 	st.beside = goBeside(rhs)
-	st.text = strings.Join(textsWithCalls(rhs), ", ")
+	if texts := textsWithCalls(rhs); texts != nil {
+		st.text = strings.Join(texts, ", ")
+		st.fixedHost = slices.ContainsFunc(rhs, func(e ast.Expr) bool { return fixedHostRe.MatchString(types.ExprString(e)) })
+	}
 
 	ex.collectExprs(&st, rhs)
 	ex.roles.canonStmt(&st)

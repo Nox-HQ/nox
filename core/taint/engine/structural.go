@@ -141,6 +141,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
+		FixedHost:    d.fixedHost,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {

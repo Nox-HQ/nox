@@ -163,6 +163,13 @@ func (c code) partOfAnother(i int) bool {
 	return isIdent(c.mask[i-1]) || c.mask[i-1] == '.' && !strings.HasSuffix(c.mask[:i], "..")
 }
 
+// placedInText reports whether the name at start is a value that a string places
+// in its text, as in "job $id" and $"job {id}".
+func (c code) placedInText(start int) bool {
+	i := len(strings.TrimRight(c.text[:start], " \t")) - 1
+	return i >= 0 && (c.text[i] == '$' || c.text[i] == '{') && c.mask[i] == ' '
+}
+
 // reads reports whether the name from start to end is plainly only read.
 func (c code) reads(start, end int) bool {
 	if c.lang == lexctx.LangJavaScript && strings.HasSuffix(c.mask[:start], "...") {
@@ -179,6 +186,9 @@ func (c code) reads(start, end int) bool {
 		return true
 	}
 	if strings.HasPrefix(after, ".") {
+		return true
+	}
+	if c.placedInText(start) {
 		return true
 	}
 	before := c.before(start)

@@ -64,6 +64,8 @@ type Statement struct {
 	// Text is the same for an extractor that carries no Expr (Go), and only of an
 	// expression with a call.
 	Text string
+	// FixedHost says that the assigned value holds the text of an address up to its path.
+	FixedHost bool
 	// Beside are the variables whose own text goes into the assigned value, outside
 	// every call that does not hand its argument on: `o.tool() + to` lists to,
 	// `o.find(to)` doesn't. Set by an extractor that carries no Expr; nil when unknown.

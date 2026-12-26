@@ -133,6 +133,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	}
 	if st.assigns != "" {
 		st.expr = exprCode
+		st.fixedHost = fixedHostRe.MatchString(ll.raw)
 		// Read from the whole line, not the aligned RHS: the RHS is the TRIMMED
 		// code view, and a literal is blank there, so a leading or trailing
 		// literal -- the "SELECT ..." of `q = "SELECT ..." + id` -- is trimmed
