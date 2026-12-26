@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One HTTP 503 of the plugin registry no longer ends `nox plugin install`** ([#1453](https://github.com/Nox-HQ/nox/issues/1453)). The index, the archive and the signature are asked for up to three times after 429, 502, 503, 504, a timeout or a dropped connection, with a growing pause or the one `Retry-After` names. After a minute no further attempt starts. Other answers, such as 404, and a wrong checksum or signature are final, as before.
 - **A value checked against a fixed list is no longer followed by the taint rules** ([#1454](https://github.com/Nox-HQ/nox/issues/1454)). After `if kind not in {"photo", "invoice"}: raise …`, the value is one of the program's own literals. Read in Python, JavaScript/TypeScript, Java, Kotlin, C#, Go, PHP and Ruby, inline or as a named list, and only up to the end of the block the check stands in. A list that can hold anything else, a check that doesn't leave, and a part or a changed copy of the value are reported as before.
 - **A host check that doesn't always run no longer silences TAINT-006** ([#1471](https://github.com/Nox-HQ/nox/issues/1471)). In JavaScript and Python, `if (strict) { if (u.hostname !== …) return; }` counted for the whole function, and so did a check in a comment.
 
