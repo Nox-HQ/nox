@@ -59,7 +59,7 @@ coverage.
 
 ```bash
 # 1. Install nox.
-brew install felixgeelhaar/tap/nox    # or: download release archive
+brew install --cask felixgeelhaar/tap/nox    # or: download release archive
 
 # 2. Run a baseline scan.
 nox scan . --output nox-out
