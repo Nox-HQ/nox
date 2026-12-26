@@ -1,0 +1,246 @@
+package engine
+
+import (
+	"cmp"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/taint"
+)
+
+// A value may stand in a call more than once: escape(p) + p. Each mention is judged
+// by itself, and one that is raw makes the value raw (#1524). A cleaning call around a
+// value counts already (inlineSanitized); a method of the value that makes a number of
+// it, p.toInt(), counts here (#1512).
+
+type mentionKind int
+
+const (
+	mentionUnclear   mentionKind = iota // also in a cleaning call, whose result may be undone
+	mentionRaw                          // part of the text, as it is
+	mentionNumber                       // made a number
+	mentionCondition                    // only asked about: p ? a : b
+)
+
+// toNumber are methods that make a number of a text, or fail.
+// What they clear is up to the catalog.
+var toNumber = wordSet("toInt toLong toShort toByte toDouble toFloat toIntOrNull toLongOrNull toShortOrNull " +
+	"toByteOrNull toDoubleOrNull toFloatOrNull toInteger to_i to_f")
+
+// keepsText are methods without an argument that leave a text, or a number, what it is.
+var keepsText = wordSet("trim trimStart trimEnd strip lstrip rstrip chomp toString ToString to_s " +
+	"toLowerCase toUpperCase lowercase uppercase downcase upcase lower upper")
+
+// besideMost is how much of the code before a value is looked at.
+const besideMost = 64
+
+var (
+	memberRe = regexp.MustCompile(`^\s*(?:\?\.|!!\.|&\.|\.)\s*([A-Za-z_]\w*)`)
+	noArgsRe = regexp.MustCompile(`^\(\s*\d*\s*\)`) // or a radix
+	// askedBefore, askedAfter: what stands beside a value that is only asked about.
+	askedBefore = regexp.MustCompile(`(?:[=!]=|\b(?:if|not))\s*$`)
+	askedAfter  = regexp.MustCompile(`^\s*(?:[=!]=|&&|\?(?:[^.?:]|$)|and\b)`)
+	// joinedBefore, joinedAfter: what stands beside a value that is put in a text. A gap
+	// between two values is text, which is blank here: $"{a} and {b}" in C#.
+	joinedBefore = regexp.MustCompile(`(?:(?:^|[+,(\[{%])\s*|[\w)\]][ \t]{2,})$`)
+	joinedAfter  = regexp.MustCompile(`^(?:\s*(?:$|[+,)\]}%])|[ \t]{2,}[\w(])`)
+)
+
+// clearedInCall reports whether v is clean in the arguments of the sink that matter: its
+// value slots, or for SQL the first. cleaned says that a
+// cleaning call in the statement is given v; without the arguments, it decides.
+func (e *StructuralEngine) clearedInCall(lang string, sink *taint.Sink, info taint.SinkArgInfo, slots []int, slotted bool, v string, cleaned bool) bool {
+	var args []string
+	positional := info.PositionalArgs
+	if len(positional) == 0 {
+		positional = info.ArgTexts
+	}
+	switch {
+	case !slotted && sink.VulnClass == taint.VulnSQLInjection:
+		slots = []int{0}
+		fallthrough
+	case slotted:
+		for _, i := range slots {
+			if i < len(positional) {
+				args = append(args, positional[i])
+			}
+		}
+	default:
+		args = append(args, positional...)
+		for _, arg := range info.KeywordArgs { // in any order: one raw mention decides
+			args = append(args, arg)
+		}
+	}
+	return e.clearedWhereItStands(lang, args, v, sink.VulnClass, cleaned)
+}
+
+// clearedWhereItStands reports whether v can't harm in the given arguments: cleaned, or
+// made a number, at every mention. cleaned says that a cleaning call is given v.
+func (e *StructuralEngine) clearedWhereItStands(lang string, args []string, v string, class taint.VulnClass, cleaned bool) bool {
+	number, others := false, false
+	for _, code := range args {
+		for _, kind := range e.mentions(lang, code, v, class) {
+			switch kind {
+			case mentionRaw:
+				return false
+			case mentionNumber:
+				number = true
+			case mentionUnclear:
+				others = true
+			}
+		}
+	}
+	return cleaned || number && !others
+}
+
+// bracket is an open one: what being inside it, and all those around it, means.
+type bracket struct {
+	number bool // it makes a number of what it holds
+	text   bool // it leaves a text what it is
+}
+
+// fixedHostRe: the text of an address up to its path, "https://api.example.com/v1?key=".
+var fixedHostRe = regexp.MustCompile("[\"'`]https?://[A-Za-z0-9.-]+(?::\\d+)?[/?]")
+
+// anyRaw reports whether a tainted value that nothing cleared of class before stands
+// raw in what the statement assigns: q = escape(p) + p, q = escape(a) + b. In an address
+// with a fixed host, a value beside a cleaned one chooses no host.
+func (e *StructuralEngine) anyRaw(lang string, st *taint.Statement, tainted map[string]taintInfo, class taint.VulnClass) bool {
+	if class == taint.VulnSSRF && st.FixedHost {
+		return false
+	}
+	return slices.ContainsFunc(st.Reads, func(v string) bool {
+		ti, ok := tainted[v]
+		return ok && !ti.throughCall && !ti.cleared[class] && slices.Contains(e.mentions(lang, cmp.Or(st.Expr, st.Text), v, class), mentionRaw)
+	})
+}
+
+// mentions judges each place v stands at in code, an argument with its literals blank.
+func (e *StructuralEngine) mentions(lang, code, v string, class taint.VulnClass) []mentionKind {
+	var out []mentionKind
+	ends := bracketEnds(code)
+	open := []bracket{{text: true}}
+	for i := 0; i < len(code); i++ {
+		switch c := code[i]; {
+		case strings.IndexByte("([{", c) >= 0:
+			open = append(open, e.bracket(lang, code, i, ends[i], open[len(open)-1], class))
+		case strings.IndexByte(")]}", c) >= 0:
+			if len(open) > 1 {
+				open = open[:len(open)-1]
+			}
+		case isIdentStart(c):
+			end := i + 1
+			for end < len(code) && isIdentPart(code[end]) {
+				end++
+			}
+			if code[i:end] == v && !isMember(code[:i]) {
+				out = append(out, e.mention(lang, code, i, end, open[len(open)-1], class))
+			}
+			i = end - 1
+		}
+	}
+	return out
+}
+
+// bracketEnds returns, for each opening bracket, the place behind its closing one.
+func bracketEnds(code string) map[int]int {
+	ends := map[int]int{}
+	var open []int
+	for i := 0; i < len(code); i++ {
+		switch {
+		case strings.IndexByte("([{", code[i]) >= 0:
+			open = append(open, i)
+			ends[i] = len(code)
+		case strings.IndexByte(")]}", code[i]) >= 0 && len(open) > 0:
+			ends[open[len(open)-1]] = i + 1
+			open = open[:len(open)-1]
+		}
+	}
+	return ends
+}
+
+// bracket judges the bracket at at, whose end is known, inside around.
+func (e *StructuralEngine) bracket(lang, code string, at, end int, around bracket, class taint.VulnClass) bracket {
+	if code[at] == '{' {
+		return around // a part of a text, or a literal
+	}
+	_, number, text := e.members(lang, code, end, class)
+	if number {
+		return bracket{number: true}
+	}
+	if callee, before := calleeBefore(code[:at]); callee != "" {
+		text = text && joinsText(before, callee)
+	}
+	return bracket{number: around.number, text: text && around.text}
+}
+
+// isMember reports whether the name after before belongs to another value: o.p, $o->p.
+func isMember(before string) bool {
+	return strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "...") || strings.HasSuffix(before, "->") ||
+		strings.HasSuffix(before, "::")
+}
+
+func (e *StructuralEngine) mention(lang, code string, start, end int, in bracket, class taint.VulnClass) mentionKind {
+	before := code[max(0, start-besideMost):start]
+	if askedBefore.MatchString(before) || askedAfter.MatchString(code[end:]) {
+		return mentionCondition
+	}
+	end, number, text := e.members(lang, code, end, class)
+	switch {
+	case number || in.number:
+		return mentionNumber
+	case text && in.text && joinedBefore.MatchString(before) && joinedAfter.MatchString(code[end:]):
+		return mentionRaw
+	}
+	return mentionUnclear
+}
+
+// members reads the methods and fields called on what ends at end. number: one of them
+// makes a number of it, and those after leave it one. known: each leaves the text as it is.
+func (e *StructuralEngine) members(lang, code string, end int, class taint.VulnClass) (next int, number, known bool) {
+	known = true
+	for {
+		m := memberRe.FindStringSubmatchIndex(code[end:])
+		if m == nil {
+			return end, number, known
+		}
+		name := code[end+m[2] : end+m[3]]
+		end += m[1]
+		noArgs := noArgsRe.FindStringIndex(code[end:])
+		if noArgs != nil {
+			end += noArgs[1]
+		} else if rest := strings.TrimLeft(code[end:], " \t"); rest != "" && strings.IndexByte("({", rest[0]) >= 0 {
+			return end, false, false // given something
+		}
+		switch clears := e.clears(lang, name, class); {
+		case toNumber[name] && clears:
+			number = true
+		case !keepsText[name] || clears: // toLowerCase makes a text of an object: no NoSQL
+			return end, false, false
+		}
+	}
+}
+
+func (e *StructuralEngine) clears(lang, call string, class taint.VulnClass) bool {
+	for _, c := range e.sanitizerClasses(lang, call) {
+		if c == class {
+			return true
+		}
+	}
+	return false
+}
+
+// calleeBefore splits off the name of the call whose bracket opens behind code.
+func calleeBefore(code string) (callee, before string) {
+	code = strings.TrimRight(code, " \t")
+	i := len(code)
+	for i > 0 && (isIdentPart(code[i-1]) || code[i-1] == '.') {
+		i--
+	}
+	before, callee = code[:i], code[i:]
+	if name := strings.TrimLeft(callee, "."); name != callee {
+		before, callee = before+".", name // a method of a text, which is blank here
+	}
+	return normalizeCallee(callee), before
+}

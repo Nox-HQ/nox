@@ -119,8 +119,7 @@ release:
 
     #### macOS/Linux (Homebrew)
     ```bash
-    brew tap felixgeelhaar/tap
-    brew install nox
+    brew install --cask felixgeelhaar/tap/nox
     ```
 
     #### Direct Download

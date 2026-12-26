@@ -59,10 +59,6 @@ var (
 	// nameRe: a name, with the signs that are part of it.
 	nameRe = regexp.MustCompile(`[$@]*[A-Za-z_\x{80}-\x{10ffff}][\w$\x{80}-\x{10ffff}]*`)
 
-	// hiddenRe: a value inside a string that the mask blanks.
-	kotlinValueRe = regexp.MustCompile(`^\$[{A-Za-z_\x{80}-\x{10ffff}]`)
-	hiddenRe      = regexp.MustCompile(`^(?:\$([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\$?\{(\w+)(?::[^{}]*)?\})`)
-
 	declareRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*>)?(?:\[\])*\??\s+)*$`)
 	// goesOnRe: the next line starts with an operator that brings in another value.
 	goesOnRe   = regexp.MustCompile(`^\s*(?:[+.?:|&]|(?:or|and)\b)`)
@@ -114,10 +110,6 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
-	names, ok := hiddenValues(c.lang, expr, c.text[from:to])
-	if !ok {
-		return nil, false
-	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
 	rest, numbers, ok := takeOut(numberRe, rest)
 	if !ok {
@@ -143,7 +135,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		}
 		return m[:1] + "("
 	})
-	names = append(names, nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)...)
+	names = nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
 	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
 		return nil, false
 	}
@@ -167,28 +159,6 @@ func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
 		}
 		expr, found = expr[:start]+"0"+expr[end+1:], true
 	}
-}
-
-// hiddenValues returns the names a string interpolates where the mask does not
-// show it: Kotlin's $id and C#'s {id}. It is not ok when one is more than a name.
-func hiddenValues(lang lexctx.Lang, mask, text string) (names []string, ok bool) {
-	for i := range mask {
-		if mask[i] == text[i] {
-			continue
-		}
-		switch {
-		case lang == lexctx.LangKotlin && text[i] == '$' && kotlinValueRe.MatchString(text[i:]):
-		case lang == lexctx.LangCSharp && text[i] == '{' && (strings.Contains(text[:i], `$"`) || strings.Contains(text[:i], `$@"`)):
-		default:
-			continue
-		}
-		m := hiddenRe.FindStringSubmatch(text[i:])
-		if m == nil {
-			return nil, false
-		}
-		names = append(names, m[1]+m[2])
-	}
-	return names, true
 }
 
 // quoteName is a pattern for exactly this text. A file need not be valid UTF-8,

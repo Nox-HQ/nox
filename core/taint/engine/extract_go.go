@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -284,6 +285,10 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 	st.assigns = ex.primaryLHS(lhs)
 	st.conditional = ex.cond > 0
 	st.beside = goBeside(rhs)
+	if texts := textsWithCalls(rhs); texts != nil {
+		st.text = strings.Join(texts, ", ")
+		st.fixedHost = slices.ContainsFunc(rhs, func(e ast.Expr) bool { return fixedHostRe.MatchString(types.ExprString(e)) })
+	}
 
 	ex.collectExprs(&st, rhs)
 	ex.roles.canonStmt(&st)
@@ -456,6 +461,9 @@ func (ex *goExtractor) hoistWithinCalls(u *unitDraft, e ast.Expr, line int) {
 	// Descend the callee's receiver first (method chains) and any nested calls in
 	// arguments, so hoisting reaches every nesting level.
 	ex.hoistWithinCalls(u, call.Fun, line)
+	if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "new" {
+		return // its argument is a type: new(http.Client)
+	}
 	for i, arg := range call.Args {
 		if pureSelectorChain(arg) != "" {
 			chain := pureSelectorChain(arg)
@@ -503,20 +511,20 @@ func (ex *goExtractor) hoistOperand(u *unitDraft, e ast.Expr, line int) ast.Expr
 
 // accessorSourceCall reports whether e is a source-accessor call safe to hoist
 // into a synthetic source assignment: a CallExpr whose callee is a pure selector
-// chain of at least two segments (r.FormValue, r.Header.Get) and whose arguments
-// are all literals (a fixed key/index, never a variable). This is the exact shape
-// of a request accessor source; a call taking a variable is a transform and is
-// left for ordinary read-propagation.
+// chain of at least two segments (r.FormValue, r.Header.Get), or a method of such a
+// call (r.URL.Query().Get), and whose arguments are all literals (a fixed key/index,
+// never a variable). This is the exact shape of a request accessor source; a call
+// taking a variable is a transform and is left for ordinary read-propagation.
 func accessorSourceCall(e ast.Expr) (*ast.CallExpr, bool) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return nil, false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || !isPureSelector(sel) {
+	if !ok {
 		return nil, false
 	}
-	if !strings.Contains(selectorChain(sel), ".") {
+	if _, chained := accessorSourceCall(sel.X); !chained && (!isPureSelector(sel) || !strings.Contains(selectorChain(sel), ".")) {
 		return nil, false
 	}
 	for _, a := range call.Args {
@@ -691,8 +699,31 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 		info.argsRaw = strings.Join(texts, ", ")
 		info.argsCode = blankLiterals(info.argsRaw)
 	}
+	info.argTexts = textsWithCalls(call.Args)
 	sort.Strings(info.taintedArgVars)
 	return info
+}
+
+// textsWithCalls returns the text of the expressions, with literals blank, if there is a
+// call among them; else there is nothing that could clean a value, and nil will do.
+func textsWithCalls(exprs []ast.Expr) []string {
+	call := false
+	for _, e := range exprs {
+		ast.Inspect(e, func(n ast.Node) bool {
+			if _, ok := n.(*ast.CallExpr); ok {
+				call = true
+			}
+			return !call
+		})
+	}
+	if !call {
+		return nil
+	}
+	texts := make([]string, len(exprs))
+	for i, e := range exprs {
+		texts[i] = blankLiterals(types.ExprString(e))
+	}
+	return texts
 }
 
 // exprVars returns the free variable identifiers read in an expression argument,
@@ -806,9 +837,14 @@ func renderCallChain(fun ast.Expr) string {
 		return renderCallChain(x.X)
 	case *ast.StarExpr:
 		return renderCallChain(x.X)
-	default:
-		return ""
+	case *ast.UnaryExpr:
+		return renderCallChain(x.X)
+	case *ast.CompositeLit:
+		if goTypeName(x.Type) == "http.Client" {
+			return "http" // a client made in place
+		}
 	}
+	return ""
 }
 
 // selectorChain renders a (non-call) selector expression into its dotted chain,

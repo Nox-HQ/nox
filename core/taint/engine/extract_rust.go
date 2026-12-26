@@ -1,6 +1,9 @@
 package engine
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // extractRust turns Rust logical lines into unit drafts using the shared
 // line/statement RECOGNIZER (never a real parser — only Go gets go/ast). Every
@@ -199,6 +202,13 @@ func parseRustParams(inner string) []string {
 // seed taint, so a normal typed parameter (`id: i64`, `cfg: &Config`) never
 // becomes a source.
 func rustExtractorSourceKey(typeHead string) (string, bool) {
+	// Written with its full name, it is the same type.
+	for _, full := range []string{"axum::extract::", "axum::", "actix_web::"} {
+		if name, ok := strings.CutPrefix(typeHead, full); ok {
+			typeHead = name
+			break
+		}
+	}
 	switch typeHead {
 	// actix-web: fully-qualified `web::Query<_>` etc.
 	case "web::Query":
@@ -413,6 +423,8 @@ func rustReturnStatement(ll logicalLine, cmds *rustCommands) (stmtDraft, bool) {
 //     `format!(...)` -> `format(...)`, so a macro invocation reads as a plain
 //     call and matches the catalog's macro entries (keyed without the `!`). A
 //     logical-not `!x` (not followed by `(`) is left alone.
+var rustPathNew = regexp.MustCompile(`(^|[^\w:])Path::new\b`)
+
 func normalizeRust(ll logicalLine) logicalLine {
 	code := normalizeRustText(ll.code)
 	raw := ll.raw
@@ -425,6 +437,9 @@ func normalizeRust(ll logicalLine) logicalLine {
 // normalizeRustText applies the `::`->`.` and `name!(`->`name (` rewrites to one
 // view. Order matters: collapse `::` first, then blank a macro bang.
 func normalizeRustText(s string) string {
+	// Path::new makes a path of the file system; a web framework's Path has no new
+	// (#1466). In lower case, as long as it was, it is no source.
+	s = rustPathNew.ReplaceAllString(s, "${1}path::new")
 	s = strings.ReplaceAll(s, "::", ".")
 	return blankMacroBang(s)
 }
