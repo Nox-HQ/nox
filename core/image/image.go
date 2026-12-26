@@ -86,6 +86,15 @@ type Contents struct {
 	// packages (`apt-get install libexpat1=…`), and Debs is how one is mapped
 	// to the other (WithDebVersions).
 	Debs []DebPackage
+	// Apks are the installed binary packages of Alpine's database, for the same reason.
+	Apks []APKPackage
+}
+
+// APKPackage is one installed binary package of Alpine's database.
+type APKPackage struct {
+	Name, Version string
+	Origin        string   // the source package, as advisories name it
+	Depends       []string // as the database writes them: "busybox=1.38.0-r9"
 }
 
 // DebPackage is one installed binary package from a dpkg status file.
@@ -600,7 +609,8 @@ func readContents(files map[string][]byte) Contents {
 	out.Packages = append(out.Packages, pkgs...)
 	out.Notes = append(out.Notes, notes...)
 	if db, ok := files["lib/apk/db/installed"]; ok && out.Distro != "" {
-		out.Packages = append(out.Packages, apkPackages(db, out.Distro)...)
+		out.Apks = apkPackages(db)
+		out.Packages = append(out.Packages, apkSources(out.Apks, out.Distro)...)
 	}
 	var dpkgFiles []string
 	for p := range files {
@@ -631,10 +641,11 @@ func readContents(files map[string][]byte) Contents {
 
 // apkPackages reads Alpine's installed database. OSV's Alpine advisories name
 // the source package (o:), which several binary packages can share.
-func apkPackages(db []byte, eco string) []Package {
-	var out []Package
+func apkPackages(db []byte) []APKPackage {
+	var out []APKPackage
 	for _, block := range strings.Split(string(db), "\n\n") {
 		var name, version, origin string
+		var depends []string
 		for _, line := range strings.Split(block, "\n") {
 			k, v, ok := strings.Cut(line, ":")
 			if !ok {
@@ -647,15 +658,41 @@ func apkPackages(db []byte, eco string) []Package {
 				version = v
 			case "o":
 				origin = v
+			case "D":
+				depends = strings.Fields(v)
 			}
 		}
 		if origin == "" {
 			origin = name
 		}
 		if origin != "" && version != "" {
-			out = append(out, Package{Name: origin, Version: version, Ecosystem: eco, Path: "lib/apk/db/installed"})
+			out = append(out, APKPackage{Name: name, Version: version, Origin: origin, Depends: depends})
 		}
 	}
+	return out
+}
+
+const apkDatabase = "lib/apk/db/installed"
+
+func apkSources(apks []APKPackage, eco string) []Package {
+	out := make([]Package, 0, len(apks))
+	for _, p := range apks {
+		out = append(out, Package{Name: p.Origin, Version: p.Version, Ecosystem: eco, Path: apkDatabase})
+	}
+	return out
+}
+
+// WithApks returns the contents with these packages in place of Alpine's.
+func (c Contents) WithApks(apks []APKPackage) Contents {
+	out := c
+	out.Apks = apks
+	out.Packages = nil
+	for _, p := range c.Packages {
+		if p.Path != apkDatabase {
+			out.Packages = append(out.Packages, p)
+		}
+	}
+	out.Packages = dedupe(append(out.Packages, apkSources(apks, c.Distro)...))
 	return out
 }
 

@@ -1,9 +1,12 @@
 package iac
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/dockerstage"
@@ -39,7 +42,8 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 	if len(in) == 0 || !isDockerfilePath(strings.ToLower(filepath.Base(path))) {
 		return in
 	}
-	stages := parseDockerStages(logicalLines(string(content)))
+	lines := logicalLines(string(content))
+	stages := parseDockerStages(lines)
 	if len(stages) == 0 {
 		return in
 	}
@@ -64,6 +68,10 @@ func refineDockerfileStages(path string, in []findings.Finding, content []byte, 
 
 	out := in[:0]
 	for _, f := range in {
+		if start := instructionAt(lines, f.Location.StartLine); start < f.Location.StartLine && atInstruction(set, f.RuleID) {
+			drop(f, fmt.Sprintf("the line goes on with the instruction of line %d and begins none", start))
+			continue
+		}
 		idx := stageAt(stages, f.Location.StartLine)
 		if idx < 0 || fileScoped(set, f.RuleID) {
 			out = append(out, f)
@@ -158,3 +166,22 @@ func fileScoped(set *rules.RuleSet, id string) bool {
 	r, ok := set.ByID(id)
 	return ok && r.AbsenceSpan == "file"
 }
+
+// instructionAt returns the line of the instruction that line belongs to: a "\\" at the
+// end of a line makes the next one part of it.
+func instructionAt(lines []logicalLine, line int) int {
+	i := sort.Search(len(lines), func(i int) bool { return lines[i].line > line })
+	if i == 0 {
+		return line
+	}
+	return lines[i-1].line
+}
+
+// atInstruction reports whether the rule looks for an instruction, whose word its
+// pattern expects first on a line. HEALTHCHECK's CMD on a line of its own is none (#1489).
+func atInstruction(set *rules.RuleSet, id string) bool {
+	r, ok := set.ByID(id)
+	return ok && instructionRe.MatchString(cmp.Or(r.Pattern, r.AbsenceAnchor))
+}
+
+var instructionRe = regexp.MustCompile(`^\(\?im\)\^\[ \\t\]\*\(?[A-Z]{3,}\b`)

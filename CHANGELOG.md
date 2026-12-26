@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **APPCFG-007 no longer reports an empty default in a Compose file** ([#1522](https://github.com/Nox-HQ/nox/issues/1522)), as in `${TOKEN:-}`, nor one that is another variable. `${TOKEN-literal}` and a literal inside, `${TOKEN:-${OTHER:-literal}}`, are reported now.
 - **AI-006 and AI-007 judge what a log call holds, not the words in its text** ([#1487](https://github.com/Nox-HQ/nox/issues/1487), [#1488](https://github.com/Nox-HQ/nox/issues/1488), [#1520](https://github.com/Nox-HQ/nox/issues/1520)). A hint that names `OPENAI_API_KEY`, a count of prompts, a `Sprintf`, and a text written into a `strings.Builder` or `bytes.Buffer` are no longer reported. A value read by its name, as in `log.info(data["prompt"])`, was missed by AI-006 and is reported now.
 - **AI-007, AI-013, AI-038, AI-045 and AI-049 no longer report sentences in documents** ([#1469](https://github.com/Nox-HQ/nox/issues/1469)), nor the code blocks in them. AI-045 still counts in files that instruct an agent, such as `CLAUDE.md`.
+- **A Dockerfile that sets the lowest version of an Alpine package is checked at that version** ([#1477](https://github.com/Nox-HQ/nox/issues/1477)). `apk add 'busybox>=1.38.0-r13'` was ignored, and the base image's version was reported. A package built from the same source that may stay behind, such as `ssl_client`, still counts; `apk upgrade` in the same `RUN` moves it too. nox names what stays behind.
+- **IAC-125 no longer takes the `CMD` of a `HEALTHCHECK` on its next line for the image's own** ([#1489](https://github.com/Nox-HQ/nox/issues/1489)). The same holds for every rule that looks for an instruction.
+- **IAC-354 looks at `GIT_STRATEGY` under `variables:`** ([#1510](https://github.com/Nox-HQ/nox/issues/1510)), not at the words in a script. The key in quotes is read now.
+- **IAC-502 and IAC-503 no longer report the host or the port of a credential** ([#1474](https://github.com/Nox-HQ/nox/issues/1474)), as in `REGISTRY_CREDENTIAL_HOST`.
 
 ## [1.75.0] - 2026-12-26
 
