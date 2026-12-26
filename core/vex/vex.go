@@ -39,6 +39,11 @@ type Statement struct {
 	ImpactStatement string   `json:"impact_statement,omitempty"`
 	ActionStatement string   `json:"action_statement,omitempty"`
 	Products        []string `json:"products,omitempty"`
+	// Subcomponents narrow a statement inside a product: the statement is
+	// about the product as a whole, but the vulnerability lives in this
+	// package / component of it. OpenVEX spells them the same way as
+	// products (objects in v0.2.0, plain strings before).
+	Subcomponents []string `json:"subcomponents,omitempty"`
 	// NoxLocations is a non-OpenVEX auxiliary field listing finding locations
 	// for the operator's convenience during triage. Consumers that don't
 	// know about it can ignore it; OpenVEX validators will treat it as an
@@ -68,6 +73,7 @@ func (s *Statement) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		Vulnerability json.RawMessage `json:"vulnerability"`
 		Products      json.RawMessage `json:"products"`
+		Subcomponents json.RawMessage `json:"subcomponents"`
 		*alias
 	}{alias: (*alias)(s)}
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -83,6 +89,11 @@ func (s *Statement) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("products: %w", err)
 	}
 	s.Products = products
+	subcomponents, err := scalarOrObjectIDs(aux.Subcomponents)
+	if err != nil {
+		return fmt.Errorf("subcomponents: %w", err)
+	}
+	s.Subcomponents = subcomponents
 	return nil
 }
 
@@ -173,19 +184,30 @@ func LoadVEX(path string) (*Document, error) {
 //     vuln_id and aliases metadata. Operators can keep waiving by
 //     CVE without learning nox-specific rule IDs.
 //
+// Matching an identity is necessary but not sufficient: a statement that
+// names `products` (and/or `subcomponents`) only applies to findings that
+// belong to one of them — see statementScopesTo. A statement that names
+// neither is unscoped and keeps applying everywhere, which `nox scan` warns
+// about (reportUnscopedVEXStatements in core/scan.go).
+//
 // First match wins per finding.
 func ApplyVEX(fs *findings.FindingSet, doc *Document) int {
 	if doc == nil || len(doc.Statements) == 0 {
 		return 0
 	}
 
-	stmtByID := make(map[string]Statement, len(doc.Statements))
-	stmtByFingerprint := make(map[string]Statement)
+	// A bucket, not a single statement: two statements may name the same
+	// vulnerability for different products, and the one that scopes to this
+	// finding has to be the one that wins. Keeping only the last statement per
+	// ID is how a product-scoped waiver ended up shadowing its neighbour.
+	stmtByID := make(map[string][]Statement, len(doc.Statements))
+	stmtByFingerprint := make(map[string][]Statement)
 	for i := range doc.Statements {
 		stmt := doc.Statements[i]
-		stmtByID[strings.ToUpper(stmt.VulnerabilityID)] = stmt
+		key := strings.ToUpper(stmt.VulnerabilityID)
+		stmtByID[key] = append(stmtByID[key], stmt)
 		if stmt.NoxFingerprint != "" {
-			stmtByFingerprint[stmt.NoxFingerprint] = stmt
+			stmtByFingerprint[stmt.NoxFingerprint] = append(stmtByFingerprint[stmt.NoxFingerprint], stmt)
 		}
 	}
 
@@ -196,29 +218,29 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document) int {
 
 		var matched *Statement
 		// 1. Fingerprint pin (most specific).
-		if stmt, ok := stmtByFingerprint[f.Fingerprint]; ok {
-			matched = &stmt
+		if stmt := matchStatement(stmtByFingerprint[f.Fingerprint], f); stmt != nil {
+			matched = stmt
 		}
 		// 2. Rule ID match (covers SEC-*, IAC-*, AI-*, etc.).
 		if matched == nil {
-			if stmt, ok := stmtByID[strings.ToUpper(f.RuleID)]; ok {
-				matched = &stmt
+			if stmt := matchStatement(stmtByID[strings.ToUpper(f.RuleID)], f); stmt != nil {
+				matched = stmt
 			}
 		}
 		// 3. Waivers written against a rule ID that has since been retired
 		//    into this one, by ID or by pinned fingerprint.
 		if matched == nil {
 			for _, id := range f.RetiredRuleIDs {
-				if stmt, ok := stmtByID[strings.ToUpper(id)]; ok {
-					matched = &stmt
+				if stmt := matchStatement(stmtByID[strings.ToUpper(id)], f); stmt != nil {
+					matched = stmt
 					break
 				}
 			}
 		}
 		if matched == nil {
 			for _, fp := range f.AliasFingerprints {
-				if stmt, ok := stmtByFingerprint[fp]; ok {
-					matched = &stmt
+				if stmt := matchStatement(stmtByFingerprint[fp], f); stmt != nil {
+					matched = stmt
 					break
 				}
 			}
@@ -226,8 +248,8 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document) int {
 		// 4. CVE / GHSA aliases for VULN-001 findings.
 		if matched == nil && f.RuleID == "VULN-001" {
 			for _, id := range collectVulnIDs(f) {
-				if stmt, ok := stmtByID[strings.ToUpper(id)]; ok {
-					matched = &stmt
+				if stmt := matchStatement(stmtByID[strings.ToUpper(id)], f); stmt != nil {
+					matched = stmt
 					break
 				}
 			}
@@ -250,6 +272,214 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document) int {
 	}
 
 	return applied
+}
+
+// matchStatement returns the first statement in the bucket that is scoped to
+// the finding. A bucket holds every statement naming one vulnerability ID, in
+// document order, so a statement about another product cannot shadow the one
+// that is actually about this finding.
+func matchStatement(bucket []Statement, f *findings.Finding) *Statement {
+	for i := range bucket {
+		if statementScopesTo(&bucket[i], f) {
+			return &bucket[i]
+		}
+	}
+	return nil
+}
+
+// statementScopesTo reports whether a statement's product / subcomponent scope
+// admits this finding.
+//
+// A waiver may only be as wide as the product it names. Applying a statement
+// about pkg:oci/some-other-image to a busybox finding in a different image is
+// how an advisory that is live in one image gets hidden by a statement that
+// was true for another.
+//
+// A statement that names neither products nor subcomponents is unscoped: nox
+// applies it to every finding whose identity matches, as it always has, and
+// says so out loud at scan time.
+func statementScopesTo(stmt *Statement, f *findings.Finding) bool {
+	if len(stmt.Products) == 0 && len(stmt.Subcomponents) == 0 {
+		return true
+	}
+	if len(stmt.Products) > 0 && !anyIdentifierMatches(stmt.Products, findingProducts(f)) {
+		return false
+	}
+	if len(stmt.Subcomponents) > 0 && !anyIdentifierMatches(stmt.Subcomponents, findingSubcomponents(f)) {
+		return false
+	}
+	return true
+}
+
+// anyIdentifierMatches reports whether one of the statement's identifiers names
+// the finding. Image references and package names are compared the way an
+// operator writes them, case-insensitively, because the surrounding identity
+// match is already exact.
+func anyIdentifierMatches(want, have []string) bool {
+	for _, w := range want {
+		w = strings.TrimSpace(w)
+		if w == "" {
+			continue
+		}
+		for _, h := range have {
+			if h == "" {
+				continue
+			}
+			if strings.EqualFold(w, h) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findingProducts returns the identifiers that name what this finding is a
+// finding ABOUT: the image reference for a container finding (its image
+// metadata, and the pkg:oci/ purl form of it), the package purl for a
+// dependency finding.
+func findingProducts(f *findings.Finding) []string {
+	if f.Metadata == nil {
+		return nil
+	}
+	var out []string
+	if img := strings.TrimSpace(f.Metadata["image"]); img != "" {
+		out = append(out, imageIdentities(img)...)
+	}
+	if purl := strings.TrimSpace(f.Metadata["purl"]); purl != "" {
+		out = append(out, purl, strings.SplitN(purl, "@", 2)[0])
+	}
+	out = append(out, packageIdentities(f)...)
+	return out
+}
+
+// findingSubcomponents returns the identifiers that name the component inside
+// the product — the vulnerable package rather than the image or project it
+// ships in.
+func findingSubcomponents(f *findings.Finding) []string {
+	return packageIdentities(f)
+}
+
+// packageIdentities renders the finding's package as the identifiers an OpenVEX
+// statement is likely to use: its purl (pkg:npm/lodash@4.17.20 and without the
+// version) and its bare name. The ecosystem adds the second purl flavour,
+// because nox says "go" where a purl says "golang" and "rubygems" where a purl
+// says "gem" — a waiver should not miss on that spelling.
+func packageIdentities(f *findings.Finding) []string {
+	if f.Metadata == nil {
+		return nil
+	}
+	name := strings.TrimSpace(f.Metadata["package"])
+	if name == "" {
+		return nil
+	}
+	version := strings.TrimSpace(f.Metadata["version"])
+	ecosystem := strings.TrimSpace(f.Metadata["ecosystem"])
+
+	out := []string{name}
+	if version != "" {
+		out = append(out, name+"@"+version)
+	}
+	for _, pc := range purlCandidates(ecosystem, name) {
+		out = append(out, pc)
+		if version != "" {
+			out = append(out, pc+"@"+version)
+		}
+	}
+	return out
+}
+
+// purlCandidates returns the pkg:... prefix for a nox ecosystem name. Both the
+// nox spelling and the purl spelling are emitted when they differ.
+func purlCandidates(ecosystem, name string) []string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ecosystem)), ":")
+	switch base {
+	case "npm":
+		return []string{"pkg:npm/" + name}
+	case "pypi":
+		return []string{"pkg:pypi/" + name}
+	case "maven":
+		return []string{"pkg:maven/" + name}
+	case "nuget":
+		return []string{"pkg:nuget/" + name}
+	case "crates.io", "cargo":
+		return []string{"pkg:cargo/" + name}
+	case "packagist", "composer":
+		return []string{"pkg:composer/" + name}
+	case "go", "golang":
+		return []string{"pkg:golang/" + name}
+	case "rubygems", "gem":
+		return []string{"pkg:gem/" + name}
+	case "alpine":
+		return []string{"pkg:apk/alpine/" + name}
+	case "debian":
+		return []string{"pkg:deb/debian/" + name}
+	case "ubuntu":
+		return []string{"pkg:deb/ubuntu/" + name}
+	case "redhat", "rhel":
+		return []string{"pkg:rpm/redhat/" + name}
+	default:
+		if base == "" {
+			return nil
+		}
+		return []string{"pkg:" + base + "/" + name}
+	}
+}
+
+// imageIdentities renders a container image reference as the identifiers a VEX
+// statement may use for it: the reference itself, its name and name:tag, and
+// the pkg:oci/ purl forms (with the version, with the digest, and without
+// either). A statement naming pkg:oci/app@sha256:... is about that exact
+// image; one naming pkg:oci/app is about every release of it.
+func imageIdentities(ref string) []string {
+	name, tag, digest := splitImageRef(ref)
+	out := []string{ref}
+	if tag != "" {
+		out = append(out, name+":"+tag)
+	}
+	if digest != "" {
+		out = append(out, name+"@"+digest)
+	}
+	out = append(out, name)
+	out = append(out, "pkg:oci/"+name)
+	for _, v := range []string{tag, digest} {
+		if v != "" {
+			out = append(out, "pkg:oci/"+name+"@"+v)
+		}
+	}
+	return out
+}
+
+// splitImageRef breaks an image reference into its name, tag and digest. The
+// tag separator is looked for after the last "/" so a registry port
+// (registry.test:5000/app) is not mistaken for a tag.
+func splitImageRef(ref string) (name, tag, digest string) {
+	base := ref
+	if before, after, found := strings.Cut(ref, "@"); found {
+		base, digest = before, after
+	}
+	slash := strings.LastIndex(base, "/")
+	if colon := strings.LastIndex(base, ":"); colon > slash {
+		base, tag = base[:colon], base[colon+1:]
+	}
+	return base, tag, digest
+}
+
+// UnscopedStatements returns the statements that name no product and no
+// subcomponent, and therefore apply to every finding whose identity matches.
+// They are legal (the spec allows it, and nox has always honoured them) but
+// they are worth saying out loud: such a waiver is not narrower than the whole
+// scan.
+func UnscopedStatements(doc *Document) []Statement {
+	if doc == nil {
+		return nil
+	}
+	var out []Statement
+	for _, st := range doc.Statements {
+		if len(st.Products) == 0 && len(st.Subcomponents) == 0 {
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 // StatusCounts tallies a VEX document's statements by status. It is the one

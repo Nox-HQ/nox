@@ -2203,6 +2203,7 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 			return fmt.Errorf("loading VEX document %s: %w", vexPath, vexErr)
 		}
 		reportWithdrawnVEXStatements(vexDoc, vexPath, deg)
+		reportUnscopedVEXStatements(vexDoc, vexPath, deg)
 		vex.ApplyVEX(allFindings, vexDoc)
 	}
 
@@ -2929,6 +2930,44 @@ func reportWithdrawnVEXStatements(doc *vex.Document, path string, deg *degrade.D
 			fmt.Sprintf("%s was withdrawn in %s: %s Nothing reports this condition now, so these "+
 				"statements can be deleted.", w.ID, w.Version, w.Reason))
 	}
+}
+
+// reportUnscopedVEXStatements says out loud which statements apply everywhere.
+//
+// A statement's products are what make a waiver as narrow as the thing it was
+// true for; a statement that names none is applied to every finding with its
+// vulnerability ID, in every image and every package. That is legal and nox
+// keeps honouring it — but it is the difference between waiving one image and
+// waiving an advisory everywhere, and the operator is the only one who can tell
+// which they meant.
+func reportUnscopedVEXStatements(doc *vex.Document, path string, deg *degrade.Degradations) {
+	unscoped := vex.UnscopedStatements(doc)
+	if len(unscoped) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(unscoped))
+	seen := map[string]bool{}
+	for _, st := range unscoped {
+		id := strings.ToUpper(strings.TrimSpace(st.VulnerabilityID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	stmts := "statement"
+	if len(unscoped) > 1 {
+		stmts = "statements"
+	}
+	deg.Add(degrade.Suppression,
+		fmt.Sprintf("%s holds %d %s with no products, so they apply to every finding that "+
+			"matches (%s)", path, len(unscoped), stmts, strings.Join(ids, ", ")),
+		"Add the product each statement is about (its image reference or package URL) so the "+
+			"waiver covers only that product. Without one, the same statement also hides the "+
+			"advisory wherever else it appears in the scan.")
 }
 
 // reportWithdrawnBaselineEntries explains baseline entries whose rule was

@@ -461,3 +461,280 @@ func TestApplyVEX_UnrelatedRetiredIDIsNotMatched(t *testing.T) {
 		t.Errorf("ApplyVEX applied %d statements for an unrelated ID, want 0", applied)
 	}
 }
+
+// --- #1478: a statement's products scope the waiver -------------------------
+
+// busyboxInAlpine is the finding the issue reports: a busybox advisory in one
+// image. Its image metadata is what a products-scoped statement has to name.
+func busyboxInAlpine(image string, status findings.Status) findings.Finding {
+	return findings.Finding{
+		RuleID:   "VULN-001",
+		Severity: findings.SeverityHigh,
+		Message:  "Known vulnerability ALPINE-CVE-2026-38755 in busybox@1.38.0-r13",
+		Metadata: map[string]string{
+			"vuln_id":   "ALPINE-CVE-2026-38755",
+			"package":   "busybox",
+			"version":   "1.38.0-r13",
+			"ecosystem": "alpine:v3.25",
+			"image":     image,
+		},
+		Location: findings.Location{FilePath: "Dockerfile", StartLine: 3},
+	}
+}
+
+// TestApplyVEX_StatementAboutAnotherProductDoesNotApply is the report itself:
+// a not_affected statement about pkg:oci/some-other-image must not mark the
+// busybox finding in alpine:3.25 as waiveable.
+func TestApplyVEX_StatementAboutAnotherProductDoesNotApply(t *testing.T) {
+	fs := findings.NewFindingSet()
+	fs.Add(busyboxInAlpine("alpine:3.25", ""))
+
+	doc := &Document{Statements: []Statement{{
+		VulnerabilityID: "ALPINE-CVE-2026-38755",
+		Status:          StatusNotAffected,
+		Justification:   "vulnerable_code_not_present",
+		Products:        []string{"pkg:oci/some-other-image"},
+	}}}
+
+	if applied := ApplyVEX(fs, doc); applied != 0 {
+		t.Errorf("ApplyVEX applied %d statements, want 0 — the statement names another image", applied)
+	}
+	if got := fs.Findings()[0].Status; got == findings.StatusVEXNotAffected {
+		t.Error("finding was marked vex_not_affected by a statement about a different product")
+	}
+}
+
+// TestApplyVEX_StatementScopedToTheFindingProductApplies is the positive half:
+// the same statement scoped to this image does waive it, in every spelling an
+// operator may reasonably write.
+func TestApplyVEX_StatementScopedToTheFindingProductApplies(t *testing.T) {
+	for _, product := range []string{
+		"alpine:3.25",
+		"alpine",
+		"pkg:oci/alpine",
+		"pkg:oci/alpine@3.25",
+		"pkg:oci/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+		"busybox",
+		"pkg:apk/alpine/busybox@1.38.0-r13",
+	} {
+		t.Run(product, func(t *testing.T) {
+			fs := findings.NewFindingSet()
+			fs.Add(busyboxInAlpine("alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e", ""))
+
+			doc := &Document{Statements: []Statement{{
+				VulnerabilityID: "ALPINE-CVE-2026-38755",
+				Status:          StatusNotAffected,
+				Products:        []string{product},
+			}}}
+			if applied := ApplyVEX(fs, doc); applied != 1 {
+				t.Fatalf("ApplyVEX applied %d statements for product %q, want 1", applied, product)
+			}
+			if got := fs.Findings()[0].Status; got != findings.StatusVEXNotAffected {
+				t.Errorf("status = %q, want %q", got, findings.StatusVEXNotAffected)
+			}
+		})
+	}
+}
+
+// TestApplyVEX_TwoImagesOneAdvisory: one advisory in two images, one statement
+// each. Each finding must take only its own statement's status — a wrong
+// answer here is a live advisory hidden by a waiver that was true elsewhere.
+func TestApplyVEX_TwoImagesOneAdvisory(t *testing.T) {
+	fs := findings.NewFindingSet()
+	fs.Add(busyboxInAlpine("alpine:3.25", ""))    // runtime image
+	fs.Add(busyboxInAlpine("builder:3.25-ci", "")) // test-server image
+
+	doc := &Document{Statements: []Statement{
+		{
+			VulnerabilityID: "ALPINE-CVE-2026-38755",
+			Status:          StatusNotAffected,
+			Justification:   "vulnerable_code_not_present",
+			Products:        []string{"pkg:oci/alpine"},
+		},
+		{
+			VulnerabilityID: "ALPINE-CVE-2026-38755",
+			Status:          StatusFixed,
+			Products:        []string{"pkg:oci/builder"},
+		},
+	}}
+
+	if applied := ApplyVEX(fs, doc); applied != 2 {
+		t.Fatalf("ApplyVEX applied %d statements, want 2 — one per image", applied)
+	}
+	items := fs.Findings()
+	if items[0].Status != findings.StatusVEXNotAffected {
+		t.Errorf("alpine finding status = %q, want %q", items[0].Status, findings.StatusVEXNotAffected)
+	}
+	if items[1].Status != findings.StatusVEXFixed {
+		t.Errorf("builder finding status = %q, want %q — the second statement was shadowed by the first",
+			items[1].Status, findings.StatusVEXFixed)
+	}
+}
+
+// TestApplyVEX_StatementForOtherRuleIsNotScoped: scoping must narrow an
+// existing match, never create one. A statement naming another product with a
+// rule ID that does match still does not apply.
+func TestApplyVEX_StatementForAlreadyUnscopedStaysGlobal(t *testing.T) {
+	// The documented escape hatch: a statement with no products keeps today's
+	// behaviour, in every image.
+	fs := findings.NewFindingSet()
+	fs.Add(busyboxInAlpine("alpine:3.25", ""))
+	fs.Add(busyboxInAlpine("builder:3.25-ci", ""))
+
+	doc := &Document{Statements: []Statement{{
+		VulnerabilityID: "ALPINE-CVE-2026-38755",
+		Status:          StatusNotAffected,
+	}}}
+	if applied := ApplyVEX(fs, doc); applied != 2 {
+		t.Fatalf("ApplyVEX applied %d statements, want 2 — an unscoped statement still applies everywhere", applied)
+	}
+	if n := len(UnscopedStatements(doc)); n != 1 {
+		t.Errorf("UnscopedStatements returned %d statements, want 1 — the scan-time warning depends on it", n)
+	}
+	if n := len(UnscopedStatements(&Document{Statements: []Statement{{Products: []string{"pkg:oci/x"}}}})); n != 0 {
+		t.Errorf("UnscopedStatements returned %d statements for a scoped document, want 0", n)
+	}
+}
+
+// TestApplyVEX_SubcomponentScope: a statement can be about one package inside
+// a product. It must not travel to another package in the same image.
+func TestApplyVEX_SubcomponentScope(t *testing.T) {
+	newSet := func() *findings.FindingSet {
+		fs := findings.NewFindingSet()
+		fs.Add(busyboxInAlpine("alpine:3.25", ""))
+		other := busyboxInAlpine("alpine:3.25", "")
+		other.Metadata["package"] = "openssl"
+		other.Metadata["version"] = "3.5.4-r0"
+		fs.Add(other)
+		return fs
+	}
+
+	doc := &Document{Statements: []Statement{{
+		VulnerabilityID: "ALPINE-CVE-2026-38755",
+		Status:          StatusNotAffected,
+		Products:        []string{"pkg:oci/alpine"},
+		Subcomponents:   []string{"pkg:apk/alpine/busybox@1.38.0-r13"},
+	}}}
+
+	fs := newSet()
+	if applied := ApplyVEX(fs, doc); applied != 1 {
+		t.Fatalf("ApplyVEX applied %d statements, want 1 — only the busybox subcomponent", applied)
+	}
+	items := fs.Findings()
+	if items[0].Status != findings.StatusVEXNotAffected {
+		t.Errorf("busybox status = %q, want %q", items[0].Status, findings.StatusVEXNotAffected)
+	}
+	if items[1].Status == findings.StatusVEXNotAffected {
+		t.Error("openssl finding was waived by a statement scoped to the busybox subcomponent")
+	}
+}
+
+// TestApplyVEX_DependencyFindingsAreScopedByPurl: the same rule for
+// dependency findings, whose product is the package URL.
+func TestApplyVEX_DependencyFindingsAreScopedByPurl(t *testing.T) {
+	dep := func(pkg, version string) findings.Finding {
+		return findings.Finding{
+			RuleID:   "VULN-001",
+			Severity: findings.SeverityHigh,
+			Metadata: map[string]string{
+				"vuln_id":   "CVE-2024-1234",
+				"package":   pkg,
+				"version":   version,
+				"ecosystem": "npm",
+			},
+			Location: findings.Location{FilePath: "package-lock.json", StartLine: 1},
+		}
+	}
+
+	t.Run("matching purl applies", func(t *testing.T) {
+		fs := findings.NewFindingSet()
+		fs.Add(dep("lodash", "4.17.20"))
+		fs.Add(dep("express", "4.18.2"))
+
+		doc := &Document{Statements: []Statement{{
+			VulnerabilityID: "CVE-2024-1234",
+			Status:          StatusFixed,
+			Products:        []string{"pkg:npm/lodash@4.17.20"},
+		}}}
+		if applied := ApplyVEX(fs, doc); applied != 1 {
+			t.Fatalf("ApplyVEX applied %d statements, want 1", applied)
+		}
+		items := fs.Findings()
+		if items[0].Status != findings.StatusVEXFixed {
+			t.Errorf("lodash status = %q, want %q", items[0].Status, findings.StatusVEXFixed)
+		}
+		if items[1].Status == findings.StatusVEXFixed {
+			t.Error("express finding was waived by a statement scoped to lodash")
+		}
+	})
+
+	t.Run("unrelated purl does not apply", func(t *testing.T) {
+		fs := findings.NewFindingSet()
+		fs.Add(dep("lodash", "4.17.20"))
+
+		doc := &Document{Statements: []Statement{{
+			VulnerabilityID: "CVE-2024-1234",
+			Status:          StatusNotAffected,
+			Products:        []string{"pkg:npm/left-pad@1.3.0"},
+		}}}
+		if applied := ApplyVEX(fs, doc); applied != 0 {
+			t.Errorf("ApplyVEX applied %d statements, want 0", applied)
+		}
+	})
+}
+
+// TestApplyVEX_ScopedStatementCannotReachRulesWithoutAProduct: a code finding
+// carries no product, so a statement that names one is not about it. Silently
+// matching it is the same bug with a different finding type.
+func TestApplyVEX_ScopedStatementCannotReachRulesWithoutAProduct(t *testing.T) {
+	fs := findings.NewFindingSet()
+	fs.Add(findings.Finding{
+		RuleID:   "SEC-073",
+		Severity: findings.SeverityCritical,
+		Message:  "Postgres conn string",
+		Location: findings.Location{FilePath: ".github/workflows/ci.yml", StartLine: 12},
+	})
+
+	doc := &Document{Statements: []Statement{{
+		VulnerabilityID: "SEC-073",
+		Status:          StatusNotAffected,
+		Products:        []string{"pkg:oci/alpine"},
+	}}}
+	if applied := ApplyVEX(fs, doc); applied != 0 {
+		t.Errorf("ApplyVEX applied %d statements to a finding with no product, want 0", applied)
+	}
+}
+
+// TestApplyVEX_ScalarAndObjectProductsScopeTheSame guards the load half: a
+// v0.2.0 document writes products (and subcomponents) as objects, and the
+// scoping must not quietly stop working for the spec-current shape.
+func TestApplyVEX_ScalarAndObjectProductsScopeTheSame(t *testing.T) {
+	const docJSON = `{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"statements": [{
+			"vulnerability": {"@id": "ALPINE-CVE-2026-38755"},
+			"products": [{"@id": "pkg:oci/builder"}],
+			"subcomponents": [{"@id": "pkg:apk/alpine/busybox@1.38.0-r13"}],
+			"status": "not_affected",
+			"justification": "vulnerable_code_not_present"
+		}]
+	}`
+	var doc Document
+	if err := json.Unmarshal([]byte(docJSON), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(doc.Statements) != 1 || len(doc.Statements[0].Products) != 1 || len(doc.Statements[0].Subcomponents) != 1 {
+		t.Fatalf("products/subcomponents did not decode: %+v", doc.Statements)
+	}
+
+	fs := findings.NewFindingSet()
+	fs.Add(busyboxInAlpine("alpine:3.25", "")) // not the product named above
+	if applied := ApplyVEX(fs, &doc); applied != 0 {
+		t.Fatalf("ApplyVEX applied %d statements, want 0 — the product is pkg:oci/builder", applied)
+	}
+
+	fs.Add(busyboxInAlpine("builder:3.25-ci", ""))
+	if applied := ApplyVEX(fs, &doc); applied != 1 {
+		t.Fatalf("ApplyVEX applied %d statements, want 1 for the named product", applied)
+	}
+}
