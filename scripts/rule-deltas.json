@@ -36,19 +36,19 @@
       "rule": "AI-007",
       "classification": "refined-away",
       "reason": "#1487: only a value that a log call holds can leak, not the name of a variable in its text. llama-index-cognee 2 -> 0 are two print calls in example.py that ask the reader to set OPENAI_API_KEY; one shows the placeholder your-api-key-here. No key is printed.",
-      "pr": 1531
+      "pr": 1533
     },
     {
       "rule": "AI-013",
       "classification": "refined-away",
       "reason": "#1469: a sentence in a document returns nothing to a user. mcp-python-sdk-docs 1 -> 0 is docs/migration.md describing the message of NoBackChannelError.",
-      "pr": 1531
+      "pr": 1533
     },
     {
       "rule": "SEC-161",
       "classification": "refined-away",
       "reason": "#1456: a path is not a secret, also when it stands behind a variable's name inside the text. kubernetes-examples 91 -> 90 is create.sh passing KUBECONFIG=/config/admin.kubeconfig to docker run.",
-      "pr": 1531
+      "pr": 1533
     }
   ]
 }
