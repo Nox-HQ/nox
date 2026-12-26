@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -152,5 +153,35 @@ eval "$url"
 	}
 	if len(classes) == 0 {
 		t.Errorf("eval of a host-checked URL reported nothing; the guard must clear SSRF only")
+	}
+}
+
+// A guard counts only where it always runs (#1471).
+func TestAHostGuardCountsOnlyInItsBlock(t *testing.T) {
+	js := func(check string) string {
+		return "async function h(req, res) {\n  const u = new URL(req.query.url);\n" + check + "\n  res.end(await fetch(u.href));\n}\n"
+	}
+	py := func(check string) string {
+		return "import requests\nfrom urllib.parse import urlparse\nfrom flask import request\ndef h():\n    url = request.args.get('url')\n    u = urlparse(url)\n" + check + "\n    requests.get(url)\n"
+	}
+	for _, c := range []struct {
+		name, src string
+		lang      lexctx.Lang
+		reported  bool
+	}{
+		{"js always", js("  if (u.hostname !== 'a.example') { return res.end(); }"), lexctx.LangJavaScript, false},
+		{"js in one case", js("  if (req.query.strict) {\n    if (u.hostname !== 'a.example') { return res.end(); }\n  }"), lexctx.LangJavaScript, true},
+		{"js in a comment", js("  /*\n  if (u.hostname !== 'a.example') { return res.end(); }\n  */"), lexctx.LangJavaScript, true},
+		{"js else if", js("  if (req.query.lax) {\n    log(u);\n  } else if (u.hostname !== 'a.example') { return res.end(); }"), lexctx.LangJavaScript, true},
+		{"py always", py("    if u.hostname != 'a.example':\n        raise ValueError('bad')"), lexctx.LangPython, false},
+		{"py in one case", py("    if request.args.get('strict'):\n        if u.hostname != 'a.example':\n            raise ValueError('bad')"), lexctx.LangPython, true},
+		{"py in a text", py("    '''\n    if u.hostname != 'a.example':\n        raise ValueError('bad')\n    '''"), lexctx.LangPython, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			file := map[lexctx.Lang]string{lexctx.LangJavaScript: "a.js", lexctx.LangPython: "a.py"}[c.lang]
+			if got := slices.Contains(analyzeRuleIDs(t, file, c.lang, c.src), "TAINT-006"); got != c.reported {
+				t.Errorf("reported = %v, want %v\n%s", got, c.reported, c.src)
+			}
+		})
 	}
 }

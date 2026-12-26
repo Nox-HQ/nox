@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A value checked against a fixed list is no longer followed by the taint rules** ([#1454](https://github.com/Nox-HQ/nox/issues/1454)). After `if kind not in {"photo", "invoice"}: raise …`, the value is one of the program's own literals. Read in Python, JavaScript/TypeScript, Java, Kotlin, C#, Go, PHP and Ruby, inline or as a named list, and only up to the end of the block the check stands in. A list that can hold anything else, a check that doesn't leave, and a part or a changed copy of the value are reported as before.
+- **A host check that doesn't always run no longer silences TAINT-006** ([#1471](https://github.com/Nox-HQ/nox/issues/1471)). In JavaScript and Python, `if (strict) { if (u.hostname !== …) return; }` counted for the whole function, and so did a check in a comment.
 - SQLI-001 (SQL text built from a value) no longer reports Go code whose SQL is put together from constants only, such as ``const cols = `SELECT id FROM t` `` and ``cols + ` WHERE id = ?` ``, also with the constant in another file of the package ([#1467](https://github.com/Nox-HQ/nox/issues/1467))
 - The taint rules no longer lose a value passed to another function when an unrelated call stands beside it: `run(name)` with `q = tool() + " " + name` in `run`, or `name ? name : saved.get()`. In every language with functions the engine follows; only `"ls " + name` was found before ([#1445](https://github.com/Nox-HQ/nox/issues/1445))
 - When an expression joins several values from outside, all of them count. Before, only the first by name was looked at, so a cleaned value could hide a raw one beside it: `quoted + raw` ([#1445](https://github.com/Nox-HQ/nox/issues/1445))

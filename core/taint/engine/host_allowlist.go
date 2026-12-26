@@ -40,14 +40,13 @@ import (
 
 // hostAllowlistsFor returns the host allowlist guards in content.
 func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
-	lines := strings.Split(string(content), "\n")
 	switch lang {
 	case lexctx.LangJavaScript:
-		return jsHostAllowlists(lines)
+		return guardHostAllowlists(lang, content, jsTerm, jsHostProps)
 	case lexctx.LangPython:
-		return pyHostAllowlists(lines)
+		return guardHostAllowlists(lang, content, pyTerm, pyHostProps)
 	case lexctx.LangShell:
-		return shellHostAllowlists(lines)
+		return shellHostAllowlists(strings.Split(string(content), "\n"))
 	}
 	return nil
 }
@@ -59,11 +58,9 @@ var (
 
 	jsHostTermRe = regexp.MustCompile(`^([A-Za-z_$][\w$]*)\.(hostname|host|origin|protocol)\s*!==?\s*` + litRe + `$`)
 	jsLitFirstRe = regexp.MustCompile(`^` + litRe + `\s*!==?\s*([A-Za-z_$][\w$]*)\.(hostname|host|origin|protocol)$`)
-	jsTermRe     = regexp.MustCompile(`^\s*(?:return\b|throw\b|process\.exit\s*\(|Deno\.exit\s*\(|exit\s*\()`)
 
 	pyHostTermRe = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s*!=\s*` + litRe + `$`)
 	pyHostInRe   = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s+not\s+in\s+[\(\[\{]\s*(` + litRe + `(?:\s*,\s*` + litRe + `)*)\s*,?\s*[\)\]\}]$`)
-	pyTermRe     = regexp.MustCompile(`^\s*(?:sys\.exit\s*\(|exit\s*\(|os\._exit\s*\(|raise\b|return\b|abort\s*\()`)
 
 	shCaseRe    = regexp.MustCompile(`^\s*case\s+"?\$\{?([A-Za-z_]\w*)\}?"?\s+in\s*$`)
 	shArmRe     = regexp.MustCompile(`^\s*\(?([^)]*)\)\s*(.*)$`)
@@ -160,79 +157,6 @@ func jsTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-func jsHostAllowlists(lines []string) []taint.HostAllowlist {
-	var out []taint.HostAllowlist
-	for i, line := range lines {
-		code := strings.TrimSpace(line)
-		code = strings.TrimSpace(strings.TrimPrefix(code, "}"))
-		code = strings.TrimSpace(strings.TrimPrefix(code, "else"))
-		if !strings.HasPrefix(code, "if") {
-			continue
-		}
-		rest := strings.TrimSpace(code[2:])
-		if !strings.HasPrefix(rest, "(") {
-			continue
-		}
-		closeAt := matchingParen(rest, 0)
-		if closeAt < 0 {
-			continue
-		}
-		v, ok := pinnedVar(splitTop(rest[1:closeAt], "||"), jsTerm, jsHostProps)
-		if !ok {
-			continue
-		}
-		after := strings.TrimSpace(rest[closeAt+1:])
-		end, terminates := jsBranchTerminates(lines, i, after)
-		if terminates {
-			out = append(out, taint.HostAllowlist{Line: end + 1, Var: v})
-		}
-	}
-	return out
-}
-
-// jsBranchTerminates reports whether the branch that follows an if's condition
-// ends by leaving, and the 0-based line it ends on. after is the text after
-// the condition's closing parenthesis.
-func jsBranchTerminates(lines []string, at int, after string) (int, bool) {
-	if !strings.HasPrefix(after, "{") {
-		// Unbraced: the single statement on this line or the next.
-		if after != "" {
-			return at, jsTermRe.MatchString(after)
-		}
-		if at+1 < len(lines) {
-			return at + 1, jsTermRe.MatchString(lines[at+1])
-		}
-		return at, false
-	}
-	depth := 0
-	last := ""
-	for j := at; j < len(lines); j++ {
-		seg := lines[j]
-		if j == at {
-			seg = after
-		}
-		for k := 0; k < len(seg); k++ {
-			switch seg[k] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-				if depth == 0 {
-					body := strings.TrimSpace(seg[:k])
-					if body != "" && body != "{" {
-						last = body
-					}
-					return j, jsTermRe.MatchString(strings.TrimPrefix(last, "{"))
-				}
-			}
-		}
-		if s := strings.TrimSpace(seg); s != "" && s != "{" && !strings.HasPrefix(s, "//") {
-			last = s
-		}
-	}
-	return at, false
-}
-
 var pyHostProps = map[string]bool{"hostname": true, "netloc": true, "host": true}
 
 func pyTerm(t string) (v, prop string, ok bool) {
@@ -245,33 +169,16 @@ func pyTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-var pyIfRe = regexp.MustCompile(`^(\s*)(?:el)?if\s+(.+?):\s*(?:#.*)?$`)
-
-func pyHostAllowlists(lines []string) []taint.HostAllowlist {
+// guardHostAllowlists reads the guards written as an if.
+func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
-	for i, line := range lines {
-		m := pyIfRe.FindStringSubmatch(line)
-		if m == nil {
+	for _, g := range leavingIfs(lang, content) {
+		if g.literalFor != "" {
 			continue
 		}
-		v, ok := pinnedVar(splitTop(m[2], " or "), pyTerm, pyHostProps)
-		if !ok {
-			continue
-		}
-		indent := len(m[1])
-		last, lastLine := "", -1
-		for j := i + 1; j < len(lines); j++ {
-			s := strings.TrimSpace(lines[j])
-			if s == "" || strings.HasPrefix(s, "#") {
-				continue
-			}
-			if len(lines[j])-len(strings.TrimLeft(lines[j], " \t")) <= indent {
-				break
-			}
-			last, lastLine = s, j
-		}
-		if lastLine >= 0 && pyTermRe.MatchString(last) {
-			out = append(out, taint.HostAllowlist{Line: lastLine + 1, Var: v})
+		cond := strings.Join(strings.Fields(g.cond), " ")
+		if v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps); ok {
+			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v})
 		}
 	}
 	return out
@@ -398,4 +305,46 @@ func hostAllowlistClears(unit *taint.Unit, g taint.HostAllowlist) []string {
 		}
 	}
 	return out
+}
+
+// hostNow is where the pass stands with one guard of unit.HostAllowlists.
+type hostNow struct {
+	begun   bool
+	cleared []string // the variables whose SSRF taint the guard took off
+}
+
+// applyHostAllowlists clears SSRF on what a guard checked, for the statements it
+// covers. Applied to the taint state as it stands, so a value re-read from the
+// source after the guard is tainted again.
+func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[string]taintInfo) {
+	for i := range now {
+		g, n := &unit.HostAllowlists[i], &now[i]
+		over := g.Until > 0 && line > g.Until
+		if !n.begun && !over && line > g.Line {
+			n.begun = true
+			for _, v := range hostAllowlistClears(unit, *g) {
+				if ti, ok := tainted[v]; ok && !ti.cleared[taint.VulnSSRF] {
+					tainted[v] = withSSRF(ti, true)
+					n.cleared = append(n.cleared, v)
+				}
+			}
+		}
+		if over {
+			for _, v := range n.cleared {
+				if ti, ok := tainted[v]; ok {
+					tainted[v] = withSSRF(ti, false)
+				}
+			}
+			n.cleared = nil
+		}
+	}
+}
+
+func withSSRF(ti taintInfo, cleared bool) taintInfo {
+	c := cloneTaintInfo(ti)
+	if c.cleared == nil {
+		c.cleared = map[taint.VulnClass]bool{}
+	}
+	c.cleared[taint.VulnSSRF] = cleared
+	return c
 }
