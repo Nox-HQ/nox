@@ -67,8 +67,11 @@ app.get("/items", async (req, res) => {
 			`db.ExecContext(ctx, "DELETE FROM items WHERE shop = $1 AND color = '"+color+"'", 1)`,
 			`text := fmt.Sprintf("SELECT id FROM items WHERE shop = $1 AND color = '%s'", color); db.Query(text, 1)`,
 			`text := "SELECT id FROM items"; text += " WHERE shop = $1 AND color = '" + color + "'"; db.Query(text, 1)`,
-			`db.Query("SELECT id FROM items WHERE shop = $1 AND color = '"+r.URL.Query().Get("color")+"'", 1)`,
-			`db.QueryContext(ctx, "SELECT id FROM items WHERE shop = $1 AND color = '"+r.URL.Query().Get("color")+"'", 1)`,
+			`db.Query("SELECT id FROM items WHERE shop = $1 AND color = '"+r.FormValue("color")+"'", 1)`,
+			`db.QueryContext(ctx, "SELECT id FROM items WHERE shop = $1 AND color = '"+r.FormValue("color")+"'", 1)`,
+			`text := "SELECT id FROM items WHERE shop = $1 AND color = '" + color + "'"; db.QueryContext(nil, text, 1)`,
+			`db.ExecContext(context.TODO(), "DELETE FROM items WHERE shop = $1 AND color = '"+color+"'", 1)`,
+			`db.QueryContext(build(ctx, color))`,
 			`spliced(db, color)`,
 		}},
 		{"js/bound", "a.js", jsFile, lexctx.LangJavaScript, false, []string{
