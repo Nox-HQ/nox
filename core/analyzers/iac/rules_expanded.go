@@ -970,7 +970,10 @@ func builtinExpandedIaCRules() []rules.Rule {
 		},
 		{
 			id: "IAC-354", severity: findings.SeverityLow, confidence: findings.ConfidenceHigh,
-			pattern:      `(?i)GIT_STRATEGY:\s*['"]?none`,
+			// Anchored to a YAML key at the start of a line: the rule is about the
+			// CI variable being set to none, not about the words appearing inside
+			// a script, an echo or any other value (issue #1510).
+			pattern:      `(?im)^[ \t]*GIT_STRATEGY[ \t]*:[ \t]*['"]?none`,
 			description:  "CI disables git checkout strategy",
 			cwe:          "CWE-693",
 			keywords:     []string{"GIT_STRATEGY", "none"},
