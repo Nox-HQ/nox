@@ -978,6 +978,83 @@ func TestExpandedDetect_IAC353_CurlPipedToShell(t *testing.T) {
 	}
 }
 
+// TestExpandedDetect_IAC354_IgnoresScriptText: the rule means the CI variable
+// GIT_STRATEGY is set to none, not the words `GIT_STRATEGY: none` wherever they
+// appear. An unanchored pattern reported a job whose script merely echoes the
+// words in a message (issue #1510).
+func TestExpandedDetect_IAC354_IgnoresScriptText(t *testing.T) {
+	a := NewAnalyzer()
+	content := []byte(`check:
+  image: alpine:3.21
+  script:
+    - |
+      git rev-parse --git-dir >/dev/null 2>&1 ||
+        echo "not inside a git checkout (GIT_STRATEGY: none?)"
+`)
+	results, err := a.ScanFile("templates/check.yml", content)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, f := range results {
+		if f.RuleID == "IAC-354" {
+			t.Fatalf("IAC-354 reported text inside a script message at %s:%d",
+				f.Location.FilePath, f.Location.StartLine)
+		}
+	}
+}
+
+// TestExpandedDetect_IAC354_GitStrategyNoneVariable: the real setting, global
+// or per job, must still be reported.
+func TestExpandedDetect_IAC354_GitStrategyNoneVariable(t *testing.T) {
+	a := NewAnalyzer()
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{
+			name: "per job",
+			content: `check:
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - echo hi
+`,
+		},
+		{
+			name: "global",
+			content: `variables:
+  GIT_STRATEGY: none
+
+check:
+  script:
+    - echo hi
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results, err := a.ScanFile("real.gitlab-ci.yml", []byte(tc.content))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			found := false
+			for _, f := range results {
+				if f.RuleID == "IAC-354" {
+					found = true
+					if f.Severity != findings.SeverityLow {
+						t.Errorf("expected severity low, got %s", f.Severity)
+					}
+					if f.Confidence != findings.ConfidenceHigh {
+						t.Errorf("expected confidence high, got %s", f.Confidence)
+					}
+				}
+			}
+			if !found {
+				t.Error("expected IAC-354 to be detected")
+			}
+		})
+	}
+}
+
 func TestExpandedDetect_IAC355_CIServiceLatestTag(t *testing.T) {
 	a := NewAnalyzer()
 	// keywords: ["services", "latest"] -- both lowercase
