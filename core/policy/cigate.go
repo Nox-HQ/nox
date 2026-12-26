@@ -94,6 +94,13 @@ func (d Degradation) Blocks() bool { return !d.Advisory }
 // read.
 var codeSecurityFamilies = regexp.MustCompile(`^(HARDEN|PERM|CRYPTO|MEMSAFE|PROTO)-`)
 
+// IsCodeSecurityFamily reports whether ruleID belongs to a family that gates
+// at any severity. It is the predicate EvaluateCI counts with, exported so
+// the CLI can name the findings it counted without re-deriving the list.
+func IsCodeSecurityFamily(ruleID string) bool {
+	return codeSecurityFamilies.MatchString(ruleID)
+}
+
 // CIGateResult is what the gate decided and why.
 type CIGateResult struct {
 	// Pass is false when any check failed.
