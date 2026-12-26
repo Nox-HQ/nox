@@ -2203,7 +2203,7 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 			return fmt.Errorf("loading VEX document %s: %w", vexPath, vexErr)
 		}
 		reportWithdrawnVEXStatements(vexDoc, vexPath, deg)
-		vex.ApplyVEX(allFindings, vexDoc)
+		applyVEX(allFindings, vexDoc, vexPath, target, deg)
 	}
 
 	return nil
