@@ -13,6 +13,10 @@ var (
 	debRe     = regexp.MustCompile(`^(?:(\d+):)?(\d[A-Za-z0-9.+~-]*)$`)
 )
 
+// Newer reports whether version a comes after b in the ecosystem. False when the two
+// can't be ordered for certain.
+func Newer(ecosystem, a, b string) bool { return newer(ecosystem, a, b) }
+
 // newer reports whether version a comes after b in the ecosystem. False when the two
 // can't be ordered for certain.
 func newer(ecosystem, a, b string) bool {

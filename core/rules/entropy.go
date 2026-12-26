@@ -3,6 +3,7 @@ package rules
 import (
 	"bytes"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -589,6 +590,14 @@ func extractClassRuns(line string, class *[256]bool, minLen int, addFn func(col 
 	}
 }
 
+var (
+	// pathAssignment is NAME=path, the path from the root, the home, this directory or
+	// a shell variable. A key that only begins with a variable has no "/" behind it.
+	pathAssignment = regexp.MustCompile(`^-{0,2}[A-Za-z_][\w.-]*=(?:~|\.{1,2}|\$\w+)?/[\w./-]+$`)
+	// longWord is what a path of names does not hold and a key does.
+	longWord = regexp.MustCompile(`[A-Za-z0-9]{16}`)
+)
+
 // isLikelyNotSecret returns true for strings that look like common
 // non-secret values: URLs, all-lowercase dictionary-like words, UUIDs,
 // git SHAs, Go import paths, file paths, camelCase identifiers, version
@@ -643,6 +652,11 @@ func isLikelyNotSecret(s string) bool {
 	// File paths and Go import paths (contains / or \ but not base64
 	// special chars like + or =).
 	if strings.ContainsAny(s, "/\\") && !strings.ContainsAny(s, "+=") {
+		return true
+	}
+
+	// A name set to a path: "KEY=/keys/cosign.pub", "KEY=$dir/name.key".
+	if pathAssignment.MatchString(s) && !longWord.MatchString(s[strings.IndexByte(s, '=')+1:]) {
 		return true
 	}
 

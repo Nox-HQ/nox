@@ -181,6 +181,36 @@ func (m *RegexMatcher) Match(content []byte, rule *Rule) []MatchResult {
 	return m.matchScoped(nil, content, rule)
 }
 
+// StartsAtLastKey names a word in a rule's metadata. A match that reaches over several
+// lines begins at the last one of these words from which the pattern still matches: the
+// curl that sends the header, not one before it (#1475).
+const StartsAtLastKey = "starts_at_last"
+
+func lastStart(re *regexp.Regexp, content []byte, from, to int, word string) int {
+	for at, tries := to, 0; at > from && tries < 8; tries++ {
+		i := bytes.LastIndex(content[from:at], []byte(word))
+		if i <= 0 {
+			break
+		}
+		at = from + i
+		if isCommand(content[from:to], i, len(word)) && re.Match(content[at:to]) {
+			return at
+		}
+	}
+	return from
+}
+
+// isCommand reports whether the word of n bytes at i stands as a command, on its own or as
+// the end of a path, and not in a longer word or in an address.
+func isCommand(text []byte, i, n int) bool {
+	inWord := func(c byte) bool { return isWordByte(c) || c == '-' }
+	if inWord(text[i-1]) || i+n < len(text) && (inWord(text[i+n]) || text[i+n] == '/') {
+		return false
+	}
+	start := bytes.LastIndexAny(text[:i], " \t\r\n") + 1
+	return !bytes.Contains(text[start:i], []byte("://"))
+}
+
 func (m *RegexMatcher) matchScoped(scope *fileScope, content []byte, rule *Rule) []MatchResult {
 	re, err := m.compile(rule.Pattern)
 	if err != nil {
@@ -216,7 +246,11 @@ func (m *RegexMatcher) matchScoped(scope *fileScope, content []byte, rule *Rule)
 	// makeMatchResult) that AbsenceMatcher already uses.
 	lineStarts := computeLineStarts(content)
 	results := make([]MatchResult, 0, len(locs))
+	last := rule.Metadata[StartsAtLastKey]
 	for _, loc := range locs {
+		if last != "" {
+			loc[0] = lastStart(re, content, loc[0], loc[1], last)
+		}
 		mr := makeMatchResult(content, lineStarts, loc[0:2])
 		mr.TrailLen = trailLen(rule.Pattern, content[loc[0]:loc[1]])
 		if shapeGroup > 0 {

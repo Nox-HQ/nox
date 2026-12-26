@@ -49,11 +49,13 @@ import (
 // whose failure fails the build.
 type aptPin struct {
 	binary, version string
+	op              string // of an apk constraint
 	line            int
 	// onlyUpgrade is apt's --only-upgrade: a package that is not installed
 	// stays not installed.
 	onlyUpgrade bool
 	seq         int // order among the stage's package steps
+	run         int // the line of its RUN
 }
 
 // aptBlind is a step that changes packages without nox knowing to what.
@@ -76,6 +78,14 @@ type aptBlind struct {
 type stageSteps struct {
 	pins  []aptPin
 	blind []aptBlind
+	// floors are the apk constraints, see dockerfile_apk.go; upgraded are the RUNs, by
+	// line, that upgrade every apk package or fail, and elsewhere those that name a
+	// repository of their own. repositories is the first line that may change the
+	// stage's repositories, or 0: from there on, the change stays.
+	floors              []aptPin
+	upgraded, elsewhere []int
+	repositories        int
+	run                 int // the line of the RUN being read
 }
 
 // packageSteps returns, index-aligned with ParseDockerfile's packages, the
@@ -114,6 +124,9 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		}
 		instr := ins.keyword
 		isRun := instr == "RUN"
+		if cur != nil && cur.repositories == 0 && changesApkRepositories(ins, writes.workdir, ctxDir) {
+			cur.repositories = ins.line
+		}
 		segs := slices.Clone(ins.segs)
 		switch instr {
 		case "SHELL":
@@ -170,6 +183,7 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		if writes.releaseWriter == "" {
 			writes.releaseWriter = writes.runShellUnread(segs[0].line)
 		}
+		cur.run = ins.line
 		for _, cmd := range shellScript(segs, errexit, &writes) {
 			seq++
 			addPackageStep(cur, cmd, seq)
@@ -259,6 +273,8 @@ type shellWord struct {
 	// ($(…) and `…`): they run in a subshell, so they cannot end the step,
 	// but a kill there still can.
 	subst []string
+	// redirects: it holds a < or > outside quotes, which is the shell's.
+	redirects bool
 }
 
 // shellCmd is one simple command of a RUN step.
@@ -1466,14 +1482,14 @@ type shellTok struct {
 func shellTokens(segs []shellSeg) []shellTok {
 	var toks []shellTok
 	var word strings.Builder
-	inWord, wordLine := false, 0
+	inWord, wordLine, redirects := false, 0, false
 	var substs []string
 	endWord := func() {
 		if inWord {
-			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs}})
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs, redirects: redirects}})
 		}
 		word.Reset()
-		inWord = false
+		inWord, redirects = false, false
 		substs = nil
 	}
 	add := func(c byte, line int) {
@@ -1551,6 +1567,7 @@ func shellTokens(segs []shellSeg) []shellTok {
 			case c == ' ' || c == '\t':
 				endWord()
 			default:
+				redirects = redirects || c == '<' || c == '>'
 				add(c, s.line)
 			}
 		}
@@ -1947,14 +1964,13 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 				return
 			}
 		}
-	case "aptitude", "apk", "dnf", "yum", "microdnf", "zypper", "tdnf":
+	case "apk":
+		addApk(st, cmd[1:], line, seq, sc)
+	case "aptitude", "dnf", "yum", "microdnf", "zypper", "tdnf":
 		// Not modelled beyond this: an upgrade or install changes packages
 		// whose versions nox does not read from the Dockerfile.
 		manager := "rpm"
-		switch tool {
-		case "apk":
-			manager = "apk"
-		case "aptitude":
+		if tool == "aptitude" {
 			manager = "dpkg"
 		}
 		args := nonOptions(cmd[1:], nil)
@@ -1963,7 +1979,7 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 		}
 		switch args[0].text {
 		case "upgrade", "update", "dist-upgrade", "full-upgrade", "safe-upgrade", "add", "install", "up", "dup", "in":
-			if (tool == "apk" || tool == "aptitude") && args[0].text == "update" {
+			if tool == "aptitude" && args[0].text == "update" {
 				return // refreshes the index, changes nothing installed
 			}
 			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + args[0].text, manager: manager, all: true, seq: seq})

@@ -42,6 +42,7 @@ var credentialPairs = map[string]bool{
 // last token decides, because the qualifier always trails.
 var descriptorWords = map[string]bool{
 	"file": true, "path": true, "dir": true, "url": true, "uri": true,
+	"host": true, "hostname": true, "port": true,
 	"endpoint": true, "header": true, "name": true, "id": true, "ref": true,
 	"location": true, "provider": true, "type": true, "algorithm": true,
 	"issuer": true, "audience": true, "scope": true, "prefix": true,

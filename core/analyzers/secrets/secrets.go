@@ -355,6 +355,11 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				"the match is a bare provider prefix with no token body; a live credential always carries a 20+ character high-entropy body")
 			continue
 		}
+		if results[i].RuleID == "SEC-351" && isFieldAccess(lang, content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the match is a field read from a variable named s, in program code; a token there is written in a string")
+			continue
+		}
 		// An Unsecured JWT (RFC 7519 §6) names alg "none": anyone can mint
 		// one, so it authenticates nothing and is not a credential (#820).
 		// That is a fact about the token, not about the rule that found it,

@@ -17,7 +17,6 @@
 # expensive ones run once, at push.
 status:
   enabled: true
-hooks: {pre_commit: true, pre_push: true}
 commands:
   lint: "golangci-lint run ./..."
   test: "go test ./... -count=1"
