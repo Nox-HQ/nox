@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **One HTTP 503 of the plugin registry no longer ends `nox plugin install`** ([#1453](https://github.com/Nox-HQ/nox/issues/1453)). The index, the archive and the signature are asked for up to three times after 429, 502, 503, 504, a timeout or a dropped connection, with a growing pause or the one `Retry-After` names. After a minute no further attempt starts. Other answers, such as 404, and a wrong checksum or signature are final, as before.
+- **A query with parameters is no longer reported when its fixed SQL text is in a variable** ([#1503](https://github.com/Nox-HQ/nox/issues/1503)). `text := "… WHERE color = $1"` followed by `db.Query(text, color)` was an injection to TAINT-001 in Go and JavaScript. Only the argument that holds the SQL text counts now. For `QueryContext` that is the second one. A text that holds the user's value is reported as before.
 
 ## [1.75.0] - 2026-12-26
 
