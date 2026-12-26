@@ -19,6 +19,10 @@ var execDelegates = map[string]bool{
 	"tini": true, "dumb-init": true, "gosu": true, "su-exec": true, "docker": true, "podman": true,
 	"nerdctl": true, "kubectl": true, "npx": true, "tmux": true, "screen": true, "awk": true, "gawk": true, "sed": true,
 	"start-stop-daemon": true, "systemd-run": true, "osascript": true, "expect": true, "tclsh": true, "make": true,
+	"xvfb-run": true, "dbus-run-session": true, "dbus-launch": true, "caffeinate": true, "unbuffer": true,
+	"sshpass": true, "torsocks": true, "proxychains": true, "firejail": true, "bwrap": true, "fakeroot": true,
+	"faketime": true, "mpirun": true, "srun": true, "bundle": true, "uv": true, "uvx": true, "pipx": true,
+	"poetry": true, "pipenv": true, "npm": true, "pnpm": true, "yarn": true, "bunx": true, "direnv": true, "mise": true,
 }
 
 // execInterpreters run the script their first argument names, or code given with a flag.
@@ -58,6 +62,15 @@ func execProgramArgs(args []shellArg) int {
 		name := fixedProgram(args[i].raw)
 		i++
 		if name == "" || execDelegates[name] {
+			return -1
+		}
+		if name == "java" {
+			// Before -jar, an argument could name another program or an agent.
+			for ; i+1 < len(args); i++ {
+				if args[i].raw == "-jar" && fixedProgram(args[i+1].raw) != "" {
+					return i + 2
+				}
+			}
 			return -1
 		}
 		if execInterpreters[name] {
