@@ -446,6 +446,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Released changelog sections are as in their tag
+        # Here, because this job has the tags: the test jobs check out one commit.
+        env:
+          NOX_CHANGELOG_TAGS: "1"
+        run: go test ./core/ruleledger/ -run TestReleasedSectionsAreAsInTheirTag -v
+
       - name: Build nox
         run: make build
 

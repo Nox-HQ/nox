@@ -663,6 +663,7 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 	// shell, which voids the arg-vector exemption — see SinkArgInfo.ShellProgram.
 	if len(call.Args) > 0 {
 		info.shellProgram = namesShellProgram(goExprText(call.Args[0]))
+		info.lead = goLead(call.Args[0])
 	}
 	number := false // a name that may count as one is among them
 	for idx, arg := range call.Args {

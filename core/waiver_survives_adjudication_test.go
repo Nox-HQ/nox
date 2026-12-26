@@ -72,12 +72,10 @@ func waiversFor(t *testing.T, fs []findings.Finding) waiverCorpus {
 			VulnerabilityID: f.RuleID,
 			Status:          vex.StatusNotAffected,
 			Justification:   "vulnerable_code_not_in_execute_path",
-			NoxFingerprint:  f.Fingerprint,
 		})
-		// The same statement with a vulnerability ID no live rule answers to,
-		// so only the fingerprint pin can match it. ApplyVEX falls back to the
-		// rule ID when the pin misses, which is a good property and a bad test:
-		// it hides a broken pin completely. This document isolates the pin.
+		// The same statement pinned to the finding. A pinned one counts for its own
+		// finding only (#1516); the vulnerability ID no live rule answers to makes
+		// sure of that here.
 		c.pinnedVEX.Statements = append(c.pinnedVEX.Statements, vex.Statement{
 			VulnerabilityID: "CVE-2026-00000",
 			Status:          vex.StatusNotAffected,
@@ -111,7 +109,7 @@ func (c waiverCorpus) unwaived(t *testing.T, fs []findings.Finding) waiverLoss {
 			f.Status = ""
 			set.Add(f)
 		}
-		vex.ApplyVEX(set, doc)
+		vex.ApplyVEX(set, doc, nil)
 		return set.Findings()
 	}
 	afterVEX, afterPinned := applied(c.vexDoc), applied(c.pinnedVEX)
@@ -224,8 +222,8 @@ func TestExplainingInTheMessageUnwaives(t *testing.T) {
 			l.baseline, l.pinnedVEX, atRisk)
 	}
 	// Two waiver kinds survive, and the asymmetry is the operator's experience:
-	// nox:ignore names a rule ID and a line, and an unpinned VEX statement falls
-	// back to the rule ID, so roughly half their waivers keep working. That
+	// nox:ignore names a rule ID and a line, and an unpinned VEX statement the
+	// rule ID, so roughly half their waivers keep working. That
 	// reads as a partial outage rather than as a format change, which is why
 	// this must never ship unannounced.
 	if l.ignore != 0 {
@@ -233,7 +231,7 @@ func TestExplainingInTheMessageUnwaives(t *testing.T) {
 			"so the message cannot be what broke them", l.ignore)
 	}
 	if l.vex != 0 {
-		t.Errorf("%d unpinned VEX statements stopped matching; they fall back to the rule ID, "+
+		t.Errorf("%d unpinned VEX statements stopped matching; they name the rule ID, "+
 			"so the message cannot be what broke them", l.vex)
 	}
 	t.Logf("blast radius of writing the verdict into Message: %d/%d baseline, %d/%d pinned VEX, "+
