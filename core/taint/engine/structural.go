@@ -1613,8 +1613,16 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 			return s, map[taint.VulnClass]bool{}, true
 		}
 	}
-	// Bare-identifier source (PHP superglobal read: _GET['c']).
+	// Bare-identifier source (PHP superglobal read: _GET['c']). A bare
+	// identifier is only a source when it stands alone: in Rust, `Path` is the
+	// head of `Path::new(...)` (std::path::Path), and the bare catalog entry
+	// for the axum extractor must not turn that fixed literal path into an
+	// HTTP source (#1466). The extractor itself is seeded from the parameter
+	// type, so no bare `Path` read is needed here.
 	for _, id := range freeIdentifiers(langPython, code) {
+		if lang == "rust" && (id == "Path" || id == "Query" || id == "Form" || id == "Json") {
+			continue
+		}
 		if s, ok := e.sourceForChain(lang, id); ok {
 			return s, map[taint.VulnClass]bool{}, true
 		}
@@ -1686,6 +1694,11 @@ func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint
 		}
 	}
 	for _, id := range freeIdentifiers(langPython, rest) {
+		// Same Rust guard as scanInlineSource: a bare extractor name is a
+		// type head (`Path::new`), not a request value.
+		if lang == "rust" && (id == "Path" || id == "Query" || id == "Form" || id == "Json") {
+			continue
+		}
 		if s, ok := e.sourceForChain(lang, id); ok {
 			visit(s, map[taint.VulnClass]bool{})
 		}
