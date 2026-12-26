@@ -252,9 +252,14 @@ func installOne(name, constraint string, st *State) error {
 	ctx := context.Background()
 
 	ve, err := client.Resolve(ctx, name, constraint, registry.WithNoxVersion(version))
-	if err != nil {
+	if err != nil && ve == nil {
+		// Nothing resolved. When a registry could not be read the error says so,
+		// because the version may be listed there (#1470).
 		return fmt.Errorf("resolving: %w", err)
 	}
+	// Resolved from a registry that answered while another one failed: the
+	// install proceeds and the gap is named on stderr.
+	warnRegistryGaps(err)
 	if ip := st.FindPlugin(name); ip != nil && ip.Version == ve.Version {
 		return nil
 	}
