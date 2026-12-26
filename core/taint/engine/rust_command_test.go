@@ -116,19 +116,60 @@ func TestRustArgvAndEnvKeepTheirOrigin(t *testing.T) {
 	}
 }
 
-// A parameter typed with a bare `Path` is a filesystem path; only a generic
-// extractor is a request value.
-func TestRustExtractorSeedNeedsATypeArgument(t *testing.T) {
-	for _, hdr := range []string{"root: &Path", "root: &std::path::Path", "root: Path", "root: &PathBuf", "root: Json"} {
-		src := "fn f(" + hdr + ") {\n    Command::new(root).output();\n}\n"
-		if fl := rustFlows(t, src); len(fl) != 0 {
-			t.Errorf("%q seeded a source: %v", hdr, fl[0].Source.Kind)
-		}
+// TestRust1466StdPathIsNotARequestValue is the issue's program: a CLI with
+// no server, no framework and no request type. `program: &Path` is
+// std::path::Path and `Path::new(...)` builds a fixed filesystem path, so
+// neither is an HTTP source, and no flow may be reported.
+func TestRust1466StdPathIsNotARequestValue(t *testing.T) {
+	src := `use std::path::Path;
+use std::process::Command;
+
+fn token_from(program: &Path) -> Vec<u8> {
+    Command::new(program)
+        .args(["auth", "print-access-token"])
+        .output()
+        .map(|output| output.stdout)
+        .unwrap_or_default()
+}
+
+fn stop(root: &str) {
+    let _ = Command::new(Path::new(root).join("System32").join("taskkill.exe")).status();
+}
+
+fn main() {
+    println!("{}", token_from(Path::new("/usr/bin/gcloud")).len());
+    stop("C:\\Windows");
+}
+`
+	for _, f := range rustFlows(t, src) {
+		t.Errorf("unexpected flow: %s %s via %s from %s", f.Sink.RuleID, f.Sink.Call, f.SourceVar, f.Source.Kind)
 	}
-	for _, hdr := range []string{"root: Path<u32>", "root: web::Path<String>", "Path(root): Path<String>"} {
-		src := "fn f(" + hdr + ") {\n    Command::new(root).output();\n}\n"
-		if fl := rustFlows(t, src); len(fl) == 0 {
-			t.Errorf("%q no longer seeds a source", hdr)
-		}
+}
+
+// TestRust1466RealExtractorStillReachesCommand: a real web-framework
+// extractor reaching Command::new is still reported, in both the named and
+// destructured forms, including the `Path(id): Path<String>` form.
+func TestRust1466RealExtractorStillReachesCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"axum Path destructured", "async fn h(Path(id): Path<String>) {\n    Command::new(id).output();\n}\n"},
+		{"axum Path named", "async fn h(p: Path<String>) {\n    Command::new(p).output();\n}\n"},
+		{"actix web::Path", "async fn h(p: web::Path<String>) {\n    Command::new(p).output();\n}\n"},
+		{"axum Query destructured", "async fn h(Query(q): Query<Params>) {\n    Command::new(q).output();\n}\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flows := rustFlows(t, tc.src)
+			if len(flows) == 0 {
+				t.Fatalf("no flow, want TAINT-002 from %s", tc.name)
+			}
+			for _, f := range flows {
+				if f.Sink.RuleID != "TAINT-002" {
+					t.Errorf("flow %s via %s, want TAINT-002", f.Sink.RuleID, f.SourceVar)
+				}
+			}
+		})
 	}
 }
