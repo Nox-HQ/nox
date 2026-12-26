@@ -44,6 +44,10 @@ type secretRule struct {
 	// shapeGroup names the capture group the secret-shape filter scores, so
 	// a keyword-bound rule is judged on its value rather than its key.
 	shapeGroup string
+	// reportAnchor is a pattern naming the part of the match the finding is
+	// reported on (see rules.ReportAnchorKey). For a rule whose pattern has to
+	// consume context to reach the credential, this is the credential.
+	reportAnchor string
 	// genericFallback ranks the rule below every other on a shared span (see
 	// classifyRuleSpecificity), so it only reports what nothing else does.
 	genericFallback bool
@@ -1836,7 +1840,15 @@ func builtinSecretRules() []*rules.Rule {
 
 		{
 			id: "SEC-183", severity: findings.SeverityHigh, confidence: findings.ConfidenceMedium,
-			pattern:     `\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})[ \t\n\r](?:-H|--header)(?:=|[ \t]{0,5})(?:"(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))"|'(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))')(?:\B|\s|\z)`,
+			// The pattern starts at the word `curl` and may walk up to five lines
+			// forward to reach the header that carries the token. Reporting the
+			// match start therefore pointed at an earlier `curl` in the same
+			// block that sends no header at all — in a shell script that waits
+			// for a server with a headerless `curl` and then authenticates, the
+			// finding landed on the wait loop. The anchor reports the flag that
+			// introduces the credential instead, on the line it is written.
+			reportAnchor: `(?:-H|--header)(?:=|[ \t]{0,5})["']`,
+			pattern:      `\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})[ \t\n\r](?:-H|--header)(?:=|[ \t]{0,5})(?:"(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))"|'(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))')(?:\B|\s|\z)`,
 			description: "Discovered a potential authorization token provided in a curl command header, which could compromise the curl accessed resource.",
 			cwe:         "CWE-798", keywords: []string{"curl"},
 			// Pattern imported from Gitleaks: curl-auth-header.
@@ -4401,6 +4413,9 @@ func builtinSecretRules() []*rules.Rule {
 		}
 		if d.shapeGroup != "" {
 			md["shape_group"] = d.shapeGroup
+		}
+		if d.reportAnchor != "" {
+			md[rules.ReportAnchorKey] = d.reportAnchor
 		}
 		if d.genericFallback {
 			md["generic_fallback"] = "true"
