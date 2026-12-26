@@ -24,6 +24,10 @@ type Reporter struct {
 	NotScanned []string
 	// Stopped are the analyzers that panicked, and on which file.
 	Stopped []string
+	// Excluded is what the walk left out, one entry per source. The page
+	// names them above the counts: a report whose totals cover only some
+	// files must not read as a clean bill for the rest.
+	Excluded []report.Exclusion
 }
 
 // NewReporter returns an HTML reporter configured with the given tool version.
@@ -62,6 +66,7 @@ type reportData struct {
 	SevPercents severityPercents
 	NotScanned  string
 	Stopped     []string
+	Excluded    []string
 }
 
 type severityPercents struct {
@@ -137,6 +142,7 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 		SevPercents: percents,
 		NotScanned:  strings.Join(r.NotScanned, ", "),
 		Stopped:     r.Stopped,
+		Excluded:    excludedLines(r.Excluded),
 	}
 
 	tmpl, err := template.New("report").Funcs(template.FuncMap{
@@ -161,6 +167,32 @@ func (r *Reporter) WriteToFile(fs *findings.FindingSet, path string) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// excludedLines renders each exclusion as one line naming the source, the
+// files counted one by one, and the directories the walk never entered.
+func excludedLines(xs []report.Exclusion) []string {
+	var out []string
+	for _, x := range xs {
+		var parts []string
+		if x.Files > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", x.Files, plural(x.Files, "file", "files")))
+		}
+		for _, d := range x.Directories {
+			parts = append(parts, "directory "+d+" not entered")
+		}
+		if len(parts) > 0 {
+			out = append(out, x.Source+": "+strings.Join(parts, ", "))
+		}
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func sevClass(s findings.Severity) string {

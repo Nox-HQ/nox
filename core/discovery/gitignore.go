@@ -12,12 +12,17 @@ import (
 // LoadGitignore reads ignore patterns from the standard set of locations git
 // itself consults: every .gitignore from the scan target up to the repo
 // root (so `nox scan apps/api` still honors the project-root .gitignore
-// that lists `node_modules/`), the optional .noxignore convenience file,
-// the per-repo .git/info/exclude, and the global excludesfile (resolved
-// from $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore).
+// that lists `node_modules/`), the per-repo .git/info/exclude, and the global
+// excludesfile (resolved from $XDG_CONFIG_HOME/git/ignore or
+// ~/.config/git/ignore).
+//
+// .noxignore is deliberately NOT part of this list. It is not a git file: what
+// the user wrote there is a hard exclusion that applies to committed files too,
+// while these patterns only ever exclude files git itself ignores (see
+// LoadNoxignore).
 //
 // Missing files are treated as empty. If no enclosing .git directory is
-// found, only the target's own .gitignore + .noxignore are loaded.
+// found, only the target's own .gitignore is loaded.
 func LoadGitignore(root string) ([]string, error) {
 	var patterns []string
 
@@ -42,13 +47,11 @@ func LoadGitignore(root string) ([]string, error) {
 		}
 	}
 
-	for _, name := range []string{".gitignore", ".noxignore"} {
-		p, err := loadIgnoreFile(filepath.Join(root, name))
-		if err != nil {
-			return nil, err
-		}
-		patterns = append(patterns, p...)
+	p, err := loadIgnoreFile(filepath.Join(root, ".gitignore"))
+	if err != nil {
+		return nil, err
 	}
+	patterns = append(patterns, p...)
 
 	// info/exclude lives at the repo root. In a linked worktree `.git` is a
 	// gitdir-pointer file (not a directory), and git keeps info/exclude in the
@@ -74,6 +77,20 @@ func LoadGitignore(root string) ([]string, error) {
 	}
 
 	return patterns, nil
+}
+
+// LoadNoxignore reads the .noxignore convenience file at the scan root.
+//
+// Its patterns are the user's own exclusions and, unlike .gitignore, they are
+// hard: a file git tracks is left out too, exactly as `scan.exclude` does. It
+// used to ride along in LoadGitignore's list, where the tracked-file override
+// gave the patterns no effect on committed files at all (#1472), which made
+// meaning of the same .noxignore depend on whether the folder was a git
+// repository.
+//
+// A missing file is an empty pattern list.
+func LoadNoxignore(root string) ([]string, error) {
+	return loadIgnoreFile(filepath.Join(root, ".noxignore"))
 }
 
 // findRepoRoot walks upward from an absolute start path looking for the

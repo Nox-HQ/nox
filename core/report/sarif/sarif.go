@@ -206,6 +206,12 @@ type Reporter struct {
 	// execution was not successful.
 	Stopped []string
 
+	// Excluded is what the walk left out, one entry per source. Rendered as
+	// execution notifications beside the capability ones: a consumer that sees
+	// only results cannot tell a scan of everything from one that left a
+	// folder out.
+	Excluded []report.Exclusion
+
 	// CompetenceProfiles resolves each finding's CompetenceProfile ID into the
 	// capabilities that did not conclude about it.
 	//
@@ -328,6 +334,27 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 	return json.MarshalIndent(doc, "", "  ")
 }
 
+// excludedSummary renders one exclusion as the counts and folders a SARIF
+// consumer can read: files counted one by one, and directories named rather
+// than numbered, because the walk never entered them.
+func excludedSummary(x report.Exclusion) string {
+	var parts []string
+	if x.Files > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", x.Files, plural(x.Files, "file", "files")))
+	}
+	for _, d := range x.Directories {
+		parts = append(parts, "directory "+d+" not entered")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
 // buildInvocations renders the capability matrix as tool execution
 // notifications — the one slot SARIF has for a statement about the RUN rather
 // than about the code.
@@ -345,10 +372,18 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 // limit as a warning is how a signal gets filtered out by the people who most
 // need to read it.
 func (r *Reporter) buildInvocations() []Invocation {
-	if len(r.Capabilities) == 0 && len(r.NotScanned) == 0 && len(r.Stopped) == 0 {
+	if len(r.Capabilities) == 0 && len(r.NotScanned) == 0 && len(r.Stopped) == 0 && len(r.Excluded) == 0 {
 		return nil
 	}
 	var notes []Notification
+	for _, x := range r.Excluded {
+		notes = append(notes, Notification{
+			Descriptor: &ReportingDescriptorReference{ID: "nox/excluded"},
+			Level:      "note",
+			Message: Message{Text: fmt.Sprintf("%s left files out of this scan: %s. "+
+				"No result here means nox did not look, not that there is nothing to find.", x.Source, excludedSummary(x))},
+		})
+	}
 	for _, s := range r.Stopped {
 		notes = append(notes, Notification{
 			Descriptor: &ReportingDescriptorReference{ID: "nox/analyzer/stopped"},

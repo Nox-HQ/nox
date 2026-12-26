@@ -75,6 +75,13 @@ func capitalize(s string) string {
 
 func renderIssues(b *strings.Builder, r Report, limit int) {
 	if len(r.Issues) == 0 {
+		if len(r.Excluded) > 0 {
+			// "No issues found in what was checked" reads as an all-clear.
+			// Files were left out, so the claim cannot stand without saying
+			// so; renderCoverage names each source below.
+			b.WriteString("No issues found in what was checked, but some files were left out (see below).\n")
+			return
+		}
 		if r.DependenciesUnverified {
 			// "No issues found in what was checked" reads as an all-clear. Some
 			// declared dependencies were not checked, and the claim cannot
@@ -152,6 +159,12 @@ func renderCoverage(b *strings.Builder, r Report) {
 	if len(disabled) > 0 {
 		b.WriteString("Not checked:\n")
 		renderLimits(b, disabled)
+	}
+	if len(r.Excluded) > 0 {
+		b.WriteString("Left out of this scan:\n")
+		for _, x := range r.Excluded {
+			writef(b, "  - %s\n", x.Describe())
+		}
 	}
 }
 

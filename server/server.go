@@ -654,6 +654,10 @@ func (s *Server) isPathAllowed(path string) error {
 type scanOutput struct {
 	// Summary is the one-line scan result.
 	Summary string `json:"summary"`
+	// Excluded is what the walk left out, one entry per source. Absent when
+	// the walk left nothing out, so an absent key means "everything was
+	// checked", not "not recorded".
+	Excluded []report.Exclusion `json:"excluded,omitempty"`
 	// Change is what changed since the earlier state, from the same core code
 	// as `nox scan --previous` and `nox diff`. Absent when there was no earlier
 	// state to compare against.
@@ -663,7 +667,7 @@ type scanOutput struct {
 // handleScan is the scan tool as text: the summary, and when there is an
 // earlier state, what changed since it.
 func (s *Server) handleScan(_ context.Context, input scanInput) (string, error) {
-	msg, delta := s.scanProject(input)
+	msg, delta, _ := s.scanProject(input)
 	if delta != nil {
 		msg += "\n" + change.Text(*delta, change.DefaultLimit)
 	}
@@ -673,7 +677,7 @@ func (s *Server) handleScan(_ context.Context, input scanInput) (string, error) 
 // handleScanStructured is the registered scan tool: the same text, plus the
 // change summary as structured content so an agent need not parse prose.
 func (s *Server) handleScanStructured(ctx context.Context, input scanInput) (mcp.StructuredResult, error) {
-	msg, delta := s.scanProject(input)
+	msg, delta, excluded := s.scanProject(input)
 	if strings.HasPrefix(msg, "Error: ") {
 		return mcp.StructuredResult{
 			Content: []mcp.Content{mcp.NewTextContent(msg)},
@@ -684,7 +688,7 @@ func (s *Server) handleScanStructured(ctx context.Context, input scanInput) (mcp
 	if delta != nil {
 		text += "\n" + change.Text(*delta, change.DefaultLimit)
 	}
-	data, err := json.Marshal(scanOutput{Summary: msg, Change: delta})
+	data, err := json.Marshal(scanOutput{Summary: msg, Excluded: excluded, Change: delta})
 	if err != nil {
 		return toolError("marshalling result: " + err.Error()), nil
 	}
@@ -696,14 +700,16 @@ func (s *Server) handleScanStructured(ctx context.Context, input scanInput) (mcp
 }
 
 // scanProject runs the scan. The returned delta is nil when no earlier state
-// was available; an "Error: ..." message comes with a nil delta.
-func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
+// was available; an "Error: ..." message comes with a nil delta. The returned
+// exclusions are what the walk left out, in report form; nil when the walk
+// left nothing out.
+func (s *Server) scanProject(input scanInput) (string, *change.Delta, []report.Exclusion) {
 	if input.Path == "" {
-		return "Error: missing required argument: path", nil
+		return "Error: missing required argument: path", nil, nil
 	}
 
 	if err := s.isPathAllowed(input.Path); err != nil {
-		return "Error: " + err.Error(), nil
+		return "Error: " + err.Error(), nil, nil
 	}
 
 	// RecordReasoning, not RunScan's default. The `why` tool answers from the
@@ -714,16 +720,16 @@ func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
 	// no extra bytes.
 	scopes, err := nox.ResolveScopes(input.Only, input.Skip)
 	if err != nil {
-		return "Error: " + err.Error(), nil
+		return "Error: " + err.Error(), nil, nil
 	}
 	// The earlier state is read before the scan replaces the cache.
 	prev, havePrev, perr := s.previousState(input)
 	if perr != nil {
-		return "Error: " + perr.Error(), nil
+		return "Error: " + perr.Error(), nil, nil
 	}
 	result, err := nox.RunScanWithOptions(input.Path, nox.ScanOptions{RecordReasoning: true, Scopes: scopes})
 	if err != nil {
-		return "Error: scan failed: " + err.Error(), nil
+		return "Error: scan failed: " + err.Error(), nil, nil
 	}
 
 	s.setCache(input.Path, result)
@@ -747,10 +753,28 @@ func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
 			skipped = append(skipped, string(sc))
 		}
 		return fmt.Sprintf("Scan complete: %d findings. Scanned: %s. Not scanned: %s, so no result about them is an all-clear.",
-			findingCount, strings.Join(ran, ", "), strings.Join(skipped, ", ")), delta
+			findingCount, strings.Join(ran, ", "), strings.Join(skipped, ", ")), delta, excludedFor(result)
 	}
 	return fmt.Sprintf("Scan complete: %d findings, %d dependencies, %s",
-		findingCount, pkgCount, aiSummary), delta
+		findingCount, pkgCount, aiSummary), delta, excludedFor(result)
+}
+
+// excludedFor converts the walk's exclusions into their report form. Nil when
+// the walk left nothing out, so an absent key means "nothing was left out",
+// not "not recorded".
+func excludedFor(r *nox.ScanResult) []report.Exclusion {
+	if len(r.Excluded) == 0 {
+		return nil
+	}
+	out := make([]report.Exclusion, 0, len(r.Excluded))
+	for _, x := range r.Excluded {
+		out = append(out, report.Exclusion{
+			Source:      x.Source,
+			Files:       x.Files,
+			Directories: x.Dirs,
+		})
+	}
+	return out
 }
 
 // previousState is the state a scan is compared with: the findings.json the

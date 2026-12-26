@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -587,6 +588,171 @@ func keys(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// runGit runs git in dir, failing the test on error.
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0",
+		"GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// #1472: .noxignore must exclude committed files, not only untracked ones.
+// Before the fix its patterns rode in LoadGitignore's list, where the
+// tracked-file override gave them no effect at all in a git repository.
+func TestWalker_NoxignoreExcludesCommittedFiles(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, ".noxignore"), "web/\n")
+	mustWrite(t, filepath.Join(root, "main.py"), "x = 1\n")
+	mustWrite(t, filepath.Join(root, "web", "a.py"), "import os\n")
+	mustWrite(t, filepath.Join(root, "web", "Dockerfile"), "FROM alpine:3.10\n")
+
+	runGit(t, root, "init", "-q")
+	runGit(t, root, "config", "user.email", "test@nox.dev")
+	runGit(t, root, "config", "user.name", "Nox Test")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-qm", "initial")
+
+	w := NewWalker(root)
+	// TrackedPaths is what applyGitignore seeds from `git ls-files`; seed it
+	// the same way so the tracked-file override is in play.
+	w.TrackedPaths = map[string]bool{
+		".noxignore": true, "main.py": true, "web/a.py": true, "web/Dockerfile": true,
+	}
+	arts, err := w.Walk()
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	have := map[string]bool{}
+	for _, a := range arts {
+		have[a.Path] = true
+	}
+	if have["web/a.py"] || have["web/Dockerfile"] {
+		t.Errorf(".noxignore must exclude committed files; got %v", keys(have))
+	}
+	if !have["main.py"] {
+		t.Errorf("main.py should still be scanned; got %v", keys(have))
+	}
+	if len(w.Excluded) != 1 || w.Excluded[0].Source != SourceNoxignore {
+		t.Fatalf("Excluded = %+v, want one .noxignore entry", w.Excluded)
+	}
+	if len(w.Excluded[0].Dirs) != 1 || w.Excluded[0].Dirs[0] != "web" {
+		t.Errorf("Excluded dirs = %+v, want [web]", w.Excluded[0].Dirs)
+	}
+	if w.Excluded[0].Files != 0 {
+		t.Errorf("Excluded files = %d, want 0 (web/ was pruned, not entered)", w.Excluded[0].Files)
+	}
+	if w.ExcludedFiles == nil || *w.ExcludedFiles != 0 {
+		t.Errorf("ExcludedFiles = %v, want pointer to 0", w.ExcludedFiles)
+	}
+}
+
+// #1472: a negation in .noxignore brings a file back, even under a directory
+// the .noxignore prunes.
+func TestWalker_NoxignoreNegationBringsFileBack(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, ".noxignore"), "web/\n!web/keep.py\n")
+	mustWrite(t, filepath.Join(root, "web", "keep.py"), "x = 1\n")
+	mustWrite(t, filepath.Join(root, "web", "drop.py"), "x = 1\n")
+	mustWrite(t, filepath.Join(root, "main.py"), "x = 1\n")
+
+	w := NewWalker(root)
+	w.TrackedPaths = map[string]bool{
+		".noxignore": true, "main.py": true, "web/keep.py": true, "web/drop.py": true,
+	}
+	arts, err := w.Walk()
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	have := map[string]bool{}
+	for _, a := range arts {
+		have[a.Path] = true
+	}
+	if !have["web/keep.py"] {
+		t.Errorf("!web/keep.py must bring the file back; got %v", keys(have))
+	}
+	if have["web/drop.py"] {
+		t.Errorf("web/drop.py should stay excluded; got %v", keys(have))
+	}
+	if !have["main.py"] {
+		t.Errorf("main.py should still be scanned; got %v", keys(have))
+	}
+	if len(w.Excluded) != 1 || w.Excluded[0].Source != SourceNoxignore || w.Excluded[0].Files != 1 {
+		t.Errorf("Excluded = %+v, want one .noxignore entry with 1 file", w.Excluded)
+	}
+}
+
+// #1472: a committed file that only .gitignore lists is still scanned — the
+// last row of the issue's table must stay.
+func TestWalker_GitignoredCommittedFileStillScanned(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, ".gitignore"), "web/\n")
+	mustWrite(t, filepath.Join(root, "web", "a.py"), "import os\n")
+	mustWrite(t, filepath.Join(root, "main.py"), "x = 1\n")
+
+	w := NewWalker(root)
+	w.TrackedPaths = map[string]bool{".gitignore": true, "main.py": true, "web/a.py": true}
+	arts, err := w.Walk()
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	have := map[string]bool{}
+	for _, a := range arts {
+		have[a.Path] = true
+	}
+	if !have["web/a.py"] {
+		t.Errorf("a committed file listed only in .gitignore must still be scanned; got %v", keys(have))
+	}
+	if len(w.Excluded) != 0 {
+		t.Errorf("Excluded = %+v, want none", w.Excluded)
+	}
+}
+
+// #1472: an untracked file under .gitignore is left out and reported under
+// .gitignore, not silently.
+func TestWalker_GitignoredUntrackedFileReported(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, ".gitignore"), "*.log\n")
+	mustWrite(t, filepath.Join(root, "debug.log"), "x\n")
+	mustWrite(t, filepath.Join(root, "main.py"), "x = 1\n")
+
+	w := NewWalker(root)
+	arts, err := w.Walk()
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	have := map[string]bool{}
+	for _, a := range arts {
+		have[a.Path] = true
+	}
+	if have["debug.log"] {
+		t.Errorf("debug.log should be left out; got %v", keys(have))
+	}
+	if len(w.Excluded) != 1 || w.Excluded[0].Source != SourceGitignore || w.Excluded[0].Files != 1 {
+		t.Errorf("Excluded = %+v, want one .gitignore entry with 1 file", w.Excluded)
+	}
+	if w.ExcludedFiles == nil || *w.ExcludedFiles != 1 {
+		t.Errorf("ExcludedFiles = %v, want pointer to 1", w.ExcludedFiles)
+	}
 }
 
 // Regression for #83: --changed-since must short-circuit the file

@@ -2591,7 +2591,7 @@ func TestWalkArtifacts_IgnoredLinkedWorktreeNotScanned(t *testing.T) {
 	}
 	gitIn(t, repo, "submodule", "init")
 
-	artifacts, err := walkArtifacts(repo, &ScanConfig{}, ScanOptions{})
+	artifacts, _, err := walkArtifacts(repo, &ScanConfig{}, ScanOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
