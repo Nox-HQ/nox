@@ -10,6 +10,7 @@ import (
 	"github.com/nox-hq/nox-core/degrade"
 	"github.com/nox-hq/nox/core"
 	"github.com/nox-hq/nox/core/plugincap"
+	"github.com/nox-hq/nox/core/report"
 	"github.com/nox-hq/nox/plugin"
 	"github.com/nox-hq/nox/registry"
 )
@@ -257,7 +258,7 @@ func runPostScanPlugins(ctx context.Context, result *core.ScanResult, target str
 	// the finding — the hardest kind of gap to notice by reading output.
 	postDiags := host.Diagnostics()
 	for _, d := range postDiags {
-		fmt.Fprintf(os.Stderr, "[plugin %s] %s: %s\n", d.Severity, d.Source, d.Message)
+		fmt.Fprintf(os.Stderr, "[plugin %s] %s: %s\n", d.Severity, d.Source, report.Visible(d.Message))
 	}
 	result.Degradations = append(result.Degradations, errorDegradations(postDiags, "post-scan ",
 		"enrichments this plugin would have added are missing from these findings")...)
@@ -489,7 +490,7 @@ func runPluginBinaries(ctx context.Context, target string, binaries []installedP
 	// reaches every surface instead of scrolling past on stderr.
 	diags := host.Diagnostics()
 	for _, d := range diags {
-		fmt.Fprintf(os.Stderr, "[plugin %s] %s: %s\n", d.Severity, d.Source, d.Message)
+		fmt.Fprintf(os.Stderr, "[plugin %s] %s: %s\n", d.Severity, d.Source, report.Visible(d.Message))
 	}
 	out.Degradations = append(out.Degradations, errorDegradations(diags, "",
 		"findings this plugin would have produced are missing from this scan; other plugins still ran")...)

@@ -9,6 +9,7 @@ import (
 	nox "github.com/nox-hq/nox/core"
 	"github.com/nox-hq/nox/core/catalog"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/report"
 )
 
 // familyOf maps a rule ID to a human-readable family label. Operators
@@ -87,7 +88,7 @@ func printStagedFindings(w io.Writer, gating []findings.Finding, verbose bool) {
 	}
 	for i := range shown {
 		f := &shown[i]
-		_, _ = fmt.Fprintf(w, "  %-8s %s  %s:%d  %s\n", f.Severity, f.RuleID, f.Location.FilePath, f.Location.StartLine, f.Message)
+		_, _ = fmt.Fprintf(w, "  %-8s %s  %s:%d  %s\n", f.Severity, f.RuleID, report.Visible(f.Location.FilePath), f.Location.StartLine, report.Visible(f.Message))
 	}
 	if rest := len(items) - len(shown); rest > 0 {
 		_, _ = fmt.Fprintf(w, "  and %d more: --verbose lists them all\n", rest)

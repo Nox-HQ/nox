@@ -11,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/analyzers/ai"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/infra"
+	"github.com/nox-hq/nox/core/mcpconfig"
 	"github.com/nox-hq/nox/core/report"
 )
 
@@ -513,7 +514,7 @@ func (b *builder) mcpObservations(e *elem, path string) {
 	case "npx", "uvx", "bunx", "pipx":
 		var pkg string
 		for _, a := range args {
-			if !strings.HasPrefix(a, "-") {
+			if !strings.HasPrefix(a, "-") && !strings.Contains(a, mcpconfig.Hidden) {
 				pkg = a
 				break
 			}

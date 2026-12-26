@@ -76,7 +76,7 @@ func TestReachabilitySuiteMatchesGroundTruth(t *testing.T) {
 	for name, exp := range loadCases(t) {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(suiteDir(), name)
-			linked, linkedKnown, _ := goImportedPackages(context.Background(), dir)
+			linked, linkedKnown, _, _ := goImportedPackages(context.Background(), dir)
 			reachable, determined := goVulnReachable(exp.AdvisoryImports, linked, linkedKnown)
 
 			if determined != exp.WantDetermined {
@@ -108,8 +108,8 @@ func TestSuiteStatesReachTheCapabilityMatrix(t *testing.T) {
 				t.Fatal("expect.json declares no want_state")
 			}
 			dir := filepath.Join(suiteDir(), name)
-			linked, linkedKnown, _ := goImportedPackages(context.Background(), dir)
-			r, _ := goSymbolReferenced(exp.AdvisoryImports, linked, linkedKnown)
+			linked, linkedKnown, _, _ := goImportedPackages(context.Background(), dir)
+			r, _ := goSymbolReferenced(exp.AdvisoryImports, linked, linkedKnown, "")
 
 			// unsupported_ecosystem never reaches the Go path at all: the
 			// analyzer gates on pkg.Ecosystem == "go", so no reach.Result is
@@ -143,8 +143,8 @@ func TestUndeterminedOutcomesReachTheFinding(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(suiteDir(), name)
-			linked, linkedKnown, _ := goImportedPackages(context.Background(), dir)
-			r, _ := goSymbolReferenced(exp.AdvisoryImports, linked, linkedKnown)
+			linked, linkedKnown, _, _ := goImportedPackages(context.Background(), dir)
+			r, _ := goSymbolReferenced(exp.AdvisoryImports, linked, linkedKnown, "")
 
 			meta := map[string]string{}
 			applyReachMetadata(meta, r)
@@ -178,7 +178,7 @@ func TestGateB(t *testing.T) {
 	var suppressible []string
 	for name, exp := range loadCases(t) {
 		dir := filepath.Join(suiteDir(), name)
-		linked, linkedKnown, _ := goImportedPackages(context.Background(), dir)
+		linked, linkedKnown, _, _ := goImportedPackages(context.Background(), dir)
 		reachable, determined := goVulnReachable(exp.AdvisoryImports, linked, linkedKnown)
 
 		// The only honest basis for hiding a finding: the analysis ran, and it

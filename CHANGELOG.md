@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.75.0] - 2026-12-26
+
+### Security
+
+- `ai.inventory.json` and the threat model no longer repeat credentials that stand in an MCP server's launch arguments or address. Only the parts recognised as harmless are shown: names of options, the package or image, paths, hosts, references to variables. The rest is `<hidden>`. If a scanned MCP configuration holds such a credential, replace it and delete old reports
+- What nox prints about a scanned project stays text in a CI log. A file name with a line break could start a new line there, which GitHub's runner may take for a command
+- A scan no longer fetches or starts another Go release because the scanned `go.mod` or `go.work` asks for one. If the installed Go is too old, the finding says so (`toolchain_too_old`)
+
 ### Added
 
 - `nox scan --sarif-gating-only` writes only the findings that fail the scan to `results.sarif`, and all of them to `results.full.sarif` ([#1401](https://github.com/Nox-HQ/nox/issues/1401)).

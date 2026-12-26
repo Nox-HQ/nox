@@ -15,7 +15,7 @@
     "written against: if it does not match the tag rule-diff resolved, the ledger",
     "is stale as a whole and says so rather than silently passing."
   ],
-  "nox_release": "v1.74.0",
+  "nox_release": "v1.75.0",
   "classifications": {
     "duplicate-retired": "a second rule reported the same condition; one ID was retired into the other, which carries the alias",
     "applicability-narrowed": "the rule does not apply to this subject or resource kind, and now says so",
@@ -31,12 +31,5 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": [
-    {
-      "rule": "SLOP-001",
-      "classification": "refined-away",
-      "reason": "#1357: a Python import of a module that stands beside the importing file is local, as Python searches the directory of the script it runs first. aws-cloudformation-templates 25 -> 21 are four Lambda macros under CloudFormation/MacrosExamples importing a file from their own lambda/ directory (custom_response.py in Boto3, S3Objects and StackMetrics, policytemplates.py in ExecutionRoleBuilder). certbot 3 -> 2 is tools/pipstrap.py importing tools/pip_install.py. Read at the pinned commits: each named module exists in the importing file's directory.",
-      "pr": 1412
-    }
-  ]
+  "entries": []
 }
