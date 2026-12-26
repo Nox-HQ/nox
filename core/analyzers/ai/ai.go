@@ -447,6 +447,17 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"every argument to the logging call is constant text, so the call logs no value and there is no prompt to leak")
 			continue
 		}
+		// AI-006 reports a prompt reaching a LOG. The Fprint family takes its
+		// destination as the first argument, and a strings.Builder or
+		// bytes.Buffer keeps the text in memory: formatting a prompt is not
+		// logging one — see writesToMemoryBuffer.
+		if results[i].RuleID == "AI-006" {
+			if kind, ok := writesToMemoryBuffer(lang, content, &results[i]); ok {
+				a.refute(candidate, kind,
+					"the call formats into an in-memory buffer rather than a log or an output stream, so the text never leaves the process")
+				continue
+			}
+		}
 		// The lexical check above sees text, not meaning: an argument that
 		// is a NAME is code, so `fmt.Print(bashCompletion)` reads as a value
 		// being logged even when that name is bound by `const`. Resolving
