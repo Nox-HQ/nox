@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nox-hq/nox/registry/internal/httpretry"
 )
 
 const (
@@ -377,24 +379,16 @@ func (c *Client) getIndex(ctx context.Context, src Source) (*Index, error) {
 
 // fetch retrieves and validates a registry index from a source URL.
 func (c *Client) fetch(ctx context.Context, src Source) (*Index, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+	var body []byte
+	err := httpretry.Get(ctx, c.httpClient, src.URL, func(r io.Reader) (err error) {
+		body, err = io.ReadAll(io.LimitReader(r, maxIndexSize))
+		return err
+	})
+	if status, ok := errors.AsType[*httpretry.StatusError](err); ok {
+		return nil, fmt.Errorf("registry returned %w", status)
 	}
-
-	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching index: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("registry returned HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexSize))
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	var idx Index
