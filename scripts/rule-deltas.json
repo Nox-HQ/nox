@@ -15,7 +15,7 @@
     "written against: if it does not match the tag rule-diff resolved, the ledger",
     "is stale as a whole and says so rather than silently passing."
   ],
-  "nox_release": "v1.75.0",
+  "nox_release": "v1.75.1",
   "classifications": {
     "duplicate-retired": "a second rule reported the same condition; one ID was retired into the other, which carries the alias",
     "applicability-narrowed": "the rule does not apply to this subject or resource kind, and now says so",
@@ -31,24 +31,5 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": [
-    {
-      "rule": "AI-007",
-      "classification": "refined-away",
-      "reason": "#1487: only a value that a log call holds can leak, not the name of a variable in its text. llama-index-cognee 2 -> 0 are two print calls in example.py that ask the reader to set OPENAI_API_KEY; one shows the placeholder your-api-key-here. No key is printed.",
-      "pr": 1533
-    },
-    {
-      "rule": "AI-013",
-      "classification": "refined-away",
-      "reason": "#1469: a sentence in a document returns nothing to a user. mcp-python-sdk-docs 1 -> 0 is docs/migration.md describing the message of NoBackChannelError.",
-      "pr": 1533
-    },
-    {
-      "rule": "SEC-161",
-      "classification": "refined-away",
-      "reason": "#1456: a path is not a secret, also when it stands behind a variable's name inside the text. kubernetes-examples 91 -> 90 is create.sh passing KUBECONFIG=/config/admin.kubeconfig to docker run.",
-      "pr": 1533
-    }
-  ]
+  "entries": []
 }

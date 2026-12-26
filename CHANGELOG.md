@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.75.1] - 2026-12-27
+
 ### Fixed
 
 - **Waiving one finding no longer hides the others of its rule** ([#1516](https://github.com/Nox-HQ/nox/issues/1516)). Since 0.8.0, a VEX statement with a `_nox_fingerprint`, as `nox vex init` writes it, hid every finding of the same rule, new ones too, and the gate stayed green. It now counts for its own finding only. **After the update, hidden findings can show up and a gate can fail.** Please review each on its own. nox names the statements whose finding is gone.
@@ -34,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Shell: a host check that doesn't always stop the script no longer silences TAINT-006** ([#1511](https://github.com/Nox-HQ/nox/issues/1511)). A `case` over the address counts only to the end of the block it stands in, and only if its default arm always exits. An `exit` under a condition, in a text or in a comment counted before.
 - **Shell: `exec "$dir/tool" "$@"` is no longer a command injection** ([#1457](https://github.com/Nox-HQ/nox/issues/1457)). A quoted argument of a program the script names stays one word. Unquoted arguments, an argument used as the program, and those of `bash -c`, `env`, `ssh` and the like are reported as before.
 - **The Homebrew instructions name nox in full**: `brew install --cask felixgeelhaar/tap/nox`. Homebrew now refuses a short name from a tap it doesn't trust yet, and `brew install nox`, as the editor guides had it, installs another program of that name.
+
+### Known problems
+- **AI-006 (Go): a prompt logged through `fmt.Sprintf` is missed if a comment stands directly before it inside the call.** 1.75.0 reported it. Fixed in the next version ([#1534](https://github.com/Nox-HQ/nox/issues/1534)).
 
 ## [1.75.0] - 2026-12-26
 
