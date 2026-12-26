@@ -285,11 +285,8 @@ func (l *literalLists) named(name string) (body string, ok bool) {
 	for _, at := range l.occurrences(name) {
 		window := l.text[at:min(len(l.text), at+occurrenceIn)]
 		l.read += len(window)
-		// A member of something else (`self.KINDS`, `A::KINDS`) can be set or added
-		// to as well, but does not bind the name.
-		before := at - len(name) - 1
-		member := before >= 0 && (l.text[before] == '.' || l.text[before] == ':')
-		if listChanged.MatchString(window) || afterStore.MatchString(window) || member && memberChanged.MatchString(window) {
+		// Also as a member (`self.KINDS = x`): it may be the same list.
+		if listChanged.MatchString(window) || afterStore.MatchString(window) {
 			return "", false
 		}
 		if m := boundWords.FindStringSubmatch(window); m != nil {
@@ -314,9 +311,8 @@ func (l *literalLists) named(name string) (body string, ok bool) {
 }
 
 var (
-	listChanged   = regexp.MustCompile(`^\s*(?:<<|[|+&-]=|\.\s*(?:Add|AddRange|UnionWith|Insert|concat|replace)\s*\(|\[[^\]\n]*\]\s*=[^=])`)
-	memberChanged = regexp.MustCompile(`^\s*(?:=[^=>]|\.\s*\w*(?:add|Add|push|append|put|insert)\w*\s*\()`)
-	enumHead      = regexp.MustCompile(`^\s*\((?:str\s*,\s*|int\s*,\s*)?(?:enum\.)?(?:Str|Int)?Enum\)\s*:[ \t]*\n`)
+	listChanged = regexp.MustCompile(`^\s*(?:<<|[|+&-]=|\.\s*(?:Add|AddRange|UnionWith|Insert|concat|replace)\s*\(|\[[^\]\n]*\]\s*=[^=])`)
+	enumHead    = regexp.MustCompile(`^\s*\((?:str\s*,\s*|int\s*,\s*)?(?:enum\.)?(?:Str|Int)?Enum\)\s*:[ \t]*\n`)
 )
 
 var enumMember = regexp.MustCompile(`^[A-Za-z_]\w*\s*=\s*(?:'[^'\\\n]*'|"[^"\\\n]*"|\d+)\s*,?$`)
