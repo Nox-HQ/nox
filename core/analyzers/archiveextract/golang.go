@@ -58,10 +58,22 @@ type goFile struct {
 	// sinkParams: for a function in this file, the parameters whose value
 	// reaches a goSink inside it, directly or through another such function.
 	sinkParams map[string]map[int]bool
+	// tree: the rest of the scanned tree's Go code, so a check written in
+	// another package of the module is read where it is called. Nil for a
+	// single file read on its own.
+	tree *xpkg
 }
 
-// ScanGo reports archive extraction in one Go file.
+// ScanGo reports archive extraction in one Go file, judging a call into
+// another package by what this file alone shows.
 func ScanGo(path string, content []byte) []findings.Finding {
+	return scanGoFile(path, content, nil)
+}
+
+// scanGoFile reports archive extraction in one Go file. tree holds the Go code
+// of the rest of the scanned tree, so a check made by another package of the
+// module counts here; it may be nil.
+func scanGoFile(path string, content []byte, tree *xpkg) []findings.Finding {
 	if source.IsTestPath(path) {
 		return nil
 	}
@@ -75,6 +87,7 @@ func ScanGo(path string, content []byte) []findings.Finding {
 		zip:   source.ImportAliases(file, "archive/zip"),
 		funcs: map[string]*ast.FuncDecl{},
 		pkgs:  map[string]string{},
+		tree:  tree,
 	}
 	if len(g.tar) == 0 && len(g.zip) == 0 {
 		return nil
@@ -404,12 +417,50 @@ func (g *goFile) sinks(body *ast.BlockStmt, tainted, entries map[string]bool) []
 	return out
 }
 
+// callee returns the function a call names: one declared in this file, or one
+// declared in another package of the scanned tree. A call into a package the
+// scan did not read has no callee, and is judged by its arguments alone.
+func (g *goFile) callee(ce *ast.CallExpr) *ast.FuncDecl {
+	if fd := g.funcs[g.key(ce)]; fd != nil {
+		return fd
+	}
+	sel, ok := ce.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	return g.tree.packageOf(g.pkgs[id.Name])[sel.Sel.Name]
+}
+
+// discardedCalls returns the calls in body whose result is thrown away: a
+// call standing alone as a statement. Its answer decides nothing.
+func discardedCalls(body ast.Node) map[*ast.CallExpr]bool {
+	out := map[*ast.CallExpr]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if es, ok := n.(*ast.ExprStmt); ok {
+			if ce, ok := es.X.(*ast.CallExpr); ok {
+				out[ce] = true
+			}
+		}
+		return true
+	})
+	return out
+}
+
 // checksText reports whether body makes a containment check on a path's
 // text: a prefix, relative-path or locality test, or a comparison with "..".
+// A check whose result is thrown away confines nothing and is not a check.
 func checksText(body ast.Node) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch v := n.(type) {
+		case *ast.ExprStmt:
+			if ce, ok := v.X.(*ast.CallExpr); ok && goTextualChecks[callName(ce)] {
+				return false
+			}
 		case *ast.CallExpr:
 			if goTextualChecks[callName(v)] {
 				found = true
@@ -502,21 +553,25 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 	links := createsLinks(fd.Body)
 	resolved := resolvesLinks(fd.Body)
 	// A helper the extraction hands an entry or a derived path to is part of
-	// it: nox's own registry code checked in validateTarEntry(hdr, dst).
+	// it: nox's own registry code checked in validateTarEntry(hdr, dst). The
+	// helper may be in another package of the same module (#1505).
+	discarded := discardedCalls(fd.Body)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		ce, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		callee, ok := g.funcs[g.key(ce)]
-		if !ok || callee == fd {
+		callee := g.callee(ce)
+		if callee == nil || callee == fd {
 			return true
 		}
 		for _, a := range ce.Args {
 			if g.mentions(a, tainted, entries) || isEntry(a, entries) {
-				checked = checked || checksText(callee.Body)
+				if !discarded[ce] {
+					checked = checked || checksText(callee.Body)
+					resolved = resolved || resolvesLinks(callee.Body)
+				}
 				links = links || createsLinks(callee.Body)
-				resolved = resolved || resolvesLinks(callee.Body)
 				break
 			}
 		}
