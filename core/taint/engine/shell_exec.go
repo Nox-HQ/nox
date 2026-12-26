@@ -10,7 +10,9 @@ import (
 // says (#1457). That holds for a program the script names, unless its arguments decide
 // what runs: those of a shell, of env, of ssh.
 
-// execDelegates are programs that take what to run from their arguments.
+// execDelegates are programs that take what to run from their arguments, or that run a
+// command, or a script, one of their options names: git -c core.sshCommand, tar
+// --checkpoint-action, rsync -e. A name stands here without its version: sqlite3 is sqlite.
 var execDelegates = map[string]bool{
 	"eval": true, "exec": true, "source": true, "su": true, "ssh": true, "xargs": true, "find": true,
 	"parallel": true, "watch": true, "busybox": true, "doas": true, "runuser": true, "setpriv": true,
@@ -23,6 +25,17 @@ var execDelegates = map[string]bool{
 	"sshpass": true, "torsocks": true, "proxychains": true, "firejail": true, "bwrap": true, "fakeroot": true,
 	"faketime": true, "mpirun": true, "srun": true, "bundle": true, "uv": true, "uvx": true, "pipx": true,
 	"poetry": true, "pipenv": true, "npm": true, "pnpm": true, "yarn": true, "bunx": true, "direnv": true, "mise": true,
+
+	"git": true, "hg": true, "svn": true, "tar": true, "bsdtar": true, "gtar": true, "cpio": true, "zip": true,
+	"rsync": true, "scp": true, "sftp": true, "socat": true, "nc": true, "ncat": true, "nmap": true, "tcpdump": true,
+	"go": true, "cargo": true, "dotnet": true, "gradle": true, "gradlew": true, "mvn": true, "mvnw": true, "ant": true,
+	"sbt": true, "bazel": true, "cmake": true, "ninja": true, "just": true, "rake": true, "pip": true, "gem": true,
+	"vim": true, "vi": true, "nvim": true, "view": true, "ex": true, "ed": true, "emacs": true, "less": true, "more": true, "man": true,
+	"mysql": true, "mariadb": true, "psql": true, "sqlite": true, "mongo": true, "mongosh": true,
+	"sort": true, "split": true, "crontab": true, "apt": true, "apt-get": true, "dpkg": true, "ansible": true, "ansible-playbook": true,
+	// wget --use-askpass runs a program. curl runs none, but it fetches what its
+	// arguments say, and behind exec TAINT-006 does not see it.
+	"wget": true, "curl": true,
 }
 
 // execInterpreters run the script their first argument names, or code given with a flag.
