@@ -47,7 +47,35 @@ type MatchResult struct {
 	// They are context, not the matched value: the reported span excludes them
 	// and the fingerprint, computed from MatchText, keeps them.
 	TrailLen int
+
+	// AnchorOffset and AnchorLen delimit, inside MatchText, the part of the
+	// match the finding is REPORTED on, when the rule names one via
+	// Metadata[ReportAnchorKey]. AnchorLen == 0 means "report the whole
+	// match", which is what every rule without an anchor wants.
+	//
+	// They are separate from MatchText because these two answer different
+	// questions. MatchText is what the pattern proved; the reported span is
+	// what the reader has to look at. A pattern that must consume context to
+	// reach the credential — SEC-183 starts at the word `curl` and walks up to
+	// five lines forward to reach the header — proves the same thing either
+	// way, but reporting the match start points the finding at a `curl` that
+	// sends no header at all, and puts any waiver written on the offending
+	// line next to the wrong code.
+	AnchorOffset int
+	AnchorLen    int
 }
+
+// ReportAnchorKey is the rule-metadata key naming the pattern whose match
+// INSIDE the rule's match is the part to report.
+//
+// The anchor is searched within the matched text, so it can only ever select a
+// piece of what the rule already matched; it never enlarges or creates a
+// finding. When the anchor occurs several times the LAST occurrence wins: a
+// rule that has to walk forward to its credential ends on it, so the last
+// occurrence is the one the pattern's boundary lands on, while the first may
+// be an earlier, innocent token of the same shape (`curl -H "Accept: …"` in
+// front of the header that carries the token).
+const ReportAnchorKey = "report_anchor"
 
 // StructuralClaimKey is the finding-metadata key carrying MatchResult.Structural.
 //
@@ -227,6 +255,20 @@ func (m *RegexMatcher) matchScoped(scope *fileScope, content []byte, rule *Rule)
 		results = append(results, mr)
 	}
 
+	// A rule that names a report anchor says which part of its match the
+	// finding is about; see ReportAnchorKey. Applied only after a match exists,
+	// over its text, so it can never point outside what the rule matched.
+	if pattern := rule.Metadata[ReportAnchorKey]; pattern != "" {
+		if anchorRe, err := m.regexCache.compile(pattern, "report anchor"); err == nil {
+			for i := range results {
+				if off, length := anchorIn(results[i].MatchText, anchorRe); length > 0 {
+					results[i].AnchorOffset = off
+					results[i].AnchorLen = length
+				}
+			}
+		}
+	}
+
 	if rule.Metadata["secret_shape"] == "true" {
 		results = filterBySecretShape(results, rule)
 	}
@@ -234,6 +276,17 @@ func (m *RegexMatcher) matchScoped(scope *fileScope, content []byte, rule *Rule)
 		results = filterByPublisherAllowlist(results, rule)
 	}
 	return results
+}
+
+// anchorIn returns the offset and length of the last occurrence of anchor in
+// text, or 0, 0 when it does not occur.
+func anchorIn(text string, anchor *regexp.Regexp) (int, int) {
+	locs := anchor.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return 0, 0
+	}
+	last := locs[len(locs)-1]
+	return last[0], last[1] - last[0]
 }
 
 // filterByPublisherAllowlist drops matches whose `<publisher>/<name>@<ref>`

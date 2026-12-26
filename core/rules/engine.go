@@ -544,12 +544,27 @@ func matchLocation(path string, mr MatchResult) findings.Location {
 	// A trailing lookahead-emulating boundary is context the pattern had to
 	// consume, not part of what it found (trailing_boundary.go).
 	span := mr.MatchText[:len(mr.MatchText)-mr.TrailLen]
+	// The reported span is the whole match unless the rule named an anchor
+	// inside it (ReportAnchorKey), in which case the match start is moved to
+	// the anchor and the line/column are re-derived from there. The match
+	// itself is unchanged — only where the finding points at.
+	line, col := mr.Line, mr.Column
+	if mr.AnchorLen > 0 && mr.AnchorOffset >= 0 && mr.AnchorOffset+mr.AnchorLen <= len(span) {
+		prefix := span[:mr.AnchorOffset]
+		span = span[mr.AnchorOffset:]
+		if n := strings.Count(prefix, "\n"); n > 0 {
+			line += n
+			col = len(prefix) - strings.LastIndexByte(prefix, '\n')
+		} else {
+			col += len(prefix)
+		}
+	}
 	loc := findings.Location{
 		FilePath:    path,
-		StartLine:   mr.Line,
-		EndLine:     mr.Line,
-		StartColumn: mr.Column,
-		EndColumn:   mr.Column + len(span),
+		StartLine:   line,
+		EndLine:     line,
+		StartColumn: col,
+		EndColumn:   col + len(span),
 	}
 	if last := strings.LastIndexByte(span, '\n'); last >= 0 {
 		loc.EndLine += strings.Count(span, "\n")
