@@ -44,6 +44,14 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"ruby join", "app/files.rb", "p = File.join(BASE, name)\nFile.read(p)\n"},
 		{"next.js server lib", "src/lib/certificates.ts", "const themePath = path.join(THEMES, `${theme}.css`);\nreturn readFileSync(themePath, 'utf8');\n"},
 		{"api route component dir", "app/api/files/route.tsx", "const p = path.join(DIR, name);\nreturn readFileSync(p);\n"},
+		{"go config dir plus param", "internal/registry/registry.go",
+			"package registry\n\nfunc (r *R) Load(name string) error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, name))\n\treturn err\n}\n"},
+		{"go config dir plus flag", "internal/registry/registry.go",
+			"package registry\n\nfunc (r *R) Load() error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, *flagName))\n\treturn err\n}\n"},
+		{"go config dir plus request", "internal/registry/registry.go",
+			"package registry\n\nfunc (r *R) Load(w http.ResponseWriter, req *http.Request) error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, req.URL.Query().Get(\"file\")))\n\treturn err\n}\n"},
+		{"go config dir plus repo content", "internal/registry/registry.go",
+			"package registry\n\nfunc (r *R) Load(entry *fs.DirEntry) error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, entry.Name()))\n\treturn err\n}\n"},
 	}
 	for _, c := range pos {
 		if got := count(c.path, c.src); got != 1 {
@@ -78,6 +86,10 @@ func TestReadOfJoinedPath(t *testing.T) {
 			"const files = fs.readdirSync(inputDir);\n" + strings.Repeat("connect();\n", 25) + "for (const file of files) {\n  const filePath = path.join(inputDir, file);\n  const b = fs.readFileSync(filePath);\n}\n"},
 		{"module constant", "src/a.ts", "const DATA_FILE = path.join(DATA_DIR, fileName);\nreturn fs.readFileSync(DATA_FILE);\n"},
 		{"no variable piece", "src/a.ts", "const p = path.join(DATA_DIR, 'index.json');\nreturn fs.readFileSync(p);\n"},
+		{"go config dir plus same-file const", "internal/registry/registry.go",
+			"package registry\n\nconst RegistryConfigFile = \"registry.json\"\n\nfunc (r *R) Load() error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, RegistryConfigFile))\n\treturn err\n}\n"},
+		{"go config dir plus literal", "internal/registry/registry.go",
+			"package registry\n\nfunc (r *R) Load() error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, \"registry.json\"))\n\treturn err\n}\n"},
 		{"python realpath check", "app/v.py",
 			"p = os.path.realpath(os.path.join(BASE, name))\nif os.path.commonpath([p, BASE]) != BASE:\n    raise ValueError()\nopen(p)\n"},
 		{"java normalize check", "D.java",
@@ -180,6 +192,49 @@ func TestScanArtifactsNeedsAServer(t *testing.T) {
 		}
 		if got := len(fs.Findings()); got != c.want {
 			t.Errorf("manifest %s: %d findings, want %d", c.manifest, got, c.want)
+		}
+	}
+}
+
+// A constant declared in another file of the same package is a constant
+// this file cannot see: ScanFile reports the join, and the context scan drops
+// it once the tree proves the name is a constant. A name the tree does not
+// declare stays reported — "I could not tell" is not "it is a constant".
+func TestCrossFileConstantDropsTheFinding(t *testing.T) {
+	read := "package registry\n\nfunc (r *R) Load() error {\n\tb, err := os.ReadFile(filepath.Join(r.configDir, RegistryConfigFile))\n\treturn err\n}\n"
+	consts := "package registry\n\nconst RegistryConfigFile = \"registry.json\"\n"
+	for _, c := range []struct {
+		name string
+		tree map[string]string
+		want int
+	}{
+		{"constant in another file", map[string]string{"internal/registry/registry.go": read, "internal/registry/consts.go": consts}, 0},
+		{"constant not in the tree", map[string]string{"internal/registry/registry.go": read}, 1},
+	} {
+		dir := t.TempDir()
+		var arts []discovery.Artifact
+		for rel, body := range c.tree {
+			abs := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(abs, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			arts = append(arts, discovery.Artifact{Path: rel, AbsPath: abs})
+		}
+		// The project must serve requests for the rule to fire at all.
+		manifest := filepath.Join(dir, "package.json")
+		if err := os.WriteFile(manifest, []byte(`{"dependencies": {"express": "^4"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arts = append(arts, discovery.Artifact{Path: "package.json", AbsPath: manifest})
+		fs, err := NewAnalyzer().ScanArtifactsInContext(context.Background(), arts, arts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(fs.Findings()); got != c.want {
+			t.Errorf("%s: %d findings, want %d", c.name, got, c.want)
 		}
 	}
 }

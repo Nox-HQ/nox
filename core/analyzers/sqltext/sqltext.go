@@ -24,9 +24,11 @@ package sqltext
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/consteval"
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -73,9 +75,21 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 
 // ScanArtifacts reports SQL text built from non-constant values.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
+	return a.ScanArtifactsInContext(ctx, artifacts, artifacts)
+}
+
+// ScanArtifactsInContext reports SQL text built from non-constant values,
+// judged against the constants declared anywhere in tree. A constant
+// declared in another file of the package is a constant this file cannot
+// see, and the honest answer for it is undetermined rather than "not
+// constant" — see consteval. The two differ in a scoped scan
+// (--changed-since): the diff decides which files are reported on, but the
+// constant naming a query is usually not one of them.
+func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
+	consts := crossFileConstants(tree, &files)
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -89,10 +103,74 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			continue
 		}
 		for _, f := range ScanFile(art.Path, lang, content) {
+			if pending, ok := f.Metadata["pending"]; ok && pending != "" {
+				if allPendingConstant(consts, art.Path, pending) {
+					continue
+				}
+			}
 			fs.Add(f)
 		}
 	}
 	return fs, nil
+}
+
+// fileConstants returns the names this file binds immutably, as a set, so
+// ScanFile can ask the question once per file instead of once per piece.
+// Go is answered by the AST; every other language by consteval's recognizer.
+func fileConstants(lang lexctx.Lang, content []byte) map[string]bool {
+	if !consteval.Supported(lang) {
+		return nil
+	}
+	return consteval.ConstantBindingNames(lang, content)
+}
+
+// crossFileConstants collects, per directory, the names a file in that
+// directory binds as constants: Go `const` declarations, and the immutable
+// bindings of the other languages consteval answers for. A name is collected
+// only when the file that declares it is in the tree; a name declared in a
+// file the tree does not hold stays pending, and the finding stays reported.
+func crossFileConstants(tree []discovery.Artifact, files *srcfile.Reader) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, art := range tree {
+		lang := lexctx.LangFromPath(art.Path)
+		if !consteval.Supported(lang) {
+			continue
+		}
+		content, err := files.Next(art.AbsPath)
+		if err != nil {
+			continue
+		}
+		for name := range consteval.ConstantBindingNames(lang, content) {
+			addConst(out, art.Path, name)
+		}
+	}
+	return out
+}
+
+func addConst(out map[string]map[string]bool, path, name string) {
+	dir := filepath.ToSlash(filepath.Dir(path))
+	if out[dir] == nil {
+		out[dir] = map[string]bool{}
+	}
+	out[dir][name] = true
+}
+
+// allPendingConstant reports whether every pending name in a finding's
+// metadata resolves to a constant declared in the same directory as the
+// finding's file. A pending name that does not resolve keeps the finding:
+// "I could not tell" is not "it is a constant".
+func allPendingConstant(consts map[string]map[string]bool, path, pending string) bool {
+	dir := filepath.ToSlash(filepath.Dir(path))
+	names := strings.Split(pending, ";")
+	if len(names) == 0 {
+		return false
+	}
+	for _, name := range names {
+		if !consts[dir][name] {
+			return false
+		}
+	}
+	return true
 }
 
 var langs = map[lexctx.Lang]bool{
@@ -193,14 +271,19 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	}
 	text := string(content)
 	lines := strings.Split(text, "\n")
+	consts := fileConstants(lang, content)
 	seen := map[int]bool{}
 	var out []findings.Finding
-	report := func(line int, vals []string) {
+	report := func(line int, vals []string, pending []string) {
 		if seen[line] {
 			return
 		}
 		seen[line] = true
-		out = append(out, finding(path, line, lang, vals))
+		f := finding(path, line, lang, vals)
+		if len(pending) > 0 {
+			f.Metadata["pending"] = strings.Join(pending, ";")
+		}
+		out = append(out, f)
 	}
 	if lang == lexctx.LangJavaScript || lang == lexctx.LangKotlin {
 		templates(lines, rawSink.MatchString(text), report)
@@ -214,17 +297,17 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			continue
 		}
 		stmt, end := statement(lines, i)
-		vals := values(stmt)
+		vals, pending := values(stmt, consts)
 		if len(vals) == 0 {
 			i++
 			continue
 		}
 		if runsHere(lines, i, stmt) {
-			report(i+1, vals)
+			report(i+1, vals, pending)
 		} else if at := flowsToSink(lines, i, end); at > 0 {
 			// Reported where the query runs: that is the line a taint flow
 			// reports, so the yield to TAINT-001 holds.
-			report(at, vals)
+			report(at, vals, pending)
 		}
 		i = end + 1
 	}
@@ -232,7 +315,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 }
 
 // templates reports raw fragments and quoted template comparisons.
-func templates(lines []string, fileRunsRaw bool, report func(int, []string)) {
+func templates(lines []string, fileRunsRaw bool, report func(int, []string, []string)) {
 	for k, l := range lines {
 		if comment(l) || xpath.MatchString(l) {
 			continue
@@ -245,7 +328,7 @@ func templates(lines []string, fileRunsRaw bool, report func(int, []string)) {
 			m = quotedCompare.FindStringSubmatch(l)
 		}
 		if len(m) > 1 && !safeName.MatchString(m[1]) {
-			report(k+1, []string{m[1]})
+			report(k+1, []string{m[1]}, nil)
 		}
 	}
 }
@@ -396,19 +479,42 @@ func templateEnd(stmt string, from, limit int) int {
 	}
 }
 
-// values returns the non-constant values spliced into the statement's SQL.
-func values(stmt string) []string {
+// values returns the non-constant values spliced into the statement's SQL,
+// and the names that are constants only in another file of the package.
+// A left operand of a concatenation (`x + "..."`) is a piece of the SQL
+// text, not a value spliced into it: a constant piece drops out, a piece
+// this file cannot resolve stays pending for the cross-file check, and a
+// piece that is a variable or a parameter is reported.
+func values(stmt string, consts map[string]bool) (vals []string, pending []string) {
 	r := region(stmt)
-	var out []string
-	for _, rx := range interp {
+	for i, rx := range interp {
 		for _, m := range rx.FindAllStringSubmatch(r, -1) {
-			if v := m[1]; spliced(v) {
-				out = append(out, v)
+			v := m[1]
+			if i == leftOperand {
+				if spliced(v) {
+					isBare := !strings.ContainsAny(v, ".[")
+					if isBare && consts[v] {
+						continue
+					}
+					vals = append(vals, v)
+					if isBare {
+						pending = append(pending, v)
+					}
+				}
+				continue
+			}
+			if spliced(v) {
+				vals = append(vals, v)
 			}
 		}
 	}
-	return out
+	return vals, pending
 }
+
+// leftOperand is the index of the `x + "..."` pattern in interp: the one
+// whose capture is the left operand of a concatenation, not a value
+// interpolated into the SQL text.
+const leftOperand = 5
 
 func spliced(v string) bool {
 	root := v

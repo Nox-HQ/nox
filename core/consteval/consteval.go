@@ -100,6 +100,26 @@ func Supported(lang lexctx.Lang) bool {
 	return lang == lexctx.LangGo || supportedByBindings(lang)
 }
 
+// ConstNames returns the names this Go file binds with `const`, at both
+// package level and inside functions.
+//
+// It answers the one question `CallArgumentsAreConstant` does not: is a name
+// a constant DECLARED IN THIS FILE? A name it does not know about may still be
+// a constant declared in another file of the same package, and that is a
+// question only a resolver that holds the package's files can answer.
+func ConstNames(content []byte) map[string]bool {
+	file, _ := source.ParseGoFile("source.go", content)
+	if file == nil || len(file.Decls) == 0 {
+		// A snippet without a package clause parses to no declarations.
+		// Prepend one and parse again, so a bare `const X = ...` still counts.
+		file, _ = source.ParseGoFile("source.go", append([]byte("package p\n"), content...))
+		if file == nil {
+			return nil
+		}
+	}
+	return constNames(file)
+}
+
 // CallArgumentsAreConstant reports whether every argument of the call
 // enclosing offset is a compile-time constant.
 //

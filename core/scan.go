@@ -1030,7 +1030,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			return nil
 		}},
 		{"pathjoin", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			fs, err := pathjoinAnalyzer.ScanArtifacts(c, artifacts)
+			fs, err := pathjoinAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
 				return err
 			}
@@ -1062,7 +1062,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			return nil
 		}},
 		{"sqltext", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			fs, err := sqltextAnalyzer.ScanArtifacts(c, artifacts)
+			fs, err := sqltextAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
 				return err
 			}

@@ -119,6 +119,47 @@ func supportedByBindings(lang lexctx.Lang) bool {
 	return ok
 }
 
+// IsConstantBinding reports whether name is bound immutably to a literal in
+// this file: a `const`/`final`/`val` declaration, or — in a language with no
+// such keyword — a single binding to a literal under the language's constant
+// naming convention. It is the per-name question `CallArgumentsAreConstant`
+// answers per call, and it is the question a reader of a joined path or a
+// spliced query asks of one piece at a time.
+//
+// Go is answered by `ConstNames`, not here: this layer is the recognizer for
+// every language that is not Go, and a Go name is a constant only if the AST
+// says so. A name this file does not bind immutably answers false — which
+// may mean a variable, a parameter, or a constant declared in another file
+// of the package. The caller must not read false as "not constant" without
+// checking the package.
+func IsConstantBinding(lang lexctx.Lang, content []byte, name string) bool {
+	if lang == lexctx.LangGo {
+		return ConstNames(content)[name]
+	}
+	bindings, ok := constantBindings(lang, content)
+	return ok && bindings[name] != ""
+}
+
+// ConstantBindingNames returns the names this file binds immutably to a
+// literal. For Go it delegates to ConstNames; for other supported languages it
+// runs the binding recognizer once per file.
+func ConstantBindingNames(lang lexctx.Lang, content []byte) map[string]bool {
+	if lang == lexctx.LangGo {
+		return ConstNames(content)
+	}
+	bindings, ok := constantBindings(lang, content)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]bool, len(bindings))
+	for name, basis := range bindings {
+		if basis != "" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // constantBindings returns the names this file binds immutably, and the basis.
 //
 // The single-binding rule applies to EVERY language, keyword or not. A `const`

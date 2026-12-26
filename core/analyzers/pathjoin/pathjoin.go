@@ -25,9 +25,11 @@ package pathjoin
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/nox-hq/nox/core/consteval"
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -76,12 +78,23 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 // arguments crosses no trust boundary: nox itself, warden and certbot gave 47
 // such reads and no traversal.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
+	return a.ScanArtifactsInContext(ctx, artifacts, artifacts)
+}
+
+// ScanArtifactsInContext reports reads of joined paths, judged against the
+// constants declared anywhere in tree. A constant declared in another file of
+// the package is a constant this file cannot see, and the honest answer for it
+// is undetermined rather than "not constant" — see consteval. The two differ
+// in a scoped scan (--changed-since): the diff decides which files are
+// reported on, but the constant naming a file is usually not one of them.
+func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, tree []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
-	if !ServesRequests(artifacts) {
+	if !ServesRequests(tree) {
 		return fs, nil
 	}
 	var files srcfile.Reader
 	defer files.Close()
+	consts := crossFileConstants(tree, &files)
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -95,10 +108,74 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			continue
 		}
 		for _, f := range ScanFile(art.Path, lang, content) {
+			if pending, ok := f.Metadata["pending"]; ok && pending != "" {
+				if allPendingConstant(consts, art.Path, pending) {
+					continue
+				}
+			}
 			fs.Add(f)
 		}
 	}
 	return fs, nil
+}
+
+// fileConstants returns the names this file binds immutably, as a set, so
+// ScanFile can ask the question once per file instead of once per piece.
+// Go is answered by the AST; every other language by consteval's recognizer.
+func fileConstants(lang lexctx.Lang, content []byte) map[string]bool {
+	if !consteval.Supported(lang) {
+		return nil
+	}
+	return consteval.ConstantBindingNames(lang, content)
+}
+
+// crossFileConstants collects, per directory, the names a file in that
+// directory binds as constants: Go `const` declarations, and the immutable
+// bindings of the other languages consteval answers for. A name is collected
+// only when the file that declares it is in the tree; a name declared in a
+// file the tree does not hold stays pending, and the finding stays reported.
+func crossFileConstants(tree []discovery.Artifact, files *srcfile.Reader) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, art := range tree {
+		lang := lexctx.LangFromPath(art.Path)
+		if !consteval.Supported(lang) {
+			continue
+		}
+		content, err := files.Next(art.AbsPath)
+		if err != nil {
+			continue
+		}
+		for name := range consteval.ConstantBindingNames(lang, content) {
+			addConst(out, art.Path, name)
+		}
+	}
+	return out
+}
+
+func addConst(out map[string]map[string]bool, path, name string) {
+	dir := filepath.ToSlash(filepath.Dir(path))
+	if out[dir] == nil {
+		out[dir] = map[string]bool{}
+	}
+	out[dir][name] = true
+}
+
+// allPendingConstant reports whether every pending name in a finding's
+// metadata resolves to a constant declared in the same directory as the
+// finding's file. A pending name that does not resolve keeps the finding:
+// "I could not tell" is not "it is a constant".
+func allPendingConstant(consts map[string]map[string]bool, path, pending string) bool {
+	dir := filepath.ToSlash(filepath.Dir(path))
+	names := strings.Split(pending, ";")
+	if len(names) == 0 {
+		return false
+	}
+	for _, name := range names {
+		if !consts[dir][name] {
+			return false
+		}
+	}
+	return true
 }
 
 // webManifest names a server framework in a dependency manifest.
@@ -252,11 +329,13 @@ var javaSpec = &langSpec{
 var constPiece = regexp.MustCompile(`^(?:[A-Z][A-Z0-9_]*|__dirname|__filename|process\.cwd\(\)|os\.tmpdir\(\)|tmpdir\(\)|` +
 	`["'` + "`" + `][^"'` + "`" + `$#{]*["'` + "`" + `]|\d+|` +
 	`(?:this|self)\.\w*(?:[Dd]ir|[Rr]oot|[Bb]ase|[Pp]ath|[Ff]older)\w*(?:\(\))?|` +
+	`(?:[\w$]+\.)+\w*(?:[Dd]ir|[Rr]oot|[Bb]ase|[Pp]ath|[Ff]older)\w*(?:\(\))?|` +
 	`(?:settings|config|cfg|conf|options|props|properties|env)\.[\w.]+(?:\(\))?|process\.env\.\w+.*|os\.environ.*|os\.getenv.*|System\.getenv.*|` +
 	`app\.root_path|os\.path\.dirname\(.*\)|Path\(__file__\).*|path\.dirname\(.*\)|\w+\.getParent\(\)|\w+\.getParentFile\(\)|` +
 	`\w*(?:[Dd]ir|DIR|[Rr]oot|ROOT|[Bb]ase|BASE|[Ff]older|FOLDER)\w*(?:\(\))?|` +
 	`[\w.]*\b(?:workDir|tmpDir|tempDir|tmpdir|outDir|outputDir|uploadDir|storageDir|baseDir|rootDir)\w*(?:\(\))?|` +
 	`Rails\.root|Dir\.pwd|__DIR__|\$_SERVER\[.DOCUMENT_ROOT.\]|AppContext\.BaseDirectory|Environment\.CurrentDirectory)$`)
+
 
 // generatedPiece is a value the server made: a random or time-based name.
 var generatedPiece = regexp.MustCompile(`(?i)date\.now|uuid|random|crypto\.|timestamp|now\(|nanoTime|currentTimeMillis|hex\(|secrets\.token|tempfile|mkdtemp|createTemp`)
@@ -281,14 +360,21 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	}
 	mask := lexctx.MaskNonCode(lang, content)
 	text := string(content)
+	// The constant set is computed once for the file: asking consteval per
+	// piece would re-parse the file for every piece of every finding.
+	consts := fileConstants(lang, content)
 	seen := map[int]bool{}
 	var out []findings.Finding
-	report := func(at int, expr string, pieces []string) {
+	report := func(at int, expr string, pieces []string, pending []string) {
 		line := lexctx.LineForOffset(content, at)
 		if seen[line] {
 			return
 		}
 		seen[line] = true
+		meta := map[string]string{"cwe": "CWE-22", "language": lang.String()}
+		if len(pending) > 0 {
+			meta["pending"] = strings.Join(pending, ";")
+		}
 		out = append(out, findings.Finding{
 			RuleID:     RuleID,
 			Severity:   findings.SeverityHigh,
@@ -296,7 +382,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			Message: "File read from a path joined with a value that is not confined: " + strings.Join(pieces, ", ") +
 				" is joined into " + clip(expr, 60) + " and read with no check that the path stays inside its directory (CWE-22)",
 			Location: findings.Location{FilePath: path, StartLine: line, EndLine: line},
-			Metadata: map[string]string{"cwe": "CWE-22", "language": lang.String()},
+			Metadata: meta,
 		})
 	}
 	for _, m := range spec.reads.FindAllIndex(mask, -1) {
@@ -318,8 +404,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 		if lang == lexctx.LangGo && strings.HasPrefix(string(mask[m[0]:m[1]]), "http.ServeFile") && len(args) > 2 {
 			arg = strings.TrimSpace(args[2])
 		}
-		if pieces, expr, ok := unconfined(spec, text, mask, m[0], arg); ok {
-			report(m[0], expr, pieces)
+		if pieces, expr, pending, ok := unconfined(spec, text, mask, m[0], arg, lang, consts); ok {
+			report(m[0], expr, pieces, pending)
 		}
 	}
 	if spec.receiverReads != nil {
@@ -328,8 +414,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			if open := m[1] - 1; writeMode(text, mask, open) {
 				continue // path.open(mode="wb"): a write, which this rule does not report
 			}
-			if pieces, expr, ok := unconfined(spec, text, mask, m[0], name); ok {
-				report(m[0], expr, pieces)
+			if pieces, expr, pending, ok := unconfined(spec, text, mask, m[0], name, lang, consts); ok {
+				report(m[0], expr, pieces, pending)
 			}
 		}
 	}
@@ -339,29 +425,32 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 // unconfined decides one read's path argument: the expression that builds it
 // (inline, or at the variable's binding in the 20 lines above), its pieces
 // that a caller could decide, and whether anything confines them before the
-// read.
-func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (pieces []string, expr string, ok bool) {
+// read. A piece that is a constant in this file is dropped here; a piece
+// that is a constant only in another file of the package is pending, and
+// ScanArtifactsInContext drops the finding when the tree proves it.
+func unconfined(spec *langSpec, text string, mask []byte, at int, arg string, lang lexctx.Lang, consts map[string]bool) (pieces []string, expr string, pending []string, ok bool) {
 	expr, from := arg, at
 	if ident.MatchString(arg) {
 		if constPiece.MatchString(arg) {
-			return nil, "", false
+			return nil, "", nil, false
 		}
 		b, off := binding(text, mask, at, strings.TrimPrefix(arg, "$"))
 		if b == "" {
-			return nil, "", false
+			return nil, "", nil, false
 		}
 		expr, from = b, off
 	}
 	if !spec.builder.MatchString(expr) {
-		return nil, "", false
+		return nil, "", nil, false
 	}
 	if singleArgumentBuild(expr) {
-		return nil, "", false // Paths.get(x): nothing is joined onto a base
+		return nil, "", nil, false // Paths.get(x): nothing is joined onto a base
 	}
-	pieces = injectedConfig(text, variablePieces(expr))
+	pieces, pending = variablePieces(expr, consts)
+	pieces = injectedConfig(text, pieces)
 	for _, p := range pieces {
 		if generatedPiece.MatchString(p) {
-			return nil, "", false
+			return nil, "", nil, false
 		}
 	}
 	// No pieces, or only stored paths, leaves nothing a caller decides.
@@ -372,7 +461,7 @@ func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (p
 		}
 	}
 	if allStored {
-		return nil, "", false
+		return nil, "", nil, false
 	}
 	lineEnd := strings.IndexByte(text[at:], '\n')
 	if lineEnd < 0 {
@@ -385,9 +474,9 @@ func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (p
 	// function than a check on the name, so it gets a wider window -- and it
 	// counts only for a piece that iterates over it.
 	if confined.MatchString(window) || fromListing(text[linesAbove(text, from, 40):at+lineEnd], pieces) {
-		return nil, "", false
+		return nil, "", nil, false
 	}
-	return pieces, expr, true
+	return pieces, expr, pending, true
 }
 
 // singleArgumentBuild reports whether expr is only a path call with one
@@ -549,7 +638,7 @@ var (
 // variablePieces are the parts of a path expression that the code does not
 // decide: interpolations, path-builder arguments and concatenation operands
 // that are not constants or base directories.
-func variablePieces(expr string) []string {
+func variablePieces(expr string, consts map[string]bool) (pieces []string, pending []string) {
 	var raw []string
 	for _, m := range interp.FindAllStringSubmatch(expr, -1) {
 		for _, g := range m[1:] {
@@ -578,9 +667,13 @@ func variablePieces(expr string) []string {
 	}
 	seen := map[string]bool{}
 	var out []string
+	var pend []string
 	for _, p := range split {
-		p = pieceClean.ReplaceAllString(strings.TrimSpace(p), "")
+		p = strings.TrimSpace(p)
+		deref := strings.HasPrefix(p, "*")
+		p = strings.TrimPrefix(p, "*")
 		p = strings.TrimSuffix(strings.TrimSuffix(p, ".trim()"), ".strip()")
+		p = trimOuterParens(p)
 		if p == "" || seen[p] || constPiece.MatchString(p) || strings.ContainsAny(p, "`") || callArgs.MatchString(p) ||
 			strings.HasPrefix(p, "\"") || strings.HasPrefix(p, "'") || strings.HasPrefix(p, "f\"") || strings.HasPrefix(p, "f'") {
 			continue
@@ -588,13 +681,42 @@ func variablePieces(expr string) []string {
 		if !leadIdent.MatchString(p) {
 			continue
 		}
+		// Only a bare (non-dereferenced) identifier can resolve to a
+		// constant in this file or another file of the package. Selectors,
+		// calls, and pointer dereferences (*flagName) are never constants.
+		isBare := !deref && ident.MatchString(p)
+		if isBare && consts[p] {
+			continue
+		}
 		seen[p] = true
 		out = append(out, p)
+		if isBare {
+			pend = append(pend, p)
+		}
 	}
-	return out
+	return out, pend
 }
 
-var leadIdent = regexp.MustCompile(`^\$?[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*|\[[^\]]*\]|\(\)|->\w+)*$`)
+var leadIdent = regexp.MustCompile(`^\$?[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*|\[[^\]]*\]|\(\)|->\w+|\([^)]*\))*$`)
+
+// trimOuterParens strips the parentheses a split left around a piece
+// (`(name)` from a parenthesised argument), but only when they are extras:
+// a piece that ends in a call (`req.URL.Query().Get("file")`) keeps its
+// closing paren, because stripping it would leave the call unbalanced
+// and the piece unrecognisable.
+func trimOuterParens(p string) string {
+	for strings.HasPrefix(p, "(") && strings.HasSuffix(p, ")") {
+		// Count parens outside strings: a leading ( and trailing ) are
+		// extras only when the piece inside them is balanced.
+		inner := p[1 : len(p)-1]
+		if strings.Count(inner, "(") == strings.Count(inner, ")") {
+			p = inner
+			continue
+		}
+		break
+	}
+	return p
+}
 
 // stripStrings removes string literals, so a concatenation splits on its own
 // operators and not on a "/" inside a literal.
