@@ -91,8 +91,7 @@ var (
 )
 
 // literalDefault reports whether the default that rest begins with is a literal. Compose
-// writes ${VAR:-default} or ${VAR-default}, Spring ${VAR:default}, where a "-" is part of
-// the default. A placeholder as the default counts by its own (#1522).
+// writes ${VAR:-default} or ${VAR-default}, Spring ${VAR:default}. A placeholder as the default counts by its own (#1522).
 func literalDefault(compose bool, sign, rest string) bool {
 	inside := placeholderInSpring
 	if compose {
@@ -101,9 +100,6 @@ func literalDefault(compose bool, sign, rest string) bool {
 	for {
 		if compose && sign == ":" || !compose && sign == "-" {
 			return false // ${VAR:?message}, or no default at all
-		}
-		if !compose && sign == ":-" {
-			rest = "-" + rest
 		}
 		m := inside.FindStringSubmatch(rest)
 		if m == nil {
@@ -116,5 +112,5 @@ func literalDefault(compose bool, sign, rest string) bool {
 	}
 	value, _, _ := strings.Cut(rest, "}")
 	value = strings.TrimSpace(value)
-	return value != "" && value != `""` && value != "''" && value != `\"\"` && !strings.HasPrefix(value, "?")
+	return value != "" && value != `""` && value != "''" && value != `\"\"`
 }

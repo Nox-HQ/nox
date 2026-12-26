@@ -193,7 +193,7 @@ func lastStart(re *regexp.Regexp, content []byte, from, to int, word string) int
 			break
 		}
 		at = from + i
-		if m := re.FindIndex(content[at:to]); m != nil && m[0] == 0 {
+		if re.Match(content[at:to]) {
 			return at
 		}
 	}

@@ -14,7 +14,7 @@ import (
 
 func linesOf(t *testing.T, rule, name, src string) []int {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), filepath.Base(name))
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,16 +46,17 @@ const base62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 func TestAPathIsNoHighEntropyValue(t *testing.T) {
 	key := randomText(base62, 40)
 	for value, want := range map[string]bool{
-		`COSIGN_DRYRUN_SIGNING_CONFIG=$key_dir/no-services.json`: false,
-		`COSIGN_DRYRUN_KEY=${key_dir}/dry-run.key`:               false,
-		`ROLLOPS_COSIGN_KEY=/keys/cosign.pub`:                    false,
-		`ROLLOPS_COSIGN_KEY=./deploy/Keys/cosign-2026.pub`:       false,
-		`ROLLOPS_COSIGN_KEY=~/.config/rollops/cosign.pub`:        false,
-		`--cosign-signing-key=/etc/rollops/Keys/cosign.pub`:      false,
-		`API_KEY=$prefix` + key:                                  true,
-		`API_KEY=$prefix/` + key:                                 true,
-		`API_KEY=/` + key:                                        true,
-		`API_KEY=` + key[:10] + `/` + key[10:]:                   true,
+		`COSIGN_DRYRUN_SIGNING_CONFIG=$key_dir/no-services.json`:                          false,
+		`COSIGN_DRYRUN_KEY=${key_dir}/dry-run.key`:                                        false,
+		`ROLLOPS_COSIGN_KEY=/keys/cosign.pub`:                                             false,
+		`ROLLOPS_COSIGN_KEY=./deploy/Keys/cosign-2026.pub`:                                false,
+		`ROLLOPS_COSIGN_KEY=~/.config/rollops/cosign.pub`:                                 false,
+		`--Cosign-Signing-Key=/etc/rollops/Keys2026/xq-prod_v3.pub`:                       false,
+		`API_KEY=$prefix` + key:                                                           true,
+		`API_KEY=$prefix` + key[:9] + `-` + key[9:20] + `-` + key[20:31] + `-` + key[31:]: true,
+		`API_KEY=$prefix/` + key:                                                          true,
+		`API_KEY=/` + key:                                                                 true,
+		`API_KEY=` + key[:10] + `/` + key[10:]:                                            true,
 	} {
 		for name, line := range map[string]string{"a.yml": "      echo \"" + value + "\"\n", "a.go": "package a\n\nvar a = []string{\"-e\", \"" + value + "\"}\n"} {
 			if got := len(linesOf(t, "SEC-161", name, line)) > 0; got != want {
@@ -80,6 +81,8 @@ func TestAFieldIsNoVaultToken(t *testing.T) {
 		{"a.py", "t = '" + token + "'\n", []int{1}},
 		{"a.sh", "export VAULT_TOKEN=" + token + "\n", []int{1}},
 		{"a.yml", "token: " + token + "\n", []int{1}},
+		{".github/workflows/a.yml", "env:\n  T: " + token + "\n", []int{2}},
+		{"a.py", "t = hvs." + randomText(base62, 95) + "\n", []int{1}},
 		{"a.env", "VAULT_TOKEN=" + token + "\n", []int{1}},
 		{"Dockerfile", "ENV VAULT_TOKEN " + token + "\n", []int{1}},
 	} {
@@ -101,6 +104,7 @@ func TestTheCurlThatSendsTheToken(t *testing.T) {
 		{"curl -s http://a && curl " + header + " http://b\n", []int{1}},
 		{"curl " + header + " http://a/x\n", []int{1}},
 		{"curl " + header + " http://a/x\ncurl " + header + " http://a/y\n", []int{1, 2}},
+		{"curl -s http://a \\\n  " + fmt.Sprintf("-H \"X-Vault-Token: %scurl%s\"", randomText(base62, 12), randomText(base62, 9)) + "\n", []int{1}},
 		{"curl -s http://a/curl/x \\\n  " + header + "\n", []int{1}},
 	} {
 		if got := linesOf(t, "SEC-183", "a.sh", c.src); !slices.Equal(got, c.want) {
