@@ -125,3 +125,16 @@ func dropConfigFieldRuleInComment(lang lexctx.Lang, content []byte, f *findings.
 	// lines (a pattern's trailing `\s` swallows the newline) is not code.
 	return lexctx.WithinComments(lang, content, start, end)
 }
+
+// isFieldAccess reports whether the match is s.<name> in the code of a program, not in a
+// string or a comment (#1430). In a shell script or a configuration file a token may stand
+// without quotes, so nothing there is one.
+func isFieldAccess(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
+	switch lang {
+	case lexctx.LangUnknown, lexctx.LangShell, lexctx.LangPowerShell, lexctx.LangYAML, lexctx.LangDockerfile:
+		return false
+	}
+	at := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
+	return at >= 0 && at+2 <= len(content) && string(content[at:at+2]) == "s." &&
+		lexctx.InCode(lexctx.Classify(lang, content), at, at+2)
+}
