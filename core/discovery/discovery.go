@@ -442,6 +442,13 @@ type Walker struct {
 	// IgnorePatterns holds gitignore-style patterns for skipping files at
 	// the workspace root.
 	IgnorePatterns []string
+	// NoxignorePatterns holds the patterns of the .noxignore file. They are
+	// hard exclusions like ExcludePatterns — the user wrote them, so a file git
+	// tracks stays out — while a negation inside them (`!web/keep.py`) still
+	// brings a file back. Keeping them out of IgnorePatterns is the whole point:
+	// in that one list they were overridden by the tracked-file rule along with
+	// .gitignore (#1472).
+	NoxignorePatterns []string
 	// RespectGitignore controls whether nested .gitignore files and the
 	// root patterns are applied during traversal. When false, every file
 	// in the tree is walked regardless of ignore rules. Defaults to true.
@@ -465,6 +472,16 @@ type Walker struct {
 	// matches an exclude is still skipped, because the user asked for it
 	// (e.g. a rule-definition file full of expected-false-positive patterns).
 	ExcludePatterns []string
+	// Excluded is what the last Walk left out, one entry per source, sorted by
+	// source. It is the answer to "was everything checked?" that an empty
+	// finding list cannot give on its own (#1472). Nil when nothing was left
+	// out.
+	Excluded []Exclusion
+	// ExcludedFiles is the number of individual files the last Walk left out,
+	// summed over Excluded. Directories are not counted: their contents were
+	// never entered, so no number for them is a fact. Nil when nothing was
+	// left out.
+	ExcludedFiles *int
 	// IncludePatterns, when non-empty, restricts the scan to files matching at
 	// least one pattern (from `scan.include` in config). It is the glob-based
 	// counterpart to IncludePaths, which holds exact paths for --changed-since;
@@ -544,12 +561,14 @@ func NewWalker(root string) *Walker {
 	reg.Register(&DefaultClassifier{})
 
 	patterns, _ := LoadGitignore(root)
+	noxignore, _ := LoadNoxignore(root)
 
 	return &Walker{
-		Root:             root,
-		Registry:         reg,
-		IgnorePatterns:   patterns,
-		RespectGitignore: true,
+		Root:              root,
+		Registry:          reg,
+		IgnorePatterns:    patterns,
+		NoxignorePatterns: noxignore,
+		RespectGitignore:  true,
 	}
 }
 
@@ -567,6 +586,7 @@ func (w *Walker) Walk() ([]Artifact, error) {
 	}
 
 	var artifacts []Artifact
+	excl := newExclusionLog()
 
 	// nestedPatterns maps an absolute directory path to its .gitignore
 	// patterns. Nested gitignores apply to paths under their containing
@@ -600,8 +620,10 @@ func (w *Walker) Walk() ([]Artifact, error) {
 		// and before IncludePaths so it holds even under --changed-since.
 		if len(w.ExcludePatterns) > 0 && IsIgnored(filepath.ToSlash(rel), w.ExcludePatterns) {
 			if info.IsDir() {
+				excl.dir(SourceScanExclude, filepath.ToSlash(rel))
 				return filepath.SkipDir
 			}
+			excl.file(SourceScanExclude)
 			return nil
 		}
 
@@ -614,13 +636,36 @@ func (w *Walker) Walk() ([]Artifact, error) {
 		}
 
 		if w.RespectGitignore {
+			// .noxignore is hard, like scan.exclude: the user wrote it for this
+			// project, so a committed file does not come back through the
+			// tracked-file override below. A negation still brings a file back,
+			// which is why an ignored directory is descended when the file has
+			// one instead of being pruned outright.
+			if len(w.NoxignorePatterns) > 0 {
+				candidate := filepath.ToSlash(rel)
+				if info.IsDir() {
+					candidate += "/"
+				}
+				if IsIgnored(candidate, w.NoxignorePatterns) {
+					if info.IsDir() {
+						if !hasNegation(w.NoxignorePatterns) {
+							excl.dir(SourceNoxignore, filepath.ToSlash(rel))
+							return filepath.SkipDir
+						}
+					} else {
+						excl.file(SourceNoxignore)
+						return nil
+					}
+				}
+			}
+
 			if info.IsDir() && path != absRoot {
 				if pats, _ := LoadNestedGitignore(path); len(pats) > 0 {
 					nestedPatterns[path] = pats
 				}
 			}
 
-			if w.isIgnored(absRoot, path, rel, nestedPatterns) {
+			if source, ignored := w.ignoreMatch(absRoot, path, rel, nestedPatterns); ignored {
 				relSlash := filepath.ToSlash(rel)
 				if info.IsDir() {
 					// Prune an ignored directory — unless it holds a tracked
@@ -632,10 +677,12 @@ func (w *Walker) Walk() ([]Artifact, error) {
 					// says is tracked beneath it belongs to that worktree's
 					// checkout, not to this repository (see IsLinkedWorktree).
 					if !dirContainsAnyTracked(relSlash, w.TrackedPaths) || IsLinkedWorktree(path) {
+						excl.dir(source, relSlash)
 						return filepath.SkipDir
 					}
 				} else if !w.TrackedPaths[relSlash] {
 					// Skip an ignored file unless it is tracked.
+					excl.file(source)
 					return nil
 				}
 			}
@@ -680,6 +727,14 @@ func (w *Walker) Walk() ([]Artifact, error) {
 		return artifacts[i].Path < artifacts[j].Path
 	})
 
+	w.Excluded = excl.entries()
+	if len(w.Excluded) > 0 {
+		n := FilesLeftOut(w.Excluded)
+		w.ExcludedFiles = &n
+	} else {
+		w.ExcludedFiles = nil
+	}
+
 	return artifacts, nil
 }
 
@@ -695,6 +750,11 @@ func (w *Walker) Walk() ([]Artifact, error) {
 func (w *Walker) Ignores(rel string) bool {
 	if !w.RespectGitignore || rel == "" || rel == "." {
 		return false
+	}
+	// .noxignore is a hard exclusion that does not depend on the git index, so
+	// it is decided on its own terms and first.
+	if w.noxignoreMatch(rel) {
+		return true
 	}
 	root, err := ResolveRoot(w.Root)
 	if err != nil {
@@ -734,8 +794,16 @@ func (w *Walker) Ignores(rel string) bool {
 // applies the root IgnorePatterns plus any nested .gitignore patterns from
 // directories on the path between absRoot and the candidate.
 func (w *Walker) isIgnored(absRoot, absPath, rel string, nested map[string][]string) bool {
+	_, ok := w.ignoreMatch(absRoot, absPath, rel, nested)
+	return ok
+}
+
+// ignoreMatch is isIgnored, and says which .gitignore did the ignoring so a walk
+// can report who left a file out rather than only that something did. The name
+// is the file's path from the scan root — "sub/.gitignore" for a nested one.
+func (w *Walker) ignoreMatch(absRoot, absPath, rel string, nested map[string][]string) (string, bool) {
 	if IsIgnored(rel, w.IgnorePatterns) {
-		return true
+		return SourceGitignore, true
 	}
 
 	// Walk up the directory chain. For each ancestor that has a nested
@@ -747,7 +815,7 @@ func (w *Walker) isIgnored(absRoot, absPath, rel string, nested map[string][]str
 		if pats, ok := nested[dir]; ok {
 			scoped, err := filepath.Rel(dir, absPath)
 			if err == nil && IsIgnored(scoped, pats) {
-				return true
+				return gitignoreName(absRoot, dir), true
 			}
 		}
 		if dir == absRoot {
@@ -758,6 +826,63 @@ func (w *Walker) isIgnored(absRoot, absPath, rel string, nested map[string][]str
 			break
 		}
 		dir = parent
+	}
+	return "", false
+}
+
+// gitignoreName names a .gitignore by its path from the scan root.
+func gitignoreName(absRoot, dir string) string {
+	relDir, err := filepath.Rel(absRoot, dir)
+	if err != nil || relDir == "." {
+		return SourceGitignore
+	}
+	return filepath.ToSlash(filepath.Join(relDir, SourceGitignore))
+}
+
+// noxignoreMatch reports whether rel is left out by .noxignore: by the path
+// itself, or by a directory above it. A negation naming the path keeps it, so
+// the directory prefixes are consulted only when no negation brought it back.
+//
+// It exists for Ignores, which answers about one path with no walk to consult;
+// Walk tests each entry as it reaches it instead.
+func (w *Walker) noxignoreMatch(rel string) bool {
+	if len(w.NoxignorePatterns) == 0 {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	if IsIgnored(rel, w.NoxignorePatterns) {
+		return true
+	}
+	if negated(rel, w.NoxignorePatterns) {
+		return false
+	}
+	for i := len(rel) - 1; i > 0; i-- {
+		if rel[i] == '/' && IsIgnored(rel[:i], w.NoxignorePatterns) {
+			return true
+		}
+	}
+	return false
+}
+
+// negated reports whether one of the negation patterns matches path — whether
+// the list explicitly brings it back.
+func negated(path string, patterns []string) bool {
+	for _, pattern := range patterns {
+		p, ok := strings.CutPrefix(pattern, "!")
+		if ok && matchPattern(path, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasNegation reports whether a pattern list can bring a path back. When it
+// cannot, an ignored directory is pruned without being entered.
+func hasNegation(patterns []string) bool {
+	for _, p := range patterns {
+		if strings.HasPrefix(p, "!") {
+			return true
+		}
 	}
 	return false
 }

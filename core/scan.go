@@ -128,6 +128,11 @@ type ScanResult struct {
 	// evidence that a clean code check had code to check. See
 	// report.Meta.SourceFiles.
 	SourceFiles map[string]int
+	// Excluded is what the walk left out, one entry per source, sorted by
+	// source: the files .gitignore, .noxignore and scan.exclude took out of
+	// the scan, and the directories the walk never entered. Nil when the
+	// walk left nothing out. See discovery.Walker.Excluded (#1472).
+	Excluded []discovery.Exclusion
 	// Scope is what this scan looked at. A scan without a scope has no
 	// findings for it because it did not look, not because there are none;
 	// every output states it (see scope.go).
@@ -605,7 +610,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	feedsRequested := &feedRequests{}
 
 	// Stage 1: Discover artifacts.
-	artifacts, err := discoverArtifacts(target, cfg, opts, degradations)
+	artifacts, excluded, err := discoverArtifacts(target, cfg, opts, degradations)
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +630,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	if opts.ChangedSince != "" {
 		treeOpts := opts
 		treeOpts.ChangedSince = ""
-		all, err := discoverArtifacts(target, cfg, treeOpts, &degrade.Degradations{})
+		all, _, err := discoverArtifacts(target, cfg, treeOpts, &degrade.Degradations{})
 		if err != nil {
 			return nil, fmt.Errorf("reading the tree around the changed files: %w", err)
 		}
@@ -1522,6 +1527,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Degradations:       degradations.Items(),
 		SASTProfile:        cfg.Scan.SAST.ResolvedProfile(),
 		SourceFiles:        sourceFilesByLanguage(artifacts),
+		Excluded:           excluded,
 	}
 	res.AdvisoryLookupSkipped = !vulnLookupEnabled
 	res.FeedsRequested = feedsRequested.list()
@@ -1780,21 +1786,26 @@ func scanRootDir(target string) string {
 // single-file target too: the LSP scans one file at a time, and an editor that
 // opens an old results.sarif should not light up with findings about nox's own
 // rule descriptions. See skipGeneratedReports.
-func discoverArtifacts(target string, cfg *ScanConfig, opts ScanOptions, deg *degrade.Degradations) ([]discovery.Artifact, error) {
-	artifacts, err := walkArtifacts(target, cfg, opts)
+//
+// The walk's exclusions are returned too, so a scan can say what it left out
+// rather than only what it found (#1472). A single-file target names exactly
+// one file, so it leaves nothing out.
+func discoverArtifacts(target string, cfg *ScanConfig, opts ScanOptions, deg *degrade.Degradations) ([]discovery.Artifact, []discovery.Exclusion, error) {
+	artifacts, excluded, err := walkArtifacts(target, cfg, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return skipGeneratedReports(artifacts, deg), nil
+	return skipGeneratedReports(artifacts, deg), excluded, nil
 }
 
 // walkArtifacts is discoverArtifacts before nox's own reports are removed.
-func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discovery.Artifact, error) {
+func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discovery.Artifact, []discovery.Exclusion, error) {
 	// A single-file target scans exactly that file — the walker skips its own
 	// root, so pointing it at a file would yield nothing. The user named the
 	// file explicitly, so gitignore/scan.exclude do not apply.
 	if info, err := os.Stat(target); err == nil && !info.IsDir() {
-		return singleFileArtifacts(target, cfg)
+		artifacts, err := singleFileArtifacts(target, cfg)
+		return artifacts, nil, err
 	}
 
 	walker := discovery.NewWalker(target)
@@ -1823,7 +1834,7 @@ func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discover
 	if opts.TrackedOnly {
 		tracked, err := git.TrackedFiles(target)
 		if err != nil {
-			return nil, fmt.Errorf("--tracked-only requires a git repository: %w", err)
+			return nil, nil, fmt.Errorf("--tracked-only requires a git repository: %w", err)
 		}
 		walker.IncludePaths = make(map[string]bool, len(tracked))
 		for _, f := range tracked {
@@ -1838,7 +1849,7 @@ func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discover
 	if opts.ChangedSince != "" {
 		changed, err := git.ChangedFilesSince(target, opts.ChangedSince)
 		if err != nil {
-			return nil, fmt.Errorf("computing changed files: %w", err)
+			return nil, nil, fmt.Errorf("computing changed files: %w", err)
 		}
 		walker.IncludePaths = make(map[string]bool, len(changed))
 		for _, f := range changed {
@@ -1848,10 +1859,10 @@ func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discover
 
 	artifacts, err := walker.Walk()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return filterArtifactsByType(artifacts, excludeArtifactTypes(cfg)), nil
+	return filterArtifactsByType(artifacts, excludeArtifactTypes(cfg)), walker.Excluded, nil
 }
 
 // applyGitignore sets the walker's .gitignore handling for a scan of target.

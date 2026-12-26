@@ -29,6 +29,7 @@ import (
 	"github.com/nox-hq/nox/core/applicability"
 	"github.com/nox-hq/nox/core/attack"
 	"github.com/nox-hq/nox/core/catalog"
+	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/fix"
 	"github.com/nox-hq/nox/core/hypothesize"
@@ -74,6 +75,10 @@ type Input struct {
 	// LeadChecks are the coverage words for the checks that produce leads
 	// (nox.ScanResult.LeadChecks).
 	LeadChecks []string
+	// Excluded is what the walk left out, one entry per source
+	// (nox.ScanResult.Excluded). A scan that left files out cannot say
+	// "no issues" about them.
+	Excluded []discovery.Exclusion
 }
 
 // FromScan assembles an Input from a scan result. active is the finding list
@@ -92,6 +97,7 @@ func FromScan(r *nox.ScanResult, active []findings.Finding, target, findingsPath
 	in.Scope = r.Scope
 	in.Leads = r.Leads
 	in.LeadChecks = r.LeadChecks
+	in.Excluded = r.Excluded
 	in.Degradations = r.Degradations
 	if r.Inventory != nil {
 		in.Packages = len(r.Inventory.Packages())
@@ -229,6 +235,10 @@ type Report struct {
 	// recognised but not turned into checked packages. The scan then cannot say
 	// "no issues" about dependencies without qualifying it.
 	DependenciesUnverified bool
+	// Excluded is what the walk left out, one entry per source. The headline
+	// qualifies itself when any entry is present, and renderCoverage names
+	// each source below the checks.
+	Excluded []discovery.Exclusion
 	// Checked names each concern the scan covered.
 	Checked []string
 	// NotChecked lists what the scan did not cover, and how to enable it.
@@ -255,6 +265,7 @@ func Build(in Input) Report {
 		}
 	}
 	r.Checked, r.NotChecked = coverage(in)
+	r.Excluded = in.Excluded
 	r.DependenciesUnverified = in.Scope.Has(nox.ScopeDeps) && hasKind(in.Degradations, "lockfile_parse")
 	r.Undetermined = undetermined(in.Findings)
 	r.Verify = verifications(in)

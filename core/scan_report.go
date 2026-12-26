@@ -42,6 +42,7 @@ func (r *ScanResult) JSONReporter(version string) *report.JSONReporter {
 	rep.Capabilities = report.CapabilitiesFrom(r.Capabilities, r.Coverage)
 	rep.CompetenceProfiles = r.CompetenceProfiles
 	rep.StageAccounting = stageAccountingFor(r)
+	rep.Excluded = excludedFor(r)
 	rep.Leads = r.ReportLeads()
 	rep.LeadChecks = r.LeadChecks
 	rep.Routes = r.ReportRoutes()
@@ -62,6 +63,24 @@ func (r *ScanResult) ReportLeads() []report.Lead {
 			Category: l.Category, RuleID: l.RuleID, Route: l.Route,
 			FilePath: l.FilePath, Line: l.Line, Statement: l.Statement, Test: l.Test,
 			IDSource: l.IDSource,
+		})
+	}
+	return out
+}
+
+// excludedFor converts the walk's exclusions into their report form. Nil when
+// the walk left nothing out, so an absent key means "nothing was left out",
+// not "not recorded".
+func excludedFor(r *ScanResult) []report.Exclusion {
+	if len(r.Excluded) == 0 {
+		return nil
+	}
+	out := make([]report.Exclusion, 0, len(r.Excluded))
+	for _, x := range r.Excluded {
+		out = append(out, report.Exclusion{
+			Source:      x.Source,
+			Files:       x.Files,
+			Directories: x.Dirs,
 		})
 	}
 	return out
@@ -101,6 +120,7 @@ func (r *ScanResult) SARIFReporter(version string) *sarif.Reporter {
 	}
 	rep.Capabilities = report.CapabilitiesFrom(r.Capabilities, r.Coverage)
 	rep.CompetenceProfiles = r.CompetenceProfiles
+	rep.Excluded = excludedFor(r)
 	// Not embedded, but consulted: which descriptor a finding is reported under
 	// depends on its rule's declared severity.
 	rep.Declared = r.Rules
@@ -119,6 +139,7 @@ func (r *ScanResult) HTMLReporter(version string) *htmlreport.Reporter {
 		return rep
 	}
 	rep.Stopped = r.Stopped()
+	rep.Excluded = excludedFor(r)
 	if sc := r.Scope.report(); sc != nil {
 		rep.NotScanned = sc.NotScanned
 	}

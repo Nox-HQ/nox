@@ -135,6 +135,23 @@ type Meta struct {
 	// exists. Deliberately carries no timing: this artifact is byte-identical
 	// across runs by contract and a duration is not.
 	StageAccounting []StageCount `json:"stage_accounting,omitempty"`
+	// Excluded records what the walk left out, one entry per source: the files
+	// .gitignore, .noxignore and scan.exclude took out of the scan, and the
+	// directories the walk never entered. A scan that left files out is not a
+	// scan of everything, and an empty findings list must not read as one.
+	// Omitted when the walk left nothing out, which is also how a report from
+	// before the field reads.
+	Excluded []Exclusion `json:"excluded,omitempty"`
+}
+
+// Exclusion is one source's share of what a walk left out: the ignore file
+// (or scan.exclude list) responsible, how many files it skipped one by one,
+// and the directories it kept the walk out of entirely. A directory's contents
+// were never counted, so no number for it is a fact.
+type Exclusion struct {
+	Source      string   `json:"source"`
+	Files       int      `json:"files"`
+	Directories []string `json:"directories,omitempty"`
 }
 
 // StageCount is one rule family's account, as recorded in the artifact. It
@@ -473,6 +490,9 @@ type JSONReporter struct {
 	// StageAccounting is what each rule family produced and what became of it.
 	// Set from ScanResult.Stages, and likewise best left to the constructor.
 	StageAccounting []StageCount
+	// Excluded is what the walk left out, one entry per source. Set from
+	// ScanResult.Excluded, and likewise best left to the constructor.
+	Excluded []Exclusion
 	// Leads and LeadChecks are the scan's authorization leads, set by
 	// core.ScanResult.JSONReporter. They are written beside the findings, not
 	// among them.
@@ -523,6 +543,7 @@ func (r *JSONReporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 
 			CompetenceProfiles: r.CompetenceProfiles,
 			StageAccounting:    r.StageAccounting,
+			Excluded:           r.Excluded,
 		},
 		Findings:    f,
 		Enrichments: r.Enrichments,
