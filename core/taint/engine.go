@@ -79,8 +79,10 @@ type FirstArg int
 const (
 	// FirstArgUnknown is anything not clearly one of the others.
 	FirstArgUnknown FirstArg = iota
-	FirstArgSQL              // the SQL text
-	FirstArgContext          // a context.Context
+	// FirstArgSQL is the SQL text.
+	FirstArgSQL
+	// FirstArgContext is a context.Context.
+	FirstArgContext
 )
 
 // SinkArgInfo is the argument-shape evidence a substrate extracts at a specific

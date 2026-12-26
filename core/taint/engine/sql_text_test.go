@@ -20,6 +20,10 @@ func handle(ctx context.Context, db *sql.DB, r *http.Request) {
 
 const fixed = "SELECT id FROM items WHERE color = $1"
 
+func colorQuery(c string) string {
+	return "SELECT id FROM items WHERE shop = $1 AND color = '" + c + "'"
+}
+
 const (
 	inBlock = "SELECT id FROM items WHERE color = $1"
 )
@@ -99,6 +103,8 @@ app.get("/items", async (req, res) => {
 			`db.QueryContext(build(ctx, color))`,
 			`spliced(db, color)`,
 			`splicedAfterContext(ctx, db, color)`,
+			`text := colorQuery(color); db.Query(text, 1)`,
+			`db.Query(ctx, colorQuery(color), 1)`,
 			`db.Query(client, "SELECT id FROM items WHERE shop = $1 AND color = '"+color+"'", 1)`,
 			`db.Query("items-"+kind, "SELECT id FROM items WHERE shop = $1 AND color = '"+color+"'", 1)`,
 			`text := pick(); db.Query(text, "SELECT id FROM items WHERE shop = $1 AND color = '"+color+"'", 1)`,
