@@ -110,7 +110,7 @@ func TestApplyVEX(t *testing.T) {
 		},
 	}
 
-	applied := ApplyVEX(fs, doc)
+	applied, _ := ApplyVEX(fs, doc, nil)
 
 	if applied != 1 {
 		t.Errorf("expected 1 applied, got %d", applied)
@@ -134,7 +134,7 @@ func TestApplyVEX(t *testing.T) {
 
 func TestApplyVEX_NilDocument(t *testing.T) {
 	fs := findings.NewFindingSet()
-	applied := ApplyVEX(fs, nil)
+	applied, _ := ApplyVEX(fs, nil, nil)
 	if applied != 0 {
 		t.Errorf("expected 0 applied, got %d", applied)
 	}
@@ -164,7 +164,7 @@ func TestApplyVEX_MatchesByRuleID(t *testing.T) {
 			{VulnerabilityID: "IAC-013", Status: StatusNotAffected},
 		},
 	}
-	if applied := ApplyVEX(fs, doc); applied != 2 {
+	if applied, _ := ApplyVEX(fs, doc, nil); applied != 2 {
 		t.Errorf("expected 2 applied, got %d", applied)
 	}
 	for _, f := range fs.Findings() {
@@ -192,19 +192,14 @@ func TestApplyVEX_FingerprintPin(t *testing.T) {
 			NoxFingerprint:  "abc123",
 		}},
 	}
-	ApplyVEX(fs, doc)
+	ApplyVEX(fs, doc, nil)
 
 	got := fs.Findings()
 	if got[0].Status != findings.StatusVEXNotAffected {
 		t.Errorf("fingerprint match should waive abc123, got %q", got[0].Status)
 	}
-	// def456 finding has the same RuleID; with fingerprint pin
-	// preference, it falls through to the rule-ID match (which also
-	// hits in this test). The contract is: fingerprint takes
-	// precedence, but rule-ID still applies when no fingerprint pin
-	// matches.
-	if got[1].Status != findings.StatusVEXNotAffected {
-		t.Errorf("def456 finding should waive via rule-id fallback, got %q", got[1].Status)
+	if got[1].Status != "" {
+		t.Errorf("the statement is pinned to abc123, but def456 is %q too", got[1].Status)
 	}
 }
 
@@ -224,7 +219,7 @@ func TestApplyVEX_UnderInvestigation(t *testing.T) {
 		},
 	}
 
-	applied := ApplyVEX(fs, doc)
+	applied, _ := ApplyVEX(fs, doc, nil)
 	if applied != 1 {
 		t.Errorf("expected 1 applied, got %d", applied)
 	}
@@ -410,7 +405,7 @@ func TestApplyVEX_RetiredRuleID(t *testing.T) {
 		Status:          StatusNotAffected,
 		Justification:   "deliberately non-blocking step",
 	}}}
-	if applied := ApplyVEX(fs, doc); applied != 1 {
+	if applied, _ := ApplyVEX(fs, doc, nil); applied != 1 {
 		t.Fatalf("ApplyVEX applied %d statements, want 1", applied)
 	}
 	if got := fs.Findings()[0].Status; got != findings.StatusVEXNotAffected {
@@ -434,7 +429,7 @@ func TestApplyVEX_RetiredFingerprintPin(t *testing.T) {
 		Status:          StatusFixed,
 		NoxFingerprint:  "legacy-fp",
 	}}}
-	if applied := ApplyVEX(fs, doc); applied != 1 {
+	if applied, _ := ApplyVEX(fs, doc, nil); applied != 1 {
 		t.Fatalf("ApplyVEX applied %d statements, want 1", applied)
 	}
 	if got := fs.Findings()[0].Status; got != findings.StatusVEXFixed {
@@ -457,7 +452,7 @@ func TestApplyVEX_UnrelatedRetiredIDIsNotMatched(t *testing.T) {
 		VulnerabilityID: "IAC-311",
 		Status:          StatusNotAffected,
 	}}}
-	if applied := ApplyVEX(fs, doc); applied != 0 {
+	if applied, _ := ApplyVEX(fs, doc, nil); applied != 0 {
 		t.Errorf("ApplyVEX applied %d statements for an unrelated ID, want 0", applied)
 	}
 }

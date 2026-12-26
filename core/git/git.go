@@ -113,6 +113,15 @@ func TrackedFiles(dir string) ([]string, error) {
 	return splitZero(out), nil
 }
 
+// RemoteURL returns the address of the remote "origin", or "".
+func RemoteURL(dir string) string {
+	out, err := runGit(dir, "config", "--get", "remote.origin.url")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // HeadCommit returns the full commit hash HEAD points at in the repository
 // containing dir, or an error when dir is not inside a git repository or the
 // repository has no commits.
