@@ -133,9 +133,61 @@ func WithTagFilter(tags ...string) SearchOption {
 	return func(sc *searchConfig) { sc.tags = tags }
 }
 
+// SourceFailure is one registry source that could not be read, and why.
+type SourceFailure struct {
+	// Source is the configured name of the registry that failed.
+	Source string
+	// Err is what stopped it: an HTTP error, a parse error, a timeout.
+	Err error
+}
+
+func (f SourceFailure) Error() string { return fmt.Sprintf("source %q: %v", f.Source, f.Err) }
+
+func (f SourceFailure) Unwrap() error { return f.Err }
+
+// IncompleteError reports registry sources that could not be read while at
+// least one other source answered. Whatever the sources that did answer hold is
+// still returned to the caller: this error only says the answer is missing
+// whatever the failed sources would have contributed, so a plugin that lives
+// only there looks like it does not exist.
+type IncompleteError struct {
+	Failures []SourceFailure
+}
+
+func (e *IncompleteError) Error() string {
+	parts := make([]string, 0, len(e.Failures))
+	for _, f := range e.Failures {
+		parts = append(parts, f.Error())
+	}
+	return "the registry answer is incomplete: could not read " + strings.Join(parts, "; ")
+}
+
+// Unwrap exposes the individual source failures to errors.Is and errors.As.
+func (e *IncompleteError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Failures))
+	for _, f := range e.Failures {
+		errs = append(errs, f)
+	}
+	return errs
+}
+
+// IsIncomplete reports whether err says that some registry sources could not be
+// read although others answered. Results returned together with such an error
+// are usable; they are just incomplete, and the error names the sources that
+// were missed and why. Callers that need everything should warn on it, and
+// callers reporting "not found" should say the answer is incomplete.
+func IsIncomplete(err error) bool {
+	var inc *IncompleteError
+	return errors.As(err, &inc)
+}
+
 // Search returns plugins matching a query string (case-insensitive substring
 // match on name, description, or tags) across all sources. Optional filters
 // restrict results by track and tags.
+//
+// When some sources could not be read but others answered, the results from the
+// working sources are returned together with an *IncompleteError: use
+// IsIncomplete to tell that apart from a failure that leaves nothing to show.
 func (c *Client) Search(ctx context.Context, query string, opts ...SearchOption) ([]PluginEntry, error) {
 	var sc searchConfig
 	for _, opt := range opts {
@@ -143,9 +195,10 @@ func (c *Client) Search(ctx context.Context, query string, opts ...SearchOption)
 	}
 
 	indexes, err := c.loadAll(ctx)
-	if err != nil {
+	if err != nil && !IsIncomplete(err) {
 		return nil, err
 	}
+	incomplete := err
 
 	query = strings.ToLower(query)
 	seen := make(map[string]bool)
@@ -169,7 +222,7 @@ func (c *Client) Search(ctx context.Context, query string, opts ...SearchOption)
 			}
 		}
 	}
-	return results, nil
+	return results, incomplete
 }
 
 // CachedEntry returns the named plugin's entry from the cached indexes, at any
@@ -260,6 +313,12 @@ func WithFilter(fn func(PluginEntry) bool) ResolveOption {
 // Resolve finds the highest version of the named plugin that satisfies the
 // given constraint string across all sources. Returns an error if no matching
 // version is found.
+//
+// When a version is found in a source that answered while another source could
+// not be read, the version is returned together with an *IncompleteError: the
+// install can go ahead, and the gap is reported. When nothing matches and a
+// source failed, the failure is part of the returned error, because the version
+// may well be in the registry that could not be read.
 func (c *Client) Resolve(ctx context.Context, name, constraint string, opts ...ResolveOption) (*VersionEntry, error) {
 	var rc resolveConfig
 	for _, opt := range opts {
@@ -272,9 +331,10 @@ func (c *Client) Resolve(ctx context.Context, name, constraint string, opts ...R
 	}
 
 	indexes, err := c.loadAll(ctx)
-	if err != nil {
+	if err != nil && !IsIncomplete(err) {
 		return nil, err
 	}
+	incomplete := err
 
 	var best *VersionEntry
 	var bestVer Version
@@ -322,33 +382,51 @@ func (c *Client) Resolve(ctx context.Context, name, constraint string, opts ...R
 			return nil, fmt.Errorf("%s %s requires nox >= %s, and this is nox %s; upgrade nox to install it",
 				name, tooNew.Version, strings.TrimPrefix(tooNew.MinNoxVersion, "v"), rc.nox.String())
 		}
-		return nil, fmt.Errorf("no version of %q matches constraint %q", name, constraint)
+		notFound := fmt.Errorf("no version of %q matches constraint %q", name, constraint)
+		if incomplete != nil {
+			// The version may be in the registry that could not be read, so the
+			// "no version matches" answer must not stand on its own.
+			return nil, fmt.Errorf("%w; %w", notFound, incomplete)
+		}
+		return nil, notFound
 	}
 
 	// Return a copy to prevent mutation.
 	result := *best
-	return &result, nil
+	return &result, incomplete
 }
 
 // loadAll returns indexes for all sources, using cache when fresh and fetching
 // otherwise.
+//
+// A source that cannot be read is never dropped silently: when at least one
+// other source answered, the indexes that answered come back with an
+// *IncompleteError naming the failures, and when none answered the failures are
+// the answer.
 func (c *Client) loadAll(ctx context.Context) ([]*Index, error) {
 	var indexes []*Index
-	var errs []error
+	var failures []SourceFailure
 
 	for _, src := range c.sources {
 		idx, err := c.getIndex(ctx, src)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("source %q: %w", src.Name, err))
+			failures = append(failures, SourceFailure{Source: src.Name, Err: err})
 			continue
 		}
 		indexes = append(indexes, idx)
 	}
 
-	if len(indexes) == 0 && len(errs) > 0 {
+	if len(failures) == 0 {
+		return indexes, nil
+	}
+	if len(indexes) == 0 {
+		errs := make([]error, 0, len(failures))
+		for _, f := range failures {
+			errs = append(errs, f)
+		}
 		return nil, errors.Join(errs...)
 	}
-	return indexes, nil
+	return indexes, &IncompleteError{Failures: failures}
 }
 
 // getIndex returns the index for a source, using cache if fresh.

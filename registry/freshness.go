@@ -64,7 +64,7 @@ func IndexIsStale(generatedAt, now time.Time, maxAge time.Duration) bool {
 // when no index states a time.
 func (c *Client) OldestGeneratedAt(ctx context.Context) (oldest time.Time, ok bool) {
 	indexes, err := c.loadAll(ctx)
-	if err != nil {
+	if err != nil && !IsIncomplete(err) {
 		return time.Time{}, false
 	}
 	for _, idx := range indexes {

@@ -209,12 +209,21 @@ func runPluginSearch(args []string) int {
 	}
 
 	results, err := client.Search(ctx, query, searchOpts...)
-	if err != nil {
+	if err != nil && !registry.IsIncomplete(err) {
 		fmt.Fprintf(os.Stderr, "error: searching registries: %v\n", err)
 		return 2
 	}
+	// A registry that could not be read is named even though others answered:
+	// what it would have contributed is missing from the table below (#1470).
+	warnRegistryGaps(err)
 
 	if len(results) == 0 {
+		if registry.IsIncomplete(err) {
+			// "No plugins found" would be a lie: the plugin may be listed in the
+			// registry that could not be read.
+			fmt.Fprintln(os.Stderr, "no plugins found, but the answer is incomplete: the registries named above could not be read and may list it")
+			return 2
+		}
 		fmt.Println("No plugins found.")
 		return 0
 	}
@@ -255,6 +264,29 @@ func warnIfInstalledIsAhead(p *registry.PluginEntry, installed *InstalledPlugin)
 	}
 	fmt.Fprintf(os.Stderr, "warning: installed %s %s is newer than the registry index's highest version (%s); "+
 		"the index is behind, so LATEST here is not the newest release\n", p.Name, installed.Version, registry.HighestVersion(p))
+}
+
+// warnRegistryGaps names on stderr every registry that could not be read,
+// together with its error, and keeps the failure visible in commands that go
+// on to use the answers the other registries gave (#1470).
+//
+// The registry client returns an *IncompleteError when some sources failed and
+// at least one answered, so the results are usable and only the gap needs
+// saying: a plugin that lives in the failed registry looks exactly like one
+// that does not exist anywhere.
+func warnRegistryGaps(err error) {
+	var inc *registry.IncompleteError
+	if !errors.As(err, &inc) {
+		return
+	}
+	for _, f := range inc.Failures {
+		fmt.Fprintf(os.Stderr, "warning: could not read registry %q: %v\n", f.Source, f.Err)
+	}
+	what := "registry"
+	if len(inc.Failures) != 1 {
+		what = "registries"
+	}
+	fmt.Fprintf(os.Stderr, "warning: the registry answer is incomplete: %d configured %s could not be read\n", len(inc.Failures), what)
 }
 
 // warnIfIndexIsStale says so when the oldest configured index was generated
@@ -314,10 +346,11 @@ func runPluginInfo(args []string) int {
 	ctx := context.Background()
 
 	results, err := client.Search(ctx, name)
-	if err != nil {
+	if err != nil && !registry.IsIncomplete(err) {
 		fmt.Fprintf(os.Stderr, "error: searching registries: %v\n", err)
 		return 2
 	}
+	warnRegistryGaps(err)
 
 	// Find exact match.
 	var found *registry.PluginEntry
@@ -329,6 +362,10 @@ func runPluginInfo(args []string) int {
 	}
 
 	if found == nil {
+		if registry.IsIncomplete(err) {
+			fmt.Fprintf(os.Stderr, "Plugin %q not found in the registries that answered — the answer is incomplete: a registry that could not be read may list it.\n", name)
+			return 2
+		}
 		fmt.Fprintf(os.Stderr, "Plugin %q not found in registries.\n", name)
 		return 2
 	}
@@ -459,14 +496,19 @@ func runPluginInstall(args []string) int {
 	ctx := context.Background()
 
 	ve, err := client.Resolve(ctx, name, constraint, registry.WithNoxVersion(version))
-	if err != nil {
+	if err != nil && ve == nil {
+		// Nothing resolved. When a registry could not be read, err says so
+		// and the install stops here rather than claim the version is absent.
 		fmt.Fprintf(os.Stderr, "error: resolving %s@%s: %v\n", name, constraint, err)
 		return 2
 	}
+	// A version resolved while another registry failed still installs; the gap
+	// is reported and the install goes ahead (#1470).
+	warnRegistryGaps(err)
 
 	// Warn before downloading, but do not block: retired plugins must stay
 	// installable so existing pipelines keep working.
-	if entries, searchErr := client.Search(ctx, name); searchErr == nil {
+	if entries, searchErr := client.Search(ctx, name); searchErr == nil || registry.IsIncomplete(searchErr) {
 		for i := range entries {
 			if entries[i].Name == name {
 				warnIfDeprecated(&entries[i])
@@ -624,6 +666,7 @@ func runPluginUpdate(args []string) int {
 	ctx := context.Background()
 
 	updated := 0
+	warnedGaps := false
 	for _, name := range targets {
 		ip := st.FindPlugin(name)
 		if ip == nil {
@@ -632,9 +675,15 @@ func runPluginUpdate(args []string) int {
 		}
 
 		ve, err := client.Resolve(ctx, name, "*", registry.WithNoxVersion(version))
-		if err != nil {
+		if err != nil && ve == nil {
 			fmt.Fprintf(os.Stderr, "warning: cannot resolve %s: %v\n", name, err)
 			continue
+		}
+		if !warnedGaps {
+			// One report for the whole run: the same gap would otherwise be
+			// repeated once per installed plugin.
+			warnRegistryGaps(err)
+			warnedGaps = registry.IsIncomplete(err)
 		}
 
 		problem := ip.BinaryProblem()
