@@ -61,6 +61,9 @@ type Statement struct {
 	// clears its classes on the assignee. Empty means "unknown", which keeps
 	// the conservative behaviour (the assignee is tainted with nothing cleared).
 	Expr string
+	// Text is the same for an extractor that carries no Expr (Go), and only of an
+	// expression with a call.
+	Text string
 	// Beside are the variables whose own text goes into the assigned value, outside
 	// every call that does not hand its argument on: `o.tool() + to` lists to,
 	// `o.find(to)` doesn't. Set by an extractor that carries no Expr; nil when unknown.
@@ -141,6 +144,10 @@ type SinkArgInfo struct {
 	// variable and so is invisible to variable-based propagation. Keyword arguments
 	// are excluded. Best-effort; empty when unobserved.
 	PositionalArgs []string
+	// ArgTexts is the same for an extractor that carries no PositionalArgs (Go), and
+	// only of a call with another in its arguments. What cleans a value there cleans
+	// the place it stands in.
+	ArgTexts []string
 	// KeywordVars maps each keyword argument's name to the variables in its
 	// value, and KeywordArgs to the value's code-view text (literals blank):
 	// `requests.post(url=target, json=body)` gives url -> [target]. It lets a

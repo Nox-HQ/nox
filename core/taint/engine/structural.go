@@ -140,6 +140,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		FieldBinding: d.fieldBinding,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
+		Text:         d.text,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {
@@ -158,6 +159,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 				ShellProgram:          a.shellProgram,
 				PositionalVars:        copyPositional(a.positionalVars),
 				PositionalArgs:        append([]string(nil), a.positionalArgs...),
+				ArgTexts:              a.argTexts,
 				KeywordVars:           copyKeywordVars(a.keywordVars),
 				KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 				PromptRoles:           copyRoles(a.promptRoles),
@@ -964,7 +966,7 @@ var ownObject = map[string]bool{"self": true, "this": true, "cls": true}
 
 // textJoiners put texts together and leave each as it is.
 var textJoiners = map[string]bool{
-	"os.path.join": true, "path.join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
+	"os.path.join": true, "path.join": true, "path.Join": true, "filepath.Join": true, "strings.Join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
 }
 
 // joinsText reports whether the call puts texts together: a known function, or format

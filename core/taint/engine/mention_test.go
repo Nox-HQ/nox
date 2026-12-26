@@ -29,6 +29,7 @@ func TestEachMentionOfAValueIsJudged(t *testing.T) {
 		"js":     {"a.js", "app.get(\"/x\", (req, res) => {\n  const p = req.query.p;\n  BODY\n});\n", lexctx.LangJavaScript},
 		"py":     {"a.py", "import html, os, shlex, subprocess\nfrom flask import request\n\ndef h():\n    p = request.args.get(\"p\")\n    BODY\n", lexctx.LangPython},
 		"php":    {"a.php", "<?php\n$p = $_GET[\"p\"];\nBODY\n", lexctx.LangPHP},
+		"go":     {"a.go", "package a\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tp := r.FormValue(\"p\")\n\tBODY\n}\n", lexctx.LangGo},
 		"cs":     {"A.cs", "class A {\n\tvoid H() {\n\t\tvar p = Request.Form[\"p\"];\n\t\tBODY\n\t}\n}\n", lexctx.LangCSharp},
 	}
 	for _, tc := range []struct {
@@ -111,6 +112,22 @@ func TestEachMentionOfAValueIsJudged(t *testing.T) {
 		{"py", "", "z = find(p)\n    q = \"ls \" + shlex.quote(p) + z\n    os.system(q)"}, // what is found by a value is not that value
 		{"rb", sql, "q = \"select * from t where a = #{p.to_i} and b = '#{p}'\"\n  conn.execute(q)"},
 		{"cs", sql, "var q = $\"select * from t where a = {int.Parse(p)} and b = '{p}'\";\n\t\tvar c = new SqlCommand(q);"},
+
+		// Go.
+		{"go", xss, `fmt.Fprintf(w, "<b>"+html.EscapeString(p)+"</b>"+p)`},
+		{"go", xss, `fmt.Fprintf(w, "<b>%s %s</b>", html.EscapeString(p), p)`},
+		{"go", xss, `fmt.Fprintf(w, "<b>"+html.EscapeString(r.FormValue("a"))+"</b>"+p)`},
+		{"go", xss, "q := html.EscapeString(p) + p\n\tfmt.Fprintf(w, \"<b>\"+q)"},
+		{"go", path, `os.ReadFile("d/" + filepath.Base(p) + "/" + p)`},
+		{"go", path, `os.ReadFile(filepath.Join("d", filepath.Base(p), p))`},
+		{"go", path, "q := filepath.Join(\"d\", filepath.Base(p), p)\n\tos.ReadFile(q)"},
+		{"go", "", `fmt.Fprintf(w, "<b>"+html.EscapeString(p)+"</b>")`},
+		{"go", "", `fmt.Fprintf(w, "<b>"+html.EscapeString(p)+" + p + ")`},
+		{"go", "", `fmt.Fprintf(w, "<b>%s %s</b>", html.EscapeString(p), html.EscapeString(strings.TrimSpace(p)))`},
+		{"go", "", "q := html.EscapeString(p) + \"x\"\n\tfmt.Fprintf(w, \"<b>\"+q)"},
+		{"go", "", `os.ReadFile(filepath.Join("d", filepath.Base(p)))`},
+		{"go", "", `fmt.Fprintf(w, "<b>%s %d</b>", html.EscapeString(p), len(p))`},
+		{"go", "", "q, ok := names[filepath.Base(p)]\n\t_ = ok\n\tn := filepath.Base(p)\n\tif p == n {\n\t\tos.ReadFile(n)\n\t}"},
 
 		// Unclear, so as before: what an unknown function makes of it, or another's field.
 		{"js", "", `db.query("select * from t where a = " + parseInt(p) + " and b = " + known(p));`},

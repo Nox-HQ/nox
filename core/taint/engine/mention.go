@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,18 +52,22 @@ var (
 // cleaning call in the statement is given v; without the arguments, it decides.
 func (e *StructuralEngine) clearedInCall(lang string, sink *taint.Sink, info taint.SinkArgInfo, slots []int, slotted bool, v string, cleaned bool) bool {
 	var args []string
+	positional := info.PositionalArgs
+	if len(positional) == 0 {
+		positional = info.ArgTexts
+	}
 	switch {
 	case !slotted && sink.VulnClass == taint.VulnSQLInjection:
 		slots = []int{0}
 		fallthrough
 	case slotted:
 		for _, i := range slots {
-			if i < len(info.PositionalArgs) {
-				args = append(args, info.PositionalArgs[i])
+			if i < len(positional) {
+				args = append(args, positional[i])
 			}
 		}
 	default:
-		args = append(args, info.PositionalArgs...)
+		args = append(args, positional...)
 		for _, arg := range info.KeywordArgs { // in any order: one raw mention decides
 			args = append(args, arg)
 		}
@@ -100,7 +105,7 @@ type bracket struct {
 func (e *StructuralEngine) anyRaw(lang string, st *taint.Statement, tainted map[string]taintInfo, class taint.VulnClass) bool {
 	return slices.ContainsFunc(st.Reads, func(v string) bool {
 		ti, ok := tainted[v]
-		return ok && !ti.throughCall && !ti.cleared[class] && slices.Contains(e.mentions(lang, st.Expr, v, class), mentionRaw)
+		return ok && !ti.throughCall && !ti.cleared[class] && slices.Contains(e.mentions(lang, cmp.Or(st.Expr, st.Text), v, class), mentionRaw)
 	})
 }
 

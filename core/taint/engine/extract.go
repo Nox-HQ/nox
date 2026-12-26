@@ -73,6 +73,7 @@ type stmtDraft struct {
 	expr string
 	// beside: see taint.Statement.Beside.
 	beside []string
+	text   string // see taint.Statement.Text
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`
@@ -123,6 +124,7 @@ type sinkArgDraft struct {
 	// SOURCE used directly as a sink argument (sink(source())), which binds no
 	// variable and is otherwise invisible to variable propagation.
 	positionalArgs []string
+	argTexts       []string // see taint.SinkArgInfo.ArgTexts
 	// keywordArgs maps a keyword argument's name to the code-view text of its
 	// value (`url="…"` -> blanks), and keywordVars to the variables in it. See
 	// taint.SinkArgInfo.KeywordVars.
