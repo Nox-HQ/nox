@@ -111,7 +111,7 @@ func (c waiverCorpus) unwaived(t *testing.T, fs []findings.Finding) waiverLoss {
 			f.Status = ""
 			set.Add(f)
 		}
-		vex.ApplyVEX(set, doc)
+		vex.ApplyVEX(set, doc, nil)
 		return set.Findings()
 	}
 	afterVEX, afterPinned := applied(c.vexDoc), applied(c.pinnedVEX)

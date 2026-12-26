@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/nox-hq/nox/core/findings"
 )
@@ -39,12 +41,31 @@ type Statement struct {
 	ImpactStatement string   `json:"impact_statement,omitempty"`
 	ActionStatement string   `json:"action_statement,omitempty"`
 	Products        []string `json:"products,omitempty"`
+	// Subcomponents narrow the statement to these packages in its products.
+	Subcomponents []string `json:"subcomponents,omitempty"`
+	// Timestamp is when the statement was made; without it, the document's counts.
+	Timestamp string `json:"timestamp,omitempty"`
 	// NoxLocations is a non-OpenVEX auxiliary field listing finding locations
 	// for the operator's convenience during triage. Consumers that don't
 	// know about it can ignore it; OpenVEX validators will treat it as an
 	// unknown extension key.
 	NoxLocations   []string `json:"_nox_locations,omitempty"`
 	NoxFingerprint string   `json:"_nox_fingerprint,omitempty"`
+
+	// read are the products as the document has them, with their own subcomponents.
+	read []product
+}
+
+// products are the statement's products, also of one that was not read from a file.
+func (s *Statement) products() []product {
+	if s.read != nil {
+		return s.read
+	}
+	out := make([]product, len(s.Products))
+	for i, id := range s.Products {
+		out[i].id = id
+	}
+	return out
 }
 
 // UnmarshalJSON accepts both OpenVEX shapes for `vulnerability` and `products`.
@@ -68,6 +89,7 @@ func (s *Statement) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		Vulnerability json.RawMessage `json:"vulnerability"`
 		Products      json.RawMessage `json:"products"`
+		Subcomponents json.RawMessage `json:"subcomponents"`
 		*alias
 	}{alias: (*alias)(s)}
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -78,11 +100,44 @@ func (s *Statement) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("vulnerability: %w", err)
 	}
 	s.VulnerabilityID = id
-	products, err := scalarOrObjectIDs(aux.Products)
-	if err != nil {
+	if s.Products, err = scalarOrObjectIDs(aux.Products); err != nil {
 		return fmt.Errorf("products: %w", err)
 	}
-	s.Products = products
+	if s.Subcomponents, err = scalarOrObjectIDs(aux.Subcomponents); err != nil {
+		return fmt.Errorf("subcomponents: %w", err)
+	}
+	return s.readProducts(aux.Products)
+}
+
+// readProducts keeps each product with its subcomponents. One without an identifier
+// stays in the list: dropped, the statement would seem to have no product at all and
+// count for everything.
+func (s *Statement) readProducts(raw json.RawMessage) error {
+	var items []json.RawMessage
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return fmt.Errorf("products: %w", err)
+		}
+	}
+	for _, item := range items {
+		id, err := scalarOrObjectID(item)
+		if err != nil {
+			return fmt.Errorf("products: %w", err)
+		}
+		var more struct {
+			Subcomponents json.RawMessage   `json:"subcomponents"`
+			Identifiers   map[string]string `json:"identifiers"`
+		}
+		_ = json.Unmarshal(item, &more) // a string has neither
+		subs, err := scalarOrObjectIDs(more.Subcomponents)
+		if err != nil {
+			return fmt.Errorf("subcomponents: %w", err)
+		}
+		if id == "" {
+			id = more.Identifiers["purl"]
+		}
+		s.read = append(s.read, product{id: id, subcomponents: subs})
+	}
 	return nil
 }
 
@@ -156,100 +211,109 @@ func LoadVEX(path string) (*Document, error) {
 	return &doc, nil
 }
 
-// ApplyVEX matches VEX statements to findings and updates their status
-// accordingly. Match candidates per finding (in order):
+// ApplyVEX sets the status of the findings that a statement of doc is about, and
+// returns how many. A statement fits a finding
 //
-//  1. The finding's RuleID (e.g. SEC-073, IAC-013, AI-PI-001). This
-//     catches the `nox vex init` flow where every nox rule ID is a
-//     valid waiver target.
-//  2. The finding's Fingerprint, when the VEX statement carries a
-//     matching _nox_fingerprint aux field — pins a waiver to a
-//     specific occurrence rather than a whole rule class.
-//  3. A retired rule ID the finding inherited, or the fingerprint that
-//     retired rule would have produced here (see
-//     findings.Finding.RetiredRuleIDs). Retiring a duplicate rule ID
-//     must not un-waive what an operator already accepted under it.
-//  4. (VULN-001 only) The CVE / GHSA identifiers in the finding's
-//     vuln_id and aliases metadata. Operators can keep waiving by
-//     CVE without learning nox-specific rule IDs.
+//   - by the fingerprint it is pinned to, and then for no other finding (#1516);
+//   - by the rule ID, or a retired one the finding inherited
+//     (findings.Finding.RetiredRuleIDs);
+//   - for VULN-001, by the CVE or GHSA identifiers of the advisory.
 //
-// First match wins per finding.
-func ApplyVEX(fs *findings.FindingSet, doc *Document) int {
+// Its products and subcomponents have to fit too (#1478, see placer). Of the
+// statements that fit, one that hides the finding counts only if none that says it
+// matters is newer or narrower (see decide).
+func ApplyVEX(fs *findings.FindingSet, doc *Document, project *Project) (int, []Note) {
 	if doc == nil || len(doc.Statements) == 0 {
-		return 0
+		return 0, nil
 	}
-
-	stmtByID := make(map[string]Statement, len(doc.Statements))
-	stmtByFingerprint := make(map[string]Statement)
+	if project == nil {
+		project = &Project{}
+	}
+	items := fs.Findings()
+	p := &placer{project: project, items: items}
+	byID := map[string][]candidate{}
+	pinned := map[string][]candidate{}
 	for i := range doc.Statements {
-		stmt := doc.Statements[i]
-		stmtByID[strings.ToUpper(stmt.VulnerabilityID)] = stmt
-		if stmt.NoxFingerprint != "" {
-			stmtByFingerprint[stmt.NoxFingerprint] = stmt
+		s := &doc.Statements[i]
+		c := candidate{Statement: s, at: i, time: when(s.Timestamp, doc.Timestamp)}
+		if s.NoxFingerprint != "" {
+			c.scope = byFingerprint
+			pinned[s.NoxFingerprint] = append(pinned[s.NoxFingerprint], c)
+			continue
 		}
+		id := strings.ToUpper(s.VulnerabilityID)
+		byID[id] = append(byID[id], c)
 	}
 
 	applied := 0
-	items := fs.Findings()
+	visible := map[string]bool{} // rules with a finding no statement hides
+	there := map[string]bool{}   // fingerprints
 	for i := range items {
 		f := &items[i]
-
-		var matched *Statement
-		// 1. Fingerprint pin (most specific).
-		if stmt, ok := stmtByFingerprint[f.Fingerprint]; ok {
-			matched = &stmt
+		var fit []candidate
+		for _, fp := range append([]string{f.Fingerprint}, f.AliasFingerprints...) {
+			there[fp] = true
+			fit = append(fit, pinned[fp]...)
 		}
-		// 2. Rule ID match (covers SEC-*, IAC-*, AI-*, etc.).
-		if matched == nil {
-			if stmt, ok := stmtByID[strings.ToUpper(f.RuleID)]; ok {
-				matched = &stmt
+		ids := append([]string{f.RuleID}, f.RetiredRuleIDs...)
+		if f.RuleID == "VULN-001" {
+			ids = append(ids, collectVulnIDs(f)...)
+		}
+		for k, id := range ids {
+			if slices.ContainsFunc(ids[:k], func(e string) bool { return strings.EqualFold(e, id) }) {
+				continue
 			}
-		}
-		// 3. Waivers written against a rule ID that has since been retired
-		//    into this one, by ID or by pinned fingerprint.
-		if matched == nil {
-			for _, id := range f.RetiredRuleIDs {
-				if stmt, ok := stmtByID[strings.ToUpper(id)]; ok {
-					matched = &stmt
-					break
+			for _, c := range byID[strings.ToUpper(id)] {
+				if c.scope = p.scope(c.Statement, f); c.scope != notHere {
+					fit = append(fit, c)
 				}
 			}
 		}
-		if matched == nil {
-			for _, fp := range f.AliasFingerprints {
-				if stmt, ok := stmtByFingerprint[fp]; ok {
-					matched = &stmt
-					break
-				}
+		for _, c := range fit {
+			if !c.hides() && c.Status != StatusAffected {
+				p.notes.add(c.Statement, noteStatus, string(c.Status))
 			}
 		}
-		// 4. CVE / GHSA aliases for VULN-001 findings.
-		if matched == nil && f.RuleID == "VULN-001" {
-			for _, id := range collectVulnIDs(f) {
-				if stmt, ok := stmtByID[strings.ToUpper(id)]; ok {
-					matched = &stmt
-					break
-				}
-			}
-		}
-
-		if matched == nil {
+		h := decide(fit)
+		if h == nil {
+			visible[strings.ToUpper(f.RuleID)] = true
 			continue
 		}
-		switch matched.Status {
-		case StatusNotAffected:
-			fs.SetStatus(i, findings.StatusVEXNotAffected)
-			applied++
-		case StatusUnderInvestigation:
-			fs.SetStatus(i, findings.StatusVEXUnderInvestigation)
-			applied++
-		case StatusFixed:
-			fs.SetStatus(i, findings.StatusVEXFixed)
-			applied++
+		if h.scope == byNoProduct && len(h.products()) == 0 {
+			p.notes.add(h.Statement, noteNoProduct, "")
+		}
+		if h.scope == byPackage {
+			if what := fixedLater(h.Statement, f); what != "" {
+				p.notes.add(h.Statement, noteFixed, what)
+			}
+		}
+		fs.SetStatus(i, hidden[h.Status])
+		applied++
+	}
+	for fp, cs := range pinned {
+		for _, c := range cs {
+			if id := strings.ToUpper(c.VulnerabilityID); !there[fp] && visible[id] {
+				p.notes.add(c.Statement, notePinned, id)
+			}
 		}
 	}
+	return applied, p.notes.list()
+}
 
-	return applied
+var hidden = map[Status]findings.Status{
+	StatusNotAffected:        findings.StatusVEXNotAffected,
+	StatusUnderInvestigation: findings.StatusVEXUnderInvestigation,
+	StatusFixed:              findings.StatusVEXFixed,
+}
+
+// when is the first of the times that can be read, or zero.
+func when(times ...string) time.Time {
+	for _, t := range times {
+		if at, err := time.Parse(time.RFC3339, t); err == nil {
+			return at
+		}
+	}
+	return time.Time{}
 }
 
 // StatusCounts tallies a VEX document's statements by status. It is the one
