@@ -163,8 +163,11 @@ func staysInMemory(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
 	}
 	name := callee(content, open)
 	if intoTextRe.Match(name) {
-		before := bytes.TrimRight(content[:open-len(name)], " \t\r\n")
-		return len(before) == 0 || before[len(before)-1] != '(' && before[len(before)-1] != ','
+		at := open - len(name) - 1
+		for at >= 0 && (lexctx.KindAt(regions, at) == lexctx.KindComment || bytes.IndexByte([]byte(" \t\r\n"), content[at]) >= 0) {
+			at--
+		}
+		return at < 0 || content[at] != '(' && content[at] != ','
 	}
 	if !writeCallRe.Match(name) {
 		return false

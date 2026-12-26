@@ -60,6 +60,19 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.go", `fmt.Printf("prompt %v\n", c.Text)`, true},
 		{"AI-006", "a.go", `fmt.Println("prompt %d", c.Text)`, true},
 		{"AI-006", "a.go", `fmt.Printf("prompt: %s\n", prompt)`, true},
+		// The usual ways to log a prompt. No project of the comparison holds the ones with a
+		// comment, and 1.75.1 missed them (#1534).
+		{"AI-006", "a.go", `log.Printf("prompt: %s", prompt)`, true},
+		{"AI-006", "a.go", `log.Println(fmt.Sprintf("the prompt is %s", prompt))`, true},
+		{"AI-006", "a.go", `log.Println(c.ID, fmt.Sprintf("the prompt is %s", prompt))`, true},
+		{"AI-006", "a.go", "log.Println(\n\t\tfmt.Sprintf(\"the prompt is %s\", prompt))", true},
+		{"AI-006", "a.go", "log.Println(c.ID,\n\t\tfmt.Sprintf(\"the prompt is %s\", prompt))", true},
+		{"AI-006", "a.go", "logger.Info(c.ID,\n\t\tfmt.Sprintf(\"prompt %s\", prompt))", true},
+		{"AI-006", "a.go", `slog.Info("call", "prompt", prompt)`, true},
+		{"AI-006", "a.go", `fmt.Println("prompt", prompt)`, true},
+		{"AI-006", "a.go", "log.Println(c.ID,\n\t\t// a note (short)\n\t\tfmt.Sprintf(\"prompt: %s\", prompt))", true},
+		{"AI-006", "a.go", "log.Println(\n\t\t/* a note */ fmt.Sprintf(\"prompt: %s\", prompt))", true},
+		{"AI-006", "a.go", "// a list,\n\ts := fmt.Sprintf(\"prompt: %s\", prompt)", false},
 		{"AI-006", "a.py", `print("prompt %d", text)`, true},
 
 		// A text put together in memory.
