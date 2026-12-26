@@ -2343,7 +2343,7 @@ var sinkValueSlot = map[string]int{
 	"fetch": 0, "axios.get": 0, "axios.post": 0, "axios.put": 0, "axios.patch": 0, "axios.delete": 0, "axios.head": 0,
 	"http.get": 0, "https.get": 0,
 	// Go
-	"http.Get": 0, "http.Post": 0, "http.Head": 0, "http.NewRequest": 1,
+	"http.Get": 0, "http.Post": 0, "http.PostForm": 0, "http.Head": 0, "http.NewRequest": 1,
 	// C# / Ruby
 	"HttpClient.GetAsync": 0, "GetAsync": 0, "WebClient.DownloadString": 0, "DownloadString": 0,
 	"HTTParty.get": 0, "Faraday.get": 0, "URI.open": 0,

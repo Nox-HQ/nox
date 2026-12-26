@@ -72,8 +72,11 @@ func (c *Ctl) Get() {
 	out.Write([]byte(name))
 }`, []string{"TAINT-003"}},
 		{"a request-named variable of another type stays unknown", goImports + `func h(req *Thing, conn *sql.DB) {
-	conn.Query("SELECT " + req.URL.Query().Get("id"))
+	conn.Query("SELECT " + req.FormValue("id"))
 }`, nil},
+		{"but a URL's query is one, whatever it is part of", goImports + `func h(req *Thing, conn *sql.DB) {
+	conn.Query("SELECT " + req.URL.Query().Get("id"))
+}`, []string{"TAINT-001"}},
 		{"cookies ranged over", goImports + `func h(w http.ResponseWriter, req *http.Request, conn *sql.DB) {
 	v := "none"
 	for _, ck := range req.Cookies() {
