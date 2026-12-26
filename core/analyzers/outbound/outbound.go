@@ -1183,13 +1183,13 @@ type callSpec struct {
 	parse bool
 }
 
-// find returns the calls in mask, each from its name, or its dot, to its opening
-// parenthesis. A pattern may take in the byte before the name. That may be the end
+// find returns the calls in mask, each from its name to its opening parenthesis.
+// A pattern may take in the byte before the name. That may be the end
 // of the line above, and a request belongs to its own line (#1515).
 func (c callSpec) find(mask []byte) [][]int {
 	found := c.re.FindAllIndex(mask, -1)
 	for _, m := range found {
-		if b := mask[m[0]]; !isIdentByte(b) && b != '.' {
+		if !isIdentByte(mask[m[0]]) {
 			m[0]++
 		}
 	}
