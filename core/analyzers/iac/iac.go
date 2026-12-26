@@ -173,6 +173,8 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// Applicability is decided by the document, not by its name. See
 	// document_kind.go.
 	out = dropRulesOutsideTheirDocumentKind(path, out, content, a.engine.Rules(), drop)
+	// A CMD on a HEALTHCHECK continuation line is not the image CMD. See dockerfile_cmd.go.
+	out = dropContinuedDockerfileCMD(path, out, content, drop)
 	// A Dockerfile ships only its final stage. See dockerfile_stages.go.
 	out = refineDockerfileStages(path, out, content, a.engine.Rules(), drop)
 	// One finding per resource for IAC-504, not one per switch. See
