@@ -131,7 +131,7 @@ func dropConfigFieldRuleInComment(lang lexctx.Lang, content []byte, f *findings.
 // without quotes, so nothing there is one.
 func isFieldAccess(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
 	switch lang {
-	case lexctx.LangUnknown, lexctx.LangShell, lexctx.LangPowerShell, lexctx.LangYAML, lexctx.LangDockerfile:
+	case lexctx.LangUnknown, lexctx.LangShell, lexctx.LangPowerShell:
 		return false
 	}
 	at := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)

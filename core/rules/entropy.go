@@ -593,7 +593,7 @@ func extractClassRuns(line string, class *[256]bool, minLen int, addFn func(col 
 var (
 	// pathAssignment is NAME=path, the path from the root, the home, this directory or
 	// a shell variable. A key that only begins with a variable has no "/" behind it.
-	pathAssignment = regexp.MustCompile(`^-{0,2}[A-Za-z_][\w.-]*=(?:~|\.{1,2}|\$\w+|\$\{\w+\})?/[\w./-]+$`)
+	pathAssignment = regexp.MustCompile(`^-{0,2}[A-Za-z_][\w.-]*=(?:~|\.{1,2}|\$\w+)?/[\w./-]+$`)
 	// longWord is what a path of names does not hold and a key does.
 	longWord = regexp.MustCompile(`[A-Za-z0-9]{16}`)
 )
