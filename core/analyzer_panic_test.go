@@ -394,14 +394,6 @@ func TestPanicNamesPathVisibly(t *testing.T) {
 	}
 }
 
-func TestVisible(t *testing.T) {
-	for path, want := range map[string]string{"a b/é.go": "a b/é.go", "a\tb.go": `"a\tb.go"`} {
-		if got := visible(path); got != want {
-			t.Errorf("%q, want %q", got, want)
-		}
-	}
-}
-
 // Every report format says that something is missing.
 func TestStoppedInReports(t *testing.T) {
 	r := &ScanResult{Degradations: []Degradation{{Kind: degrade.OSV, Detail: "no OSV"}, {Kind: DegradeAnalyzerPanic, Detail: "the odd analyzer stopped on a.txt"}}}

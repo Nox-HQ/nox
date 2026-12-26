@@ -132,7 +132,7 @@ if [[ "$*" == *--sarif-gating-only* ]]; then printf '"ruleId"\n"ruleId"\n"ruleId
 			if err := os.WriteFile(filepath.Join(dir, "nox"), []byte(nox), 0o700); err != nil { //nolint:gosec // the stand-in has to be executable
 				t.Fatal(err)
 			}
-			script := "set -euo pipefail\n" + extractShellFunc(t, "sarif_gating_only") + "\n" + extractShellFunc(t, "run_scan") +
+			script := "set -euo pipefail\n" + extractShellFunc(t, "sarif_gating_only") + "\n" + extractShellFunc(t, "as_text") + "\n" + extractShellFunc(t, "run_scan") +
 				"\nrun_scan . '" + tc.format + "' '" + dir + "/out' true\n"
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Env = append(os.Environ(), "GITHUB_ACTION_PATH="+dir, "GITHUB_REF="+tc.ref, "INPUT_SARIF_FINDINGS="+tc.scope,

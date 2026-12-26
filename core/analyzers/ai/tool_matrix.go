@@ -140,7 +140,7 @@ func extractMCPToolPermissions(path string, content []byte, deg *degrade.Degrada
 			Path:   path,
 		}
 		// Extract tool names from args if they mention tool restrictions
-		for _, arg := range serverConfig.Args {
+		for _, arg := range serverConfig.Shown().Args {
 			if strings.Contains(arg, "tool") {
 				set.Tools = append(set.Tools, arg)
 			}

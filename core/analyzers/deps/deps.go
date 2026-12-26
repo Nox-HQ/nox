@@ -554,6 +554,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		goMods        int
 		linkedGoPkgs  map[string]struct{}
 		linkedGoKnown bool
+		linkedGoWhy   reach.Limitation
 	)
 
 	// Source files whose imports can answer applicability for the ecosystems
@@ -968,7 +969,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			// effort: when it cannot be determined, every finding is reported
 			// exactly as before.
 			if goModDir != "" {
-				linkedGoPkgs, linkedGoKnown, inventory.goFetchedVia = goImportedPackages(ctx, goModDir)
+				linkedGoPkgs, linkedGoKnown, inventory.goFetchedVia, linkedGoWhy = goImportedPackages(ctx, goModDir)
 			}
 			// Built once per scan and only when there is a Go module to build
 			// it over, so a repository with no go.mod pays nothing. It answers
@@ -1185,12 +1186,12 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 						// not tell" arrived looking exactly like "nobody asked",
 						// which is the one distinction this vocabulary exists to
 						// preserve.
-						linked, linkedKnown := linkedGoPkgs, linkedGoKnown
+						linked, linkedKnown, why := linkedGoPkgs, linkedGoKnown, linkedGoWhy
 						if !goFromSource {
 							// Asked, and not answerable from this tree.
-							linked, linkedKnown = nil, false
+							linked, linkedKnown, why = nil, false, ""
 						}
-						r, _ := goSymbolReferenced(affected, linked, linkedKnown)
+						r, _ := goSymbolReferenced(affected, linked, linkedKnown, why)
 						if len(affected) > 0 {
 							meta["affected_imports"] = strings.Join(affected, ",")
 						}

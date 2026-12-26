@@ -75,17 +75,17 @@ func runCIGate(args []string) int {
 	r := policy.EvaluateCI(in)
 	for _, w := range r.Warnings {
 		if *github {
-			fmt.Printf("::warning::%s\n", w)
+			fmt.Printf("::warning::%s\n", report.Visible(w))
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+		fmt.Fprintf(os.Stderr, "warning: %s\n", report.Visible(w))
 	}
 	for _, e := range r.Errors {
 		if *github {
-			fmt.Printf("::error::%s\n", e)
+			fmt.Printf("::error::%s\n", report.Visible(e))
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "error: %s\n", e)
+		fmt.Fprintf(os.Stderr, "error: %s\n", report.Visible(e))
 	}
 	// Printed whatever the decision, so a green run says what it evaluated
 	// rather than only that it passed.

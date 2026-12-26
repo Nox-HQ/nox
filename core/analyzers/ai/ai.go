@@ -625,15 +625,17 @@ func extractMCPComponents(path string, content []byte) []Component {
 
 // mcpServerDetails records what the configuration says about how a server is
 // launched: its command and arguments, which are what a reader needs to know
-// what the server is and what it is pointed at. The environment block is
-// deliberately not copied; it is where credentials live. A definition that does
-// not decode keeps only its name.
+// what the server is and what it is pointed at. Credentials stand in both the
+// environment block, which is not copied, and the arguments, which are copied
+// only as far as they are recognised as harmless (Launch.Shown). A definition
+// that does not decode keeps only its name.
 func mcpServerDetails(name string, raw json.RawMessage) map[string]string {
 	details := map[string]string{"server": name}
 	def, err := mcpconfig.ParseLaunch(raw)
 	if err != nil {
 		return details
 	}
+	def = def.Shown()
 	if def.Command != "" {
 		details["command"] = def.Command
 	}

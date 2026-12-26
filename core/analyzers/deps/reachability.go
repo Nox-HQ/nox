@@ -63,7 +63,10 @@ func goAffectedImports(vuln *osvVuln, module string) []string {
 // from (see goProxySources), and empty when the module cache answered or the
 // environment forbids the network. It is set whether or not the fetch gave a
 // whole build: it records a request made, not a result.
-func goImportedPackages(ctx context.Context, dir string) (pkgs map[string]struct{}, ok bool, fetchedVia []string) {
+//
+// why names the reason for ok=false when it is one the user can act on: the
+// project asks for a newer Go than the installed one.
+func goImportedPackages(ctx context.Context, dir string) (pkgs map[string]struct{}, ok bool, fetchedVia []string, why reach.Limitation) {
 	// A directory with no go.mod is not a module, and `go list -deps -e ./...`
 	// does NOT say so: it exits 0 and prints the standard library's dependency
 	// closure. Ninety-one packages, none of them the caller's, and no error.
@@ -84,7 +87,7 @@ func goImportedPackages(ctx context.Context, dir string) (pkgs map[string]struct
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 		slog.DebugContext(ctx, "no go.mod; the linked package set is unknown rather than empty",
 			"dir", dir)
-		return nil, false, nil
+		return nil, false, nil, ""
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, goListTimeout)
@@ -92,19 +95,25 @@ func goImportedPackages(ctx context.Context, dir string) (pkgs map[string]struct
 
 	// From the module cache alone first. Most scans run where the project has
 	// been built, the cache answers, and nothing is requested from anywhere.
-	if pkgs, ok := goListLinked(ctx, dir, "GOPROXY=off"); ok {
-		return pkgs, true, nil
+	pkgs, ok, why = goListLinked(ctx, dir, "GOPROXY=off")
+	if ok || why != "" {
+		return pkgs, ok, nil, why // no module fetched makes the installed Go newer
 	}
 	// The cache could not answer. The go command may fetch what is missing the
 	// way `go build` would, through whatever GOPROXY this environment names;
 	// that is a request the scan makes, so the caller is told where it went.
 	sources := goProxySources(goEnv(ctx, dir, "GOPROXY"))
 	if len(sources) == 0 {
-		return nil, false, nil
+		return nil, false, nil, ""
 	}
-	pkgs, ok = goListLinked(ctx, dir)
-	return pkgs, ok, sources
+	pkgs, ok, why = goListLinked(ctx, dir)
+	return pkgs, ok, sources, why
 }
+
+// installedGoOnly keeps the go command from answering for another release. By default
+// it follows the go and toolchain lines of go.mod and go.work, fetching and running
+// the release they name; the repository under scan writes those lines.
+const installedGoOnly = "GOTOOLCHAIN=local"
 
 // incompleteMark is appended to a package `go list` could not load in full.
 const incompleteMark = "\t!incomplete"
@@ -119,21 +128,28 @@ const incompleteMark = "\t!incomplete"
 // for a package reached only through the missing module "not linked", and the
 // finding dropped to info. Incomplete is the go command's own word for a
 // package that, or a dependency of which, did not load.
-func goListLinked(ctx context.Context, dir string, env ...string) (map[string]struct{}, bool) {
+//
+// why is reach.ToolchainTooOld when the project asks for a newer Go.
+func goListLinked(ctx context.Context, dir string, env ...string) (linked map[string]struct{}, ok bool, why reach.Limitation) {
 	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "-e",
 		"-f", "{{.ImportPath}}{{if .Incomplete}}"+incompleteMark+"{{end}}", "./...")
 	cmd.Dir = dir
 	// Never mutate the module files of the repository under scan.
-	cmd.Env = append(append(cmd.Environ(), "GOFLAGS=-mod=readonly"), env...)
+	cmd.Env = append(append(cmd.Environ(), "GOFLAGS=-mod=readonly", installedGoOnly), env...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	// go: go.mod requires go >= 1.99.7 (running go 1.27.5; GOTOOLCHAIN=local)
+	if strings.Contains(stderr.String(), "; "+installedGoOnly+")") {
+		why = reach.ToolchainTooOld
+	}
+	if err != nil {
 		slog.DebugContext(ctx, "go list failed; dependency findings will not be scoped by import path",
 			"dir", dir, "error", err, "stderr", strings.TrimSpace(stderr.String()))
-		return nil, false
+		return nil, false, why
 	}
 
 	pkgs := make(map[string]struct{})
@@ -143,7 +159,7 @@ func goListLinked(ctx context.Context, dir string, env ...string) (map[string]st
 		if p, incomplete := strings.CutSuffix(line, incompleteMark); incomplete {
 			slog.DebugContext(ctx, "go list could not load the whole build; the linked package set is unknown",
 				"dir", dir, "package", p)
-			return nil, false
+			return nil, false, why
 		}
 		p := strings.TrimSpace(line)
 		// With -e, `go list` outside a module echoes the unresolved pattern
@@ -156,9 +172,9 @@ func goListLinked(ctx context.Context, dir string, env ...string) (map[string]st
 		pkgs[p] = struct{}{}
 	}
 	if len(pkgs) == 0 {
-		return nil, false
+		return nil, false, why
 	}
-	return pkgs, true
+	return pkgs, true, ""
 }
 
 // goEnv returns one `go env` value for the module in dir, or "" when the go
@@ -166,6 +182,7 @@ func goListLinked(ctx context.Context, dir string, env ...string) (map[string]st
 func goEnv(ctx context.Context, dir, name string) string {
 	cmd := exec.CommandContext(ctx, "go", "env", name)
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), installedGoOnly)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -242,7 +259,9 @@ func goVulnReachable(affectedImports []string, linked map[string]struct{}, linke
 // known, the search over it is exhaustive by construction: `go list -deps`
 // enumerates the whole closure, so "no affected import is linked" is a
 // universal claim this analysis can actually make.
-func goSymbolReferenced(affectedImports []string, linked map[string]struct{}, linkedKnown bool) (reach.Result, bool) {
+//
+// why is goImportedPackages' reason for an unknown set, if it gave one.
+func goSymbolReferenced(affectedImports []string, linked map[string]struct{}, linkedKnown bool, why reach.Limitation) (reach.Result, bool) {
 	subject := evidence.Subject{Kind: evidence.SubjectPackage, ID: strings.Join(affectedImports, ",")}
 	scope := reach.Scope{
 		Analysis:   "go list -deps",
@@ -255,7 +274,10 @@ func goSymbolReferenced(affectedImports []string, linked map[string]struct{}, li
 		return reach.Undeterminable(subject, reach.SymbolReferenced, scope), false
 	}
 	if !linkedKnown {
-		scope.Limitations = append(scope.Limitations, reach.BudgetExhausted)
+		if why == "" {
+			why = reach.BudgetExhausted
+		}
+		scope.Limitations = append(scope.Limitations, why)
 		return reach.Undeterminable(subject, reach.SymbolReferenced, scope), false
 	}
 

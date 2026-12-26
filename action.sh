@@ -247,10 +247,26 @@ install_plugins() {
     return 0
   fi
 
-  if ! "${install_dir}/nox" install --root "${root}" --quiet; then
+  if ! as_text "${install_dir}/nox" install --root "${root}" --quiet; then
     echo "::error::nox install failed for a plugin named in ${root}/.nox.yaml plugins.required. The scan would run without it and report findings that are absent rather than missing."
     return 1
   fi
+}
+
+# --- Output of nox ---
+
+# as_text runs a command whose output names files of the scanned repository. The
+# runner takes some lines of a step's output for commands; between the two lines
+# printed here it takes none. The token is random, so that no file can name it. Both
+# streams go to one, as the runner reads two in no fixed order.
+as_text() {
+  local token code=0
+  token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  echo "::stop-commands::${token}"
+  "$@" 2>&1 || code=$?
+  echo ""
+  echo "::${token}::"
+  return "${code}"
 }
 
 # --- Reports of an earlier run ---
@@ -358,7 +374,7 @@ run_scan() {
     extra_args+=(--sarif-gating-only)
   fi
   # ${extra_args[@]+...}: an empty array under set -u, even in bash 3.2 (macOS).
-  "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" ${extra_args[@]+"${extra_args[@]}"} || exit_code=$?
+  as_text "${install_dir}/nox" --format "${scan_format}" --output "${output_dir}" -q scan "${scan_path}" ${extra_args[@]+"${extra_args[@]}"} || exit_code=$?
 
   # Set outputs.
   echo "exit-code=${exit_code}" >> "${GITHUB_OUTPUT}"
@@ -481,7 +497,7 @@ annotate_pr() {
 
   echo "Annotating PR with findings..."
   # ${@+"$@"}: an empty argument list under set -u, even in bash 3.2.
-  "${install_dir}/nox" annotate --input "${findings_file}" ${@+"$@"} || true
+  as_text "${install_dir}/nox" annotate --input "${findings_file}" ${@+"$@"} || true
 }
 
 # --- Main ---
