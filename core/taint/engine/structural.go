@@ -62,6 +62,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	}
 	// NoSQL injection: calls on a Mongo handle. See nosql.go.
 	applyMongoCollections(drafts, lang, content)
+	applyFirstArg(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	for i := range drafts {
 		d := drafts[i]
@@ -152,6 +153,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 				ArgCount:              a.argCount,
 				ShellTrue:             a.shellTrue,
 				FirstArgTainted:       a.firstArgTainted,
+				FirstArg:              a.first,
 				FirstArgSQLVars:       append([]string(nil), a.firstArgSQLVars...),
 				ShellProgram:          a.shellProgram,
 				PositionalVars:        copyPositional(a.positionalVars),
@@ -451,15 +453,15 @@ func (e *StructuralEngine) forwardPass(
 				}
 			}
 			slotted = slotted && hasInfo && len(info.PositionalVars) > 0
-			if slot, ok := sqlTextSlot[lang][sink.Call]; ok && hasInfo && slot < len(info.PositionalVars) {
-				// What the query binds is not in its text (#1503). A call that
-				// does not show its text, `db.QueryContext(args...)`, keeps the
-				// any-argument rule. The slot decides alone: the first argument of
-				// QueryContext is the context.
-				valueSlot, slotted = slot, true
-				info.FirstArgTainted = true
+			valueSlots := []int{valueSlot}
+			if hasInfo {
+				if slots := sqlTextSlots(lang, sink.Call, info); slots != nil {
+					// The slots decide alone: the first argument may be a context.
+					valueSlots, slotted = slots, true
+					info.FirstArgTainted = true
+				}
 			}
-			if slotted && !slotTaintedInState(info, valueSlot, tainted, inline) {
+			if slotted && !slotTaintedInState(info, valueSlots, tainted, inline) {
 				continue
 			}
 
@@ -494,7 +496,7 @@ func (e *StructuralEngine) forwardPass(
 				// The finding names what reached the dangerous argument, not
 				// whatever else the call was passed: the URL, not an API key
 				// in its headers.
-				argVars = slotVars(info, valueSlot, inline)
+				argVars = slotVars(info, valueSlots, inline)
 			}
 			if byKeyword {
 				argVars = kwVars
@@ -1541,16 +1543,12 @@ func firstArgTaintFromState(info taint.SinkArgInfo, tainted map[string]taintInfo
 
 // slotTaintedInState reports whether positional argument slot holds a
 // variable the taint state marks, or an inline source.
-func slotTaintedInState(info taint.SinkArgInfo, slot int, tainted map[string]taintInfo, inline map[string]inlineOperand) bool {
-	if slot < len(info.PositionalVars) {
-		for _, v := range info.PositionalVars[slot] {
-			if _, ok := tainted[v]; ok {
-				return true
-			}
+func slotTaintedInState(info taint.SinkArgInfo, slots []int, tainted map[string]taintInfo, inline map[string]inlineOperand) bool {
+	for _, v := range slotVars(info, slots, inline) {
+		if _, ok := tainted[v]; ok {
+			return true
 		}
-	}
-	for _, op := range inline {
-		if op.slot == slot {
+		if _, ok := inline[v]; ok {
 			return true
 		}
 	}
@@ -2293,14 +2291,16 @@ func ExtractPanicsSince(before int) int {
 	return len(files)
 }
 
-// slotVars returns the variables, and inline sources, in one argument slot.
-func slotVars(info taint.SinkArgInfo, slot int, inline map[string]inlineOperand) []string {
+// slotVars returns the variables, and inline sources, in these argument slots.
+func slotVars(info taint.SinkArgInfo, slots []int, inline map[string]inlineOperand) []string {
 	var out []string
-	if slot < len(info.PositionalVars) {
-		out = append(out, info.PositionalVars[slot]...)
+	for _, slot := range slots {
+		if slot < len(info.PositionalVars) {
+			out = append(out, info.PositionalVars[slot]...)
+		}
 	}
 	for name, op := range inline {
-		if op.slot == slot {
+		if slices.Contains(slots, op.slot) {
 			out = append(out, name)
 		}
 	}
@@ -2347,23 +2347,6 @@ var sinkValueSlot = map[string]int{
 	// C# / Ruby
 	"HttpClient.GetAsync": 0, "GetAsync": 0, "WebClient.DownloadString": 0, "DownloadString": 0,
 	"HTTParty.get": 0, "Faraday.get": 0, "URI.open": 0,
-}
-
-// sqlTextSlot is, by language, the argument that holds the SQL text; what follows
-// it is bound by the driver. By language, since other languages have calls of the
-// same name with other arguments.
-var sqlTextSlot = map[string]map[string]int{
-	"go": {
-		"db.Query": 0, "db.QueryRow": 0, "db.Exec": 0, "db.Prepare": 0,
-		"db.QueryContext": 1, "db.QueryRowContext": 1, "db.ExecContext": 1, "db.PrepareContext": 1,
-	},
-	"javascript": {
-		"$executeRawUnsafe": 0, "$queryRawUnsafe": 0, "AppDataSource.query": 0, "connection.execute": 0,
-		"connection.query": 0, "dataSource.query": 0, "db.all": 0, "db.any": 0, "db.each": 0, "db.execute": 0,
-		"db.get": 0, "db.many": 0, "db.manyOrNone": 0, "db.none": 0, "db.one": 0, "db.oneOrNone": 0, "db.query": 0,
-		"db.result": 0, "db.run": 0, "entityManager.query": 0, "knex.raw": 0, "manager.query": 0,
-		"pool.execute": 0, "pool.query": 0, "queryRunner.query": 0, "sequelize.query": 0,
-	},
 }
 
 // sinkValueKeyword is the name by which a sink's value slot may be passed
