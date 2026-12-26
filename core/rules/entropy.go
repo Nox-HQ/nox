@@ -618,6 +618,14 @@ func isLikelyNotSecret(s string) bool {
 		return true
 	}
 
+	// A path built from a shell variable — `$dir/name.ext` or
+	// `${dir}/name.ext` — is a path, not a secret. The `=` in the
+	// `NAME=$dir/file` form defeats the slash test below, so the
+	// variable form needs its own check (#1456).
+	if isShellVariablePath(s) {
+		return true
+	}
+
 	// URLs starting with http:// or https://.
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
@@ -1000,6 +1008,41 @@ func isLowercaseDotChain(s string) bool {
 		}
 	}
 	return hasUnderscore
+}
+
+// isShellVariablePath reports whether s is a file path built from a shell
+// variable: a `$name` or `${name}` expansion followed by `/` and a path
+// segment. The expansion must be at the start of the value, or right after
+// the `=` of a `NAME=$var/path` assignment, so a real key that merely
+// contains a `$` later is still reported.
+func isShellVariablePath(s string) bool {
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		s = s[i+1:]
+	}
+	if !strings.HasPrefix(s, "$") {
+		return false
+	}
+	rest := s[1:]
+	if rest == "" {
+		return false
+	}
+	if rest[0] == '{' {
+		end := strings.IndexByte(rest, '}')
+		if end < 0 || end == 1 {
+			return false
+		}
+		rest = rest[end+1:]
+	} else {
+		i := 0
+		for i < len(rest) && (rest[i] == '_' || unicode.IsLetter(rune(rest[i])) || unicode.IsDigit(rune(rest[i]))) {
+			i++
+		}
+		if i == 0 {
+			return false
+		}
+		rest = rest[i:]
+	}
+	return strings.HasPrefix(rest, "/")
 }
 
 // containsTemplateBraces returns true if s contains both '{' and '}',

@@ -96,6 +96,47 @@ func TestShannonEntropy_KnownValues(t *testing.T) {
 // EntropyMatcher: quoted string detection
 // ---------------------------------------------------------------------------
 
+func TestEntropyMatcher_ShellVariablePathIsIgnored(t *testing.T) {
+	m := &EntropyMatcher{}
+	rule := Rule{MatcherType: "entropy"}
+	content := []byte(`- run: |
+    key_dir="$RUNNER_TEMP/dry-run-cosign"
+    {
+      echo "COSIGN_DRYRUN_KEY=$key_dir/dry-run.key"
+      echo "COSIGN_DRYRUN_PUB=${key_dir}/dry-run.pub"
+      echo "COSIGN_DRYRUN_SIGNING_CONFIG=$key_dir/no-services.json"
+    } >> "$GITHUB_ENV"
+`)
+
+	if results := m.Match(content, &rule); len(results) != 0 {
+		t.Fatalf("expected no entropy matches for shell-variable paths, got %d", len(results))
+	}
+}
+
+func TestEntropyMatcher_RealHighEntropySecretStillFlags(t *testing.T) {
+	m := &EntropyMatcher{}
+	rule := Rule{MatcherType: "entropy"}
+	content := []byte(`api_key=$prefixaK3jR8mZ2pL5nW9xQ4vB7yD1sF6hT0c`)
+
+	results := m.Match(content, &rule)
+	if len(results) == 0 {
+		t.Fatal("expected a real high-entropy secret after a shell variable prefix to still be reported")
+	}
+	found := false
+	for _, r := range results {
+		// The assignment tokenizer extracts the token after the `$`, so the
+		// match carries the variable name as a prefix; what matters is that
+		// the high-entropy body is the part that fired.
+		if strings.Contains(r.MatchText, "aK3jR8mZ2pL5nW9xQ4vB7yD1sF6hT0c") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected the high-entropy secret body to be reported, got %#v", results)
+	}
+}
+
 func TestEntropyMatcher_QuotedStrings(t *testing.T) {
 	m := &EntropyMatcher{}
 
@@ -684,6 +725,15 @@ func TestIsLikelyNotSecret(t *testing.T) {
 		// Template expressions (f-strings, shell substitution) — never raw credentials.
 		{"fstring template braces", "{DEFAULT_RUN_CONTEXT_THREAD_ID_KEY}_{suffix}", true},
 		{"shell var substitution", "${MY_SECRET_TOKEN}_value", true},
+		// Paths built from a shell variable (#1456) — never raw credentials.
+		{"shell var path", "$key_dir/dry-run.key", true},
+		{"shell var path braced", "${key_dir}/dry-run.key", true},
+		{"shell var path in assignment", "COSIGN_DRYRUN_KEY=$key_dir/dry-run.key", true},
+		{"shell var path braced in assignment", "COSIGN_DRYRUN_PUB=${key_dir}/dry-run.pub", true},
+		// A real key after a variable is still a secret: no slash follows the
+		// expansion, so the path check must not swallow it.
+		{"shell var prefix then key", "$prefixaK3jR8mZ2pL5nW9xQ4vB7yD1sF6hT0c", false},
+		{"shell var prefix then key in assignment", "api_key=$prefixaK3jR8mZ2pL5nW9xQ4vB7yD1sF6hT0c", false},
 		// Real secret tokens must still be detected.
 		{"random token no underscore", "aK3jR8mZ2pL5nW9xQ7vB", false},
 		{"hex-like mixed", "a1B2c3D4e5F6g7H8i9J0", false},
