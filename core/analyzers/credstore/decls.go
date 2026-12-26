@@ -210,7 +210,7 @@ func jsColumns(f *file, add func(string, int, string), at func(int) string) {
 	for _, m := range typeormColRe.FindAllStringIndex(f.code, -1) {
 		from := m[1]
 		if from < len(f.code) && f.code[from] == '(' {
-			from = closeOf(f.code, from) + 1
+			from = min(closeOf(f.code, from)+1, len(f.code))
 		}
 		rest := f.code[from:min(len(f.code), from+300)]
 		pm := typeormPropRe.FindStringSubmatchIndex(rest)

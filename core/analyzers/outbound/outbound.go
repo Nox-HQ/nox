@@ -1183,6 +1183,19 @@ type callSpec struct {
 	parse bool
 }
 
+// find returns the calls in mask, each from its name, or its dot, to its opening
+// parenthesis. A pattern may take in the byte before the name. That may be the end
+// of the line above, and a request belongs to its own line (#1515).
+func (c callSpec) find(mask []byte) [][]int {
+	found := c.re.FindAllIndex(mask, -1)
+	for _, m := range found {
+		if b := mask[m[0]]; !isIdentByte(b) && b != '.' {
+			m[0]++
+		}
+	}
+	return found
+}
+
 var calls = map[lexctx.Lang][]callSpec{
 	lexctx.LangJavaScript: {
 		{re: regexp.MustCompile(`(?:^|[^\w$.])fetch\s*\(`)},
@@ -1284,7 +1297,7 @@ func (r *requests) read() {
 		if sp.parse {
 			continue
 		}
-		for _, m := range sp.re.FindAllIndex(r.mask, -1) {
+		for _, m := range sp.find(r.mask) {
 			shut := matchClose(r.mask, m[1]-1)
 			if shut < 0 {
 				continue
@@ -1347,7 +1360,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	later := &requests{mask: mask, text: text, specs: specs, forms: forms}
 	var out []findings.Finding
 	for _, sp := range specs {
-		for _, m := range sp.re.FindAllIndex(mask, -1) {
+		for _, m := range sp.find(mask) {
 			open := m[1] - 1
 			end := matchClose(mask, open)
 			if end < 0 {
