@@ -22,7 +22,7 @@ import (
 func applyVEX(fs *findings.FindingSet, doc *vex.Document, path, target string, deg *degrade.Degradations) {
 	_, notes := vex.ApplyVEX(fs, doc, vexProject(ConfigRoot(target)))
 	for _, n := range notes {
-		deg.Add(degrade.Suppression, path+": "+report.Visible(n.Detail), n.Impact)
+		deg.AddAdvisory(degrade.Suppression, path+": "+report.Visible(n.Detail), n.Impact)
 	}
 }
 

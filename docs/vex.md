@@ -8,7 +8,7 @@
 
 | The statement has | It counts for |
 |---|---|
-| `_nox_fingerprint` | this one finding |
+| `_nox_fingerprint` | as many findings as `_nox_locations` names places, or one without it |
 | a rule ID, such as `SEC-161` | the findings of this rule |
 | a CVE, GHSA or distribution ID | the findings of this advisory |
 
