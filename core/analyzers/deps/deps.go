@@ -534,8 +534,11 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		buildStage string
 		// pin is the Dockerfile's pinned install that set an image
 		// package's version, and changedBy the later steps that can change
-		// it unseen (nox-hq/nox#1305).
+		// it unseen (nox-hq/nox#1305). floor is the `apk add` version
+		// constraint that sets the lowest version the stage can hold
+		// (nox-hq/nox#1477).
 		pin       *imagePin
+		floor     *apkFloor
 		changedBy []aptBlind
 		// absDir is the lockfile's directory on disk, where the manifest
 		// beside it is read. Empty for sources without one.
@@ -800,7 +803,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					at = p.pin.line
 				}
 				sources = append(sources, pkgSource{lockfilePath: art.Path, line: at, image: img.Name + "@" + img.Version, buildStage: stage,
-					pin: p.pin, changedBy: p.changedBy})
+					pin: p.pin, floor: p.floor, changedBy: p.changedBy})
 				if stage != "" {
 					inventory.SetFacts(len(sources)-1, PackageFacts{BuildStage: stage})
 				}
@@ -982,6 +985,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 				pkg := pkgs[pkgIdx]
 				osvVulns, absorbed := collapseSameAs(osvVulns)
 				var domainVulns []Vulnerability
+				var floor *apkFloor
+				if pkgIdx < len(sources) {
+					floor = sources[pkgIdx].floor
+				}
 
 				// emit builds the finding for one record. It is also run for
 				// the records a survivor absorbed, into a scratch set, to learn
@@ -992,6 +999,19 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 				// a different advisory or version has a different message and
 				// so a different fingerprint.
 				emit := func(ov osvVuln, into *findings.FindingSet, aliasFPs []string) {
+					// An apk floor (`apk add 'busybox>=1.38.0-r13'`) is the lowest
+					// version the stage can install: apk takes that version or
+					// fails the build. An advisory whose fixed version is at or
+					// below the floor is not one the built image can have
+					// (nox-hq/nox#1477). A floor nox cannot order, or a package
+					// with no fix, is left reported.
+					if floor != nil {
+						if fixVer := fixedVersion(&ov, pkg.Name, pkg.Ecosystem, pkg.Version); fixVer != "" {
+							if c, ok := apkVersionCompare(fixVer, floor.version); ok && c <= 0 {
+								return
+							}
+						}
+					}
 					sev := mapOSVSeverity(ov.Severity, ov.DatabaseSpecific)
 					if into == fs {
 						domainVulns = append(domainVulns, Vulnerability{
@@ -1068,6 +1088,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 							meta["pinned_package"] = pin.binary + "=" + pin.version
 							meta["base_image_version"] = pin.baseVersion
 						}
+						if floor != nil {
+							meta["apk_floor"] = floor.spec
+							meta["apk_floor_line"] = strconv.Itoa(floor.line)
+						}
 					}
 					// OSV scopes Go advisories to import paths. When the affected
 					// packages are provably not linked, the finding is recorded
@@ -1127,6 +1151,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 							pin.binary, pin.version, pin.line, pin.baseVersion))
 					}
 					if pkg.Origin == OriginImage {
+						if floor != nil {
+							text.show(fmt.Sprintf(" [the Dockerfile floors %s at %s (line %d): the built image has %s or newer, and this advisory is fixed only above the floor]",
+								pkg.Name, floor.spec, floor.line, floor.version))
+						}
 						text.show(blindNote(meta, imageRef, changedBy))
 					}
 					if pkg.Origin == OriginGoDirective {
