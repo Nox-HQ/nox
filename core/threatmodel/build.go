@@ -502,6 +502,11 @@ func launchSuffix(attrs map[string]string) string {
 // name==1.2.3.
 var pinnedVersion = regexp.MustCompile(`(?:@|==)\d`)
 
+// hiddenArg is what the report shows in place of an argument it does not print.
+// Such an argument cannot name anything, and neither can the arguments after
+// it: the hiding makes the rest of the line unreadable (#1483).
+const hiddenArg = "<hidden>"
+
 // mcpObservations records what the launch command alone shows. It reads the
 // command line the configuration holds and nothing about the server.
 func (b *builder) mcpObservations(e *elem, path string) {
@@ -513,6 +518,12 @@ func (b *builder) mcpObservations(e *elem, path string) {
 	case "npx", "uvx", "bunx", "pipx":
 		var pkg string
 		for _, a := range args {
+			// Stop at an argument the report hides: the package may be that one,
+			// so the next argument is not taken for it and no statement is made
+			// about the package at all.
+			if strings.Contains(a, hiddenArg) {
+				break
+			}
 			if !strings.HasPrefix(a, "-") {
 				pkg = a
 				break
