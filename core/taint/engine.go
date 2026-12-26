@@ -77,6 +77,7 @@ type Statement struct {
 type FirstArg int
 
 const (
+	// FirstArgUnknown is anything not clearly one of the others.
 	FirstArgUnknown FirstArg = iota
 	FirstArgSQL              // the SQL text
 	FirstArgContext          // a context.Context
