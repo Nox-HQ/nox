@@ -113,6 +113,7 @@ const (
 	SolverIncomplete     Limitation = "solver_incomplete"
 	BudgetExhausted      Limitation = "budget_exhausted"
 	NoEntryPointSet      Limitation = "no_entry_point_set"
+	ToolchainTooOld      Limitation = "toolchain_too_old"
 )
 
 // Describe returns the limitation in words an operator can act on.
@@ -138,6 +139,8 @@ func (l Limitation) Describe() string {
 		return "the analysis stopped on a budget rather than on a conclusion"
 	case NoEntryPointSet:
 		return "no entry points were identified, so nothing could be traced from one"
+	case ToolchainTooOld:
+		return "the project asks for a newer toolchain than the installed one, and a scan fetches none"
 	default:
 		return string(l)
 	}

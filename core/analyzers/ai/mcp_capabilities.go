@@ -1,10 +1,11 @@
 package ai
 
 import (
-	"net/url"
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/nox-hq/nox/core/mcpconfig"
 )
 
 // An MCP client config does not list the tools a server exposes; the server
@@ -101,11 +102,10 @@ func mcpTransport(command, rawURL string) string {
 }
 
 // mcpEndpoint is a remote server's address with anything that could carry a
-// credential removed: user info and the query string.
+// credential removed: user info, the query string and parts of the path.
 func mcpEndpoint(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return ""
+	if shown := mcpconfig.ShownURL(rawURL); shown != mcpconfig.Hidden {
+		return shown
 	}
-	return u.Scheme + "://" + u.Host + u.Path
+	return ""
 }

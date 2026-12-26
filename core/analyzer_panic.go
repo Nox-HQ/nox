@@ -6,10 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/nox-hq/nox-core/degrade"
 	"github.com/nox-hq/nox/core/discovery"
@@ -206,7 +203,7 @@ func (p *analyzerPanics) record(to *degrade.Degradations) {
 	for _, f := range p.all {
 		detail := "the " + f.analyzer + " analyzer stopped"
 		if f.path != "" {
-			detail += " on " + visible(f.path)
+			detail += " on " + report.Visible(f.path)
 		}
 		detail += ": " + f.reason
 		if f.at != "" {
@@ -218,14 +215,6 @@ func (p *analyzerPanics) record(to *degrade.Degradations) {
 		}
 		to.Add(DegradeAnalyzerPanic, detail, impact)
 	}
-}
-
-// visible is a path that can be read in a message, whatever characters it has.
-func visible(path string) string {
-	if strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		return strconv.Quote(path)
-	}
-	return path
 }
 
 // settle records the panics, or returns them as an error for a caller that did not

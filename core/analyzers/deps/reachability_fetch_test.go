@@ -136,7 +136,7 @@ func TestGoImportedPackages_UnresolvedModuleIsUnknown(t *testing.T) {
 	dir := moduleNeedingDep(t, proxy)
 	t.Setenv("GOPROXY", "off")
 
-	pkgs, ok, fetched := goImportedPackages(context.Background(), dir)
+	pkgs, ok, fetched, _ := goImportedPackages(context.Background(), dir)
 	if ok {
 		_, inner := pkgs[fetchDepInner]
 		t.Errorf("ok = true with a module the go command could not load (%d packages, %s present: %v); want unknown",
@@ -155,7 +155,7 @@ func TestGoImportedPackages_ColdCacheFetchesAndSaysSo(t *testing.T) {
 	fetchTestEnv(t, proxy)
 	dir := moduleNeedingDep(t, proxy)
 
-	pkgs, ok, fetched := goImportedPackages(context.Background(), dir)
+	pkgs, ok, fetched, _ := goImportedPackages(context.Background(), dir)
 	if !ok {
 		t.Fatal("ok = false although the proxy serves the module")
 	}
@@ -170,7 +170,7 @@ func TestGoImportedPackages_ColdCacheFetchesAndSaysSo(t *testing.T) {
 
 	// The same build again: everything is in the module cache now, so the go
 	// command needs nothing from the proxy and the scan made no request.
-	pkgs, ok, fetched = goImportedPackages(context.Background(), dir)
+	pkgs, ok, fetched, _ = goImportedPackages(context.Background(), dir)
 	if !ok {
 		t.Fatal("second run: ok = false")
 	}
