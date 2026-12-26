@@ -146,6 +146,8 @@ var (
 		regexp.MustCompile("[\"'`]\\s*\\+\\s*([A-Za-z_][\\w.]*)"),                                         // "..." + x
 		regexp.MustCompile("([A-Za-z_][\\w.]*)\\s*\\+\\s*[\"'`]"),                                         // x + "..."
 		regexp.MustCompile(`["']\s*\.\s*\$([A-Za-z_]\w*)`),                                                // PHP "..." . $x
+		regexp.MustCompile(`([A-Za-z_][\w.]*)\s*\.\s*["']`),                                               // x . "..." (PHP)
+		regexp.MustCompile(`["']\s*\.\s*([A-Za-z_][\w.]*)`),                                               // "..." . x (PHP)
 		regexp.MustCompile(`#\{\s*([A-Za-z_][\w.]*)\s*\}`),                                                // Ruby #{x}
 		regexp.MustCompile("Sprintf\\s*\\(\\s*[\"`][^\"`]*%[sdv][^\"`]*[\"`]\\s*,\\s*([A-Za-z_][\\w.]*)"), // Go
 		regexp.MustCompile(`String\.format\s*\(\s*"[^"]*%s[^"]*"\s*,\s*([A-Za-z_][\w.]*)`),                // Java
@@ -199,6 +201,8 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 }
 
 // scanFile is ScanFile with the names a Go file's neighbors declare, by file and package.
+// Those answer which SQL text in the file is a constant (golang.go, constants.go); the
+// other languages answer from the file's own declarations.
 func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) []findings.Finding {
 	if !langs[lang] || skipped(path) {
 		return nil
@@ -220,9 +224,9 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 	if !sqlText.MatchString(text) {
 		return out
 	}
-	constants := sync.OnceValue(func() *goConstants {
+	constants := sync.OnceValue(func() constNames {
 		if lang != lexctx.LangGo {
-			return nil
+			return newFileConsts(lang, text)
 		}
 		return newGoConstants(content, func(pkg string) goNames {
 			if neighbors == nil {

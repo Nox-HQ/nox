@@ -208,6 +208,85 @@ func TestGoConstants(t *testing.T) {
 	}
 }
 
+// The other languages say the same thing as Go's declarations: a name the file gives text
+// and never anything else is a constant (#1467).
+func TestConstantsOfOtherLanguages(t *testing.T) {
+	const js = "src/repo.ts"
+	const java = "src/main/java/Repo.java"
+	const py = "app/db.py"
+	cases := []struct {
+		name, path, src string
+		want            []int
+	}{
+		{"ts const above", js, "const cols = `SELECT id, name FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const below", js, "const rows = await db.query(cols + ` WHERE id = ?`, [id]);\nconst cols = `SELECT id, name FROM projects`;\n", nil},
+		{"ts const with a type", js, "const cols: string = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const from constants", js, "const table = `projects`;\nconst cols = `SELECT id FROM ` + table;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts const in a template value", js, "const cols = `SELECT id FROM projects`;\nconst rows = await db.query(`${cols} WHERE id = ?`, [id]);\n", nil},
+		{"java final", java, "static final String cols = \"SELECT id FROM projects\";\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", nil},
+		{"kotlin const val", "src/Repo.kt", "const val projectColumns = \"SELECT id, name FROM projects\"\nval rows = conn.query(projectColumns + \" WHERE id = ?\")\n", nil},
+		{"csharp const", "src/Repo.cs", "private const string Cols = \"SELECT id FROM projects\";\nvar rows = db.Query(Cols + \" WHERE id = ?\");\n", nil},
+		{"csharp not const", "src/Repo.cs", "private string Cols = \"SELECT id FROM projects\";\nvar rows = db.Query(Cols + \" WHERE id = ?\");\n", []int{2}},
+		{"python module constant", py, "project_columns = \"SELECT id, name FROM projects\"\nq = project_columns + \" WHERE id = %s\"\ncursor.execute(q, (i,))\n", nil},
+		{"ruby constant", "app/models/user.rb", "Cols = \"SELECT id FROM projects\"\nUser.find_by_sql(\"#{Cols} WHERE id = 1\").where(x)\n", nil},
+		{"ts let", js, "let cols = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{2}},
+		{"ts let shadowing the const", js, "const cols = `SELECT id FROM projects`;\nfunction get(req) {\n  let cols = req.query.cols;\n  return db.query(cols + ` WHERE id = ?`, [req.id]);\n}\n", []int{4}},
+		{"ts destructured shadow", js, "const cols = `SELECT id FROM projects`;\nconst { cols } = req.query;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{3}},
+		{"ts constant from a call", js, "const cols = build();\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{2}},
+		{"ts value beside the constant", js, "const cols = `SELECT id FROM projects`;\nconst rows = await db.query(cols + ` WHERE id = ` + id, [id]);\n", []int{2}},
+		{"java not final", java, "String cols = \"SELECT id FROM projects\";\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", []int{2}},
+		{"java parameter", java, "static final String cols = \"SELECT id FROM projects\";\nvoid get(String cols) {\n\tst.executeQuery(cols + \" WHERE id = ?\");\n}\n", []int{3}},
+		{"python constant reassigned", py, "project_columns = \"SELECT id FROM projects\"\nproject_columns = os.environ[\"COLS\"]\nq = project_columns + \" WHERE id = %s\"\ncursor.execute(q, (i,))\n", []int{4}},
+		{"python parameter", py, "project_columns = \"SELECT id FROM projects\"\ndef get(project_columns):\n    q = project_columns + \" WHERE id = %s\"\n    cursor.execute(q, (i,))\n", []int{4}},
+		{"ts const from constants below", js, "const cols = `SELECT id FROM ` + table;\nconst table = `projects`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", nil},
+		{"ts parameter shadows", js, "const cols = `SELECT id FROM projects`;\nfunction get(cols) { return db.query(cols + ` WHERE id = ?`, [id]); }\n", []int{2}},
+		{"ts arrow parameter shadows", js, "const cols = `SELECT id FROM projects`;\nconst get = (cols) => { return db.query(cols + ` WHERE id = ?`, [id]); };\n", []int{2}},
+		{"ts reassigned", js, "const cols = `SELECT id FROM projects`;\ncols = `SELECT id FROM other`;\nconst rows = await db.query(cols + ` WHERE id = ?`, [id]);\n", []int{3}},
+		{"ts dynamic still reported", js, "const rows = await db.query(`SELECT id FROM projects WHERE id = '` + id + `'`);\n", []int{1}},
+		{"java final below", java, "ResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\nstatic final String cols = \"SELECT id FROM projects\";\n", nil},
+		{"java final from final", java, "static final String table = \"projects\";\nstatic final String cols = \"SELECT id FROM \" + table;\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", nil},
+		{"java final from final below", java, "static final String cols = \"SELECT id FROM \" + table;\nstatic final String table = \"projects\";\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", nil},
+		{"java local shadows", java, "static final String cols = \"SELECT id FROM projects\";\nvoid get() {\n\tString cols = \"SELECT id FROM other\";\n\tst.executeQuery(cols + \" WHERE id = ?\");\n}\n", []int{4}},
+		{"java final from a call", java, "static final String cols = build(\"SELECT id FROM projects\");\nResultSet rs = st.executeQuery(cols + \" WHERE id = ?\");\n", []int{2}},
+		{"java dynamic still reported", java, "void get() { st.executeQuery(\"SELECT id FROM projects WHERE id = '\" + id + \"'\"); }\n", []int{1}},
+		{"kotlin val below", "src/Repo.kt", "val rows = conn.query(queryText + \" WHERE id = ?\")\nval queryText = \"SELECT id FROM projects\"\n", nil},
+		{"kotlin val from val", "src/Repo.kt", "val baseText = \"SELECT id FROM projects\"\nval queryText = baseText\nval rows = conn.query(queryText + \" WHERE id = ?\")\n", nil},
+		{"kotlin var", "src/Repo.kt", "var queryText = \"SELECT id FROM projects\"\nval rows = conn.query(queryText + \" WHERE id = ?\")\n", []int{2}},
+		{"kotlin parameter shadows", "src/Repo.kt", "val queryText = \"SELECT id FROM projects\"\nfun get(queryText: String) { conn.query(queryText + \" WHERE id = ?\") }\n", []int{2}},
+		{"kotlin local var shadows", "src/Repo.kt", "val queryText = \"SELECT id FROM projects\"\nfun get() {\n  var queryText = \"SELECT id FROM other\"\n  conn.query(queryText + \" WHERE id = ?\")\n}\n", []int{4}},
+		{"kotlin val from a call", "src/Repo.kt", "val queryText = build(\"SELECT id FROM projects\")\nval rows = conn.query(queryText + \" WHERE id = ?\")\n", []int{2}},
+		{"kotlin dynamic still reported", "src/Repo.kt", "fun get() { conn.query(\"SELECT id FROM projects WHERE id = '\" + id + \"'\") }\n", []int{1}},
+		{"csharp const below", "src/Repo.cs", "var rows = db.Query(queryText + \" WHERE id = ?\");\nconst string queryText = \"SELECT id FROM projects\";\n", nil},
+		{"csharp const from const", "src/Repo.cs", "const string baseText = \"SELECT id FROM projects\";\nconst string queryText = baseText;\nvar rows = db.Query(queryText + \" WHERE id = ?\");\n", nil},
+		{"csharp parameter shadows", "src/Repo.cs", "const string queryText = \"SELECT id FROM projects\";\nvoid Get(string queryText) { db.Query(queryText + \" WHERE id = ?\"); }\n", []int{2}},
+		{"csharp local shadows", "src/Repo.cs", "const string queryText = \"SELECT id FROM projects\";\nvoid Get() {\n  string queryText = \"SELECT id FROM other\";\n  db.Query(queryText + \" WHERE id = ?\");\n}\n", []int{4}},
+		{"csharp const from a call", "src/Repo.cs", "const string queryText = Build(\"SELECT id FROM projects\");\nvar rows = db.Query(queryText + \" WHERE id = ?\");\n", []int{2}},
+		{"csharp dynamic still reported", "src/Repo.cs", "void Get() { db.Query(\"SELECT id FROM projects WHERE id = '\" + id + \"'\"); }\n", []int{1}},
+		{"python constant below", py, "cursor.execute(queryText + \" WHERE id = ?\")\nqueryText = \"SELECT id FROM projects\"\n", nil},
+		{"python constant from constant", py, "baseText = \"SELECT id FROM projects\"\nqueryText = baseText\ncursor.execute(queryText + \" WHERE id = ?\")\n", nil},
+		{"python constant from constant below", py, "queryText = baseText\nbaseText = \"SELECT id FROM projects\"\ncursor.execute(queryText + \" WHERE id = ?\")\n", nil},
+		{"python local reassignment", py, "queryText = \"SELECT id FROM projects\"\ndef get():\n    queryText = \"SELECT id FROM other\"\n    cursor.execute(queryText + \" WHERE id = ?\")\n", []int{4}},
+		{"python constant from a call", py, "queryText = build(\"SELECT id FROM projects\")\ncursor.execute(queryText + \" WHERE id = ?\")\n", []int{2}},
+		{"python dynamic still reported", py, "cursor.execute(\"SELECT id FROM projects WHERE id = '\" + user_id + \"'\")\n", []int{1}},
+		{"php const above", "src/repo.php", "const queryText = \"SELECT id FROM projects\";\n$r = $pdo->query(queryText . \" WHERE id = ?\");\n", nil},
+		{"php const below", "src/repo.php", "$r = $pdo->query(queryText . \" WHERE id = ?\");\nconst queryText = \"SELECT id FROM projects\";\n", nil},
+		{"php const from const", "src/repo.php", "const baseText = \"SELECT id FROM projects\";\nconst queryText = baseText;\n$r = $pdo->query(queryText . \" WHERE id = ?\");\n", nil},
+		{"php const from const below", "src/repo.php", "const queryText = baseText;\nconst baseText = \"SELECT id FROM projects\";\n$r = $pdo->query(queryText . \" WHERE id = ?\");\n", nil},
+		{"php const from a call", "src/repo.php", "const queryText = build(\"SELECT id FROM projects\");\n$r = $pdo->query(queryText . \" WHERE id = ?\");\n", []int{2}},
+		{"php dynamic still reported", "src/repo.php", "$r = $pdo->query(\"SELECT id FROM projects WHERE id = '\" . $id . \"'\");\n", []int{1}},
+		{"ruby constant below", "app/models/user.rb", "User.find_by_sql(QUERY_TEXT + \" WHERE id = ?\").where(x)\nQUERY_TEXT = \"SELECT id FROM projects\"\n", nil},
+		{"ruby constant from constant", "app/models/user.rb", "BASE_TEXT = \"SELECT id FROM projects\"\nQUERY_TEXT = BASE_TEXT\nUser.find_by_sql(QUERY_TEXT + \" WHERE id = ?\").where(x)\n", nil},
+		{"ruby dynamic still reported", "app/models/user.rb", "User.find_by_sql(\"SELECT id FROM projects WHERE id = '\" + id.to_s + \"'\").where(x)\n", []int{1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := lines(c.path, c.src); !equal(got, c.want) {
+				t.Errorf("lines %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // A constant of a test file is not there when the program runs.
 func TestGoConstantsOfTestFiles(t *testing.T) {
 	var p goPackages
