@@ -100,9 +100,16 @@ type bracket struct {
 	text   bool // it leaves a text what it is
 }
 
+// fixedHostRe: the text of an address up to its path, "https://api.example.com/v1?key=".
+var fixedHostRe = regexp.MustCompile("[\"'`]https?://[A-Za-z0-9.-]+(?::\\d+)?[/?]")
+
 // anyRaw reports whether a tainted value that nothing cleared of class before stands
-// raw in what the statement assigns: q = escape(p) + p, q = escape(a) + b.
+// raw in what the statement assigns: q = escape(p) + p, q = escape(a) + b. In an address
+// with a fixed host, a value beside a cleaned one chooses no host.
 func (e *StructuralEngine) anyRaw(lang string, st *taint.Statement, tainted map[string]taintInfo, class taint.VulnClass) bool {
+	if class == taint.VulnSSRF && st.FixedHost {
+		return false
+	}
 	return slices.ContainsFunc(st.Reads, func(v string) bool {
 		ti, ok := tainted[v]
 		return ok && !ti.throughCall && !ti.cleared[class] && slices.Contains(e.mentions(lang, cmp.Or(st.Expr, st.Text), v, class), mentionRaw)

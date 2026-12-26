@@ -129,6 +129,16 @@ func TestEachMentionOfAValueIsJudged(t *testing.T) {
 		{"go", "", `fmt.Fprintf(w, "<b>%s %d</b>", html.EscapeString(p), len(p))`},
 		{"go", "", "q, ok := names[filepath.Base(p)]\n\t_ = ok\n\tn := filepath.Base(p)\n\tif p == n {\n\t\tos.ReadFile(n)\n\t}"},
 
+		// An address with a fixed host.
+		{"js", "", "const q = `https://a.b/v1?key=${p}&q=${encodeURIComponent(p)}`;\n  fetch(q)"},
+		{"go", "", "q := \"https://a.b/v1?q=\" + url.QueryEscape(p) + p\n\thttp.Get(q)"},
+		{"js", taint.VulnSSRF, "const q = `https://${p}/v1?q=${encodeURIComponent(p)}`;\n  fetch(q)"},
+		{"js", taint.VulnSSRF, "const q = `${p}?q=${encodeURIComponent(p)}`;\n  fetch(q)"},
+		{"js", taint.VulnSSRF, "const q = `https://a.b${p}?q=${encodeURIComponent(p)}`;\n  fetch(q)"},
+		{"go", taint.VulnSSRF, "q := \"https://\" + p + \"/?q=\" + url.QueryEscape(p)\n\thttp.Get(q)"},
+
+		{"php", xss, `$q = "<a href='https://a.b/" . htmlspecialchars($p) . "'>" . $p; echo $q;`},
+
 		// Unclear, so as before: what an unknown function makes of it, or another's field.
 		{"js", "", `db.query("select * from t where a = " + parseInt(p) + " and b = " + known(p));`},
 		{"js", "", `db.query("select * from t where a = " + parseInt(p) + " and b = " + known((p)));`},

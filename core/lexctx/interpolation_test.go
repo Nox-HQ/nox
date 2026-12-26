@@ -18,6 +18,7 @@ func TestValuesInTextAreCode(t *testing.T) {
 		{"kotlin name", LangKotlin, `f("a $id b")`, `f(....id...)`},
 		{"kotlin name ends the text", LangKotlin, `f("a $id")`, `f(....id.)`},
 		{"kotlin name, then a dot", LangKotlin, `f("$a.b")`, `f(..a...)`},
+		{"kotlin name with letters of any alphabet", LangKotlin, `f("$größe $ä")`, `f(..größe..ä.)`},
 		{"kotlin expression", LangKotlin, `f("a ${r.get(1)} b")`, `f(.....r.get(1)....)`},
 		{"kotlin text in an expression", LangKotlin, `f("a ${g("x}")} b") + c`, `f(.....g(....)....) + c`},
 		{"kotlin block in an expression", LangKotlin, `f("${if (a) { b } else { c }} d")`, `f(...if (a) { b } else { c }....)`},
