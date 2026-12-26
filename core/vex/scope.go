@@ -197,15 +197,22 @@ func (r *reference) isProject(p *Project) bool {
 	})
 }
 
-// isOwnImage reports whether r names an image the project publishes itself.
-func (r *reference) isOwnImage(p *Project) bool {
+// isOwnersImage reports whether r names an image of the project's owner: one of the
+// project itself, or of another project.
+func (r *reference) isOwnersImage(p *Project) bool {
 	if r.typ != "oci" {
 		return false
 	}
 	if strings.Contains(r.repo, "/") {
 		return p.Owner != "" && slices.Contains(strings.Split(strings.ToLower(r.repo), "/"), strings.ToLower(p.Owner))
 	}
-	return slices.ContainsFunc(p.Names, func(n string) bool { return strings.EqualFold(lastPart(n), r.name) })
+	return r.isNamedLike(p)
+}
+
+// isNamedLike reports whether the image has the project's name.
+func (r *reference) isNamedLike(p *Project) bool {
+	name := lastPart(cmp.Or(r.repo, r.name))
+	return slices.ContainsFunc(p.Names, func(n string) bool { return strings.EqualFold(lastPart(n), name) })
 }
 
 // candidate is a statement that fits a finding.
@@ -283,7 +290,7 @@ func (p *placer) scope(s *Statement, f *findings.Finding) int {
 				continue
 			}
 		}
-		if scope := p.place(s, prod.id, f); scope != notHere {
+		if scope := p.place(s, prod.id, f, max(part, inner) != notHere); scope != notHere {
 			best = max(best, scope, inner)
 		}
 	}
@@ -341,7 +348,9 @@ func fixedLater(s *Statement, f *findings.Finding) string {
 	return ""
 }
 
-func (p *placer) place(s *Statement, id string, f *findings.Finding) int {
+// place returns how narrowly the product id names what f is about. partNamed says that
+// the statement's subcomponents name the finding's package.
+func (p *placer) place(s *Statement, id string, f *findings.Finding, partNamed bool) int {
 	r := p.reference(id)
 	switch {
 	case r.isPackageInAnyVersion(f):
@@ -352,14 +361,18 @@ func (p *placer) place(s *Statement, id string, f *findings.Finding) int {
 		return byProject
 	case p.inScan("any "+id, func(f *findings.Finding) bool { return r.isPackageInAnyVersion(f) || r.isImage(f) }):
 		return notHere // a package or an image of this scan, but not this finding's
-	case r.isOwnImage(p.project):
+	case r.isOwnersImage(p.project):
 		if f.Metadata["image"] != "" && !IsDockerfile(f.Location.FilePath) {
 			return notHere // an image the project only runs, from a compose file or a manifest
 		}
-		if n := p.project.Dockerfiles; n == nil || n() <= 1 {
+		switch n := p.project.Dockerfiles; {
+		case r.isNamedLike(p.project) && n != nil && n() == 1:
+			return byProject
+		case partNamed:
+			p.notes.add(s, noteOwnersPackage, id)
 			return byProject
 		}
-		p.notes.add(s, noteOwnImage, id)
+		p.notes.add(s, noteOwnersImage, id)
 		return notHere
 	case r.typ == "" && id != "":
 		p.notes.add(s, notePlain, id)
@@ -404,7 +417,8 @@ type noteKind int
 const (
 	noteUnplaced noteKind = iota
 	noteVersion
-	noteOwnImage
+	noteOwnersImage
+	noteOwnersPackage
 	notePlain
 	noteNoProduct
 	notePinned
@@ -449,8 +463,10 @@ func (n *notes) list() []Note {
 			out = append(out, Note{count + " for " + what + ", which this scan does not contain", "Not applied: the findings stay visible."})
 		case noteVersion:
 			out = append(out, Note{count + " for " + what + ", but this scan has it in another version", "Not applied: the findings stay visible. Only the status `fixed` may name another version, and a newer one."})
-		case noteOwnImage:
-			out = append(out, Note{count + " for " + what + ", and the project has more than one Dockerfile", "Not applied, as nox can't tell which image is meant. Name the package in `subcomponents`, or the base image."})
+		case noteOwnersImage:
+			out = append(out, Note{count + " for " + what + ", which may be another project's image", "Not applied: the findings stay visible. If it is this project's image, name the package in `subcomponents`."})
+		case noteOwnersPackage:
+			out = append(out, Note{count + " for " + what + ", which may be another project's image", "Applied to the packages in its `subcomponents` only."})
 		case notePlain:
 			out = append(out, Note{count + " for " + what + ", a name nox doesn't know", "Applied to every finding with this ID. Name the project as its module or its Git address does, or use a package URL."})
 		case noteNoProduct:

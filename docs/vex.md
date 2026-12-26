@@ -18,7 +18,8 @@
 |---|---|
 | the project: its module or package name, or its Git address, plain or as `pkg:golang/…`, `pkg:npm/…`, `pkg:github/…` | every finding |
 | an image in the scan: `alpine:3.25`, `pkg:oci/alpine` | the findings of this image |
-| an image of your own: `pkg:oci/shop?repository_url=ghcr.io/acme/shop` | the project and the images in its Dockerfile, if it has only one; not images it only runs, as in a compose file |
+| your own image, with the project's name: `pkg:oci/shop?repository_url=ghcr.io/acme/shop` | the project and the images in its Dockerfile, if there is exactly one; not images it only runs, as in a compose file |
+| another image of the same owner, or no single Dockerfile | only the packages in `subcomponents`; without them nothing. nox says so |
 | a package: `pkg:npm/lodash@4.17.20` | the findings of this package, in this version if one is given |
 | another package URL | nothing; nox says so |
 | a name nox doesn't know, or no product | every finding with this ID; nox says so |
