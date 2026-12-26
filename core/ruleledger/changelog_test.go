@@ -46,7 +46,7 @@ func releases(changelog string) (versions []string, sections map[string]string) 
 
 // changedReleases compares each released section with the changelog in its tag.
 // Only the newest may have no tag: its release is being prepared.
-func changedReleases(changelog string, tagged map[string]string, onPurpose map[string]string) (wrong []string) {
+func changedReleases(changelog string, tagged, onPurpose map[string]string) (wrong []string) {
 	versions, sections := releases(changelog)
 	for i, v := range versions {
 		then, ok := tagged[v]
