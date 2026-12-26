@@ -533,7 +533,7 @@ func (e *StructuralEngine) forwardPass(
 				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, unit, info, v, ti) {
 					continue // a string, or a slot other than the filter
 				}
-				if inlineCleared[v][sink.VulnClass] {
+				if e.clearedInCall(lang, &sink, info, valueSlots, slotted, v, inlineCleared[v][sink.VulnClass]) {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
 						"a sanitizer wrapping the value at the call cleared it for "+
 							string(sink.VulnClass)))
@@ -748,7 +748,7 @@ func (e *StructuralEngine) forwardPass(
 		decodes := len(htmlDecoded(st)) > 0
 		for _, rawCall := range st.Calls {
 			for _, class := range e.sanitizerClasses(lang, rawCall) {
-				if class == taint.VulnXSS && decodes {
+				if class == taint.VulnXSS && decodes || !cleared[class] && e.anyRaw(lang, st, tainted, class) {
 					continue
 				}
 				cleared[class] = true
