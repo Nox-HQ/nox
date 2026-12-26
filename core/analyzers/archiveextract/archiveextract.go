@@ -84,6 +84,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
+	var goFiles []goSource
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -96,12 +97,23 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if err != nil {
 			continue
 		}
-		found := ScanFile(art.Path, lang, content)
 		if lang == lexctx.LangGo {
-			found = ScanGo(art.Path, content)
+			goFiles = append(goFiles, goSource{path: art.Path, content: content})
+			continue
 		}
-		for _, f := range found {
+		for _, f := range ScanFile(art.Path, lang, content) {
 			fs.Add(f)
+		}
+	}
+	if len(goFiles) > 0 {
+		pkgs := indexPackages(goFiles)
+		for _, gf := range goFiles {
+			if err := ctx.Err(); err != nil {
+				return fs, err
+			}
+			for _, f := range scanGoFile(gf.path, gf.content, pkgs) {
+				fs.Add(f)
+			}
 		}
 	}
 	return fs, nil
