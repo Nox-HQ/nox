@@ -72,10 +72,30 @@ type aptBlind struct {
 	seq      int
 }
 
+// apkFloor is a `name>=version` (or `name~version`, or `name=version`) an apk
+// add names, in a command whose failure fails the build: the lowest version
+// the stage can hold (nox-hq/nox#1477).
+//
+// Because an Alpine repository keeps one release of a package, an exact pin
+// breaks on the next -rN; the floor is the form that works, and it is what a
+// Dockerfile writes. apk installs that version or newer, or fails and fails
+// the build, so an advisory whose fixed version is at or below the floor is
+// not one the built image can have.
+type apkFloor struct {
+	// binary is the package as the Dockerfile names it, version the lowest
+	// version the constraint allows.
+	binary, version string
+	// spec is the constraint as written, for the note on the finding.
+	spec string
+	line int
+	seq  int // order among the stage's package steps
+}
+
 // stageSteps is what one build stage's RUN steps do to its packages.
 type stageSteps struct {
-	pins  []aptPin
-	blind []aptBlind
+	pins   []aptPin
+	floors []apkFloor
+	blind  []aptBlind
 }
 
 // packageSteps returns, index-aligned with ParseDockerfile's packages, the
@@ -1947,13 +1967,13 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 				return
 			}
 		}
-	case "aptitude", "apk", "dnf", "yum", "microdnf", "zypper", "tdnf":
+	case "apk":
+		addApk(st, cmd[1:], line, seq, sc)
+	case "aptitude", "dnf", "yum", "microdnf", "zypper", "tdnf":
 		// Not modelled beyond this: an upgrade or install changes packages
 		// whose versions nox does not read from the Dockerfile.
 		manager := "rpm"
 		switch tool {
-		case "apk":
-			manager = "apk"
 		case "aptitude":
 			manager = "dpkg"
 		}
@@ -1963,7 +1983,7 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 		}
 		switch args[0].text {
 		case "upgrade", "update", "dist-upgrade", "full-upgrade", "safe-upgrade", "add", "install", "up", "dup", "in":
-			if (tool == "apk" || tool == "aptitude") && args[0].text == "update" {
+			if tool == "aptitude" && args[0].text == "update" {
 				return // refreshes the index, changes nothing installed
 			}
 			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + args[0].text, manager: manager, all: true, seq: seq})
@@ -2102,6 +2122,103 @@ func addApt(st *stageSteps, tool string, args []shellWord, line, seq int, sc she
 		// hide one; it is noted, not modelled.
 		st.blind = append(st.blind, aptBlind{line: line, what: strings.TrimSpace(tool + " " + sub + " " + joinWords(specs)), manager: "dpkg", all: sub == "autoremove", binaries: wordTexts(specs), seq: seq})
 	}
+}
+
+// apkValueOptions are apk's options that take the next word as their value.
+var apkValueOptions = map[string]bool{
+	"-t": true, "--virtual": true,
+	"-X": true, "--repository": true,
+	"-p": true, "--root": true,
+	"--arch": true, "--keys-dir": true, "--repositories-file": true,
+	"--cache-dir": true, "--cache-max-age": true,
+	"--progress-fd": true, "--wait": true,
+}
+
+// apkConstraint splits an apk package spec into its name, its constraint
+// operator and the version the constraint names. No operator (a bare name) is
+// not a constraint.
+func apkConstraint(spec string) (name, op, version string, ok bool) {
+	i := strings.IndexAny(spec, "<=>~")
+	if i <= 0 || i == len(spec)-1 {
+		return spec, "", "", false
+	}
+	op, rest := spec[i:i+1], spec[i+1:]
+	if strings.HasPrefix(spec[i:], ">=") || strings.HasPrefix(spec[i:], "<=") {
+		op, rest = spec[i:i+2], spec[i+2:]
+	}
+	if rest == "" {
+		return spec, "", "", false
+	}
+	return spec[:i], op, rest, true
+}
+
+// addApk reads what an `apk` step does to the stage's packages: the floors its
+// `apk add` constraints set (nox-hq/nox#1477), and the changes whose versions
+// nox does not read.
+//
+// A floor is trusted where apt's pin is: where its failure fails the build,
+// because `apk add 'busybox>=1.38.0-r13' || true` builds an image that may
+// still hold the base image's busybox.
+func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
+	words := nonOptions(args, apkValueOptions)
+	if len(words) == 0 {
+		return
+	}
+	sub, specs := words[0].text, words[1:]
+	switch sub {
+	case "add":
+		var unpinned, distrusted []string
+		for _, s := range specs {
+			name, op, version, constrained := apkConstraint(s.text)
+			switch {
+			case strings.HasSuffix(s.text, ".apk") || strings.HasPrefix(s.text, "/") || strings.HasPrefix(s.text, "./"):
+				// A package built from a file carries whatever is in it.
+				st.blind = append(st.blind, aptBlind{line: s.line, what: "apk add " + s.text, manager: "apk", all: true, seq: seq})
+				continue
+			case !constrained || strings.ContainsAny(version, "$*?[`"):
+				// A bare name, or a version the Dockerfile computes: the
+				// version installed is the repository's on the day.
+				unpinned = append(unpinned, strings.TrimRight(s.text, "+-"))
+				continue
+			}
+			switch op {
+			case ">=", "=", "~":
+				if sc.trusted {
+					st.floors = append(st.floors, apkFloor{binary: name, version: version, spec: s.text, line: s.line, seq: seq})
+				} else {
+					distrusted = append(distrusted, name)
+				}
+			default:
+				// <, <= and a bare > bound the version without setting a
+				// lowest one nox can check a base image against.
+				unpinned = append(unpinned, name)
+			}
+		}
+		if len(unpinned) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line, what: "apk add " + strings.Join(unpinned, " "), manager: "apk", binaries: unpinned, seq: seq})
+		}
+		if len(distrusted) > 0 {
+			st.blind = append(st.blind, aptBlind{line: line,
+				what:    "apk add " + strings.Join(distrusted, " ") + " floored, " + sc.why,
+				manager: "apk", binaries: distrusted, seq: seq})
+		}
+	case "upgrade", "dist-upgrade", "full-upgrade", "fix":
+		// The versions an upgrade leaves are the repository's on the day.
+		st.blind = append(st.blind, aptBlind{line: line, what: "apk " + sub, manager: "apk", all: true, seq: seq})
+	}
+}
+
+// lastFloors is each package's last floor: the lowest version its constraints
+// leave the stage able to hold.
+func (st stageSteps) lastFloors() map[string]apkFloor {
+	if len(st.floors) == 0 {
+		return nil
+	}
+	out := make(map[string]apkFloor, len(st.floors))
+	for _, f := range st.floors {
+		out[f.binary] = f
+	}
+	return out
 }
 
 func wordTexts(ws []shellWord) []string {

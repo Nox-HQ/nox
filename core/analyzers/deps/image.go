@@ -27,6 +27,9 @@ type imagePkg struct {
 	// changedBy are the steps after that which can change it without naming
 	// a version (dockerfile_apt.go): nox cannot see what they left.
 	changedBy []aptBlind
+	// floor is the lowest version the stage's `apk add 'name>=version'`
+	// constraint leaves this package able to be (nox-hq/nox#1477), or nil.
+	floor *apkFloor
 }
 
 // imagePin is a pinned `apt-get install binary=version` applied to a package.
@@ -72,8 +75,18 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 		k := [2]string{d.Source, d.SourceVersion}
 		binaries[k] = append(binaries[k], d.Name)
 	}
+	// The floors the stage's apk constraints set, by the name the Dockerfile
+	// names. Alpine's advisories name the source package (image.go's
+	// apkPackages reports the origin), so a floor on one binary of a
+	// multi-binary source package is not matched here: not applied, not
+	// guessed.
+	floors := steps.lastFloors()
 	for _, p := range contents.Packages {
 		ip := imagePkg{Package: Package{Name: p.Name, Version: p.Version, Ecosystem: p.Ecosystem, Origin: OriginImage}}
+		if f, ok := floors[p.Name]; ok {
+			f := f
+			ip.floor = &f
+		}
 		after := 0
 		if pin, ok := pinned[[2]string{p.Name, p.Version}]; ok {
 			ip.pin = &pin.imagePin
