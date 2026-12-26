@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+
+	"github.com/nox-hq/nox/registry/internal/httpretry"
 )
 
 // ErrSizeExceeded indicates an artifact exceeds the maximum download size.
@@ -23,35 +24,43 @@ func (s *Store) downloadSignature(ctx context.Context, rawURL string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("rewriting signature URL: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, http.NoBody)
-	if err != nil {
-		return "", err
-	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("fetching signature: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("signature URL returned HTTP %d", resp.StatusCode)
-	}
-
 	sigDir := filepath.Join(s.cacheDir, "signatures")
 	if err := os.MkdirAll(sigDir, 0o755); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(sigDir, "sig-*.bin")
+	var path string
+	err = httpretry.Get(ctx, s.httpClient, finalURL, func(r io.Reader) (err error) {
+		// 64 KB cap — Sigstore .sig payloads are tiny.
+		path, _, err = saveTemp(sigDir, "sig-*.bin", io.LimitReader(r, 64*1024))
+		return err
+	})
+	if status, ok := errors.AsType[*httpretry.StatusError](err); ok {
+		return "", fmt.Errorf("signature URL returned %w", status)
+	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("fetching signature: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	return path, nil
+}
 
-	// 64 KB cap — Sigstore .sig payloads are tiny.
-	limited := io.LimitReader(resp.Body, 64*1024)
-	if _, err := io.Copy(f, limited); err != nil {
-		return "", err
+// saveTemp writes r to a new file in dir. Nothing is left behind on an error.
+func saveTemp(dir, pattern string, r io.Reader) (path string, written int64, err error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", 0, fmt.Errorf("creating temp file: %w", err)
 	}
-	return f.Name(), nil
+	written, err = io.Copy(f, r)
+	if err != nil {
+		err = fmt.Errorf("reading response body: %w", err)
+	}
+	if closeErr := f.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("closing temp file: %w", closeErr)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", written, err
+	}
+	return f.Name(), written, nil
 }
 
 // download fetches a URL to a temporary file in the store's tmp directory.
@@ -64,56 +73,26 @@ func (s *Store) download(ctx context.Context, rawURL string, expectedSize int64)
 		return "", 0, fmt.Errorf("rewriting URL: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, http.NoBody)
-	if err != nil {
-		return "", 0, fmt.Errorf("creating request: %w", err)
-	}
-
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return "", 0, fmt.Errorf("downloading artifact: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("download returned HTTP %d", resp.StatusCode)
-	}
-
 	tmpDir := filepath.Join(s.cacheDir, "tmp")
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("creating tmp dir: %w", err)
 	}
 
-	f, err := os.CreateTemp(tmpDir, "download-*")
-	if err != nil {
-		return "", 0, fmt.Errorf("creating temp file: %w", err)
-	}
-	tmpPath = f.Name()
-
-	defer func() {
-		_ = f.Close()
-		if err != nil {
+	err = httpretry.Get(ctx, s.httpClient, finalURL, func(r io.Reader) (err error) {
+		// Read up to maxSize+1 to detect oversized responses.
+		tmpPath, written, err = saveTemp(tmpDir, "download-*", io.LimitReader(r, s.maxSize+1))
+		if err == nil && written > s.maxSize {
 			_ = os.Remove(tmpPath)
-			tmpPath = ""
+			tmpPath, err = "", ErrSizeExceeded
 		}
-	}()
-
-	// Read up to maxSize+1 to detect oversized responses.
-	limit := s.maxSize + 1
-	written, err = io.Copy(f, io.LimitReader(resp.Body, limit))
+		return err
+	})
+	if status, ok := errors.AsType[*httpretry.StatusError](err); ok {
+		return "", 0, fmt.Errorf("download returned %w", status)
+	}
 	if err != nil {
-		return tmpPath, written, fmt.Errorf("reading response body: %w", err)
+		return "", written, fmt.Errorf("downloading artifact: %w", err)
 	}
-
-	if written > s.maxSize {
-		err = ErrSizeExceeded
-		return tmpPath, written, err
-	}
-
-	if err = f.Close(); err != nil {
-		return tmpPath, written, fmt.Errorf("closing temp file: %w", err)
-	}
-
 	return tmpPath, written, nil
 }
 
