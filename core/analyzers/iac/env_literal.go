@@ -38,11 +38,13 @@ var credentialPairs = map[string]bool{
 
 // descriptorWords end a name that REFERS to a credential rather than holding
 // one: DB_PASSWORD_FILE is a path, OAUTH_TOKEN_URL an endpoint, API_KEY_HEADER a
-// header name, AWS_ACCESS_KEY_ID an identifier, SECRET_NAME a reference. The
-// last token decides, because the qualifier always trails.
+// header name, AWS_ACCESS_KEY_ID an identifier, SECRET_NAME a reference,
+// SHOP_REGISTRY_CREDENTIAL_HOST a host (issue #1474). The last token decides,
+// because the qualifier always trails.
 var descriptorWords = map[string]bool{
 	"file": true, "path": true, "dir": true, "url": true, "uri": true,
 	"endpoint": true, "header": true, "name": true, "id": true, "ref": true,
+	"host": true, "hostname": true, "domain": true,
 	"location": true, "provider": true, "type": true, "algorithm": true,
 	"issuer": true, "audience": true, "scope": true, "prefix": true,
 	"enabled": true, "ttl": true, "expiry": true, "expires": true,
@@ -127,6 +129,53 @@ func isLiteralSecretValue(raw string) bool {
 		return false // xxxx, ****, ----
 	case isAllDigits(v) && len(v) < 8:
 		return false // a limit or a port, not a secret
+	case isHostnameValue(v):
+		return false // an address to reach a secret, not the secret
+	}
+	return true
+}
+
+// isHostnameValue reports whether a scalar is a DNS name: registry.example.test,
+// auth.example.com. The second reason not to read a `CREDENTIAL_...` value as a
+// credential (issue #1474) - a name can lie about its value, a hostname cannot,
+// and no secret is spelled in lowercase labels joined by dots.
+//
+// Deliberately narrow: at least two labels, every label lowercase
+// alphanumerics and dashes, an alphabetic final label, so `hunter2-prod-Passw0rd`
+// and `myactuallongtokenvalue` (single label) stay secrets, and mixed-case or
+// `_`-bearing tokens are never read as addresses.
+func isHostnameValue(v string) bool {
+	if len(v) < 4 || len(v) > 253 || strings.ContainsAny(v, "_ \t/:@") {
+		return false
+	}
+	labels := strings.Split(v, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-':
+			default:
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	if len(tld) < 2 || len(tld) > 24 {
+		return false
+	}
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < 'a' || tld[i] > 'z' {
+			return false
+		}
 	}
 	return true
 }
