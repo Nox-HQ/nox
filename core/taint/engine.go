@@ -73,6 +73,18 @@ type Statement struct {
 	SQLVars []string
 }
 
+// FirstArg is what the first argument of a call that may take SQL text is.
+type FirstArg int
+
+const (
+	// FirstArgUnknown is anything not clearly one of the others.
+	FirstArgUnknown FirstArg = iota
+	// FirstArgSQL is the SQL text.
+	FirstArgSQL
+	// FirstArgContext is a context.Context.
+	FirstArgContext
+)
+
 // SinkArgInfo is the argument-shape evidence a substrate extracts at a specific
 // sink call site, letting the engine apply the catalog's per-sink argument notes
 // (e.g. subprocess shell=True, parameterized cursor.execute). Every field is
@@ -101,6 +113,8 @@ type SinkArgInfo struct {
 	// positional argument. For cursor.execute the SQL string is arg 0; a tainted
 	// value only in arg 1 (the params tuple) is the SAFE parameterized form.
 	FirstArgTainted bool
+	// FirstArg is what the first argument of a call that may take SQL text is.
+	FirstArg FirstArg
 	// FirstArgSQLVars are the variables the first positional argument
 	// combines with SQL literal text: the query is assembled at the call,
 	// `st.executeQuery("SELECT ... WHERE id = " + id)` lists id.

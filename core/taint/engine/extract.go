@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint"
 )
 
 // unitDraft is the extractor's internal, pre-catalog view of one analyzable
@@ -101,6 +102,10 @@ type sinkArgDraft struct {
 	argCount          int
 	shellTrue         bool
 	firstArgTainted   bool
+	// lead is what the first argument begins with (Go), first what it is; see
+	// sql_slot.go.
+	lead  string
+	first taint.FirstArg
 	// firstArgSQLVars: see taint.SinkArgInfo.FirstArgSQLVars.
 	firstArgSQLVars []string
 	// shellProgram records that the PROGRAM being executed is itself a shell —
