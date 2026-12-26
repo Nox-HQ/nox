@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **One HTTP 503 of the plugin registry no longer ends `nox plugin install`** ([#1453](https://github.com/Nox-HQ/nox/issues/1453)). The index, the archive and the signature are asked for up to three times after 429, 502, 503, 504, a timeout or a dropped connection, with a growing pause or the one `Retry-After` names. After a minute no further attempt starts. Other answers, such as 404, and a wrong checksum or signature are final, as before.
+
 ## [1.75.0] - 2026-12-26
 
 ### Security
@@ -27,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **One HTTP 503 of the plugin registry no longer ends `nox plugin install`** ([#1453](https://github.com/Nox-HQ/nox/issues/1453)). The index, the archive and the signature are asked for up to three times after 429, 502, 503, 504, a timeout or a dropped connection, with a growing pause or the one `Retry-After` names. After a minute no further attempt starts. Other answers, such as 404, and a wrong checksum or signature are final, as before.
 - SQLI-001 (SQL text built from a value) no longer reports Go code whose SQL is put together from constants only, such as ``const cols = `SELECT id FROM t` `` and ``cols + ` WHERE id = ?` ``, also with the constant in another file of the package ([#1467](https://github.com/Nox-HQ/nox/issues/1467))
 - The taint rules no longer lose a value passed to another function when an unrelated call stands beside it: `run(name)` with `q = tool() + " " + name` in `run`, or `name ? name : saved.get()`. In every language with functions the engine follows; only `"ls " + name` was found before ([#1445](https://github.com/Nox-HQ/nox/issues/1445))
 - When an expression joins several values from outside, all of them count. Before, only the first by name was looked at, so a cleaned value could hide a raw one beside it: `quoted + raw` ([#1445](https://github.com/Nox-HQ/nox/issues/1445))
