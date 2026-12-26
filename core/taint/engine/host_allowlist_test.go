@@ -71,6 +71,69 @@ const v = process.env.OTHER_URL;
 if (u.hostname !== 'raw.githubusercontent.com') process.exit(2);
 await fetch(v);
 `, false},
+	// Nox-HQ/nox#1471: a check that does not always run is not a defence.
+	{"js guard inside a conditional block", "a.mjs", lexctx.LangJavaScript, `app.get('/nested', async (req, res) => {
+  const u = new URL(req.query.url);
+  if (req.query.strict) {
+    if (u.hostname !== 'api.example.com') { return res.end(); }
+  }
+  res.send(await fetch(u.href));
+});
+`, false},
+	{"js guard inside a block comment", "a.mjs", lexctx.LangJavaScript, `const u = new URL(process.env.TARGET_URL);
+/*
+if (u.hostname !== 'raw.githubusercontent.com') {
+  process.exit(2);
+}
+*/
+await fetch(u.href);
+`, false},
+	{"js guard inside a line comment", "a.mjs", lexctx.LangJavaScript, `const u = new URL(process.env.TARGET_URL);
+// if (u.hostname !== 'raw.githubusercontent.com') process.exit(2);
+await fetch(u.href);
+`, false},
+	{"js branch only exits in a comment", "a.mjs", lexctx.LangJavaScript, `const u = new URL(process.env.TARGET_URL);
+if (u.hostname !== 'raw.githubusercontent.com') {
+  console.error('unexpected host'); /*
+  process.exit(2); */
+}
+await fetch(u.href);
+`, false},
+	// The check is the text of a template literal, not code.
+	{"js guard inside a string", "a.mjs", lexctx.LangJavaScript, "const u = new URL(process.env.TARGET_URL);\n" +
+		"const note = `\n" +
+		"if (u.hostname !== 'raw.githubusercontent.com') { process.exit(2); }\n" +
+		"`;\n" +
+		"await fetch(u.href);\n", false},
+	{"js guard in the function's own block", "a.mjs", lexctx.LangJavaScript, `async function main(req, res) {
+  const u = new URL(process.env.TARGET_URL);
+  if (u.hostname !== 'raw.githubusercontent.com') {
+    process.exit(2);
+  }
+  await fetch(u.href);
+}
+`, true},
+	{"js guard in the function's own block, sink in a nested block", "a.mjs", lexctx.LangJavaScript, `async function main(req, res) {
+  const u = new URL(process.env.TARGET_URL);
+  if (u.hostname !== 'raw.githubusercontent.com') {
+    process.exit(2);
+  }
+  if (req.query.verbose) {
+    await fetch(u.href);
+  }
+}
+`, true},
+	{"js guard does not reach the next function", "a.mjs", lexctx.LangJavaScript, `async function one() {
+  const u = new URL(process.env.TARGET_URL);
+  if (u.hostname !== 'raw.githubusercontent.com') {
+    process.exit(2);
+  }
+  await fetch(u.href);
+}
+async function two() {
+  await fetch(u.href);
+}
+`, true},
 
 	{"python guard exits on the parsed url", "a.py", lexctx.LangPython, `import os, sys, urllib.request
 from urllib.parse import urlparse
@@ -92,6 +155,34 @@ if p.hostname != "a.example.com":
     print("unexpected")
 urllib.request.urlopen(u)
 `, false},
+	{"python guard inside a conditional block", "a.py", lexctx.LangPython, `import os, sys, urllib.request
+from urllib.parse import urlparse
+u = os.environ["TARGET_URL"]
+p = urlparse(u)
+if os.environ.get("STRICT"):
+    if p.hostname != "a.example.com":
+        sys.exit(2)
+urllib.request.urlopen(u)
+`, false},
+	{"python guard inside a docstring", "a.py", lexctx.LangPython, `import os, sys, urllib.request
+from urllib.parse import urlparse
+u = os.environ["TARGET_URL"]
+p = urlparse(u)
+s = """
+if p.hostname != "a.example.com":
+    sys.exit(2)
+"""
+urllib.request.urlopen(u)
+`, false},
+	{"python guard in the enclosing block", "a.py", lexctx.LangPython, `import os, sys, urllib.request
+from urllib.parse import urlparse
+def main():
+    u = os.environ["TARGET_URL"]
+    p = urlparse(u)
+    if p.hostname != "a.example.com":
+        sys.exit(2)
+    urllib.request.urlopen(u)
+`, true},
 
 	{"shell case pins the host", "a.sh", lexctx.LangShell, `#!/bin/sh
 url=$1
@@ -121,6 +212,40 @@ case "$url" in
 esac
 curl -fsSL "$url"
 `, false},
+	{"shell case inside a conditional block", "a.sh", lexctx.LangShell, `#!/bin/sh
+url=$1
+if [ -n "$STRICT" ]; then
+  case "$url" in
+    https://raw.githubusercontent.com/*) ;;
+    *) echo "bad host" >&2; exit 2 ;;
+  esac
+fi
+curl -fsSL "$url"
+`, false},
+	{"shell case inside a comment", "a.sh", lexctx.LangShell, `#!/bin/sh
+url=$1
+: '
+case "$url" in
+  https://raw.githubusercontent.com/*) ;;
+  *) exit 2 ;;
+esac
+'
+# case "$url" in
+#   https://raw.githubusercontent.com/*) ;;
+#   *) exit 2 ;;
+# esac
+curl -fsSL "$url"
+`, false},
+	{"shell case in the script's own block", "a.sh", lexctx.LangShell, `#!/bin/sh
+url=$1
+if [ -n "$url" ]; then
+  case "$url" in
+    https://raw.githubusercontent.com/*) ;;
+    *) echo "bad host" >&2; exit 2 ;;
+  esac
+  curl -fsSL "$url"
+fi
+`, true},
 }
 
 func TestAHostPinningGuardClearsSSRF(t *testing.T) {
