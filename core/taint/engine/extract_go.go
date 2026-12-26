@@ -670,6 +670,11 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))
+		// The code view of the argument (literals blanked), index-aligned with
+		// positionalVars, so the engine can spot a source used directly as an
+		// argument — list(db, r.URL.Query().Get("color")) — which binds no
+		// variable and is otherwise invisible to variable propagation.
+		info.positionalArgs = append(info.positionalArgs, blankLiterals(types.ExprString(arg)))
 		for _, v := range vars {
 			number = number || ex.textless[v] != ""
 			if _, dup := seen[v]; !dup {
