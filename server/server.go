@@ -944,23 +944,39 @@ func (s *Server) handleFindingByFingerprint(_ context.Context, input findingByFi
 	}
 
 	fp := strings.TrimSpace(input.Fingerprint)
+	// Findings can share a fingerprint. An open one is shown first: "accepted" would
+	// be the wrong answer while another is not.
+	var shown *findings.Finding
+	matches, open := 0, 0
 	all := pc.result.Findings.Findings()
 	for i := range all {
 		f := &all[i]
-		if f.Addresses(fp) {
-			loc := f.Location
-			return structured(fingerprintLookupOutput{
-				Found:       true,
-				ID:          f.ID,
-				Fingerprint: f.Fingerprint,
-				RuleID:      f.RuleID,
-				Severity:    f.Severity,
-				Confidence:  f.Confidence,
-				Status:      statusOrNew(f.Status),
-				Message:     f.Message,
-				Location:    &loc,
-			})
+		if !f.Addresses(fp) {
+			continue
 		}
+		matches++
+		if f.Status.IsActive() {
+			open++
+		}
+		if shown == nil || f.Status.IsActive() && !shown.Status.IsActive() {
+			shown = f
+		}
+	}
+	if shown != nil {
+		loc := shown.Location
+		return structured(fingerprintLookupOutput{
+			Found:       true,
+			ID:          shown.ID,
+			Fingerprint: shown.Fingerprint,
+			RuleID:      shown.RuleID,
+			Severity:    shown.Severity,
+			Confidence:  shown.Confidence,
+			Status:      statusOrNew(shown.Status),
+			Message:     shown.Message,
+			Location:    &loc,
+			Matches:     matches,
+			Open:        open,
+		})
 	}
 	return structured(fingerprintLookupOutput{
 		Found:       false,
@@ -1103,17 +1119,13 @@ func (s *Server) handleBaselineAdd(_ context.Context, input baselineAddInput) (s
 		return "Error: no scan results available — run the scan tool first", nil
 	}
 
-	matchedIdx := -1
 	items := pc.result.Findings.Findings()
-	for i := range items {
-		if items[i].Fingerprint == input.Fingerprint {
-			matchedIdx = i
-			break
-		}
-	}
-
-	if matchedIdx < 0 {
+	matchedIdx, found := openWithFingerprint(items, input.Fingerprint)
+	if !found {
 		return fmt.Sprintf("Error: finding with fingerprint %q not found in scan results", input.Fingerprint), nil
+	}
+	if matchedIdx < 0 {
+		return fmt.Sprintf("Nothing added: every finding with fingerprint %s is already accepted. A spare entry would accept the next one unreviewed.", input.Fingerprint), nil
 	}
 	matched := &items[matchedIdx]
 
@@ -1137,6 +1149,22 @@ func (s *Server) handleBaselineAdd(_ context.Context, input baselineAddInput) (s
 	return fmt.Sprintf("Added finding %s to baseline (%d total entries)", input.Fingerprint[:12], bl.Len()), nil
 }
 
+// openWithFingerprint returns the first finding with the fingerprint that nothing accepts
+// yet, or -1, and whether there is any finding with it. One entry accepts one finding, so
+// each entry has to be written for a finding that is still open.
+func openWithFingerprint(items []findings.Finding, fingerprint string) (idx int, found bool) {
+	for i := range items {
+		if items[i].Fingerprint != fingerprint {
+			continue
+		}
+		found = true
+		if items[i].Status.IsActive() {
+			return i, true
+		}
+	}
+	return -1, found
+}
+
 // baselineAddManyInput supports batch suppression so an agent doing a
 // baseline pass can avoid N round-trips per finding — see issue #61 (3).
 type baselineAddManyInput struct {
@@ -1152,10 +1180,13 @@ func (in baselineAddManyInput) consent() baselineConsent {
 }
 
 type baselineAddManyResponse struct {
-	Path         string   `json:"path"`
-	Added        int      `json:"added"`
-	NotFound     []string `json:"not_found,omitempty"`
-	BaselineSize int      `json:"baseline_size"`
+	Path     string   `json:"path"`
+	Added    int      `json:"added"`
+	NotFound []string `json:"not_found,omitempty"`
+	// AlreadyAccepted are fingerprints with no open finding left. Nothing was added for
+	// them: a spare entry would accept the next one unreviewed.
+	AlreadyAccepted []string `json:"already_accepted,omitempty"`
+	BaselineSize    int      `json:"baseline_size"`
 }
 
 func (s *Server) handleBaselineAddMany(_ context.Context, input baselineAddManyInput) (string, error) {
@@ -1187,16 +1218,31 @@ func (s *Server) handleBaselineAddMany(_ context.Context, input baselineAddManyI
 	now := time.Now().UTC()
 	items := pc.result.Findings.Findings()
 
-	// Build a lookup so the loop is O(N + M) instead of O(N*M).
-	byFP := findings.IndexByFingerprint(items)
+	// The open findings of each fingerprint, so the loop is O(N + M) instead of O(N*M).
+	// One that names no open finding is there with none.
+	open := map[string][]int{}
+	for i := range items {
+		fp := items[i].Fingerprint
+		if items[i].Status.IsActive() {
+			open[fp] = append(open[fp], i)
+		} else if _, ok := open[fp]; !ok {
+			open[fp] = nil
+		}
+	}
 
 	resp := baselineAddManyResponse{Path: blPath}
 	for _, fp := range input.Fingerprints {
-		idx, ok := byFP[fp]
+		left, ok := open[fp]
 		if !ok {
 			resp.NotFound = append(resp.NotFound, fp)
 			continue
 		}
+		if len(left) == 0 {
+			resp.AlreadyAccepted = append(resp.AlreadyAccepted, fp)
+			continue
+		}
+		idx := left[0]
+		open[fp] = left[1:]
 		f := &items[idx]
 		bl.Add(consent.entry(f, now))
 		pc.result.Findings.SetStatus(idx, findings.StatusBaselined)
