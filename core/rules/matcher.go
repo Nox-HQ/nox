@@ -193,11 +193,22 @@ func lastStart(re *regexp.Regexp, content []byte, from, to int, word string) int
 			break
 		}
 		at = from + i
-		if re.Match(content[at:to]) {
+		if isCommand(content[from:to], i, len(word)) && re.Match(content[at:to]) {
 			return at
 		}
 	}
 	return from
+}
+
+// isCommand reports whether the word of n bytes at i stands as a command, on its own or as
+// the end of a path, and not in a longer word or in an address.
+func isCommand(text []byte, i, n int) bool {
+	inWord := func(c byte) bool { return isWordByte(c) || c == '-' }
+	if inWord(text[i-1]) || i+n < len(text) && (inWord(text[i+n]) || text[i+n] == '/') {
+		return false
+	}
+	start := bytes.LastIndexAny(text[:i], " \t\r\n") + 1
+	return !bytes.Contains(text[start:i], []byte("://"))
 }
 
 func (m *RegexMatcher) matchScoped(scope *fileScope, content []byte, rule *Rule) []MatchResult {

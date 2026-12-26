@@ -106,6 +106,16 @@ func TestTheCurlThatSendsTheToken(t *testing.T) {
 		{"curl " + header + " http://a/x\ncurl " + header + " http://a/y\n", []int{1, 2}},
 		{"curl -s http://a \\\n  " + fmt.Sprintf("-H \"X-Vault-Token: %scurl%s\"", randomText(base62, 12), randomText(base62, 9)) + "\n", []int{1}},
 		{"curl -s http://a/curl/x \\\n  " + header + "\n", []int{1}},
+		// The word in an address, or in a longer one, sends nothing.
+		{"curl -s \\\n  https://libcurl.se/x \\\n  " + header + "\n", []int{1}},
+		{"curl -s \\\n  https://a/curl/x \\\n  " + header + "\n", []int{1}},
+		{"curl -s \\\n  https://a/get/curl \\\n  " + header + "\n", []int{1}},
+		{"curl -s \\\n  -o my-curl \\\n  -o curl_x \\\n  " + header + "\n", []int{1}},
+		{"curl -s \\\n  -o out/curl/x \\\n  " + header + "\n", []int{1}},
+		{"curl -s \\\n  -o curl-config \\\n  " + header + "\n", []int{1}},
+		{"curl -s http://a\nx=$(/usr/bin/curl " + header + " http://a/x)\n", []int{2}},
+		{"curl -s http://a\nx=`curl " + header + " http://a/x`\n", []int{2}},
+		{"curl -s http://a\ncurl.exe " + header + " http://a/x\n", []int{2}},
 	} {
 		if got := linesOf(t, "SEC-183", "a.sh", c.src); !slices.Equal(got, c.want) {
 			t.Errorf("%q: lines %v, want %v", c.src, got, c.want)
