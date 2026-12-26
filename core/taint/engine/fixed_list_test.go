@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,6 +63,8 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"python", "in a try", "", "try:\n    if kind not in ('photo', 'invoice'):\n        raise ValueError('bad')\nexcept ValueError:\n    pass", true},
 		{"python", "enum of another file", "from kinds import Kind", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
 		{"python", "enum with a computed value", "class Kind(Enum):\n    PHOTO = os.environ['PHOTO']\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
+		{"python", "enum with one computed value", "class Kind(Enum):\n    PHOTO = 'photo'\n    MORE = os.environ['MORE']\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
+		{"python", "value of something else", "class Kind(Enum):\n    PHOTO = 'photo'\n", "if kind not in {j.value for k in Kind}:\n    raise ValueError('bad')", true},
 		{"python", "goes on", "", "if kind not in ('photo', 'invoice'):\n    log('bad')", true},
 		{"python", "leaves only sometimes", "", "if kind not in ('photo', 'invoice'):\n    if strict:\n        raise ValueError('bad')", true},
 		{"python", "leaves in a nested function", "", "if kind not in ('photo', 'invoice'):\n    def f():\n        return None", true},
@@ -73,6 +76,8 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"python", "a part of it", "", "if kind[:5] not in ('photo', 'invoi'):\n    raise ValueError('bad')", true},
 		{"python", "changed for the check", "", "if kind.split('/')[0] not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
 		{"python", "another value", "", "if other not in ('photo', 'invoice'):\n    raise ValueError('bad')", true},
+		{"python", "another value gets a literal", "", "if kind not in ('photo', 'invoice'):\n    other = 'photo'", true},
+		{"python", "comparisons of two values", "", "if other != 'photo' and kind != 'invoice':\n    abort(400)", true},
 		{"python", "set again", "", "if kind not in ('photo', 'invoice'):\n    raise ValueError('bad')\nkind = request.args.get('other')", true},
 		{"python", "in a comment", "", "# if kind not in ('photo', 'invoice'):\n#     raise ValueError('bad')", true},
 		{"python", "in a text", "", "x = '''\nif kind not in ('photo', 'invoice'):\n    raise ValueError('bad')\n'''", true},
@@ -81,8 +86,12 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"python", "list with a variable", "", "if kind not in ('photo', request.args['more']):\n    raise ValueError('bad')", true},
 		{"python", "unknown list", "from config import KINDS", "if kind not in KINDS:\n    raise ValueError('bad')", true},
 		{"python", "list that grows", "KINDS = {'photo'}\ndef more(x):\n    KINDS.add(x)\n", "if kind not in KINDS:\n    raise ValueError('bad')", true},
+		{"python", "list set again", "KINDS = {'photo'}\ndef more(x):\n    global KINDS\n    KINDS = x\n", "if kind not in KINDS:\n    raise ValueError('bad')", true},
+		{"python", "list set twice", "KINDS = [other]\nKINDS = ['photo']\n", "if kind not in KINDS:\n    raise ValueError('bad')", true},
 		{"python", "list that grows with |=", "KINDS = {'photo'}\ndef more(x):\n    KINDS |= x\n", "if kind not in KINDS:\n    raise ValueError('bad')", true},
 		{"python", "list set on an object", "class C:\n    KINDS = {'photo'}\n    def __init__(self, x):\n        self.KINDS = x\n", "if kind not in self.KINDS:\n    raise ValueError('bad')", true},
+		{"python", "list set on an object, with a type", "KINDS = {'photo'}\nclass C:\n    def __init__(self, x):\n        self.KINDS: set = x\n", "if kind not in KINDS:\n    raise ValueError('bad')", true},
+		{"python", "enum defined twice", "class Kind(Enum):\n    PHOTO = os.environ['PHOTO']\n\nclass Kind(Enum):\n    PHOTO = 'photo'\n", "if kind not in {k.value for k in Kind}:\n    raise ValueError('bad')", true},
 		{"python", "list of another object", "KINDS = {'photo'}", "if kind not in other.KINDS:\n    raise ValueError('bad')", true},
 
 		{"js", "no check", "", "", true},
@@ -96,6 +105,9 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"js", "only in one case, no braces", "", "if (req.query.strict)\n  if (!['photo'].includes(kind)) { return; }", true},
 		{"js", "else if", "", "if (req.query.lax) {\n  log(kind);\n} else if (!['photo'].includes(kind)) { return; }", true},
 		{"js", "in a case of a switch", "", "switch (req.query.mode) {\n  case 'a':\n    if (!['photo'].includes(kind)) { return; }\n}", true},
+		{"js", "later in a case of a switch", "function g(req) {\n  const kind = req.query.kind;\n  switch (req.query.mode) {\n    case 'a':\n      log(kind);\n      if (!['photo'].includes(kind)) { return; }\n      break;\n    case 'b':\n      exec('ls ' + kind);\n  }\n}", "if (!['photo'].includes(kind)) { return; }", true},
+		{"js", "else, if on the next line", "", "if (req.query.lax) {\n  log(kind);\n} else\n  if (!['photo'].includes(kind)) { return; }", true},
+		{"js", "parameter of an inner function", "function g(req) {\n  const kind = req.query.kind;\n  if (!['photo'].includes(kind)) { return; }\n  function run(kind) {\n    exec('ls ' + kind);\n  }\n  run(req.query.other);\n}", "if (!['photo'].includes(kind)) { return; }", true},
 		{"js", "in a comment", "", "/*\nif (!['photo'].includes(kind)) { return; }\n*/", true},
 		{"js", "in a callback", "", "later(() => {\n  if (!['photo'].includes(kind)) { return; }\n});", true},
 		{"js", "caught", "", "try {\n  if (!['photo'].includes(kind)) { throw new Error('bad'); }\n} catch (e) { log(e); }", true},
@@ -130,6 +142,7 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 		{"php", "in_array", "", "if (!in_array($kind, ['photo', 'invoice'], true)) { exit; }", false},
 		{"php", "in_array, named", "const KINDS = ['photo', 'invoice'];", "if (!in_array($kind, KINDS)) { http_response_code(400); die('bad'); }", false},
 		{"php", "loose, with numbers", "", "if (!in_array($kind, ['1', 'invoice'])) { exit; }", true},
+		{"php", "loose comparison with a number", "", "if ($kind != '1' && $kind != 'invoice') { return; }", true},
 		{"php", "comparisons", "", "if ($kind !== 'photo' && $kind !== 'invoice') { return; }", false},
 
 		{"csharp", "no check", "", "", true},
@@ -154,5 +167,31 @@ func TestAValueCheckedAgainstAFixedList(t *testing.T) {
 				t.Errorf("reported = %v, want %v\n%s", got, c.reported, src)
 			}
 		})
+	}
+}
+
+// Every list is looked up where its name stands, never by reading the file again: a
+// file with many lists takes as long as its size says (counted, not timed).
+func TestLookingUpListsReadsAFileOnce(t *testing.T) {
+	many := func(n int, line string) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(strings.ReplaceAll(line, "N", strconv.Itoa(i)))
+		}
+		return b.String()
+	}
+	for name, src := range map[string]string{
+		"many names":     "def h():\n" + many(3000, "    if k not in LN:\n        return\n"),
+		"many lists":     many(3000, "LN = ['a']\n") + "def h():\n" + many(3000, "    if k not in LN:\n        return\n"),
+		"one enum":       "class K(Enum):\n" + many(3000, "    AN = 'a'\n") + "def h():\n" + many(3000, "    if k not in {e.value for e in K}:\n        return\n"),
+		"lists unclosed": "def h():\n" + many(3000, "    if k not in LN:\n        return\n") + many(3000, "LN = [\n") + strings.Repeat("x\n", 100_000),
+	} {
+		l := literalLists{lang: lexctx.LangPython, text: src, known: map[string]bool{}, found: map[string]string{}, enums: map[string]bool{}}
+		for _, g := range leavingIfs(lexctx.LangPython, []byte(src)) {
+			l.leftWith(&g)
+		}
+		if most := 40*len(src) + 3000*longestList; l.read == 0 || l.read > most {
+			t.Errorf("%s: read %d bytes of a file of %d, want at most %d", name, l.read, len(src), most)
+		}
 	}
 }

@@ -32,7 +32,7 @@ type fixedListCheck struct {
 
 func fixedListChecks(lang lexctx.Lang, content []byte) []fixedListCheck {
 	var out []fixedListCheck
-	lists := literalLists{lang: lang, known: map[string]bool{}, found: map[string]string{}}
+	lists := literalLists{lang: lang, known: map[string]bool{}, found: map[string]string{}, enums: map[string]bool{}}
 	for _, g := range leavingIfs(lang, content) {
 		if lists.text == "" {
 			lists.text = blanked(content, lexctx.Classify(lang, content), false)
@@ -87,6 +87,34 @@ type literalLists struct {
 	text  string // the file, comments blanked
 	known map[string]bool
 	found map[string]string
+	enums map[string]bool
+	// at holds the offset past each occurrence of every name in text, so that one
+	// lookup reads what stands there and not the file.
+	at   map[string][]int
+	read int // bytes looked at so far, for the test of the cost
+}
+
+// longestList is how much of a list is read; one that is longer is not known.
+const longestList = 16 << 10
+
+// occurrences returns the offsets past each occurrence of name in the file.
+func (l *literalLists) occurrences(name string) []int {
+	if l.at == nil {
+		l.at = map[string][]int{}
+		for i := 0; i < len(l.text); {
+			from := i
+			for i < len(l.text) && (isIdentByte(l.text[i]) || l.text[i] == '$') {
+				i++
+			}
+			if i == from {
+				i++
+				continue
+			}
+			l.at[l.text[from:i]] = append(l.at[l.text[from:i]], i)
+		}
+		l.read += len(l.text)
+	}
+	return l.at[name]
 }
 
 // leftWith returns the variable that is one of a list's literals wherever g's
@@ -206,7 +234,10 @@ func (l *literalLists) body(list string) (body, name string, ok bool) {
 		return m[1], "", true
 	}
 	if m := valuesOf.FindStringSubmatch(list); m != nil {
-		return "", "", m[1] == m[2] && l.literalEnum(m[3])
+		if _, seen := l.enums[m[3]]; !seen {
+			l.enums[m[3]] = l.literalEnum(m[3])
+		}
+		return "", "", m[1] == m[2] && l.enums[m[3]]
 	}
 	m := inlineList.FindStringSubmatchIndex(list)
 	if m == nil {
@@ -218,10 +249,13 @@ func (l *literalLists) body(list string) (body, name string, ok bool) {
 
 // literals returns what stands in the bracket at open if it is literals only.
 func (l *literalLists) literals(s string, open int) (body string, end int, ok bool) {
+	s = s[:min(len(s), open+longestList)]
 	end = closeAt(s, open)
 	if end < 0 {
+		l.read += len(s) - open
 		return "", 0, false
 	}
+	l.read += end - open
 	body = s[open+1 : end-1]
 	if l.lang == lexctx.LangGo {
 		body = goTrue.ReplaceAllString(body, "")
@@ -247,15 +281,15 @@ func (l *literalLists) plain(s string) bool {
 // named returns the literals of a list bound exactly once in the file and never
 // set or added to elsewhere.
 func (l *literalLists) named(name string) (body string, ok bool) {
-	q := regexp.QuoteMeta(name)
-	changed := regexp.MustCompile(`(?:^|[^\w$])` + q + `\s*(?:<<|[|+&-]=|\.\s*(?:Add|AddRange|UnionWith|Insert|concat|replace)\s*\(|\s*\[[^\]\n]*\]\s*=[^=])|[.:]` + q + `\s*(?:=[^=>]|\.\s*\w*(?:add|Add|push|append|put|insert)\w*\s*\()`)
-	if changed.MatchString(l.text) {
-		return "", false
-	}
 	bound := 0
-	for _, at := range occurrences(l.text, name) {
+	for _, at := range l.occurrences(name) {
 		window := l.text[at:min(len(l.text), at+occurrenceIn)]
-		if afterStore.MatchString(window) {
+		l.read += len(window)
+		// A member of something else (`self.KINDS`, `A::KINDS`) can be set or added
+		// to as well, but does not bind the name.
+		before := at - len(name) - 1
+		member := before >= 0 && (l.text[before] == '.' || l.text[before] == ':')
+		if listChanged.MatchString(window) || afterStore.MatchString(window) || member && memberChanged.MatchString(window) {
 			return "", false
 		}
 		if m := boundWords.FindStringSubmatch(window); m != nil {
@@ -279,18 +313,33 @@ func (l *literalLists) named(name string) (body string, ok bool) {
 	return body, ok && bound == 1
 }
 
+var (
+	listChanged   = regexp.MustCompile(`^\s*(?:<<|[|+&-]=|\.\s*(?:Add|AddRange|UnionWith|Insert|concat|replace)\s*\(|\[[^\]\n]*\]\s*=[^=])`)
+	memberChanged = regexp.MustCompile(`^\s*(?:=[^=>]|\.\s*\w*(?:add|Add|push|append|put|insert)\w*\s*\()`)
+	enumHead      = regexp.MustCompile(`^\s*\((?:str\s*,\s*|int\s*,\s*)?(?:enum\.)?(?:Str|Int)?Enum\)\s*:[ \t]*\n`)
+)
+
 var enumMember = regexp.MustCompile(`^[A-Za-z_]\w*\s*=\s*(?:'[^'\\\n]*'|"[^"\\\n]*"|\d+)\s*,?$`)
 
 // literalEnum reports whether name is an enum of this Python file whose members are
 // all literals.
 func (l *literalLists) literalEnum(name string) bool {
-	head := regexp.MustCompile(`(?m)^class\s+` + regexp.QuoteMeta(name) + `\s*\((?:str\s*,\s*|int\s*,\s*)?(?:enum\.)?(?:Str|Int)?Enum\)\s*:[ \t]*$`)
-	at := head.FindAllStringIndex(l.text, -1)
-	if len(at) != 1 {
+	body, classes := "", 0
+	for _, at := range l.occurrences(name) {
+		if !strings.HasSuffix(l.text[:at-len(name)], "\nclass ") && l.text[:at-len(name)] != "class " {
+			continue
+		}
+		classes++
+		if m := enumHead.FindStringIndex(l.text[at:min(len(l.text), at+occurrenceIn)]); m != nil {
+			body = l.text[at+m[1] : min(len(l.text), at+m[1]+longestList)]
+		}
+	}
+	if classes != 1 {
 		return false
 	}
+	l.read += len(body)
 	members, indent := 0, -1
-	for _, line := range strings.Split(l.text[at[0][1]:], "\n") {
+	for _, line := range strings.Split(body, "\n") {
 		code := strings.TrimSpace(line)
 		if code == "" {
 			continue

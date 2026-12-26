@@ -171,6 +171,8 @@ func TestAHostGuardCountsOnlyInItsBlock(t *testing.T) {
 	}{
 		{"js always", js("  if (u.hostname !== 'a.example') { return res.end(); }"), lexctx.LangJavaScript, false},
 		{"js in one case", js("  if (req.query.strict) {\n    if (u.hostname !== 'a.example') { return res.end(); }\n  }"), lexctx.LangJavaScript, true},
+		{"js in one case, used there too", js("  if (req.query.strict) {\n    if (u.hostname !== 'a.example') { return res.end(); }\n    log(u.href);\n  }"), lexctx.LangJavaScript, true},
+		{"js goes on", js("  if (u.hostname !== 'a.example') { state = 'bad'; }"), lexctx.LangJavaScript, true},
 		{"js in a comment", js("  /*\n  if (u.hostname !== 'a.example') { return res.end(); }\n  */"), lexctx.LangJavaScript, true},
 		{"js else if", js("  if (req.query.lax) {\n    log(u);\n  } else if (u.hostname !== 'a.example') { return res.end(); }"), lexctx.LangJavaScript, true},
 		{"py always", py("    if u.hostname != 'a.example':\n        raise ValueError('bad')"), lexctx.LangPython, false},
