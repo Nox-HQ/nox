@@ -373,6 +373,12 @@ func (e *StructuralEngine) forwardPass(
 	for k, v := range seed {
 		tainted[k] = cloneTaintInfo(v)
 	}
+	// Variables whose value comes from a call, a parameter, or another unknown
+	// variable cannot be proven fixed SQL text by firstArgTaintFromState.
+	unknownSQL := map[string]bool{}
+	for _, p := range unit.Params {
+		unknownSQL[p] = true
+	}
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
 	var returned []string
@@ -442,8 +448,16 @@ func (e *StructuralEngine) forwardPass(
 				hasInfo = true
 			}
 
-			if hasInfo && (lang == "python" || lang == "java") {
-				info = firstArgTaintFromState(info, tainted, inline)
+			if hasInfo && (lang == "python" || lang == "java" || lang == "go" || lang == "javascript") {
+				var unproven map[string]bool
+				slot := 0
+				if lang == "go" || lang == "javascript" {
+					unproven = unknownSQL
+					if lang == "go" && sink.VulnClass == taint.VulnSQLInjection && strings.HasSuffix(sink.Call, "Context") && len(info.PositionalVars) >= 2 {
+						slot = 1
+					}
+				}
+				info = firstArgTaintFromState(info, tainted, inline, unproven, slot)
 			}
 
 			// An HTTP client call is server-side request forgery when the URL
@@ -618,6 +632,11 @@ func (e *StructuralEngine) forwardPass(
 		// 4) Propagation into the assignee.
 		if st.Assigns == "" {
 			continue
+		}
+		if len(st.Calls) > 0 || readsUnknown(st.Reads, unknownSQL) {
+			unknownSQL[st.Assigns] = true
+		} else if !st.Conditional {
+			delete(unknownSQL, st.Assigns)
 		}
 		// A conditional assignment is a weak update: the branch may not run, so
 		// the variable keeps whatever taint it already had. Without this,
@@ -1520,29 +1539,55 @@ func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgI
 // without recording the slot's variables, so it can only take a false positive
 // away where the first argument is provably untainted.
 //
-// Python and Java only, because "first" is not the same slot everywhere: the
-// Clojure extractor sets the flag for jdbc/query's SQL argument, which follows
-// the db handle, and slot 0 there is the handle. Java was widened when its JDBC
-// sinks were judged on the SQL argument: `jt.queryForMap(SQL, request.getX())`
-// had the flag set because the constant SQL is a variable. Other languages
-// whose extractors mean positional slot 0 may have the same false positive;
-// each needs measuring before it is widened.
-func firstArgTaintFromState(info taint.SinkArgInfo, tainted map[string]taintInfo, inline map[string]inlineOperand) taint.SinkArgInfo {
-	if !info.FirstArgTainted || len(info.PositionalVars) == 0 || len(info.PositionalVars[0]) == 0 {
+// Python, Java, Go and JavaScript only, because "first" is not the same slot
+// everywhere: the Clojure extractor sets the flag for jdbc/query's SQL argument,
+// which follows the db handle, and slot 0 there is the handle. Java was
+// widened when its JDBC sinks were judged on the SQL argument: `jt.queryForMap(SQL, request.getX())`
+// had the flag set because the constant SQL is a variable. Go and JavaScript
+// were widened for the same reason: their extractors set the flag for any
+// variable in slot 0, which is the SQL argument for db.Query / db.query, so a
+// fixed query text held in a variable counted as taint in the SQL string.
+// Other languages whose extractors mean positional slot 0 may have the same
+// false positive; each needs measuring before it is widened.
+func firstArgTaintFromState(info taint.SinkArgInfo, tainted map[string]taintInfo, inline map[string]inlineOperand, unproven map[string]bool, slot int) taint.SinkArgInfo {
+	if !info.FirstArgTainted || len(info.PositionalVars) <= slot {
 		return info
 	}
-	for _, v := range info.PositionalVars[0] {
+	if len(info.PositionalVars[slot]) == 0 {
+		if slot > 0 {
+			for _, op := range inline {
+				if op.slot == slot && !op.vector {
+					return info
+				}
+			}
+			info.FirstArgTainted = false
+		}
+		return info
+	}
+	for _, v := range info.PositionalVars[slot] {
 		if _, ok := tainted[v]; ok {
+			return info
+		}
+		if unproven[v] {
 			return info
 		}
 	}
 	for _, op := range inline {
-		if op.slot == 0 && !op.vector {
+		if op.slot == slot && !op.vector {
 			return info
 		}
 	}
 	info.FirstArgTainted = false
 	return info
+}
+
+func readsUnknown(reads []string, set map[string]bool) bool {
+	for _, r := range reads {
+		if set[r] {
+			return true
+		}
+	}
+	return false
 }
 
 // slotTaintedInState reports whether positional argument slot holds a
