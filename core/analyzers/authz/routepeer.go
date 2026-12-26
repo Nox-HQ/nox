@@ -29,8 +29,10 @@ import (
 //
 // COUNTEREXAMPLES, as in jvmpeer.go: a route declared public, one whose path
 // or handler names a sign-in, reset, token, callback or own-record flow, one
-// whose handler reads the caller or checks access itself, and one whose
-// handler could not be read or calls no data method.
+// whose handler reads the caller or checks access itself, one whose handler
+// verifies the request's signature (a webhook has no caller with a role; the
+// verified signature is its authorization), and one whose handler could not be
+// read or calls no data method.
 
 var (
 	// peerWriteMethods are the methods that change state.
@@ -49,7 +51,45 @@ var (
 	peerCheckRe = regexp.MustCompile(`(?i)\b(?:require|check|assert|ensure|authorize|verify)_?\w*(?:role|permission|perm|access|owner|admin|scope|policy)\w*\s*\(` +
 		`|\bhas_?(?:any_?)?(?:role|permission|perm|authority)\w*\s*\(|\bis_?admin\b|\bcan\s*\(|\.can\?|\bauthorize!?\s*[(\s]|\bGate\s*::|\babort_unless\s*\(` +
 		`|\bstatus\s*\(\s*403\b|\bcode\s*\(\s*403\b|\babort\s*\(\s*403\b|\bForbidden\w*\b|\bPermissionDenied\b|\bAccessDenied\w*\b|HTTP_403`)
+
+	// peerSignatureCallRe: a call that verifies the signature of the request's
+	// body, the authorization a webhook has in place of a caller with a role.
+	// genericVerifyRe (exposure.go) names the shared evidence; the provider
+	// SDKs verify the signed payload as they parse it, so their entry points
+	// count too.
+	peerSignatureCallRe = regexp.MustCompile(`(?i)\bconstruct_?event(?:async)?\b|\bverify_?header\b|\bWebhookSignature\b|\bsignature\s*\.\s*verify\b`)
+	// peerVerifyBranchRe: the handler branches on the outcome of that check
+	// (`if err != nil`, `catch (err)`, `if not valid:`), and peerRefuseRe: what
+	// the branch does to refuse the request.
+	peerVerifyBranchRe = regexp.MustCompile(`(?i)\b(?:if|unless|catch|except|switch|assert)\b[^\n]*?(?:!|\berr\w*\b|\berror\b|\bok\b|\bvalid\w*\b|\bverified\b|\bmatches?\b|\bauthentic\w*\b|\bsignature\b|\bhmac\b|\bsig\w*\b|\bevent\b)`)
+	peerRefuseRe       = regexp.MustCompile(`(?i)\b(?:return|throw|raise|abort|exit|panic)\b|\b(?:status|sendStatus|writeHead|code)\s*\(\s*40[0-9]\b|\bStatus(?:BadRequest|Unauthorized|Forbidden|MethodNotAllowed)\b|\bHTTP_40[0-9]\w*|\bUnauthori[sz]ed\b|\bForbidden\w*\b|\bPermissionDenied\b|\bAccessDenied\w*\b`)
 )
+
+// peerSignatureAt returns where the text first verifies the request's
+// signature, or -1 when it verifies none.
+func peerSignatureAt(text string) int {
+	at := -1
+	for _, re := range []*regexp.Regexp{genericVerifyRe, peerSignatureCallRe} {
+		if m := re.FindStringIndex(text); m != nil && (at < 0 || m[0] < at) {
+			at = m[0]
+		}
+	}
+	return at
+}
+
+// peerSignatureGuard reports whether the handler's authorization is a verified
+// request signature, before it changes any data: the signature is verified, the
+// handler refuses the request when the verification fails, and dataAt is the
+// first data call, which comes after both. A check whose result is ignored, and
+// one that runs after the data change, are not authority.
+func peerSignatureGuard(body string, dataAt int) bool {
+	at := peerSignatureAt(body)
+	if at < 0 || at >= dataAt {
+		return false
+	}
+	span := body[at:dataAt]
+	return peerVerifyBranchRe.MatchString(span) && peerRefuseRe.MatchString(span)
+}
 
 // peerRouteGaps reports an unguarded write among routes most of which carry
 // an authorization guard, per registering file and reader.
@@ -130,10 +170,21 @@ func peerRouteReported(v routeView) bool {
 	if peerCallerRe.MatchString(text) || peerCheckRe.MatchString(text) {
 		return false
 	}
-	for _, sm := range peerDataCallRe.FindAllStringSubmatch(body, -1) {
-		if !peerNotDataRe.MatchString(sm[1]) {
-			return true
+	dataAt := -1
+	for _, m := range peerDataCallRe.FindAllStringSubmatchIndex(body, -1) {
+		if !peerNotDataRe.MatchString(body[m[2]:m[3]]) {
+			dataAt = m[0]
+			break
 		}
 	}
-	return false
+	if dataAt < 0 {
+		return false
+	}
+	// A webhook has no caller with a role: its verified signature is the
+	// authorization, whether the handler or the middleware in front of it
+	// verifies.
+	if peerSignatureGuard(body, dataAt) || peerSignatureAt(v.chain) >= 0 {
+		return false
+	}
+	return true
 }
