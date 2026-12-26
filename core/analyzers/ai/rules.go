@@ -110,7 +110,7 @@ func builtinAIRules() []*rules.Rule {
 		{
 			id: "AI-007", severity: findings.SeverityHigh, confidence: findings.ConfidenceHigh,
 			// nox:ignore AI-007 -- rule definition, not a real finding
-			pattern:     `(?i)(log|logger|print|console\.log|fmt\.Print)\S*\(.*?(openai_api_key|anthropic_api_key|api_key|bearer_token)`,
+			pattern:     `(?i)(log|logger|print|console\.log|fmt\.Print)\S*\([^\n]*(openai_api_key|anthropic_api_key|api_key|bearer_token)`,
 			description: "LLM API key or token logged or printed",
 			cwe:         "CWE-532", keywords: []string{"openai_api_key", "anthropic_api_key"},
 			// Suppress matches where the key is not being logged but rather described as
@@ -118,9 +118,14 @@ func builtinAIRules() []*rules.Rule {
 			// the key name inside the message string, but these are absence notifications,
 			// not credential leaks.
 			excludeContextKeywords: []string{"not set", "not found", "is not set", "isn't set", "not configured", "not provided"},
-			tags:                   []string{"ai", "logging", "secrets"},
-			remediation:            "Never log API keys or tokens. Use secret masking in your logging framework. Store credentials in environment variables and reference them by name only.",
-			references:             []string{"https://cwe.mitre.org/data/definitions/532.html"},
+			// The pattern matches the NAME of a credential, which a fixed message
+			// also spells out: fmt.Println("Set OPENAI_API_KEY to use a provider").
+			// A value reaches the print call only through a code reference or an
+			// environment read, so keep the match on that and drop the rest (#1487).
+			validate:    aiKeyIsLoggedValue,
+			tags:        []string{"ai", "logging", "secrets"},
+			remediation: "Never log API keys or tokens. Use secret masking in your logging framework. Store credentials in environment variables and reference them by name only.",
+			references:  []string{"https://cwe.mitre.org/data/definitions/532.html"},
 		},
 
 		// -----------------------------------------------------------------
