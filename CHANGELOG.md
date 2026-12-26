@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A value made a number by its own method is clean where it stands** ([#1512](https://github.com/Nox-HQ/nox/issues/1512)). `"… id = " + id.toInt()` was an injection in Kotlin, as were `toInteger()` in Groovy and `to_i` in Ruby.
 - **Go: a value from the query is followed when it is written straight into the call** ([#1459](https://github.com/Nox-HQ/nox/issues/1459), [#1504](https://github.com/Nox-HQ/nox/issues/1504)). `http.Get(r.URL.Query().Get("u"))` was missed, for every taint rule and for calls of helpers; with a variable in between it was found. Requests of an `http.Client` and `http.PostForm` count for TAINT-006 now.
 - **Rust: `Path::new` is no value from a web request** ([#1466](https://github.com/Nox-HQ/nox/issues/1466)). A program run from a path of the file system was reported as command injection. Request types written with their full name, such as `axum::extract::Path`, are recognised now.
+- **Shell: a host check that doesn't always stop the script no longer silences TAINT-006** ([#1511](https://github.com/Nox-HQ/nox/issues/1511)). A `case` over the address counts only to the end of the block it stands in, and only if its default arm always exits. An `exit` under a condition, in a text or in a comment counted before.
+- **Shell: `exec "$dir/tool" "$@"` is no longer a command injection** ([#1457](https://github.com/Nox-HQ/nox/issues/1457)). A quoted argument of a program the script names stays one word. Unquoted arguments, an argument used as the program, and those of `bash -c`, `env`, `ssh` and the like are reported as before.
 
 ## [1.75.0] - 2026-12-26
 
