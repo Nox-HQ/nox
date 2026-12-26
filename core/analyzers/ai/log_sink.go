@@ -1,6 +1,11 @@
 package ai
 
 import (
+	"bytes"
+	"strings"
+
+	"github.com/nox-hq/nox-core/evidence"
+
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
 )
@@ -71,6 +76,235 @@ func logsOnlyConstantText(lang lexctx.Lang, content []byte, f *findings.Finding)
 		return false
 	}
 	return !hasCodeWordByte(regions, content, end, closing)
+}
+
+// writesToMemoryBuffer reports whether an AI-006 match is a Go formatting call
+// whose destination is an in-memory buffer, and if so the strength of that
+// evidence.
+//
+// AI-006 is "prompt or LLM response logged without redaction" (CWE-532). The
+// rule anchors on a logging call name and then accepts the noun anywhere in
+// that call, so a prompt COMPOSED in memory trips it (#497 fixed the
+// constant-message shape, this is the in-memory writer):
+//
+//	var b strings.Builder
+//	fmt.Fprintf(&b, "Original prompt:\n%s\n\n", c.UserPrompt)
+//
+// `print` matches inside `Fprintf`, and the Fprint family takes its
+// DESTINATION as the first argument rather than being a log call at all. A
+// strings.Builder or a bytes.Buffer keeps the text in the process: the call
+// formats a string, it does not log one, so the finding is categorically wrong.
+//
+// Only a destination that is provably one of those two buffer types refutes,
+// and the basis of the proof picks the evidence kind:
+//
+//   - the argument itself constructs the buffer (`&bytes.Buffer{}`,
+//     `new(bytes.Buffer)`) — a property of the call as written, so static;
+//   - the argument is a variable whose declared type in this file is one of
+//     those buffers (`var b strings.Builder`, `b *strings.Builder`) — read off
+//     a declaration elsewhere in the file, so weaker.
+//
+// Everything else keeps reporting: os.Stdout, os.Stderr, a log.Logger, an
+// io.Writer parameter, a name this file does not declare. Refuting drops a
+// finding, and "the destination is not provably a buffer" is not "there is
+// nothing logged here".
+func writesToMemoryBuffer(lang lexctx.Lang, content []byte, f *findings.Finding) (evidence.Kind, bool) {
+	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
+	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
+	if end <= start || end > len(content) {
+		return evidence.KindHeuristic, false
+	}
+	regions := lexctx.Classify(lang, content)
+	open := codeIndexOfByte(regions, content, start, end, '(')
+	if open < 0 || !isFprintCall(regions, content, open) {
+		return evidence.KindHeuristic, false
+	}
+	dest := firstCallArgument(regions, content, open)
+	if dest == "" {
+		return evidence.KindHeuristic, false
+	}
+	if constructsBuffer(dest) {
+		return evidence.KindStatic, true
+	}
+	if name := bufferVariableName(dest); name != "" && declaresBufferType(regions, content, name) {
+		return evidence.KindHeuristic, true
+	}
+	return evidence.KindHeuristic, false
+}
+
+// isFprintCall reports whether the '(' at open belongs to the Go Fprint family
+// — the only prints whose first argument is a destination instead of a message.
+// The call name is read backwards from the paren, because the rule's match
+// starts inside it (`Fprintf` matched by the `print` alternative).
+func isFprintCall(regions []lexctx.Region, content []byte, open int) bool {
+	name := callNameBefore(regions, content, open)
+	switch name[strings.LastIndexByte(name, '.')+1:] {
+	case "Fprint", "Fprintf", "Fprintln":
+		return true
+	}
+	return false
+}
+
+// callNameBefore returns the (possibly package-qualified) identifier that ends
+// immediately before offset to, or "" when there is none in code.
+func callNameBefore(regions []lexctx.Region, content []byte, to int) string {
+	i := to
+	for i > 0 {
+		b := content[i-1]
+		if !isWordByte(b) && b != '.' {
+			break
+		}
+		if lexctx.KindAt(regions, i-1) != lexctx.KindCode {
+			break
+		}
+		i--
+	}
+	return string(content[i:to])
+}
+
+// firstCallArgument returns the text of the first argument of the call whose
+// '(' is at open, whitespace-trimmed, or "" when the call cannot be read: an
+// argument that runs past maxLogCallScan, or a call that never closes.
+func firstCallArgument(regions []lexctx.Region, content []byte, open int) string {
+	limit := min(open+maxLogCallScan, len(content))
+	depth, argStart, argEnd := 0, -1, -1
+	for i := open + 1; i < limit; i++ {
+		if lexctx.KindAt(regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch content[i] {
+		case '(':
+			depth++
+		case '[':
+			depth++
+		case '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				argEnd = i // the call closes before any comma
+				return trimArgument(content, argStart, argEnd)
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return trimArgument(content, argStart, i)
+			}
+		}
+		if argStart < 0 && !isSpaceByte(content[i]) {
+			argStart = i
+		}
+	}
+	return ""
+}
+
+// trimArgument returns content[from:to) with surrounding whitespace and any
+// leading newlines removed, or "" when nothing is left.
+func trimArgument(content []byte, from, to int) string {
+	if from < 0 || to <= from {
+		return ""
+	}
+	for from < to && isSpaceByte(content[from]) {
+		from++
+	}
+	for to > from && isSpaceByte(content[to-1]) {
+		to--
+	}
+	return string(content[from:to])
+}
+
+// isSpaceByte reports whether b is whitespace in the languages Nox scans.
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+// bufferExpressions are the destinations that construct an in-memory buffer in
+// the call itself, with whitespace removed so `&bytes.Buffer{ }` matches too.
+var bufferExpressions = []string{
+	"strings.Builder{}",
+	"bytes.Buffer{}",
+	"new(strings.Builder)",
+	"new(bytes.Buffer)",
+}
+
+// constructsBuffer reports whether the destination expression builds an
+// in-memory buffer on the spot.
+func constructsBuffer(dest string) bool {
+	norm := strings.TrimPrefix(strings.Join(strings.Fields(dest), ""), "&")
+	for _, e := range bufferExpressions {
+		if norm == e {
+			return true
+		}
+	}
+	return false
+}
+
+// bufferVariableName returns the identifier the destination refers to (`buf`
+// for `buf`, `&buf`), or "" for anything else — a package-qualified name, a
+// field, a call. Only a bare name can be resolved to a declaration.
+func bufferVariableName(dest string) string {
+	name := strings.TrimPrefix(strings.TrimSpace(dest), "&")
+	if name == "" {
+		return ""
+	}
+	for i := 0; i < len(name); i++ {
+		if !isWordByte(name[i]) {
+			return ""
+		}
+	}
+	return name
+}
+
+// declaresBufferType reports whether this file declares name with one of the
+// two in-memory buffer types, as a var, a short declaration, a parameter or a
+// struct field. The type token must sit in code so that a comment or a string
+// mentioning the type cannot pass for a declaration.
+func declaresBufferType(regions []lexctx.Region, content []byte, name string) bool {
+	for _, typ := range []string{"strings.Builder", "bytes.Buffer"} {
+		for offset := 0; ; {
+			i := bytes.Index(content[offset:], []byte(typ))
+			if i < 0 {
+				break
+			}
+			at := offset + i
+			offset = at + len(typ)
+			if lexctx.KindAt(regions, at) != lexctx.KindCode {
+				continue
+			}
+			if containsWord(sameLineBefore(content, at), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameLineBefore returns content from the start of the line containing at up to
+// at — the declaration text that must name the variable being typed.
+func sameLineBefore(content []byte, at int) []byte {
+	start := at
+	for start > 0 && content[start-1] != '\n' {
+		start--
+	}
+	return content[start:at]
+}
+
+// containsWord reports whether seg contains word as a whole identifier.
+func containsWord(seg []byte, word string) bool {
+	for offset := 0; ; {
+		i := bytes.Index(seg[offset:], []byte(word))
+		if i < 0 {
+			return false
+		}
+		at := offset + i
+		offset = at + 1
+		if at > 0 && isWordByte(seg[at-1]) {
+			continue
+		}
+		if end := at + len(word); end < len(seg) && isWordByte(seg[end]) {
+			continue
+		}
+		return true
+	}
 }
 
 // codeIndexOfByte returns the offset of the first occurrence of b in
