@@ -36,6 +36,9 @@ func scanJava(v view) []hit {
 	web := javaWebRe.MatchString(v.code)
 	var out []hit
 	for _, h := range javaHandlers(v, web) {
+		if h.end <= h.start {
+			continue // its block is never closed
+		}
 		h.withAliases(v.text[h.start:h.end], javaAssignRe, javaPatterns)
 		out = append(out, javaResponseHits(v, h)...)
 	}
@@ -75,9 +78,6 @@ func javaHandlers(v view, web bool) []handler {
 }
 
 func javaResponseHits(v view, h handler) []hit {
-	if h.end <= h.start {
-		return nil
-	}
 	var out []hit
 	region := v.code[h.start:h.end]
 	try := func(at, end int) {
