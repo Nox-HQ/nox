@@ -380,6 +380,13 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				"the matched value is entirely a reference to where the secret is stored — a template variable, a secret-manager lookup or an environment interpolation with no literal fallback — not the secret itself")
 			continue
 		}
+		// A filesystem path is a location, not key material, whatever the
+		// name it is assigned to says. See pathvalue.go.
+		if isPathFinding(content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the matched value is a filesystem path (an absolute, ./ or ~/ path made of path segments), so its entropy comes from the separators rather than from key material, whatever the name it is assigned to says")
+			continue
+		}
 		// A service-account document whose own private_key field cannot
 		// hold a key shows the file's shape. See service_account.go.
 		if isKeylessServiceAccount(content, &results[i]) {
