@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/policy"
 	"github.com/nox-hq/nox/core/report"
 )
@@ -92,8 +93,67 @@ func runCIGate(args []string) int {
 	fmt.Printf("net-new critical/high: %d (baselined: %d, code-security: %d)\n",
 		r.NetNewHigh, r.Baselined, r.CodeSecurity)
 
+	// A failing gate names the findings it counts, so the operator does not
+	// have to download the report and diff it against the baseline by hand.
+	// Only the findings that failed the gate are named — a baselined or
+	// low-severity finding the gate ignored is not listed as if it were open.
+	if !r.Pass {
+		printCIGateFindings(in.Findings, *github)
+	}
+
 	if !r.Pass {
 		return 1
 	}
 	return 0
+}
+
+// ciGateFindingsLimit bounds the list a failing gate prints, so a scan with
+// hundreds of net-new findings is answered with a screen and not a scrollback.
+// The same bound printStagedFindings uses for a staged scan.
+const ciGateFindingsLimit = 10
+
+// printCIGateFindings names the findings the gate counted: the active
+// critical/high ones and the active code-security ones at any severity. The
+// two sets overlap — a critical HARDEN finding is counted twice — so a finding
+// is named once, in the order the scan reported it. A long list is cut after
+// ciGateFindingsLimit and the output says how many more there are.
+func printCIGateFindings(fs []findings.Finding, github bool) {
+	var counted []findings.Finding
+	for i := range fs {
+		f := &fs[i]
+		if !f.Status.IsActive() {
+			continue
+		}
+		if f.Severity == findings.SeverityCritical || f.Severity == findings.SeverityHigh ||
+			policy.IsCodeSecurityFamily(f.RuleID) {
+			counted = append(counted, *f)
+		}
+	}
+	if len(counted) == 0 {
+		return
+	}
+	shown := counted
+	if len(shown) > ciGateFindingsLimit {
+		shown = shown[:ciGateFindingsLimit]
+	}
+	for i := range shown {
+		f := &shown[i]
+		loc := report.Visible(f.Location.FilePath)
+		if f.Location.StartLine > 0 {
+			loc += fmt.Sprintf(":%d", f.Location.StartLine)
+		}
+		line := fmt.Sprintf("%s %s %s", f.Severity, f.RuleID, loc)
+		if github {
+			fmt.Printf("::error::%s\n", report.Visible(line))
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "error: %s\n", report.Visible(line))
+	}
+	if rest := len(counted) - len(shown); rest > 0 {
+		if github {
+			fmt.Printf("::error::and %d more finding(s) — see the findings report\n", rest)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "error: and %d more finding(s) — see the findings report\n", rest)
+	}
 }
