@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A query with parameters is no longer reported when its fixed SQL text is in a variable** ([#1503](https://github.com/Nox-HQ/nox/issues/1503)). `text := "… WHERE color = $1"` followed by `db.Query(text, color)` was an injection to TAINT-001 in Go and JavaScript. Only the argument that holds the SQL text counts now: the first, or with pgx, clickhouse-go and `QueryContext` the one after the context. Where nox can't tell, it judges the first two. A text that holds the user's value is reported as before.
 - **Shell: a host check that doesn't always stop the script no longer silences TAINT-006** ([#1511](https://github.com/Nox-HQ/nox/issues/1511)). A `case` over the address counts only to the end of the block it stands in, and only if its default arm always exits. An `exit` under a condition, in a text or in a comment counted before.
 - **Shell: `exec "$dir/tool" "$@"` is no longer a command injection** ([#1457](https://github.com/Nox-HQ/nox/issues/1457)). A quoted argument of a program the script names stays one word. Unquoted arguments, an argument used as the program, and those of `bash -c`, `env`, `ssh` and the like are reported as before.
+- **The Homebrew instructions name nox in full**: `brew install --cask felixgeelhaar/tap/nox`. Homebrew now refuses a short name from a tap it doesn't trust yet, and `brew install nox`, as the editor guides had it, installs another program of that name.
 
 ## [1.75.0] - 2026-12-26
 

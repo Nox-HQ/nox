@@ -210,7 +210,7 @@ auth-source capture, OSV remediation, baseline-via-VEX, pre-commit
 hook, GitHub Action, code-scanning integration. All on one binary,
 all offline-capable, all open-source under Apache 2.0."**
 
-**"`brew install felixgeelhaar/tap/nox` to start. Repo and docs at
+**"`brew install --cask felixgeelhaar/tap/nox` to start. Repo and docs at
 github.com/nox-hq/nox. Issues and PRs welcome."**
 
 *Show the GitHub repo's README briefly, then fade.*
@@ -223,7 +223,7 @@ github.com/nox-hq/nox. Issues and PRs welcome."**
 
 - nox logo
 - `github.com/nox-hq/nox`
-- `brew install felixgeelhaar/tap/nox`
+- `brew install --cask felixgeelhaar/tap/nox`
 
 ---
 

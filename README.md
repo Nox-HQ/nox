@@ -47,7 +47,7 @@ Install and scan a project in under a minute:
 
 ```bash
 # Install
-brew tap felixgeelhaar/tap && brew install nox
+brew install --cask felixgeelhaar/tap/nox
 # or with Go: see Installation below
 
 # Scan the current directory
@@ -138,8 +138,7 @@ nox lsp    # spoken by the editor extension; not run by hand
 ### Homebrew (macOS/Linux)
 
 ```bash
-brew tap felixgeelhaar/tap
-brew install nox
+brew install --cask felixgeelhaar/tap/nox
 ```
 
 ### Go
