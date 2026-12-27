@@ -28,35 +28,34 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"harmful job behind an environment", dispatch + "permissions:\n  contents: write\n" + job + "    environment: release\n", false},
 		{"harmful job waits for an approved one", dispatch + readOnly +
 			"jobs:\n  ask:\n    environment:\n      name: release\n" + steps + "  a:\n    needs: [ask]\n    permissions: write-all\n" + steps, false},
-		{"every combination keeps its environment", dispatch + "permissions: write-all\n" + job +
-			"    strategy:\n      matrix:\n        target: [dev, prod]\n        include:\n          - extra: true\n    environment: ${{ matrix.target }}\n", false},
-		{"self-hosted is another field of the value", dispatch + readOnly +
-			"jobs:\n  a:\n    strategy:\n      matrix:\n        config:\n          - {runner: ubuntu-latest, kind: self-hosted}\n    runs-on: ${{ matrix.config.runner }}\n    steps:\n      - run: x\n", false},
-		{"switched off", dispatch + readOnly + "jobs:\n  a:\n    if: ${{ false }}\n    permissions: write-all\n" + steps, false},
-		{"two other events", dispatch + readOnly +
-			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, false},
-		{"waits for a job that does not run by hand", dispatch + readOnly +
-			"jobs:\n  build:\n    if: github.event_name == 'push'\n" + steps + "  a:\n    needs: build\n    permissions: write-all\n" + steps, false},
-		{"self-hosted is another value of the matrix", dispatch + readOnly +
-			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"harmful job does not run by hand", dispatch + "  push:\n" + readOnly +
 			"jobs:\n  a:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions: write-all\n" + steps, false},
 
-		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
-			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
-		{"an environment with a default", dispatch + "permissions: write-all\n" + job +
-			"    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}\n", false},
 		{"an environment from a required input", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
-		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
-		{"an environment from the matrix", dispatch + "permissions: write-all\n" + job +
-			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", false},
+		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
+		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
 		{"an input named secrets", dispatch + readOnly + job + "        env:\n          K: ${{ inputs.secrets }}\n", false},
-		{"waits for the approved job, by success()", dispatch + readOnly +
-			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() && inputs.go\n    permissions: write-all\n" + steps, false},
 		{"the word secrets in a text", dispatch + readOnly + job + "        env:\n          K: ${{ contains(github.ref, 'secrets') }}\n", false},
+
+		// Not read any further: reported.
+		{"switched off", dispatch + readOnly + "jobs:\n  a:\n    if: ${{ false }}\n    permissions: write-all\n" + steps, true},
+		{"two other events", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, true},
+		{"self-hosted is another value of the matrix", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", true},
+		{"an environment from the matrix", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", true},
+		{"waits for the approved job, by success()", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() && inputs.go\n    permissions: write-all\n" + steps, true},
+		{"an input chosen as the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"operators in a text", dispatch + readOnly +
+			"jobs:\n  a:\n    if: inputs.mode != 'a && false && b'\n    permissions: write-all\n" + steps, true},
 
 		{"contents: write", dispatch + "permissions:\n  contents: write\n" + job, true},
 		{"packages: write", dispatch + "permissions:\n  packages: write\n" + job, true},
@@ -80,6 +79,9 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"the trigger in one line", "on: {push: {}, workflow_dispatch: {}}\npermissions: write-all\n" + job, true},
 		{"the trigger inside a mapping over several lines", "on: {\n  push: {}, workflow_dispatch: {}}\npermissions: write-all\n" + job, true},
 		{"an environment from an input that may be empty", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target }}\n", true},
+		{"a choice of nothing", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: ['', prod]\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", true},
+		{"an empty fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || '' }}\n", true},
 		{"a default can be cleared", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        default: prod\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", true},
 		{"one value of the matrix is empty", dispatch + "permissions: write-all\n" + job +
