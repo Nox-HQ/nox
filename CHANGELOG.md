@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **IAC-013 rates a reusable workflow of the repository's own organisation as medium** ([#1281](https://github.com/Nox-HQ/nox/issues/1281)). Only people the organisation already trusts can move that branch or tag; the finding says so. nox knows the organisation by the remote `origin` on github.com. Workflows of others, actions, and a repository without that remote stay high.
+- **`slsa-framework` is no longer trusted as a whole** ([#1281](https://github.com/Nox-HQ/nox/issues/1281)). Only the builders and generators of `slsa-github-generator` at a release tag such as `@v2.1.0` are left out, because they have to be called that way. `@main`, `@v2` and the organisation's other workflows and actions are reported now.
+- **`nox model` leaves out infrastructure in example, demo, documentation and test files** ([#1258](https://github.com/Nox-HQ/nox/issues/1258)). It was counted as part of the system and opened cells in the summary. *What nox cannot see* names the files. The findings themselves stay in the report.
+
+### Fixed
+
+- **Files encrypted with `rage` or to a YubiKey are recognised as ciphertext** ([#1288](https://github.com/Nox-HQ/nox/issues/1288)). The extra stanza `rage` writes and the `piv-p256` stanza of `age-plugin-yubikey` led to SEC-161 and SEC-162.
+
 ## [1.75.2] - 2026-12-27
 
 ### Fixed

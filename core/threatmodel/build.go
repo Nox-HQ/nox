@@ -77,11 +77,18 @@ type builder struct {
 	infraPerFile map[string]int
 	// resources are the inventory's elements by file, in declaration order.
 	resources map[string][]*elem
+	// notDeployed are the example, demo, documentation and test files whose
+	// infrastructure the model leaves out.
+	notDeployed map[string]bool
 }
 
 func newBuilder(in Input) *builder {
-	b := &builder{in: in, elems: map[string]*elem{}, flows: map[string]*Flow{}, infraPerFile: map[string]int{}, resources: map[string][]*elem{}}
+	b := &builder{in: in, elems: map[string]*elem{}, flows: map[string]*Flow{}, infraPerFile: map[string]int{}, resources: map[string][]*elem{}, notDeployed: map[string]bool{}}
 	for _, f := range in.Report.Findings {
+		if _, ok := iacRules[f.RuleID]; ok && infra.NotDeployed(f.Location.FilePath) {
+			b.notDeployed[f.Location.FilePath] = true
+			continue // about an example, not about the system
+		}
 		if f.Status.IsActive() {
 			b.active = append(b.active, f)
 		} else {

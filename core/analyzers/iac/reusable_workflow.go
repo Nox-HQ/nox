@@ -37,7 +37,7 @@ func decideSecretsInherit(in []findings.Finding, content []byte, drop refuteFunc
 			drop(f, why)
 			continue
 		}
-		f.Metadata = withMeta(f.Metadata, "called_workflow", uses)
+		f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, uses)
 		out = append(out, f)
 	}
 	return out
@@ -87,3 +87,41 @@ func withMeta(m map[string]string, key, value string) map[string]string {
 	m[key] = value
 	return m
 }
+
+// slsaBuilderRe is a builder or generator of slsa-github-generator at a release
+// tag. Those must be called by tag: the builder reads its own identity from the
+// ref, so a SHA pin fails provenance generation (slsa-github-generator's README,
+// slsa-framework/slsa-verifier#12). Its branches, and the organisation's other
+// repositories, are like anybody else's (#1281).
+var slsaBuilderRe = regexp.MustCompile(`(?i)^slsa-framework/slsa-github-generator/\.github/workflows/(?:builder|generator)_[\w-]+\.ya?ml@v\d+\.\d+\.\d+(?:-[\w.]+)?$`)
+
+// reusableRefRe is a call of another repository's workflow.
+var reusableRefRe = regexp.MustCompile(`(?i)uses:\s*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#]+@[^\s"'#]+)`)
+
+// refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
+// names the called workflow on the others, for the scan to compare its owner with
+// the repository's (core/own_workflows.go).
+func refineReusableCalls(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, "IAC-013") {
+		return in
+	}
+	lines := strings.Split(string(content), "\n")
+	out := in[:0]
+	for _, f := range in {
+		if n := f.Location.StartLine; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) {
+			if m := reusableRefRe.FindStringSubmatch(lines[n-1]); len(m) == 2 {
+				if slsaBuilderRe.MatchString(m[1]) {
+					drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
+					continue
+				}
+				f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, m[1])
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// CalledWorkflowKey is the metadata that names a reusable workflow called at a ref
+// its owner can move.
+const CalledWorkflowKey = "called_workflow"

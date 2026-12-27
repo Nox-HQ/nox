@@ -19,6 +19,11 @@ func TestIAC013MatchesReusableWorkflowRefs(t *testing.T) {
 		{"first-party subdirectory stays allowlisted", "github/codeql-action/init@v3", false},
 		// Upstream requires a tag: a SHA pin breaks the builder's own check.
 		{"SLSA generator must be called by tag", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0", false},
+		{"SLSA builder by tag", "slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0", false},
+		{"SLSA generator on a branch", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@main", true},
+		{"SLSA generator at a major tag, which moves", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2", true},
+		{"another workflow of slsa-framework", "slsa-framework/other/.github/workflows/x.yml@v1.0.0", true},
+		{"an action of slsa-framework", "slsa-framework/slsa-verifier/actions/installer@main", true},
 		{"local reusable workflow", "./.github/workflows/x.yml", false},
 	}
 	for _, tt := range tests {
