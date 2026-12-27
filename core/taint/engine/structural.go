@@ -100,6 +100,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
+	attachCheckScopes(units, checkScopesFor(lang, content))
 	return units
 }
 
@@ -167,6 +168,9 @@ func toStatement(d *stmtDraft) taint.Statement {
 				PromptHasStaticSystem: a.promptStaticSystem,
 			}
 		}
+	}
+	if d.isReturn || len(d.returns) > 0 {
+		st.Returned = d.value
 	}
 	return st
 }
@@ -254,7 +258,7 @@ type taintInfo struct {
 	cleared map[taint.VulnClass]bool
 	// checkedAt is, for a class cleared by a check that follows a canonicalizer,
 	// the line of that check.
-	checkedAt map[taint.VulnClass]int
+	checkedAt map[taint.VulnClass][]lineSpan
 	// via is the nearest-caller-first chain of local helper functions whose
 	// summaries carried this taint (empty for a directly-assigned source). It
 	// feeds Flow.Via so a cross-function finding can name the path.
@@ -276,6 +280,9 @@ type taintInfo struct {
 // state (for summary observation), and the variables returned by the unit.
 type passResult struct {
 	flows []taint.Flow
+	// chains holds, at the index of a flow that starts at a parameter and goes
+	// through calls, how it gets to its sink; see sinkWay.
+	chains []*sinkWay
 	// suppressed are the flows the pass refused to report, with the reason.
 	// They are the refutations this engine performs and used to discard — see
 	// taint.Suppression.
@@ -285,6 +292,8 @@ type passResult struct {
 	// returnedAs is the state each entry of returned had at its return; the zero
 	// value if it carried no taint there.
 	returnedAs []taintInfo
+	// returnedClean are the classes that calls in the return itself clear the entry of.
+	returnedClean []map[taint.VulnClass]bool
 	// returnedParsed are the returned variables a return statement parses
 	// into an object (`return mapper.readValue(v, T.class)`): see parsesWhole.
 	returnedParsed map[string]bool
@@ -380,6 +389,8 @@ func (e *StructuralEngine) forwardPass(
 		tainted[k] = cloneTaintInfo(v)
 	}
 	var flows []taint.Flow
+	var returnedClean []map[taint.VulnClass]bool
+	var chains []*sinkWay
 	var suppressed []taint.Suppression
 	var returned []string
 	var returnedAs []taintInfo
@@ -508,7 +519,7 @@ func (e *StructuralEngine) forwardPass(
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
 				}
-				if onlyBesidePath(&sink, info, v) {
+				if op, isInline := inline[v]; onlyBesidePath(&sink, info, v) || isInline && optionBesidePath(&sink, info, op.slot) {
 					continue // the name offered for a download, its type
 				}
 				ti, isTainted := tainted[v]
@@ -522,7 +533,7 @@ func (e *StructuralEngine) forwardPass(
 				if !isTainted {
 					continue
 				}
-				if ti.cleared[sink.VulnClass] || ti.src.Excludes(sink.VulnClass) {
+				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
 					// Sanitized for this exact class by a prior assignment, or a
 					// class this source's value cannot reach at all.
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
@@ -590,7 +601,11 @@ func (e *StructuralEngine) forwardPass(
 		//    summary says a tainted argument reaches a sink inside it emits a
 		//    cross-function flow. Only when summary resolution is enabled.
 		if summaries != nil {
-			flows = append(flows, e.interprocSinkFlows(lang, unit, st, tainted, summaries)...)
+			through, how := e.interprocSinkFlows(lang, unit, st, tainted, summaries)
+			if len(through) > 0 {
+				chains = append(append(chains, make([]*sinkWay, len(flows)-len(chains))...), how...)
+				flows = append(flows, through...)
+			}
 		}
 
 		// 3) Record returned variables (for summary observation). A return never
@@ -599,12 +614,24 @@ func (e *StructuralEngine) forwardPass(
 			returned = append(returned, st.Returns...)
 			for _, v := range st.Returns {
 				at := cloneTaintInfo(tainted[v])
-				for class, line := range at.checkedAt {
-					if line > st.Line {
-						delete(at.cleared, class) // the check comes after this return
+				for class := range at.checkedAt {
+					if !at.clears(class, st.Line) {
+						delete(at.cleared, class) // checked after this return, or in a branch above it
 					}
 				}
 				returnedAs = append(returnedAs, at)
+				var clean map[taint.VulnClass]bool
+				if expr := st.Returned; strings.Contains(expr, "(") {
+					for _, class := range allVulnClasses {
+						if e.everyMentionCleaned(lang, expr, v, class) {
+							if clean == nil {
+								clean = map[taint.VulnClass]bool{}
+							}
+							clean[class] = true
+						}
+					}
+				}
+				returnedClean = append(returnedClean, clean)
 				if parsesWhole(st.Expr, v) {
 					if returnedParsed == nil {
 						returnedParsed = map[string]bool{}
@@ -649,6 +676,9 @@ func (e *StructuralEngine) forwardPass(
 		// sanitizer wrapping the source on this same line clears its classes.
 		if src, ok := e.resolveSource(lang, st); ok {
 			cleared := e.bindingCleared(lang, st.Expr)
+			for class := range e.helperBindingCleared(lang, st.Expr, summaries) {
+				cleared[class] = true
+			}
 			// bindingCleared reasons about the RHS EXPRESSION: it clears only the
 			// classes cleared on every path from the expression root to a source,
 			// which is what distinguishes `int(src())` from `int(src()) + src()`
@@ -672,8 +702,8 @@ func (e *StructuralEngine) forwardPass(
 					}
 				}
 			}
-			checkedAt := map[taint.VulnClass]int{}
-			checked.admit(cleared, checkedAt, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
+			checkedAt := map[taint.VulnClass][]lineSpan{}
+			checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, e.partialClasses(lang, st.Calls))
 			setTaint(taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)})
 			continue
 		}
@@ -704,7 +734,9 @@ func (e *StructuralEngine) forwardPass(
 		// Does the RHS read any tainted variable? If so, propagate — carrying the
 		// most-recently-introduced source and its cleared set.
 		var carried *taintInfo
-		first, handed, beside := "", handsOn(st.Calls), newBesideView(lang, st)
+		// A canonicalizer hands the path on: realpath(p) is still p.
+		canonical := e.partialClasses(lang, st.Calls)
+		first, handed, beside := "", handsOn(st.Calls) || len(canonical) > 0, newBesideView(lang, st)
 		for _, v := range sortedReads(st.Reads) {
 			ti, ok := tainted[v]
 			if !ok {
@@ -735,6 +767,8 @@ func (e *StructuralEngine) forwardPass(
 		for k, v := range carried.cleared {
 			cleared[k] = v
 		}
+		checkedAt := map[taint.VulnClass][]lineSpan{}
+		maps.Copy(checkedAt, carried.checkedAt)
 		// Every other tainted value whose text goes in as well counts: the result is
 		// clean only of what all of them are, and handed on if one is. A call's result,
 		// such as a row found by a value, is not that value and does not (#1445).
@@ -745,6 +779,12 @@ func (e *StructuralEngine) forwardPass(
 			}
 			carried.throughCall = false
 			maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return !ti.cleared[c] })
+			for class, spans := range ti.checkedAt {
+				if a, ok := checkedAt[class]; ok {
+					spans = both(a, spans)
+				}
+				checkedAt[class] = spans
+			}
 		}
 		// An HTML decoder in the statement undoes an escaper beside it
 		// (decodeForHTML(encodeForHTML(p))): XSS stays.
@@ -755,16 +795,15 @@ func (e *StructuralEngine) forwardPass(
 					continue
 				}
 				cleared[class] = true
+				delete(checkedAt, class) // cleaned, not only checked
 			}
 		}
-		checkedAt := map[taint.VulnClass]int{}
-		maps.Copy(checkedAt, carried.checkedAt)
-		checked.admit(cleared, checkedAt, st.Assigns, st.Line, e.partialClasses(lang, st.Calls))
+		checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, canonical)
 		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, checkedAt: checkedAt, via: carried.via,
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedParsed: returnedParsed}
+	return passResult{flows: flows, chains: chains, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -772,8 +811,9 @@ func (e *StructuralEngine) forwardPass(
 // inside the helper. It maps each positional argument to the callee parameter of
 // the same index, and suppresses the flow when the helper sanitized that
 // parameter for the sink's class.
-func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) []taint.Flow {
+func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
 	var out []taint.Flow
+	var chains []*sinkWay
 	for _, rawCall := range sortedReads(st.Calls) {
 		sum := resolveLocalCallee(rawCall, summaries)
 		if sum == nil || len(sum.sinksArg) == 0 {
@@ -805,24 +845,41 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 					if as.sink.VulnClass == taint.VulnNoSQLInjection && !nosqlValue(lang, unit, op.ti) {
 						continue // the caller passes a string, or nothing the client sent
 					}
-					if op.ti.cleared[as.sink.VulnClass] || op.ti.src.Excludes(as.sink.VulnClass) {
+					if op.ti.clearsSink(&as.sink, st.Line) || op.ti.src.Excludes(as.sink.VulnClass) {
 						continue // caller already sanitized for this class, or the source's value cannot reach it
 					}
-					if cls := sum.sanitizesClass[argIdx]; cls[as.sink.VulnClass] {
-						continue // helper sanitizes this parameter for this class
+					if buildsPath[as.sink.Call] && sum.sanitizesClass[argIdx][as.sink.VulnClass] {
+						continue // the function builds a path and checks it before it returns
 					}
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {
 						continue // the argument itself is wrapped: helper(escape(x))
 					}
-					via := append(append([]string(nil), op.ti.via...), sum.name)
-					via = append(via, as.via...)
+					if op.ti.src.Kind == SourceParameter && as.chain != nil && as.chain.calls >= maxWay {
+						continue
+					}
+					chain := &sinkWay{
+						calls: 1,
+						via:   append(append([]string(nil), op.ti.via...), sum.name),
+						step:  &taint.CallStep{File: unit.FilePath, Line: st.Line, Func: stepFunc(unit)},
+						next:  as.chain,
+					}
+					if as.chain != nil {
+						chain.calls += as.chain.calls
+					}
 					// Reported at the sink, inside the function that reaches
 					// it (ADR 0007); this call is the first step of the path.
 					sinkFile, sinkLine, sinkFn := as.file, as.line, as.fn
 					if sinkLine == 0 {
 						sinkFile, sinkLine, sinkFn = unit.FilePath, st.Line, unit.FuncName
 					}
-					path := append([]taint.CallStep{{File: unit.FilePath, Line: st.Line, Func: stepFunc(unit)}}, as.path...)
+					// Written out for what is reported; a summary shares the callee's.
+					var via []string
+					var path []taint.CallStep
+					if op.ti.src.Kind != SourceParameter {
+						via, path = chain.written()
+						chain = nil
+					}
+					chains = append(chains, chain)
 					srcFile := op.ti.srcFile
 					if srcFile == "" {
 						srcFile = unit.FilePath
@@ -852,7 +909,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 			}
 		}
 	}
-	return out
+	return out, chains
 }
 
 // argSinkAt is one sink a helper's parameter reaches: where it is and which
@@ -1961,7 +2018,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		"getForEntity", "getForObject", "postForEntity", "postForObject", "postForLocation",
 		"patchForObject", "headForHeaders", "optionsForAllow", "restTemplate.exchange",
 		"client.target", "newClient.target", "HttpClient.create", "Jsoup.connect",
-		"HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead",
+		"HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead", "build.target",
 		// Java expression languages and Handlebars: the expression or template
 		// is the first argument. The context, root or variable map after it is
 		// data the expression reads, never parsed.
@@ -2253,9 +2310,18 @@ func weakMerge(old, updated taintInfo) taintInfo {
 		}
 	}
 	merged.cleared = cleared
-	merged.checkedAt = map[taint.VulnClass]int{}
+	merged.checkedAt = map[taint.VulnClass][]lineSpan{}
 	for class := range cleared {
-		merged.checkedAt[class] = max(old.checkedAt[class], updated.checkedAt[class])
+		a, inOld := old.checkedAt[class]
+		b, inNew := updated.checkedAt[class]
+		switch {
+		case inOld && inNew:
+			merged.checkedAt[class] = both(a, b)
+		case inOld:
+			merged.checkedAt[class] = a
+		case inNew:
+			merged.checkedAt[class] = b
+		}
 	}
 	// Either value may be the one that reaches the sink; the one built into
 	// SQL text is.
@@ -2368,9 +2434,12 @@ var sinkValueKeyword = map[string][]string{
 // besidePath are the named arguments of a call that sends a file which don't choose
 // the file: the name offered for the download, its type and how it is shown, in Flask's
 // send_file. An argument not listed here still counts.
+var rubyOption = regexp.MustCompile(`^\s*(\w+):\s`)
+
 var besidePath = map[string]map[string]bool{
 	"send_file": {
 		"download_name": true, "attachment_filename": true, "mimetype": true, "as_attachment": true,
+		"filename": true, "type": true, "disposition": true, // Rails
 	},
 }
 
@@ -2382,12 +2451,16 @@ func onlyBesidePath(sink *taint.Sink, info taint.SinkArgInfo, name string) bool 
 	if beside == nil {
 		return false
 	}
-	for _, slot := range info.PositionalVars {
-		if slices.Contains(slot, name) {
+	found := false
+	for i, slot := range info.PositionalVars {
+		if !slices.Contains(slot, name) {
+			continue
+		}
+		if !optionBesidePath(sink, info, i) {
 			return false
 		}
+		found = true
 	}
-	found := false
 	for kw, vars := range info.KeywordVars {
 		if slices.Contains(vars, name) {
 			if !beside[kw] {
@@ -2397,6 +2470,16 @@ func onlyBesidePath(sink *taint.Sink, info taint.SinkArgInfo, name string) bool 
 		}
 	}
 	return found
+}
+
+// optionBesidePath reports whether the argument in a slot is a Ruby option, which is read
+// as positional, that chooses no file: `filename: params[:name]`.
+func optionBesidePath(sink *taint.Sink, info taint.SinkArgInfo, slot int) bool {
+	if slot < 0 || slot >= len(info.PositionalArgs) {
+		return false
+	}
+	m := rubyOption.FindStringSubmatch(info.PositionalArgs[slot])
+	return len(m) > 1 && besidePath[sink.Call][m[1]]
 }
 
 // keywordValue reports whether the call passes the sink's value slot by name,

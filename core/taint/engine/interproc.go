@@ -57,16 +57,14 @@ import (
 // RuleID/CWE/VulnClass, and the intermediate function chain that leads to it.
 type argSink struct {
 	sink taint.Sink
-	// via is the chain of local functions between the summarized function and the
-	// sink, nearest-caller first. Empty when the sink is directly in the body.
-	via []string
+	// chain is the local functions and the calls between the summarized function
+	// and the sink (ADR 0007: reported at the sink), nil when it is in the body.
+	chain *sinkWay
 	// file, line and fn locate the sink statement itself, which may be in a
-	// helper several calls down or another file; path is the calls from the
-	// summarized function to it (ADR 0007: reported at the sink).
+	// helper several calls down or another file.
 	file string
 	line int
 	fn   string
-	path []taint.CallStep
 	// parsed: the sink is reached by an object the function parsed from
 	// the parameter's text (taint.Flow.WholeParsed).
 	parsed bool
@@ -98,6 +96,44 @@ type funcSummary struct {
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
 	returnsSource *taintInfo
+}
+
+// sinkWay is the way from a function to a sink through the calls between: a list in
+// which each caller adds one entry in front and shares the rest. Summaries are computed
+// again in every round, and a copy of the whole way for each sink in each of them made a
+// long chain of calls take minutes.
+type sinkWay struct {
+	via  []string        // the functions, nearest caller first
+	step *taint.CallStep // the call; nil in the function the sink is in
+	next *sinkWay
+	// calls is how many calls the way has.
+	calls int
+}
+
+// maxWay is the most calls on the way to a sink that a summary holds. Without a bound,
+// each function of a chain would hold the sinks of all below it.
+const maxWay = 64
+
+// written returns the chain as a flow carries it.
+func (c *sinkWay) written() (via []string, path []taint.CallStep) {
+	for ; c != nil; c = c.next {
+		via = append(via, c.via...)
+		if c.step != nil {
+			path = append(path, *c.step)
+		}
+	}
+	return via, path
+}
+
+// chain is how the flow at i gets to its sink, nil when that is in the function itself.
+func (r *passResult) chain(i int) *sinkWay {
+	if i < len(r.chains) && r.chains[i] != nil {
+		return r.chains[i]
+	}
+	if via := r.flows[i].Via; len(via) > 0 {
+		return &sinkWay{via: via}
+	}
+	return nil
 }
 
 // newFuncSummary returns an empty summary for name.
@@ -282,7 +318,7 @@ func (e *StructuralEngine) paramSQLFlows(lang string, units []taint.Unit, summar
 				f := res.flows[j]
 				k := sinkAt{f.SinkLine, f.Sink.RuleID}
 				if f.Sink.VulnClass != taint.VulnSQLInjection || f.Source.Kind != SourceParameter ||
-					f.Source.Call != u.FuncName+":"+param || len(f.Via) > 0 || !f.SQLBuilt ||
+					f.Source.Call != u.FuncName+":"+param || res.chain(j) != nil || !f.SQLBuilt ||
 					atSink[k] || throughFn[u.FuncName+"\x00"+f.Sink.RuleID] {
 					continue
 				}
@@ -346,14 +382,12 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 	for i := range units {
 		last[i] = summaries[units[i].FuncName]
 	}
+	order := calleesFirst(units, summaries)
 	var changing map[string]bool
 	for iter := 0; iter < maxFixpointIterations; iter++ {
 		changing = map[string]bool{}
-		for i := range units {
+		for _, i := range order {
 			u := &units[i]
-			if u.FuncName == "" {
-				continue
-			}
 			next := e.summarize(lang, u, summaries)
 			if unsure[u.FuncName] {
 				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
@@ -371,6 +405,41 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 		}
 	}
 	return changing
+}
+
+// calleesFirst is the order in which one round settles most summaries: a function after
+// those it calls. Functions of one name stay together, in the order of the file. In file
+// order a chain of calls, written from the top down, needed a round for each call in it.
+func calleesFirst(units []taint.Unit, summaries map[string]*funcSummary) []int {
+	named := map[string][]int{}
+	for i := range units {
+		if name := units[i].FuncName; name != "" {
+			named[name] = append(named[name], i)
+		}
+	}
+	order := make([]int, 0, len(units))
+	seen := make(map[string]bool, len(named))
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, i := range named[name] {
+			for j := range units[i].Stmts {
+				for _, call := range units[i].Stmts[j].Calls {
+					if sum := resolveLocalCallee(call, summaries); sum != nil {
+						visit(sum.name)
+					}
+				}
+			}
+		}
+		order = append(order, named[name]...)
+	}
+	for i := range units {
+		visit(units[i].FuncName)
+	}
+	return order
 }
 
 // withCallers returns the named functions and every function of units that
@@ -435,6 +504,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
 
+		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
 			f := &res.flows[fi]
 			// The flow is this parameter's when the seed is its source. Its
@@ -458,7 +528,13 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			if f.SourceVar != param && f.ThroughCall && !f.WholeParsed {
 				continue
 			}
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
+			// A caller takes the first way to a sink; another adds nothing.
+			same := sinkSeen{argSinkAt{file: f.FilePath, rule: f.Sink.RuleID, line: f.SinkLine}, f.Sink.Call, f.Sink.VulnClass, f.WholeParsed}
+			if held[same] {
+				continue
+			}
+			held[same] = true
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set
@@ -479,9 +555,9 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			// Classes the value was sanitized for on the way to every return: one
 			// path that returns it raw leaves the caller with a raw value (#1408).
 			cls := map[taint.VulnClass]bool{}
-			for c, v := range ti.cleared {
-				if (cleared == nil || cleared[c]) && (!own(last) || last.cleared[c]) {
-					cls[c] = v
+			for _, c := range allVulnClasses {
+				if (cleared == nil || cleared[c]) && (res.returnedClean[i][c] || ti.cleared[c] && (!own(last) || last.cleared[c])) {
+					cls[c] = true
 				}
 			}
 			cleared = cls
@@ -491,6 +567,14 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		}
 	}
 	return sum
+}
+
+// sinkSeen is a sink as a caller of the summary tells it from another.
+type sinkSeen struct {
+	at     argSinkAt
+	call   string
+	class  taint.VulnClass
+	parsed bool
 }
 
 // summaryEqual reports whether two summaries are equivalent, so the fixpoint

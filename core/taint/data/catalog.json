@@ -4383,6 +4383,12 @@
       ],
       "sinks": [
         {
+          "call": "build.target",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
           "call": "xpath_object.evaluate",
           "vuln_class": "xpath_injection",
           "cwe": "CWE-643",
