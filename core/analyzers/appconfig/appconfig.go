@@ -67,6 +67,9 @@ type pattern struct {
 	// contains: a nimbus SignedJWT.parse is unverified only in a file that
 	// never calls verify.
 	unless *regexp.Regexp
+	// notWhen, when set, looks at the code around a match (its offset in the
+	// file) and says that this use is the safe one.
+	notWhen func(content []byte, off int) bool
 }
 
 const nearWindow = 300
@@ -190,7 +193,7 @@ var builtin = []rule{
 			// nimbus parses without verifying; the signature is checked only by
 			// verify(verifier) or a JWTProcessor.
 			{langs: java, need: "SignedJWT|JWTParser|PlainJWT", re: regexp.MustCompile(`\b(?:SignedJWT|JWTParser|PlainJWT)\s*\.\s*parse\s*\(`), unless: regexp.MustCompile(`\.\s*verify\s*\(|JWTProcessor\b|\.\s*process\s*\(`)},
-			{langs: goL, need: "ParseUnverified", re: regexp.MustCompile(`\.\s*ParseUnverified\s*\(`)},
+			{langs: goL, need: "ParseUnverified", re: regexp.MustCompile(`\.\s*ParseUnverified\s*\(`), notWhen: readsOnlyKeyHeader},
 		},
 	},
 }
@@ -377,6 +380,9 @@ func rulePatternFindings(path string, lang lexctx.Lang, content []byte) (out []f
 					continue // in a comment or a string
 				}
 				if p.near != "" && !bytes.Contains(content[max(0, start-nearWindow):min(len(content), start+nearWindow)], []byte(p.near)) {
+					continue
+				}
+				if p.notWhen != nil && p.notWhen(content, start) {
 					continue
 				}
 				line := lexctx.LineForOffset(content, start)

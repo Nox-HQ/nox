@@ -159,6 +159,9 @@ func scanTLSOff(path string, content []byte) []findings.Finding {
 	}
 	for _, p := range pats {
 		for _, m := range p.re.FindAllStringIndex(code, -1) {
+			if lang == lexctx.LangPython && contextStaysLocal(content, code, m[0]) {
+				continue
+			}
 			add(m[0], p.what, findings.ConfidenceHigh)
 		}
 	}
