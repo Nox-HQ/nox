@@ -10,6 +10,14 @@ import (
 
 const finalOnDistroless = "\nFROM gcr.io/distroless/static\nCOPY --from=build /app /app\nENTRYPOINT [\"/app\"]\n"
 
+func manyBases(n int, body string) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "FROM alpine:3.19 AS base-%d\n%s", i, body)
+	}
+	return b.String()
+}
+
 // #1557: only the final stage, and the stages it is built FROM, become the
 // image. IAC-121, IAC-122 and IAC-124 judge those, and point to the final FROM.
 func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
@@ -35,9 +43,12 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a variable that fits no stage", "FROM golang:1.27 AS build\n" + all + "FROM base-${TARGETARCH}\nRUN true\n", 5},
 		{"one of the stages the build chooses among lacks them", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS base-arm64\nRUN true\n" +
 			"FROM base-${TARGETARCH}\nRUN true\n", 7},
-		{"more stages to choose from than nox tells apart", strings.Repeat("FROM alpine:3.19 AS base-x\n"+all, 17) + "FROM base-${N}\nRUN true\n", 69},
+		{"more stages to choose from than nox tells apart", manyBases(17, all) + "FROM base-${N}\nRUN true\n", 69},
 		{"an ARG made of another", "ARG FLAVOUR=full\nARG BASE=$FLAVOUR\nFROM alpine:3.19 AS full\n" + all +
 			"FROM alpine:3.19 AS slim\nFROM ${BASE:-slim}\nRUN true\n", 0},
+		{"a word for an ARG that is set", "ARG BASE=full\nFROM alpine:3.19 AS full\n" + all + "FROM alpine:3.19 AS slim\nFROM ${BASE:+slim}\nRUN true\n", 7},
+		{"a name that is no text", "FROM alpine:3.19 AS a\n" + all + "FROM $BASE\xff\nRUN true\n", 0},
+		{"a tab before a heredoc", "FROM alpine:3.19\nCOPY\t<<EOF /file\n" + all + "EOF\n", 1},
 		{"a heredoc in quotes is text", "FROM alpine:3.19 AS build\n" + all + "RUN echo 'example <<EOF'\nFROM scratch\nCOPY <<EOF /file\nx\nEOF\n", 6},
 		{"a comment is no instruction", "FROM alpine:3.19\n# USER 1000\n# HEALTHCHECK CMD true\n# LABEL maintainer=team\n", 1},
 		{"a heredoc's FROM starts no stage", "FROM alpine:3.19\nRUN <<EOF psql\nSELECT 1\nFROM users;\nEOF\n" + all, 0},
@@ -109,6 +120,14 @@ func TestASmallDockerfileStaysSmall(t *testing.T) {
 		if i > 0 && i < 60 {
 			fmt.Fprintf(&args, "ARG A%d=${A%d}${A%d}\n", i, i-1, i-1)
 		}
+	}
+	var row strings.Builder
+	row.WriteString("FROM alpine:3.19 AS r0\nUSER 1000\n")
+	for i := 1; i < 20000; i++ {
+		fmt.Fprintf(&row, "FROM r%d AS r%d\n", i-1, i)
+	}
+	if texts := finalImageTexts([]byte(row.String())); len(texts) != 1 || !strings.Contains(string(texts[0]), "\nUSER 1000\n") {
+		t.Error("the USER of the first stage is not inherited along the row")
 	}
 	if n := len(finalImageTexts([]byte(stages.String() + "FROM ${BASE}\n"))); n > maxImages {
 		t.Errorf("%d images told apart, want at most %d", n, maxImages)

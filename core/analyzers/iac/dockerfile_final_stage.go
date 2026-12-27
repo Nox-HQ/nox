@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -93,22 +94,29 @@ func finalImageTexts(content []byte) [][]byte {
 	final := len(stages) - 1
 	var texts [][]byte
 	for _, chain := range finalStageChains(lines, stages) {
+		in := make([]bool, len(stages))
+		for _, i := range chain {
+			in[i] = true
+		}
 		raw := strings.Split(string(content), "\n")
-		keep := make([]bool, len(raw))
+		kept, at := 0, -1 // the lines before kept are done; the stage read
+		blank := func(to int) {
+			for ; kept < min(to, len(raw)); kept++ {
+				raw[kept] = ""
+			}
+		}
 		for _, l := range lines {
-			at := stageAt(stages, l.line)
-			if at < 0 || !slices.Contains(chain, at) || (at != final && l.line == stages[at].line) {
+			from := at+1 < len(stages) && stages[at+1].line == l.line
+			if from {
+				at++
+			}
+			if at < 0 || !in[at] || from && at != final {
 				continue
 			}
-			for n := l.line; n <= l.end && n <= len(raw); n++ {
-				keep[n-1] = true
-			}
+			blank(l.line - 1)
+			kept = l.end
 		}
-		for i := range raw {
-			if !keep[i] {
-				raw[i] = ""
-			}
-		}
+		blank(len(raw))
 		texts = append(texts, []byte(strings.Join(raw, "\n")))
 	}
 	return texts
@@ -126,48 +134,66 @@ const maxImages = 16
 // lacks an instruction is then found also when the others have it.
 func finalStageChains(lines []logicalLine, stages []*dockerStage) [][]int {
 	args := globalArgs(lines, stages[0].line)
+	named := map[string][]int{} // the stages of each name, in order
+	for i, s := range stages {
+		if s.alias != "" {
+			named[strings.ToLower(s.alias)] = append(named[strings.ToLower(s.alias)], i)
+		}
+	}
 	var done [][]int
 	open := [][]int{{len(stages) - 1}}
 	for len(open) > 0 {
 		chain := open[0]
 		open = open[1:]
 		last := chain[len(chain)-1]
-		bases := earlierStages(stages[:last], stages[last].base, args)
-		if len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages {
+		bases := earlierStages(named, last, stages[last].base, args)
+		switch {
+		case len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages:
 			// Too many to tell apart: what they set is not taken for granted.
 			done = append(done, chain)
-			continue
-		}
-		for _, b := range bases {
-			open = append(open, append(slices.Clone(chain), b))
+		case len(bases) == 1:
+			open = append(open, append(chain, bases[0]))
+		default:
+			for _, b := range bases {
+				open = append(open, append(slices.Clone(chain), b))
+			}
 		}
 	}
 	return done
 }
 
-// earlierStages returns the stages a FROM can mean, none for an image.
-func earlierStages(earlier []*dockerStage, base string, args map[string]string) []int {
+// earlierStages returns the stages before stage number before that a FROM can
+// mean, none for an image.
+func earlierStages(named map[string][]int, before int, base string, args map[string]string) []int {
+	latest := func(of []int) (int, bool) {
+		i := sort.SearchInts(of, before)
+		return i - 1, i > 0
+	}
 	name, known := expandArgs(base, args)
 	if known {
-		if j := stageRef(earlier, name); j >= 0 {
-			return []int{j}
+		of := named[strings.ToLower(name)]
+		if i, ok := latest(of); ok {
+			return of[i : i+1]
 		}
 		return nil
 	}
 	var out []int
 	fits := namePattern(name)
-	for j, s := range earlier {
-		if s.alias != "" && fits.MatchString(s.alias) {
-			out = append(out, j)
+	for alias, of := range named {
+		if i, ok := latest(of); ok && fits.MatchString(alias) {
+			out = append(out, of[i])
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
 var (
 	dockerArgRe = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
-	// dockerVarRe: $NAME, ${NAME} and ${NAME:-default}.
-	dockerVarRe = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::-([^{}]*))?[^{}]*\})`)
+	// dockerVarRe: $NAME, ${NAME}, and a word for a variable that is unset
+	// (${NAME:-word}) or set (${NAME:+word}). ${NAME…} with another operator
+	// matches with the last group.
+	dockerVarRe = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:?[-+])([^{}]*))?([^{}]*)\})`)
 )
 
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
@@ -203,12 +229,18 @@ func expandArgs(s string, args map[string]string) (out string, known bool) {
 	size := len(s)
 	out = dockerVarRe.ReplaceAllStringFunc(s, func(v string) string {
 		m := dockerVarRe.FindStringSubmatch(v)
-		if value := args[m[1]+m[2]]; value != "" && size+len(value) <= maxArgText {
+		value, word := args[m[1]+m[2]], m[4]
+		switch {
+		case m[5] != "": // an operator nox does not read
+			value = ""
+		case strings.HasSuffix(m[3], "+") && value != "":
+			value = word
+		case strings.HasSuffix(m[3], "-") && value == "":
+			value = word
+		}
+		if value != "" && size+len(value) <= maxArgText {
 			size += len(value)
 			return value // with a $ left, it stays unknown
-		}
-		if m[3] != "" {
-			return m[3]
 		}
 		known = false
 		return v
@@ -218,6 +250,7 @@ func expandArgs(s string, args map[string]string) (out string, known bool) {
 
 // namePattern matches the stage names s can stand for, a variable being any text.
 func namePattern(s string) *regexp.Regexp {
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	last := 0
 	for _, loc := range dockerVarRe.FindAllStringIndex(s, -1) {

@@ -22,6 +22,16 @@ func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
 		if n := countRule(t, "all.yaml", other+"---\n"+hpa(metric), id); n != 1 {
 			t.Errorf("%s fired %d times on a schema beside an autoscaler, want 1", id, n)
 		}
+		beside := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec: {}\n  - kind: Report\n    metrics:\n      type: " + metric + "\n"
+		if n := countRule(t, "report.yaml", beside, id); n != 0 {
+			t.Errorf("%s fired %d times on another item of the list", id, n)
+		}
+		if n := countRule(t, "anchor.yaml", strings.Replace(hpa(metric), "kind: ", "kind: &k ", 1), id); n != 1 {
+			t.Errorf("%s fired %d times on a kind with an anchor, want 1", id, n)
+		}
+		if n := countRule(t, "templates/hpa.yaml", "{{- if .Values.hpa }}\n"+hpa(metric)+"{{- end }}\n", id); n != 1 {
+			t.Errorf("%s fired %d times in a template, want 1", id, n)
+		}
 		list := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec:\n      metrics:\n        - type: " + metric + "\n"
 		if n := countRule(t, "list.yaml", list, id); n != 1 {
 			t.Errorf("%s fired %d times on an autoscaler in a list, want 1", id, n)

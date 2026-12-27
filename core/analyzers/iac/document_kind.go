@@ -9,6 +9,8 @@ import (
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/rules/structural"
+	"gopkg.in/yaml.v3"
 )
 
 // A filename is a discovery hint. It is not evidence that a rule applies.
@@ -701,30 +703,42 @@ func dropRulesOutsideTheirDocumentKind(path string, in []findings.Finding, conte
 // spelled the same way (#1552).
 var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
 
-// autoscalerKind matches the kind also below a List's items, and in quotes.
-var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*["']?HorizontalPodAutoscaler\b`)
+// autoscalerKind is the kind where the file does not parse, as a template does
+// not.
+var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler\b`)
 
-// dropAutoscalerMetricsElsewhere drops their findings from a YAML document that
-// declares no autoscaler.
+// autoscalerLines returns the lines, first and last, of each mapping below n
+// whose kind is an autoscaler: a document, or one item of a List.
+func autoscalerLines(n *yaml.Node) [][2]int {
+	if n.Kind == yaml.MappingNode && scalar(mappingValue(n, "kind")) == "HorizontalPodAutoscaler" {
+		return [][2]int{{n.Line, maxLine(n)}}
+	}
+	var out [][2]int
+	for _, c := range n.Content {
+		out = append(out, autoscalerLines(c)...)
+	}
+	return out
+}
+
+// dropAutoscalerMetricsElsewhere drops their findings outside an autoscaler. In
+// a file that does not parse, one anywhere in it is enough.
 func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
 	if !hasAnyRule(in, autoscalerMetricRules...) {
 		return in
 	}
-	docs := splitYAMLDocuments(string(content))
+	docs, err := structural.Parse(content)
+	inFile := err != nil && autoscalerKind.Match(content)
+	var spans [][2]int
+	for _, doc := range docs {
+		spans = append(spans, autoscalerLines(doc)...)
+	}
 	declares := func(line int) bool {
-		for _, doc := range docs {
-			n := strings.Count(doc, "\n") + 2 // its lines, and the separator
-			if line <= n {
-				return autoscalerKind.Match([]byte(doc))
-			}
-			line -= n
-		}
-		return false
+		return inFile || slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= line && line <= s[1] })
 	}
 	out := in[:0]
 	for _, f := range in {
 		if slices.Contains(autoscalerMetricRules, f.RuleID) && !declares(f.Location.StartLine) {
-			drop(f, "the document declares no HorizontalPodAutoscaler, so its metrics key is not an autoscaler's")
+			drop(f, "the metrics key is not one of a HorizontalPodAutoscaler")
 			continue
 		}
 		out = append(out, f)

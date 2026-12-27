@@ -137,8 +137,13 @@ var heredocRe = regexp.MustCompile(`^\d*<<(-?)(?:"(\w[\w.-]*)"|'(\w[\w.-]*)'|(\w
 // a tab in front of one means that tabs before it do not count. A `<<` inside
 // quotes opens none.
 func heredocs(text string) []string {
-	word, args, _ := strings.Cut(strings.TrimSpace(text), " ")
-	switch strings.ToUpper(word) {
+	text = strings.TrimSpace(text)
+	at := strings.IndexAny(text, " \t")
+	if at < 0 {
+		return nil
+	}
+	args := text[at+1:]
+	switch strings.ToUpper(text[:at]) {
 	case "RUN", "COPY", "ADD":
 	default:
 		return nil
