@@ -28,6 +28,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"harmful job behind an environment", dispatch + "permissions:\n  contents: write\n" + job + "    environment: release\n", false},
 		{"harmful job waits for an approved one", dispatch + readOnly +
 			"jobs:\n  ask:\n    environment:\n      name: release\n" + steps + "  a:\n    needs: [ask]\n    permissions: write-all\n" + steps, false},
+		{"two other events", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, false},
+		{"waits for a job that does not run by hand", dispatch + readOnly +
+			"jobs:\n  build:\n    if: github.event_name == 'push'\n" + steps + "  a:\n    needs: build\n    permissions: write-all\n" + steps, false},
+		{"self-hosted is another value of the matrix", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"harmful job does not run by hand", dispatch + "  push:\n" + readOnly +
 			"jobs:\n  a:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions: write-all\n" + steps, false},
 
@@ -77,6 +83,14 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    strategy:\n      matrix:\n        include:\n          - target: prod\n          - os: linux\n    environment: ${{ matrix.target }}\n", true},
 		{"a self-hosted runner from the matrix", dispatch + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        runner: [ubuntu-latest, self-hosted]\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner from the matrix, in brackets", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        include:\n          - runner: self-hosted\n    runs-on: ${{ matrix['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"only one combination of the matrix has the environment", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        os: [linux, windows]\n        include:\n          - os: linux\n            target: prod\n    environment: ${{ matrix.target }}\n", true},
+		{"the event in capitals", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'WORKFLOW_DISPATCH'\n    permissions: write-all\n" + steps, true},
+		{"runs always, although the job it needs is left out", dispatch + readOnly +
+			"jobs:\n  build:\n    if: github.event_name == 'push'\n" + steps + "  a:\n    needs: build\n    if: always()\n    permissions: write-all\n" + steps, true},
 		{"success() is only one way", dispatch + readOnly +
 			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() || inputs.force\n    permissions: write-all\n" + steps, true},
 		{"the trigger in quotes", "on:\n  \"workflow_dispatch\":\npermissions: write-all\n" + job, true},

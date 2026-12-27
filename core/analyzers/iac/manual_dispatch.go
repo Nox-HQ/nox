@@ -115,17 +115,35 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 // unapprovedHarm returns the first job that can do harm without an approval,
 // and what it can do; "" when there is none.
 func (wf dispatchWorkflow) unapprovedHarm() (job, harm string) {
-	known := map[string]bool{}
+	approved, skipped := map[string]bool{}, map[string]bool{}
+	secretForAll := readsSecret(wf.env, map[*yaml.Node]bool{})
 	for _, name := range wf.names {
 		j := wf.jobs[name]
-		if skippedOnDispatch(scalar(mappingValue(j, "if"))) || wf.approved(name, known) {
+		if wf.skipped(name, skipped) || wf.approved(name, approved) {
 			continue
 		}
-		if why := wf.harm(j); why != "" {
+		if why := wf.harm(j, secretForAll); why != "" {
 			return name, why
 		}
 	}
 	return "", ""
+}
+
+// skipped reports whether a manual start leaves the job out: by its own if:, or
+// because it waits for a job that is left out. known is as in approved.
+func (wf dispatchWorkflow) skipped(name string, known map[string]bool) bool {
+	if answer, ok := known[name]; ok {
+		return answer
+	}
+	known[name] = false
+	j := wf.jobs[name]
+	if j == nil {
+		return false
+	}
+	cond := scalar(mappingValue(j, "if"))
+	known[name] = skippedOnDispatch(cond) || waitsForNeeds(cond) &&
+		slices.ContainsFunc(scalars(mappingValue(j, "needs")), func(need string) bool { return wf.skipped(need, known) })
+	return known[name]
 }
 
 // approved reports whether the job starts only after an environment let it, its
@@ -202,10 +220,11 @@ func inputIsSet(input *yaml.Node) bool {
 }
 
 // matrixIsSet reports whether every job of the matrix has a text under key:
-// each value is one, and so is that of every entry under include.
+// each value is one, and so is that of every entry under include. A key that only
+// include has reaches every job only where the matrix has nothing else.
 func matrixIsSet(matrix *yaml.Node, key string) bool {
 	values, include := mappingValue(matrix, key), resolved(mappingValue(matrix, "include"))
-	if values != nil && !allNamed(values) || values == nil && include == nil {
+	if values != nil && !allNamed(values) || values == nil && (include == nil || len(matrix.Content) > 2) {
 		return false
 	}
 	if include == nil {
@@ -223,7 +242,7 @@ func allNamed(n *yaml.Node) bool {
 }
 
 // harm says what the job can do, or "" when nothing on the list.
-func (wf dispatchWorkflow) harm(j *yaml.Node) string {
+func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	perms := mappingValue(j, "permissions")
 	if perms == nil {
 		perms = wf.permissions
@@ -231,7 +250,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node) string {
 	if why := permissionHarm(resolved(perms)); why != "" {
 		return why
 	}
-	if readsSecret(j, map[*yaml.Node]bool{}) || readsSecret(wf.env, map[*yaml.Node]bool{}) || scalar(mappingValue(j, "secrets")) == "inherit" {
+	if secretForAll || readsSecret(j, map[*yaml.Node]bool{}) || scalar(mappingValue(j, "secrets")) == "inherit" {
 		return "is handed a secret"
 	}
 	runsOn := resolved(mappingValue(j, "runs-on"))
@@ -239,8 +258,11 @@ func (wf dispatchWorkflow) harm(j *yaml.Node) string {
 		runsOn = mappingValue(runsOn, "labels")
 	}
 	labels := scalars(runsOn)
-	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "matrix.") }) {
-		labels = append(labels, texts(mappingValue(j, "strategy"), map[*yaml.Node]bool{})...)
+	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
+	for _, l := range slices.Clone(labels) {
+		for _, m := range matrixKeyRe.FindAllStringSubmatch(l, -1) {
+			labels = append(labels, matrixTexts(matrix, m[1]+m[2])...)
+		}
 	}
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
 		return "runs on a self-hosted runner"
@@ -333,9 +355,9 @@ func expressions(s string) []string {
 	}
 }
 
-var eventTermRe = regexp.MustCompile(`^\(?\s*github\.event_name\s*(==|!=)\s*'([a-z_]+)'\s*\)?$`)
+var eventTermRe = regexp.MustCompile(`(?i)^\(?\s*github\.event_name\s*(==|!=)\s*'([a-z_]+)'\s*\)?$`)
 
-// bracketAround reports whether an && stands inside brackets, where the parts
+// bracketAround reports whether an && or || stands inside brackets, where the parts
 // beside it do not have to hold by themselves: !(a && b).
 func bracketAround(cond string) bool {
 	depth := 0
@@ -345,7 +367,7 @@ func bracketAround(cond string) bool {
 			depth++
 		case ')':
 			depth--
-		case '&':
+		case '&', '|':
 			if depth > 0 {
 				return true
 			}
@@ -354,13 +376,19 @@ func bracketAround(cond string) bool {
 	return false
 }
 
-// terms returns the parts of a condition that all have to hold, or nil when it
-// is not a plain row of them.
-func terms(cond string) []string {
+// bare is a condition without the ${{ }} around it.
+func bare(cond string) string {
 	cond = strings.TrimSpace(cond)
 	if strings.HasPrefix(cond, "${{") && strings.HasSuffix(cond, "}}") {
 		cond = cond[3 : len(cond)-2]
 	}
+	return cond
+}
+
+// terms returns the parts of a condition that all have to hold, or nil when it
+// is not a plain row of them.
+func terms(cond string) []string {
+	cond = bare(cond)
 	if strings.Contains(cond, "||") || strings.Contains(cond, "${{") || bracketAround(cond) {
 		return nil
 	}
@@ -371,17 +399,27 @@ func terms(cond string) []string {
 	return parts
 }
 
-// skippedOnDispatch reports whether a job's if: rules a manual start out: one
-// part that has to hold names another event or excludes this one.
+// skippedOnDispatch reports whether a job's if: rules a manual start out: in each
+// of its alternatives, one part that has to hold names another event or excludes
+// this one. GitHub compares texts without regard to case.
 func skippedOnDispatch(cond string) bool {
-	return slices.ContainsFunc(terms(cond), func(term string) bool {
-		m := eventTermRe.FindStringSubmatch(term)
-		if len(m) != 3 {
+	cond = bare(cond)
+	if bracketAround(cond) {
+		return false
+	}
+	for _, alternative := range strings.Split(cond, "||") {
+		if !slices.ContainsFunc(terms(alternative), func(term string) bool {
+			m := eventTermRe.FindStringSubmatch(term)
+			if len(m) != 3 {
+				return false
+			}
+			excludes, names := m[1] == "!=", strings.EqualFold(m[2], "workflow_dispatch")
+			return excludes == names
+		}) {
 			return false
 		}
-		excludes, names := m[1] == "!=", m[2] == "workflow_dispatch"
-		return excludes == names
-	})
+	}
+	return true
 }
 
 // resolved follows a YAML alias to what it stands for.
@@ -404,6 +442,21 @@ func scalars(n *yaml.Node) []string {
 	var out []string
 	for _, c := range n.Content {
 		out = append(out, scalar(c))
+	}
+	return out
+}
+
+// matrixKeyRe is a use of a matrix value: matrix.key or matrix['key'].
+var matrixKeyRe = regexp.MustCompile(`\bmatrix\s*(?:\.\s*([\w-]+)|\[\s*'([^']+)'\s*\])`)
+
+// matrixTexts returns every text the matrix has under key.
+func matrixTexts(matrix *yaml.Node, key string) []string {
+	read := map[*yaml.Node]bool{}
+	out := texts(mappingValue(matrix, key), read)
+	if include := resolved(mappingValue(matrix, "include")); include != nil {
+		for _, entry := range include.Content {
+			out = append(out, texts(mappingValue(resolved(entry), key), read)...)
+		}
 	}
 	return out
 }
