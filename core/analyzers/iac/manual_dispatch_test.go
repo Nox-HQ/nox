@@ -28,6 +28,11 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"harmful job behind an environment", dispatch + "permissions:\n  contents: write\n" + job + "    environment: release\n", false},
 		{"harmful job waits for an approved one", dispatch + readOnly +
 			"jobs:\n  ask:\n    environment:\n      name: release\n" + steps + "  a:\n    needs: [ask]\n    permissions: write-all\n" + steps, false},
+		{"every combination keeps its environment", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        target: [dev, prod]\n        include:\n          - extra: true\n    environment: ${{ matrix.target }}\n", false},
+		{"self-hosted is another field of the value", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        config:\n          - {runner: ubuntu-latest, kind: self-hosted}\n    runs-on: ${{ matrix.config.runner }}\n    steps:\n      - run: x\n", false},
+		{"switched off", dispatch + readOnly + "jobs:\n  a:\n    if: ${{ false }}\n    permissions: write-all\n" + steps, false},
 		{"two other events", dispatch + readOnly +
 			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, false},
 		{"waits for a job that does not run by hand", dispatch + readOnly +
@@ -83,6 +88,10 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    strategy:\n      matrix:\n        include:\n          - target: prod\n          - os: linux\n    environment: ${{ matrix.target }}\n", true},
 		{"a self-hosted runner from the matrix", dispatch + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        runner: [ubuntu-latest, self-hosted]\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner by choice", dispatch + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.local && 'self-hosted' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner in a field", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        config:\n          - {runner: self-hosted}\n    runs-on: ${{ matrix.config.runner }}\n    steps:\n      - run: x\n", true},
 		{"a self-hosted runner from the matrix, in brackets", dispatch + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        include:\n          - runner: self-hosted\n    runs-on: ${{ matrix['runner'] }}\n    steps:\n      - run: x\n", true},
 		{"only one combination of the matrix has the environment", dispatch + "permissions: write-all\n" + job +

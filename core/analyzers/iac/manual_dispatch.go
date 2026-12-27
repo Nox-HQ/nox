@@ -231,8 +231,28 @@ func matrixIsSet(matrix *yaml.Node, key string) bool {
 		return true
 	}
 	return include.Kind == yaml.SequenceNode && !slices.ContainsFunc(include.Content, func(entry *yaml.Node) bool {
-		return !allNamed(mappingValue(resolved(entry), key))
+		entry = resolved(entry)
+		own := mappingValue(entry, key)
+		// An entry that names no key of the matrix adds to the jobs there are, and
+		// they keep their value. Any other can be a job of its own.
+		if own == nil && values != nil {
+			return namesKeyOf(matrix, entry)
+		}
+		return !allNamed(own)
 	})
+}
+
+// namesKeyOf reports whether an entry under include sets a key the matrix has.
+func namesKeyOf(matrix, entry *yaml.Node) bool {
+	if entry == nil || entry.Kind != yaml.MappingNode {
+		return true
+	}
+	for i := 0; i+1 < len(entry.Content); i += 2 {
+		if mappingValue(matrix, entry.Content[i].Value) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // allNamed reports whether n is a text, or a list of them, written out.
@@ -257,14 +277,9 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
 		runsOn = mappingValue(runsOn, "labels")
 	}
-	labels := scalars(runsOn)
 	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
-	for _, l := range slices.Clone(labels) {
-		for _, m := range matrixKeyRe.FindAllStringSubmatch(l, -1) {
-			labels = append(labels, matrixTexts(matrix, m[1]+m[2])...)
-		}
-	}
-	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+	read := map[string]bool{} // the matrix values already looked at
+	if slices.ContainsFunc(scalars(runsOn), func(l string) bool { return selfHosted(l, matrix, read) }) {
 		return "runs on a self-hosted runner"
 	}
 	return ""
@@ -400,8 +415,8 @@ func terms(cond string) []string {
 }
 
 // skippedOnDispatch reports whether a job's if: rules a manual start out: in each
-// of its alternatives, one part that has to hold names another event or excludes
-// this one. GitHub compares texts without regard to case.
+// of its alternatives, one part that has to hold is false, names another event or
+// excludes this one. GitHub compares texts without regard to case.
 func skippedOnDispatch(cond string) bool {
 	cond = bare(cond)
 	if bracketAround(cond) {
@@ -411,7 +426,7 @@ func skippedOnDispatch(cond string) bool {
 		if !slices.ContainsFunc(terms(alternative), func(term string) bool {
 			m := eventTermRe.FindStringSubmatch(term)
 			if len(m) != 3 {
-				return false
+				return strings.EqualFold(term, "false")
 			}
 			excludes, names := m[1] == "!=", strings.EqualFold(m[2], "workflow_dispatch")
 			return excludes == names
@@ -446,16 +461,61 @@ func scalars(n *yaml.Node) []string {
 	return out
 }
 
-// matrixKeyRe is a use of a matrix value: matrix.key or matrix['key'].
-var matrixKeyRe = regexp.MustCompile(`\bmatrix\s*(?:\.\s*([\w-]+)|\[\s*'([^']+)'\s*\])`)
+// matrixKeyRe is a use of a matrix value, matrix.key or matrix['key'], and the
+// field read of it.
+var matrixKeyRe = regexp.MustCompile(`\bmatrix\s*(?:\.\s*([\w-]+)|\[\s*'([^']+)'\s*\])(?:\s*\.\s*([\w-]+))?`)
 
-// matrixTexts returns every text the matrix has under key.
-func matrixTexts(matrix *yaml.Node, key string) []string {
+// selfHosted reports whether a runner label is self-hosted, or an expression that
+// can become it: by a text written in it, or by a value of the matrix.
+func selfHosted(label string, matrix *yaml.Node, read map[string]bool) bool {
+	if strings.EqualFold(label, "self-hosted") {
+		return true
+	}
+	for _, expr := range expressions(label) {
+		if selfHostedRe.MatchString(expr) {
+			return true
+		}
+		for _, m := range matrixKeyRe.FindAllStringSubmatch(expr, -1) {
+			if read[m[0]] {
+				continue
+			}
+			read[m[0]] = true
+			if slices.ContainsFunc(matrixTexts(matrix, m[1]+m[2], m[3]), selfHostedRe.MatchString) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// selfHostedRe is the label as a whole text, or as one of a list in JSON.
+var selfHostedRe = regexp.MustCompile(`(?i)(?:^|['"])self-hosted(?:$|['"])`)
+
+// matrixTexts returns every text the matrix has under key, or under that field of
+// the values there.
+func matrixTexts(matrix *yaml.Node, key, field string) []string {
 	read := map[*yaml.Node]bool{}
-	out := texts(mappingValue(matrix, key), read)
+	var out []string
+	add := func(n *yaml.Node) {
+		if n = resolved(n); n == nil {
+			return
+		}
+		if field == "" {
+			out = append(out, texts(n, read)...)
+			return
+		}
+		values := []*yaml.Node{n}
+		if n.Kind == yaml.SequenceNode {
+			values = n.Content
+		}
+		for _, v := range values {
+			out = append(out, texts(mappingValue(resolved(v), field), read)...)
+		}
+	}
+	add(mappingValue(matrix, key))
 	if include := resolved(mappingValue(matrix, "include")); include != nil {
 		for _, entry := range include.Content {
-			out = append(out, texts(mappingValue(resolved(entry), key), read)...)
+			add(mappingValue(resolved(entry), key))
 		}
 	}
 	return out
