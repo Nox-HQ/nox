@@ -23,7 +23,7 @@ func TestAWorkflowOfTheSameOrganisationIsMedium(t *testing.T) {
 		const ci = "on: push\npermissions: {}\njobs:\n" +
 			"  own:\n    uses: Acme/shared/.github/workflows/x.yml@main\n" +
 			"  other:\n    uses: someone/shared/.github/workflows/x.yml@main\n" +
-			"  action:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: acme/setup@main\n"
+			"  action:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: acme/setup@main\n      - uses: acme/shared/.github/workflows/setup@main\n"
 		if err := os.WriteFile(filepath.Join(wf, "ci.yml"), []byte(ci), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,7 @@ func TestAWorkflowOfTheSameOrganisationIsMedium(t *testing.T) {
 		got := map[string]findings.Finding{}
 		for _, f := range res.Findings.Findings() {
 			if f.RuleID == "IAC-013" {
-				got[map[int]string{5: "own", 7: "other", 11: "action"}[f.Location.StartLine]] = f
+				got[map[int]string{5: "own", 7: "other", 11: "action", 12: "action in that folder"}[f.Location.StartLine]] = f
 			}
 		}
 		return got
@@ -63,7 +63,7 @@ func TestAWorkflowOfTheSameOrganisationIsMedium(t *testing.T) {
 			if want == findings.SeverityMedium && (!strings.Contains(own.Message, "same organisation") || own.Metadata[findings.MetaRuleSeverity] != "high") {
 				t.Errorf("the reason is missing: %q %v", own.Message, own.Metadata)
 			}
-			for _, k := range []string{"other", "action"} {
+			for _, k := range []string{"other", "action", "action in that folder"} {
 				if got[k].Severity != findings.SeverityHigh {
 					t.Errorf("%s is %q, want high", k, got[k].Severity)
 				}

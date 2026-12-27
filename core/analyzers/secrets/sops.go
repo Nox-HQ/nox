@@ -411,7 +411,7 @@ func ageHeaderLen(raw []byte) (int, bool) {
 			}
 		}
 		words := bytes.Split(args, []byte{' '})
-		if isGreaseStanza(words, len(body)) {
+		if isGreaseStanza(words, rawBase64Len(body)) {
 			continue // it encrypts the file to nobody, so it doesn't count
 		}
 		if !validStanza(words, rawBase64Len(body)) {
@@ -481,9 +481,9 @@ const (
 // isGreaseStanza reports whether a stanza is such a one: "<word>-grease", up to
 // four words, and a short random body. No word is long enough to hold a
 // credential, so this lets no free text through (#1288).
-func isGreaseStanza(args [][]byte, bodyText int) bool {
+func isGreaseStanza(args [][]byte, bodyLen int) bool {
 	kind, ok := bytes.CutSuffix(args[0], []byte("-grease"))
-	if !ok || len(args) > 1+greaseArgs || bodyText > base64.RawStdEncoding.EncodedLen(greaseBody) {
+	if !ok || len(args) > 1+greaseArgs || bodyLen < 0 || bodyLen > greaseBody {
 		return false
 	}
 	for _, word := range append([][]byte{kind}, args[1:]...) {
