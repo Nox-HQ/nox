@@ -122,8 +122,12 @@ func finalImageTexts(content []byte) [][]byte {
 	return texts
 }
 
-// maxImages bounds the images told apart when the build chooses the base.
-const maxImages = 16
+// maxImages bounds the images told apart when the build chooses the base, and
+// maxGuesses how often all names are searched for one that fits.
+const (
+	maxImages  = 16
+	maxGuesses = 64
+)
 
 // finalStageChains returns, for each image the last stage can become, the
 // stages it is made of: the last one and those it is built FROM.
@@ -140,15 +144,19 @@ func finalStageChains(lines []logicalLine, stages []*dockerStage) [][]int {
 			named[strings.ToLower(s.alias)] = append(named[strings.ToLower(s.alias)], i)
 		}
 	}
+	guesses := 0
 	var done [][]int
 	open := [][]int{{len(stages) - 1}}
 	for len(open) > 0 {
 		chain := open[0]
 		open = open[1:]
 		last := chain[len(chain)-1]
-		bases := earlierStages(named, last, stages[last].base, args)
+		bases, guessed := earlierStages(named, last, stages[last].base, args)
+		if guessed {
+			guesses++
+		}
 		switch {
-		case len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages:
+		case len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages || guesses > maxGuesses:
 			// Too many to tell apart: what they set is not taken for granted.
 			done = append(done, chain)
 		case len(bases) == 1:
@@ -163,8 +171,8 @@ func finalStageChains(lines []logicalLine, stages []*dockerStage) [][]int {
 }
 
 // earlierStages returns the stages before stage number before that a FROM can
-// mean, none for an image.
-func earlierStages(named map[string][]int, before int, base string, args map[string]string) []int {
+// mean, none for an image. guessed is true where the build decides which.
+func earlierStages(named map[string][]int, before int, base string, args map[string]string) (found []int, guessed bool) {
 	latest := func(of []int) (int, bool) {
 		i := sort.SearchInts(of, before)
 		return i - 1, i > 0
@@ -173,19 +181,18 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 	if known {
 		of := named[strings.ToLower(name)]
 		if i, ok := latest(of); ok {
-			return of[i : i+1]
+			return of[i : i+1], false
 		}
-		return nil
+		return nil, false
 	}
-	var out []int
 	fits := namePattern(name)
 	for alias, of := range named {
 		if i, ok := latest(of); ok && fits.MatchString(alias) {
-			out = append(out, of[i])
+			found = append(found, of[i])
 		}
 	}
-	slices.Sort(out)
-	return out
+	slices.Sort(found)
+	return found, true
 }
 
 var (
@@ -229,16 +236,18 @@ func expandArgs(s string, args map[string]string) (out string, known bool) {
 	size := len(s)
 	out = dockerVarRe.ReplaceAllStringFunc(s, func(v string) string {
 		m := dockerVarRe.FindStringSubmatch(v)
-		value, word := args[m[1]+m[2]], m[4]
+		value, set := args[m[1]+m[2]]
+		word := m[4]
+		full := value != "" || set && !strings.HasPrefix(m[3], ":") // with a colon, empty is unset
 		switch {
 		case m[5] != "": // an operator nox does not read
-			value = ""
-		case strings.HasSuffix(m[3], "+") && value != "":
+			set = false
+		case strings.HasSuffix(m[3], "+") && full:
 			value = word
-		case strings.HasSuffix(m[3], "-") && value == "":
-			value = word
+		case strings.HasSuffix(m[3], "-") && !full:
+			value, set = word, true
 		}
-		if value != "" && size+len(value) <= maxArgText {
+		if set && size+len(value) <= maxArgText {
 			size += len(value)
 			return value // with a $ left, it stays unknown
 		}

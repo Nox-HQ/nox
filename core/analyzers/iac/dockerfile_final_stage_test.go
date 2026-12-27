@@ -36,6 +36,8 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"built on a stage that sets nothing", "FROM alpine:3.19 AS base\nRUN true\nFROM base\nRUN true\n", 3},
 		{"the base stage is the default of an ARG", "ARG FLAVOUR=full\nFROM alpine:3.19 AS full\n" + all +
 			"FROM alpine:3.19 AS slim\nFROM ${FLAVOUR}\nRUN true\n", 0},
+		{"an ARG that is empty adds nothing", "ARG SUFFIX=\nFROM alpine:3.19 AS base\n" + all +
+			"FROM alpine:3.19 AS base-debug\nRUN true\nFROM base${SUFFIX}\nRUN true\n", 0},
 		{"the ARG names an image, not the stage before", "ARG BASE=alpine:3.19\nFROM golang:1.27 AS build\n" + all +
 			"FROM $BASE\nRUN true\n", 6},
 		{"the build chooses among stages that set them", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS base-arm64\n" + all +

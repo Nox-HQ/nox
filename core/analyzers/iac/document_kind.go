@@ -720,20 +720,37 @@ func autoscalerLines(n *yaml.Node) [][2]int {
 	return out
 }
 
-// dropAutoscalerMetricsElsewhere drops their findings outside an autoscaler. In
-// a file that does not parse, one anywhere in it is enough.
-func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
-	if !hasAnyRule(in, autoscalerMetricRules...) {
-		return in
-	}
+// autoscalerSpans returns the lines of the autoscalers in content: all of it when
+// it does not parse and names one.
+func autoscalerSpans(content []byte) [][2]int {
 	docs, err := structural.Parse(content)
-	inFile := err != nil && autoscalerKind.Match(content)
+	if err != nil {
+		if autoscalerKind.Match(content) {
+			return [][2]int{{1, bytes.Count(content, []byte("\n")) + 1}}
+		}
+		return nil
+	}
 	var spans [][2]int
 	for _, doc := range docs {
 		spans = append(spans, autoscalerLines(doc)...)
 	}
+	return spans
+}
+
+// dropAutoscalerMetricsElsewhere drops their findings outside an autoscaler,
+// also one written into a text of the file, as a ConfigMap holds it.
+func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, autoscalerMetricRules...) {
+		return in
+	}
+	spans := autoscalerSpans(content)
+	for _, m := range extractEmbeddedManifests(content) {
+		for _, s := range autoscalerSpans(m.content) {
+			spans = append(spans, [2]int{s[0] + m.lineOffset - 1, s[1] + m.lineOffset - 1})
+		}
+	}
 	declares := func(line int) bool {
-		return inFile || slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= line && line <= s[1] })
+		return slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= line && line <= s[1] })
 	}
 	out := in[:0]
 	for _, f := range in {
