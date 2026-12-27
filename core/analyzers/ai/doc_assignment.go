@@ -41,19 +41,26 @@ func readBlocks(content []byte) docBlocks {
 // model. `export TOOL_MAX_TOKENS=500000` stands in neither: it sets a budget
 // (#1553).
 //
-// It reads the code block or paragraph the match is in, at most maxToolList
-// bytes back. In a sentence, a bracket behind a blank is no call, and an
+// It reads the code block or paragraph the match is in. Where that begins more
+// than maxToolList bytes before, the answer is yes, which keeps the finding. In a sentence, a bracket behind a blank is no call, and an
 // apostrophe begins no text.
 func (d docBlocks) insideCall(content []byte, f *findings.Finding) bool {
 	at := min(lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn), len(content))
 	b := sort.SearchInts(d.starts, at+1) - 1
 	code := d.fenced[b]
+	if at-maxToolList > d.starts[b] {
+		return true // what stands before is not read, so it may be a call
+	}
 	var open []bool // for each bracket still open: does it hold arguments or an object?
-	for i := max(d.starts[b], at-maxToolList); i < at; i++ {
+	for i := d.starts[b]; i < at; i++ {
 		switch c := content[i]; c {
 		case '"', '\'':
 			if code {
 				i = endOfText(content, i, at)
+			}
+		case '#', '/':
+			if code && beginsComment(content, i) {
+				i = endOfLine(content, i, at)
 			}
 		case '(':
 			before := content[:i]
@@ -77,6 +84,22 @@ func (d docBlocks) insideCall(content []byte, f *findings.Finding) bool {
 		}
 	}
 	return false
+}
+
+// beginsComment reports whether a comment begins at i: `#` or `//` after a blank,
+// a bracket or a comma, or at the beginning of a line.
+func beginsComment(content []byte, i int) bool {
+	if content[i] == '/' && (i+1 >= len(content) || content[i+1] != '/') {
+		return false
+	}
+	return i == 0 || bytes.IndexByte([]byte(" \t\n([{,;"), content[i-1]) >= 0
+}
+
+func endOfLine(content []byte, i, to int) int {
+	if n := bytes.IndexByte(content[i:to], '\n'); n >= 0 {
+		return i + n
+	}
+	return to
 }
 
 func endsName(b byte) bool { return isWordByte(b) || b == ')' || b == ']' || b == '>' }

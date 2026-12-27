@@ -24,6 +24,10 @@ var placeholderPasswords = map[string]bool{"p": true, "pw": true, "pass": true, 
 // plainHostRe is a name without a dot, as a local machine or a container has.
 var plainHostRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$`)
 
+// elsewhereRe is a parameter that replaces what the address says: another host, a
+// service, or the password itself.
+var elsewhereRe = regexp.MustCompile(`(?i)host|service|pass|pwd|secret|token`)
+
 func classifyLocalDSN(content []byte, f *findings.Finding) {
 	if !localDSNRules[f.RuleID] {
 		return
@@ -39,11 +43,11 @@ func classifyLocalDSN(content []byte, f *findings.Finding) {
 
 // isLocalPlaceholderDSN reports whether url is scheme://user:password@host with
 // a placeholder for the password and a host only this machine or its network
-// knows. An address whose query names a host too can lead elsewhere.
+// knows, and nothing in its query replaces either.
 func isLocalPlaceholderDSN(url string) bool {
 	url, query, _ := strings.Cut(url, "?")
 	password, ok := urlPassword(url)
-	if plain, err := neturl.QueryUnescape(query); !ok || err != nil || strings.Contains(strings.ToLower(plain), "host") {
+	if plain, err := neturl.QueryUnescape(query); !ok || err != nil || elsewhereRe.MatchString(plain) {
 		return false
 	}
 	_, rest, _ := strings.Cut(url, "://")

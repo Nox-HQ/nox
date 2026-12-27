@@ -1,6 +1,9 @@
 package ai
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // #1530: a word at the end of another one runs nothing, and a list of strings
 // is a tool list where something in the file uses tools.
@@ -21,6 +24,8 @@ func TestShellToolList(t *testing.T) {
 		{"powershell", "a.py", "import openai\ntools = [\"powershell\"]\n", true},
 		{"execute_code", "a.py", "import anthropic\ntools = [\"execute_code\"]\n", true},
 		{"a tool's class", "a.py", "tools = [ShellTool()]\n", true},
+		{"Go, functions", "a.go", "package a\n\nvar tools = []func(){run_shell}\n", true},
+		{"Go, of a type with fields", "a.go", "package a\n\nvar tools = []struct{ n string }{{ShellTool}}\n", true},
 		{"Go, of any type", "a.go", "package a\n\nvar tools = []interface{}{ShellTool{}}\n", true},
 		{"a function", "a.py", "tools = [read_file, run_shell]\n", true},
 		{"an agent by its path", ".claude/agents/fixer.yaml", "tools: [Read, \"Bash\"]\n", true},
@@ -46,6 +51,8 @@ func TestTokenLimitInADocument(t *testing.T) {
 
 		{"a call in a document", "docs/api.md", fence + "py\nclient.create(\n\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
 		{"a call with a blank before its bracket", "docs/api.md", fence + "py\nclient.create (max_tokens=1000000)\n" + fence + "\n", true},
+		{"a call that began long before", "docs/api.md", fence + "py\nclient.create(prompt=\"\"\"" + strings.Repeat("some words\n", 500) + "\"\"\", max_tokens=1000000)\n" + fence + "\n", true},
+		{"a bracket in a comment", "docs/api.md", fence + "py\nclient.create(  # see docs)\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
 		{"a bracket in a text", "docs/api.md", fence + "py\nclient.create(prompt=\"Explain )\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
 		{"a call in code", "a.py", "client.create(max_tokens=1000000)\n", true},

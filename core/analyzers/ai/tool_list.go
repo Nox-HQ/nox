@@ -69,10 +69,10 @@ func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool
 		return nil, false
 	}
 	open += from
-	if m := goSliceRe.FindIndex(content[open:limit]); m != nil {
-		open += m[1] - 1
-	}
 	regions := lexctx.Classify(lang, content)
+	if m := goSliceRe.FindIndex(content[open:limit]); m != nil {
+		open = elementsOf(regions, content, open, open+m[1]-1, limit)
+	}
 	depth := 0
 	for i := open; i < limit; i++ {
 		if lexctx.KindAt(regions, i) != lexctx.KindCode {
@@ -91,8 +91,38 @@ func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool
 	return nil, false
 }
 
-// goSliceRe is the type before the elements of a Go slice or array.
-var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\](?:interface\{\}|[\w.*\[\]]+)\{`)
+// elementsOf returns where the elements of a Go slice begin whose element type
+// begins at from: at the first brace of its own that is no part of the type, as
+// those of interface{} and struct{…} are. Without one it returns open.
+func elementsOf(regions []lexctx.Region, content []byte, open, from, limit int) int {
+	depth := 0
+	for i := from; i < limit; i++ {
+		if lexctx.KindAt(regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch content[i] {
+		case '(', '[':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '{':
+			if depth == 0 && !goTypeBraceRe.Match(content[from:i]) {
+				return i
+			}
+			depth++
+		case '\n':
+			if depth == 0 {
+				return open
+			}
+		}
+	}
+	return open
+}
+
+var goTypeBraceRe = regexp.MustCompile(`\b(?:interface|struct)\s*$`)
+
+// goSliceRe is the bracket a Go slice or array type begins with.
+var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\][\w*(\[]`)
 
 func hasLetter(b []byte) bool {
 	return bytes.ContainsFunc(b, func(r rune) bool { return r == '_' || strings.ContainsRune(letters, r) })
