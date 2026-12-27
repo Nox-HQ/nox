@@ -31,11 +31,9 @@ func TestAFindingOverTheCountLeavesByEveryWayOut(t *testing.T) {
 	document := filepath.Join(out, "vex.json")
 	scan := func(args ...string) (int, string) {
 		t.Helper()
-		var code int
-		said := captureStdout(t, func() {
-			code = run(append([]string{"scan", dir, "--offline", "--format", "json,sarif", "--output", out}, args...))
+		return captureCLI(t, func() int {
+			return run(append([]string{"scan", dir, "--offline", "--format", "json,sarif", "--output", out}, args...))
 		})
-		return code, said
 	}
 
 	write(privilegedContainer("a"))
@@ -70,6 +68,9 @@ func TestAFindingOverTheCountLeavesByEveryWayOut(t *testing.T) {
 		}
 		if strings.Contains(said, "[results] 0 findings") {
 			t.Errorf("%s: the terminal says there is nothing:\n%s", name, said)
+		}
+		if !strings.Contains(said, "accept 1 finding, not d.yaml:14") {
+			t.Errorf("%s: the terminal does not name the finding over the count:\n%s", name, said)
 		}
 		rep, err := report.LoadPartialFindingsFile(filepath.Join(out, "findings.json"))
 		if err != nil {
