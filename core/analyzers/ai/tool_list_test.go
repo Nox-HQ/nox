@@ -21,6 +21,7 @@ func TestShellToolList(t *testing.T) {
 		{"powershell", "a.py", "import openai\ntools = [\"powershell\"]\n", true},
 		{"execute_code", "a.py", "import anthropic\ntools = [\"execute_code\"]\n", true},
 		{"a tool's class", "a.py", "tools = [ShellTool()]\n", true},
+		{"Go, of any type", "a.go", "package a\n\nvar tools = []interface{}{ShellTool{}}\n", true},
 		{"a function", "a.py", "tools = [read_file, run_shell]\n", true},
 		{"an agent by its path", ".claude/agents/fixer.yaml", "tools: [Read, \"Bash\"]\n", true},
 		{"Go, handed to a model", "a.go", "package a\n\nimport \"example.test/openai\"\n\nvar tools = []string{\"shell\"}\n", true},
@@ -44,6 +45,8 @@ func TestTokenLimitInADocument(t *testing.T) {
 		{"after an example that calls something", "docs/setup.md", fence + "py\nrun(\n" + fence + "\n\n" + fence + "sh\nTOOL_MAX_TOKENS=500000\n" + fence + "\n", false},
 
 		{"a call in a document", "docs/api.md", fence + "py\nclient.create(\n\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
+		{"a call with a blank before its bracket", "docs/api.md", fence + "py\nclient.create (max_tokens=1000000)\n" + fence + "\n", true},
+		{"a bracket in a text", "docs/api.md", fence + "py\nclient.create(prompt=\"Explain )\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
 		{"a call in code", "a.py", "client.create(max_tokens=1000000)\n", true},
 		{"a variable in code", "a.py", "MAX_TOKENS = 1000000\n", true},

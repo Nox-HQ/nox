@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nox-hq/nox/core/parallel"
 	"github.com/nox-hq/nox/core/source"
@@ -374,6 +375,9 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	// comments are dropped here because a code pattern in a comment is never a
 	// real code path.
 	lang := lexctx.LangFromPath(artifact.Path)
+	// Read once for a file, and only when a finding asks.
+	blocks := sync.OnceValue(func() docBlocks { return readBlocks(content) })
+	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
 		// Each drop below records WHY before it drops, exactly as the
 		// secrets refiners do. The kinds differ and the difference is the
@@ -427,14 +431,14 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		}
 		// AI-017 is about a model call. In a document, a variable set by itself
 		// is a setting someone is told about; see doc_assignment.go.
-		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && !insideCall(content, &results[i]) {
+		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && !blocks().insideCall(content, &results[i]) {
 			a.refute(candidate, evidence.KindHeuristic,
 				"the line of a document sets a variable and calls no model")
 			continue
 		}
 		// AI-031 is about an agent's tools; see tool_list.go.
 		if results[i].RuleID == "AI-031" {
-			if why := notAShellToolList(artifact.Path, lang, content, &results[i]); why != "" {
+			if why := notAShellToolList(lang, content, &results[i], namesAgent); why != "" {
 				a.refute(candidate, evidence.KindHeuristic, why)
 				continue
 			}

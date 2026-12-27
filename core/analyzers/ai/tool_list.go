@@ -36,8 +36,15 @@ var (
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
 )
 
+// fileNamesAgent reports whether the file, or its path, names an agent, a model
+// or a tool schema.
+func fileNamesAgent(path string, content []byte) bool {
+	return agentWordRe.MatchString(path) || agentWordRe.Match(userAgentRe.ReplaceAll(content, nil))
+}
+
 // notAShellToolList says why an AI-031 match is no agent's tool list, or "".
-func notAShellToolList(path string, lang lexctx.Lang, content []byte, f *findings.Finding) string {
+// namesAgent is fileNamesAgent of the file.
+func notAShellToolList(lang lexctx.Lang, content []byte, f *findings.Finding, namesAgent func() bool) string {
 	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
 	list, ok := listAfter(lang, content, start)
 	if !ok {
@@ -46,10 +53,7 @@ func notAShellToolList(path string, lang lexctx.Lang, content []byte, f *finding
 	if !shellWordRe.Match(list) {
 		return "none of the list's names runs a command: the word is only the end or the beginning of another one"
 	}
-	if hasLetter(stringRe.ReplaceAll(list, nil)) || agentWordRe.MatchString(path) {
-		return ""
-	}
-	if !agentWordRe.Match(userAgentRe.ReplaceAll(content, nil)) {
+	if !hasLetter(stringRe.ReplaceAll(list, nil)) && !namesAgent() {
 		return "a list of plain strings in a file that names no agent, model or tool schema"
 	}
 	return ""
@@ -88,7 +92,7 @@ func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool
 }
 
 // goSliceRe is the type before the elements of a Go slice or array.
-var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\][\w.*]+\{`)
+var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\](?:interface\{\}|[\w.*\[\]]+)\{`)
 
 func hasLetter(b []byte) bool {
 	return bytes.ContainsFunc(b, func(r rune) bool { return r == '_' || strings.ContainsRune(letters, r) })

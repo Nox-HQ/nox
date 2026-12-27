@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"net/netip"
+	neturl "net/url"
 	"regexp"
 	"strings"
 
@@ -42,7 +43,7 @@ func classifyLocalDSN(content []byte, f *findings.Finding) {
 func isLocalPlaceholderDSN(url string) bool {
 	url, query, _ := strings.Cut(url, "?")
 	password, ok := urlPassword(url)
-	if !ok || strings.Contains(strings.ToLower(query), "host") {
+	if plain, err := neturl.QueryUnescape(query); !ok || err != nil || strings.Contains(strings.ToLower(plain), "host") {
 		return false
 	}
 	_, rest, _ := strings.Cut(url, "://")
@@ -51,11 +52,11 @@ func isLocalPlaceholderDSN(url string) bool {
 		return false
 	}
 	authority := rest[strings.LastIndexByte(rest, '@')+1:]
-	if i := strings.IndexAny(authority, "/?#\\`,;)]}>"); i >= 0 && !strings.HasPrefix(authority, "[") {
-		if authority[i] == ',' {
-			return false // several hosts, or text nox does not read
-		}
+	if i := strings.IndexAny(authority, "/?#\\`;)}>"); i >= 0 {
 		authority = authority[:i]
+	}
+	if strings.Contains(authority, ",") {
+		return false // several hosts, or text nox does not read
 	}
 	if v6, _, ok := strings.Cut(strings.TrimPrefix(authority, "["), "]"); ok && strings.HasPrefix(authority, "[") {
 		ip, err := netip.ParseAddr(v6)
