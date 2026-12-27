@@ -18,8 +18,7 @@ type buildStamp struct {
 
 // String is what `nox --version` says after the name. It names what is known: a
 // release build its commit and build time, a build from a checkout its commit and
-// when that was made. An install of a release through the module system knows its
-// version only, and says where it comes from.
+// when that was made. `go install …@v1.66.0` records neither.
 func (s buildStamp) String() string {
 	var known []string
 	if s.commit != "none" {
@@ -32,10 +31,7 @@ func (s buildStamp) String() string {
 		known = append(known, "committed: "+s.committed)
 	}
 	if len(known) == 0 {
-		known = []string{"built from source"}
-		if s.version != "dev" {
-			known = []string{"installed with go install, which records no commit"}
-		}
+		known = []string{"no commit or build time recorded"}
 	}
 	return s.version + " (" + strings.Join(known, ", ") + ")"
 }

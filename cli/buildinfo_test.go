@@ -31,7 +31,7 @@ func TestStampFromBuildInfo(t *testing.T) {
 			stamped:     buildStamp{version: "dev", commit: "none", date: "unknown"},
 			main:        "v1.65.0",
 			wantVersion: "1.65.0", wantCommit: "none", wantDate: "unknown",
-			says: "1.65.0 (installed with go install, which records no commit)",
+			says: "1.65.0 (no commit or build time recorded)",
 		},
 		{
 			name:        "a stamped release build is left alone",
