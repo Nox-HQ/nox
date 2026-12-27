@@ -41,7 +41,7 @@ func (s buildStamp) String() string {
 // a version it invented for an untagged commit, which is not a release.
 var (
 	releaseTagRE    = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
-	pseudoVersionRE = regexp.MustCompile(`(?:^|[.-])(\d{14})-([0-9a-f]{12})$`)
+	pseudoVersionRE = regexp.MustCompile(`^v\d+\.\d+\.\d+-(?:(?:[0-9A-Za-z.-]+\.)?0\.)?(\d{14})-([0-9a-f]{12})$`)
 )
 
 // stampFromBuildInfo fills the placeholders of a build that was not stamped

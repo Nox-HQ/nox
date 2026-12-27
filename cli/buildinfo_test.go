@@ -64,6 +64,12 @@ func TestStampFromBuildInfo(t *testing.T) {
 			says: "dev (commit: caef67e0b1c2, committed: 2026-11-10T20:11:12Z)",
 		},
 		{
+			name:        "a pre-release tag that looks like one of a branch",
+			stamped:     buildStamp{version: "dev", commit: "none", date: "unknown"},
+			main:        "v1.2.3-nightly.20261110201112-caef67e0b1c2",
+			wantVersion: "1.2.3-nightly.20261110201112-caef67e0b1c2", wantCommit: "none", wantDate: "unknown",
+		},
+		{
 			name:        "go run and go test record no version",
 			stamped:     buildStamp{version: "dev", commit: "none", date: "unknown"},
 			main:        "(devel)",
