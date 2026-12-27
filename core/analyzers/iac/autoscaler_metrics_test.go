@@ -1,0 +1,30 @@
+package iac
+
+import (
+	"strings"
+	"testing"
+)
+
+// #1552: a schema property named metrics is no autoscaler.
+func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
+	const schema = "openapi: 3.0.3\ncomponents:\n  schemas:\n    Metrics:\n      type: object\n      properties:\n        metrics:\n          type: object\n"
+	hpa := func(metric string) string {
+		return "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: web\nspec:\n  metrics:\n    - type: " + metric + "\n"
+	}
+	for id, metric := range map[string]string{"IAC-406": "Object", "IAC-407": "Pods", "IAC-408": "ContainerResource"} {
+		other := strings.ReplaceAll(schema, "type: object", "type: "+metric)
+		if n := countRule(t, "openapi.yaml", other, id); n != 0 {
+			t.Errorf("%s fired %d times on a schema", id, n)
+		}
+		if n := countRule(t, "hpa.yaml", hpa(metric), id); n != 1 {
+			t.Errorf("%s fired %d times on an autoscaler, want 1", id, n)
+		}
+		if n := countRule(t, "all.yaml", other+"---\n"+hpa(metric), id); n != 1 {
+			t.Errorf("%s fired %d times on a schema beside an autoscaler, want 1", id, n)
+		}
+		list := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec:\n      metrics:\n        - type: " + metric + "\n"
+		if n := countRule(t, "list.yaml", list, id); n != 1 {
+			t.Errorf("%s fired %d times on an autoscaler in a list, want 1", id, n)
+		}
+	}
+}

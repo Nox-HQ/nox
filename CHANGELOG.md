@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Please move your waivers: an inline `nox:ignore` for IAC-121, IAC-122 or IAC-124 now belongs above the last `FROM`, not the first.** The rules report there, so a waiver above the first `FROM` of a build with several stages no longer counts, and the finding shows up again. nox names each waiver that matches nothing.
+
+### Fixed
+
+- **IAC-121, IAC-122 and IAC-124 judge the image, not the whole Dockerfile** ([#1557](https://github.com/Nox-HQ/nox/issues/1557)). Only the last stage, and the stages of the same file it is built `FROM`, become the image. A `HEALTHCHECK`, `USER` or `LABEL` in a build stage alone no longer hides that the image has none, **so new findings can show up**. The rules now point to the last `FROM`, and a change to another stage doesn't change the fingerprint. Existing baseline and VEX entries keep counting. The text of a heredoc is no longer read as instructions.
+- **IAC-406, IAC-407 and IAC-408 need an autoscaler** ([#1552](https://github.com/Nox-HQ/nox/issues/1552)). An OpenAPI schema named `metrics` was taken for the metrics of a Kubernetes `HorizontalPodAutoscaler`.
+
 ## [1.75.2] - 2026-12-27
 
 ### Fixed

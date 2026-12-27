@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -693,4 +694,40 @@ func dropRulesOutsideTheirDocumentKind(path string, in []findings.Finding, conte
 		drop(f, strings.Join(why, "; and "))
 	}
 	return kept
+}
+
+// autoscalerMetricRules read `type:` right under `metrics:` as the metric of a
+// HorizontalPodAutoscaler. An OpenAPI schema with a property named metrics is
+// spelled the same way (#1552).
+var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
+
+// autoscalerKind matches the kind also below a List's items, and in quotes.
+var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*["']?HorizontalPodAutoscaler\b`)
+
+// dropAutoscalerMetricsElsewhere drops their findings from a YAML document that
+// declares no autoscaler.
+func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, autoscalerMetricRules...) {
+		return in
+	}
+	docs := splitYAMLDocuments(string(content))
+	declares := func(line int) bool {
+		for _, doc := range docs {
+			n := strings.Count(doc, "\n") + 2 // its lines, and the separator
+			if line <= n {
+				return autoscalerKind.Match([]byte(doc))
+			}
+			line -= n
+		}
+		return false
+	}
+	out := in[:0]
+	for _, f := range in {
+		if slices.Contains(autoscalerMetricRules, f.RuleID) && !declares(f.Location.StartLine) {
+			drop(f, "the document declares no HorizontalPodAutoscaler, so its metrics key is not an autoscaler's")
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
