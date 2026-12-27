@@ -32,6 +32,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/nox-hq/nox/core/httpretry"
 )
 
 // Ref is where an image lives.
@@ -88,6 +91,9 @@ type Contents struct {
 	Debs []DebPackage
 	// Apks are the installed binary packages of Alpine's database, for the same reason.
 	Apks []APKPackage
+	// ApkWorld is what was asked for by name, one constraint each. Alpine keeps a
+	// package that stands here, and one that another needs, at its version.
+	ApkWorld []string
 }
 
 // APKPackage is one installed binary package of Alpine's database.
@@ -95,6 +101,8 @@ type APKPackage struct {
 	Name, Version string
 	Origin        string   // the source package, as advisories name it
 	Depends       []string // as the database writes them: "busybox=1.38.0-r9"
+	InstallIf     []string // installed by itself while all of these are, written the same way
+	Provides      []string // other names it answers to: "cmd:busybox=1.38.0-r9"
 }
 
 // DebPackage is one installed binary package from a dpkg status file.
@@ -266,7 +274,7 @@ func (c *Client) choosePlatform(ms []descriptor) string {
 	return ""
 }
 
-var layerWanted = regexp.MustCompile(`^(etc/os-release|usr/lib/os-release|lib/apk/db/installed|var/lib/dpkg/status|var/lib/dpkg/status\.d/[^/]+|usr/local/go/VERSION|var/lib/rpm/rpmdb\.sqlite)$`)
+var layerWanted = regexp.MustCompile(`^(etc/os-release|usr/lib/os-release|lib/apk/db/installed|etc/apk/world|var/lib/dpkg/status|var/lib/dpkg/status\.d/[^/]+|usr/local/go/VERSION|var/lib/rpm/rpmdb\.sqlite)$`)
 
 // rpmMarkers are kept for their presence and size only: rpm's Berkeley DB
 // (EL8 and earlier), which nox does not read, and a write-ahead log, whose
@@ -416,17 +424,34 @@ func (c *Client) fetch(ctx context.Context, ref Ref, kind, digest string) (io.Re
 	if c.Offline {
 		return nil, fmt.Errorf("%s is not in the image cache, and the scan is offline", digest)
 	}
-	resp, err := c.get(ctx, ref, kind, digest)
+	err := httpretry.Do(ctx, func() (time.Duration, bool, error) {
+		return c.download(ctx, ref, kind, digest, cached)
+	})
 	if err != nil {
 		return nil, err
+	}
+	return os.Open(cached) //nolint:gosec // a path built from a verified hex digest
+}
+
+// download is one attempt at fetching digest into the file cached. again is
+// whether its failure may be gone the next time: a timeout, a connection that
+// broke, also within the content, and an answer 429 or 5xx. Content that does not
+// match its digest is final.
+func (c *Client) download(ctx context.Context, ref Ref, kind, digest, cached string) (wait time.Duration, again bool, err error) {
+	resp, err := c.get(ctx, ref, kind, digest)
+	if err != nil {
+		if status, ok := errors.AsType[*statusError](err); ok {
+			return status.wait, status.code == http.StatusTooManyRequests || status.code >= 500, err
+		}
+		return 0, httpretry.Dropped(err), err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if err := os.MkdirAll(filepath.Dir(cached), 0o750); err != nil {
-		return nil, err
+		return 0, false, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(cached), "partial-")
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	h := sha256.New()
@@ -434,23 +459,37 @@ func (c *Client) fetch(ctx context.Context, ref Ref, kind, digest string) (io.Re
 	if limit <= 0 {
 		limit = defaultMaxBytes
 	}
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
+	body := &httpretry.Watched{R: resp.Body}
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, limit+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", digest, err)
+		return 0, body.Failed, fmt.Errorf("%s: %w", digest, err)
 	}
 	if n > limit {
-		return nil, fmt.Errorf("%s: over the %d-byte budget", digest, limit)
+		return 0, false, fmt.Errorf("%s: over the %d-byte budget", digest, limit)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != hexDigest {
-		return nil, fmt.Errorf("%s: content does not match its digest (got sha256:%s)", digest, got)
+	if got := hex.EncodeToString(h.Sum(nil)); "sha256:"+got != digest {
+		return 0, false, fmt.Errorf("%s: content does not match its digest (got sha256:%s)", digest, got)
 	}
-	if err := os.Rename(tmp.Name(), cached); err != nil {
-		return nil, err
-	}
-	return os.Open(cached) //nolint:gosec // a path built from a verified hex digest
+	return 0, false, os.Rename(tmp.Name(), cached)
+}
+
+// statusError is an answer other than 200, from the registry or its token
+// service.
+type statusError struct {
+	what string
+	code int
+	wait time.Duration // what Retry-After asked for
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s: %d %s", e.what, e.code, http.StatusText(e.code))
+}
+
+func newStatusError(resp *http.Response, what string) error {
+	return &statusError{what: what, code: resp.StatusCode, wait: httpretry.RetryAfter(resp)}
 }
 
 var manifestAccept = strings.Join([]string{
@@ -493,7 +532,7 @@ func (c *Client) get(ctx context.Context, ref Ref, kind, digest string) (*http.R
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("%s %s: %s", ref.Registry, digest, resp.Status)
+			return nil, newStatusError(resp, ref.Registry+" "+digest)
 		}
 		return resp, nil
 	}
@@ -542,7 +581,7 @@ func (c *Client) authorize(ctx context.Context, ref Ref, challenge string) error
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: anonymous token for %s: %s", ref.Registry, ref.Repository, resp.Status)
+		return newStatusError(resp, ref.Registry+": anonymous token for "+ref.Repository)
 	}
 	var tok struct {
 		Token       string `json:"token"`
@@ -610,6 +649,7 @@ func readContents(files map[string][]byte) Contents {
 	out.Notes = append(out.Notes, notes...)
 	if db, ok := files["lib/apk/db/installed"]; ok && out.Distro != "" {
 		out.Apks = apkPackages(db)
+		out.ApkWorld = strings.Fields(string(files["etc/apk/world"]))
 		out.Packages = append(out.Packages, apkSources(out.Apks, out.Distro)...)
 	}
 	var dpkgFiles []string
@@ -645,7 +685,7 @@ func apkPackages(db []byte) []APKPackage {
 	var out []APKPackage
 	for _, block := range strings.Split(string(db), "\n\n") {
 		var name, version, origin string
-		var depends []string
+		var depends, installIf, provides []string
 		for _, line := range strings.Split(block, "\n") {
 			k, v, ok := strings.Cut(line, ":")
 			if !ok {
@@ -660,13 +700,17 @@ func apkPackages(db []byte) []APKPackage {
 				origin = v
 			case "D":
 				depends = strings.Fields(v)
+			case "i":
+				installIf = strings.Fields(v)
+			case "p":
+				provides = strings.Fields(v)
 			}
 		}
 		if origin == "" {
 			origin = name
 		}
 		if origin != "" && version != "" {
-			out = append(out, APKPackage{Name: name, Version: version, Origin: origin, Depends: depends})
+			out = append(out, APKPackage{Name: name, Version: version, Origin: origin, Depends: depends, InstallIf: installIf, Provides: provides})
 		}
 	}
 	return out

@@ -82,6 +82,7 @@ type stageSteps struct {
 	// repository of their own. repositories is the first line that may change the
 	// stage's repositories, or 0: from there on, the change stays.
 	floors              []aptPin
+	apkNames            []string // what the stage's apk add names, "" for what nox can't read
 	upgraded, elsewhere []int
 	repositories        int
 	run                 int // the line of the RUN being read

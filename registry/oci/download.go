@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nox-hq/nox/registry/internal/httpretry"
+	"github.com/nox-hq/nox/core/httpretry"
 )
 
 // ErrSizeExceeded indicates an artifact exceeds the maximum download size.

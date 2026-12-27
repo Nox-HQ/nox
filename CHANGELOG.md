@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **One short network failure no longer leaves a base image unread** ([#1568](https://github.com/Nox-HQ/nox/issues/1568)). A timeout, a dropped connection and an answer 429 or 5xx, of the registry or its token service, are asked again up to twice, with a growing pause or the one `Retry-After` names, within the time the scan has. If that doesn't help, the scan is degraded as before, and the message says how often nox tried. 401, 403, 404 and content that doesn't match its digest are final.
+- **`apk add 'busybox>=1.38.0-r13'` counts without an `apk upgrade` before it** ([#1539](https://github.com/Nox-HQ/nox/issues/1539)). apk moves `ssl_client` along with `busybox`, because Alpine installs it only as its companion. nox kept checking it at the base image's version. If the image or the Dockerfile asks for `ssl_client` by name, apk leaves it where it is, and it is still reported.
+
 ## [1.75.2] - 2026-12-27
 
 ### Fixed

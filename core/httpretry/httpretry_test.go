@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nox-hq/nox/registry/internal/httpretry/faketransport"
+	"github.com/nox-hq/nox/core/httpretry/faketransport"
 )
 
 type answer = faketransport.Answer
