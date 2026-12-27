@@ -707,10 +707,26 @@ var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
 // not.
 var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler\b`)
 
+// isAutoscaler reports whether n is a mapping of that kind, its own or one that a
+// merge key (<<) brings in.
+func isAutoscaler(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	if kind := mappingValue(n, "kind"); kind != nil {
+		return scalar(kind) == "HorizontalPodAutoscaler"
+	}
+	merged := mappingValue(n, "<<")
+	if merged != nil && merged.Kind == yaml.AliasNode {
+		merged = merged.Alias
+	}
+	return merged != nil && merged.Kind == yaml.MappingNode && scalar(mappingValue(merged, "kind")) == "HorizontalPodAutoscaler"
+}
+
 // autoscalerLines returns the lines, first and last, of each mapping below n
 // whose kind is an autoscaler: a document, or one item of a List.
 func autoscalerLines(n *yaml.Node) [][2]int {
-	if n.Kind == yaml.MappingNode && scalar(mappingValue(n, "kind")) == "HorizontalPodAutoscaler" {
+	if isAutoscaler(n) {
 		return [][2]int{{n.Line, maxLine(n)}}
 	}
 	var out [][2]int

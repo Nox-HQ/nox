@@ -242,10 +242,8 @@ func expandArgs(s string, args map[string]string) (out string, known bool) {
 		switch {
 		case m[5] != "": // an operator nox does not read
 			set = false
-		case strings.HasSuffix(m[3], "+") && full:
-			value = word
-		case strings.HasSuffix(m[3], "-") && !full:
-			value, set = word, true
+		case strings.HasSuffix(m[3], "+") && full, strings.HasSuffix(m[3], "-") && !full:
+			value, set = expandArgs(word, args) // shorter than s, so this ends
 		}
 		if set && size+len(value) <= maxArgText {
 			size += len(value)
