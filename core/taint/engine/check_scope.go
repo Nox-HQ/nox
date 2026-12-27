@@ -179,6 +179,9 @@ func (e *StructuralEngine) helperBindingCleared(lang, expr string, line int, fro
 	if sum == nil {
 		return nil
 	}
+	if _, isSource := e.sourceForChain(lang, calls[0].callee); isSource {
+		return nil // its name is the source, whatever stands in an argument
+	}
 	// What is left when every argument has taken away what it still carries.
 	out := map[taint.VulnClass]bool{}
 	for _, c := range allVulnClasses {
