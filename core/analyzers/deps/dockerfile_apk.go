@@ -209,10 +209,10 @@ func askedFor(contents image.Contents, steps stageSteps) askedNames {
 	return asked
 }
 
-// askedName is the package a constraint is about, or "" where the shell puts something
-// into the name that nox can't read.
+// askedName is the package a constraint is about, or "" where nox can't read it: the
+// shell puts something into the name, or it is a file.
 func askedName(spec string) string {
-	if strings.ContainsAny(spec, "$`*?[{") {
+	if strings.ContainsAny(spec, "$`*?[{/") {
 		return ""
 	}
 	return apkName.FindString(spec)
