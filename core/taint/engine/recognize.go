@@ -2,7 +2,11 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
+	"github.com/nox-hq/nox/core/taint"
 )
 
 // langKind selects the small syntactic differences between the two supported
@@ -594,13 +598,51 @@ func normalizeCallee(chain string) string {
 // an aliased-import chain still match the catalog's canonical suffix
 // (request.args.get) without the catalog enumerating every prefix. Longest-first
 // keeps the match specific.
+//
+// A chain of n calls asks this for each of them, and every ending of every name is
+// n³ bytes: 500 calls in 2.5 KB took a minute (#1525). No key of the catalog has
+// more than taint.MaxCallNames names, so a longer ending cannot match and is left
+// out. Nothing the catalog holds is missed. The keys share chain's text.
 func suffixKeys(chain string) []string {
-	parts := strings.Split(chain, ".")
-	out := make([]string, 0, len(parts))
-	for i := 0; i < len(parts); i++ {
-		out = append(out, strings.Join(parts[i:], "."))
+	var ends [taint.MaxCallNames]string
+	n := len(ends)
+	for end := len(chain); end >= 0 && n > 0; {
+		end = strings.LastIndexByte(chain[:end], '.')
+		n--
+		ends[n] = chain[end+1:]
 	}
-	return out
+	workcount.Add(workcount.NameLookup, len(ends[n]))
+	return slices.Clone(ends[n:])
+}
+
+// sourceKeys returns the keys sourceForChain starts from, for each name of the chain
+// that a source of lang begins with, in order: what stands from there on, up to as
+// many names as a key of the catalog can have. It reads the whole chain, since a source may
+// stand at its very beginning; only the keys are bounded.
+func (e *StructuralEngine) sourceKeys(lang, chain string) []string {
+	starts := e.cat.SourceStarts(lang)
+	var out []string
+	for at := 0; ; {
+		first, _, more := strings.Cut(chain[at:], ".")
+		if starts[first] {
+			key := chain[at:]
+			for i, names := 0, 0; i < len(key); i++ {
+				if key[i] != '.' {
+					continue
+				}
+				names++
+				if names == taint.MaxCallNames {
+					key = key[:i]
+				}
+			}
+			out = append(out, key)
+			workcount.Add(workcount.NameLookup, len(key))
+		}
+		if !more {
+			return out
+		}
+		at += len(first) + 1
+	}
 }
 
 var receiverTaintLangs = map[langKind]bool{
