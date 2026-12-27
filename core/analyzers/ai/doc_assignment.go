@@ -105,8 +105,14 @@ func endOfLine(content []byte, i, to int) int {
 func endsName(b byte) bool { return isWordByte(b) || b == ')' || b == ']' || b == '>' }
 
 // endOfText is where the text that begins with the quote at i ends, on its line
-// and before to; i when it does not.
+// and before to; i when it does not. One in three quotes goes over lines.
 func endOfText(content []byte, i, to int) int {
+	if long := bytes.Repeat(content[i:i+1], 3); bytes.HasPrefix(content[i:to], long) {
+		if n := bytes.Index(content[i+3:to], long); n >= 0 {
+			return i + 3 + n + 2
+		}
+		return to
+	}
 	for k := i + 1; k < to && content[k] != '\n'; k++ {
 		switch content[k] {
 		case '\\':

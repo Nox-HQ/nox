@@ -59,7 +59,7 @@ func notAShellToolList(lang lexctx.Lang, content []byte, f *findings.Finding, na
 	return ""
 }
 
-// listAfter returns what stands between the brackets of the first list at or
+// listAfter returns what stands, its comments blanked, between the brackets of the first list at or
 // after from: `[…]`, or the braces of a Go `[]string{…}`. ok is false when it
 // does not end within maxToolList.
 func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool) {
@@ -84,7 +84,13 @@ func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool
 		case ']', '}', ')':
 			depth--
 			if depth == 0 {
-				return content[open+1 : i], true
+				list = bytes.Clone(content[open+1 : i])
+				for k := range list {
+					if lexctx.KindAt(regions, open+1+k) == lexctx.KindComment {
+						list[k] = ' '
+					}
+				}
+				return list, true
 			}
 		}
 	}
@@ -122,7 +128,7 @@ func elementsOf(regions []lexctx.Region, content []byte, open, from, limit int) 
 var goTypeBraceRe = regexp.MustCompile(`\b(?:interface|struct)\s*$`)
 
 // goSliceRe is the bracket a Go slice or array type begins with.
-var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\][\w*(\[]`)
+var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\][ \t]*[\w*(\[]`)
 
 func hasLetter(b []byte) bool {
 	return bytes.ContainsFunc(b, func(r rune) bool { return r == '_' || strings.ContainsRune(letters, r) })

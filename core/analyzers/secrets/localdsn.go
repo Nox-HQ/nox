@@ -55,10 +55,15 @@ func isLocalPlaceholderDSN(url string) bool {
 	if !placeholderPasswords[strings.ToLower(password)] && password != user {
 		return false
 	}
-	authority := rest[strings.LastIndexByte(rest, '@')+1:]
-	if i := strings.IndexAny(authority, "/?#\\`;)}>"); i >= 0 {
-		authority = authority[:i]
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#\\`;)}>"); i >= 0 {
+		authority = rest[:i]
 	}
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return false // the password holds one of those
+	}
+	authority = authority[at+1:]
 	if strings.Contains(authority, ",") {
 		return false // several hosts, or text nox does not read
 	}
