@@ -12,9 +12,6 @@ import (
 // same in a dict or an object kept in a variable of the function (#1423). Options the
 // file does not show, such as a parameter, switch nothing on as far as this can tell.
 
-// optionsReach is how far above a call its options are looked for.
-const optionsReach = 4000
-
 var (
 	pyShellArg   = regexp.MustCompile(`^shell\s*=[^=]`)
 	pyShellEntry = regexp.MustCompile(`^(?:'shell'|"shell")\s*:\s*([\s\S]*)$`)
@@ -24,10 +21,9 @@ var (
 
 // options reads the options of the call at at.
 type options struct {
-	lang lexctx.Lang
-	mask []byte
-	text string
-	at   int
+	lang  lexctx.Lang
+	named *optionSets
+	at    int
 }
 
 // on reports whether any of the arguments behind the command switches the shell on.
@@ -38,9 +34,10 @@ func (o options) on(args []string) bool {
 	}
 	for _, a := range args {
 		if name := strings.TrimSpace(a); plainName.MatchString(name) {
-			a = o.literal(name)
-		}
-		if on, _ := o.jsObject(a); on {
+			if set := o.named.lookup(name, o.at); set != nil && set.on {
+				return true
+			}
+		} else if on, _ := o.jsObject(a); on {
 			return true
 		}
 	}
@@ -64,9 +61,10 @@ func (o options) pyArgs(args []string) (on, set bool) {
 		case strings.HasPrefix(code, "**"):
 			value := strings.TrimSpace(a[start+2:])
 			if plainName.MatchString(value) {
-				value = o.literal(value)
-			}
-			if dictOn, dictSet := o.pyDict(value); dictSet {
+				if dict := o.named.lookup(value, o.at); dict != nil && dict.says {
+					on, set = dict.on, true
+				}
+			} else if dictOn, dictSet := o.pyDict(value); dictSet {
 				on, set = dictOn, true
 			}
 		}
@@ -114,43 +112,16 @@ func (o options) jsObject(object string) (on, set bool) {
 		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
 			on, set = !jsShellOff[m[1]], true
 		} else if name, ok := strings.CutPrefix(entry, "..."); ok {
-			spread := ""
+			var spread *optionSet
 			if plainName.MatchString(name) {
-				spread = o.literal(name)
+				spread = o.named.lookup(name, o.at)
 			}
-			if spread == "" {
+			if spread == nil {
 				on = on || set
-			} else if spreadOn, spreadSet := o.jsObject(spread); spreadSet {
-				on, set = spreadOn, true
+			} else if spread.says {
+				on, set = spread.on, true
 			}
 		}
 	}
 	return on, set
-}
-
-// literal is the object or dict that name was last set to above the call, or "".
-func (o options) literal(name string) string {
-	from := max(0, o.at-optionsReach)
-	above, quoted := o.mask[from:o.at], regexp.QuoteMeta(name)
-	set, taken := `(?:^|[^\w$.])`+quoted+`\s*(?::[^=\n;,()]*)?=(?:[^=>]|$)`, `\bdef\s+\w+\s*\([^()]*\b`+quoted+`\b`
-	if o.lang == lexctx.LangJavaScript {
-		taken = `\([^()]*(?:^|[^\w$.])` + quoted + `\b[^()]*\)\s*(?:=>|\{|:)`
-	}
-	all := regexp.MustCompile(set).FindAllIndex(above, -1)
-	if all == nil {
-		return ""
-	}
-	at := all[len(all)-1][1] - 1
-	if regexp.MustCompile(taken).Match(above[at:]) {
-		return "" // a parameter of the same name
-	}
-	value := from + at + len(above[at:]) - len(bytes.TrimLeft(above[at:], " \t\r\n"))
-	if rest := o.mask[value:o.at]; !bytes.HasPrefix(rest, []byte("{")) && !bytes.HasPrefix(rest, []byte("dict(")) {
-		return ""
-	}
-	end := matchClose(o.mask, value+bytes.IndexAny(o.mask[value:], "{("))
-	if end < 0 || end > o.at {
-		return ""
-	}
-	return o.text[value : end+1]
 }

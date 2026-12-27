@@ -199,6 +199,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	masked, text := string(mask), string(content)
 	src := newCode(lang, masked, text)
 	decls := declared{text: text, mask: mask}
+	named := &optionSets{lang: lang, mask: mask, text: text}
 	seen := map[int]bool{}
 	var out []findings.Finding
 	for _, sp := range specs {
@@ -215,7 +216,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang, mask, text, m[0]}) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang, named, m[0]}) {
 				continue
 			}
 			cmdAt := open + 1

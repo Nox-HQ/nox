@@ -96,6 +96,10 @@ type funcSummary struct {
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
 	returnsSource *taintInfo
+	// returnsRaw are the classes for which the function may return a source of its own
+	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
+	// an argument, the result is not clean of them.
+	returnsRaw map[taint.VulnClass]bool
 }
 
 // sinkWay is the way from a function to a sink through the calls between: a list in
@@ -145,6 +149,7 @@ func newFuncSummary(name string) *funcSummary {
 		sanitizesClass:   map[int]map[taint.VulnClass]bool{},
 		returnVia:        map[int][]string{},
 		returnsParsed:    map[int]bool{},
+		returnsRaw:       map[taint.VulnClass]bool{},
 	}
 }
 
@@ -488,6 +493,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 	// and literals otherwise) is not a getter, and summarizing it as one
 	// tainted every call. The first source in line order names the summary.
 	sum.returnsSource = e.getterSource(lang, u, summaries)
+	var pass *passResult // any of them shows the function's own sources
 	for idx, param := range u.Params {
 		// Seed: parameter `param` is tainted by a synthetic "parameter" source.
 		seed := map[string]taintInfo{
@@ -503,6 +509,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			},
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
+		pass = &res
 
 		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
@@ -566,7 +573,60 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			sum.sanitizesClass[idx] = cleared
 		}
 	}
+	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
+	for idx, cleared := range sum.sanitizesClass {
+		maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return sum.returnsRaw[c] })
+		if len(cleared) == 0 {
+			delete(sum.sanitizesClass, idx)
+		}
+	}
 	return sum
+}
+
+// rawReturns are the classes for which a return of u carries a source that is not one of
+// its parameters and that nothing has cleaned. pass is a pass over u, if there was one.
+func (e *StructuralEngine) rawReturns(lang string, u *taint.Unit, pass *passResult, summaries map[string]*funcSummary) map[taint.VulnClass]bool {
+	raw := map[taint.VulnClass]bool{}
+	add := func(clean func(taint.VulnClass) bool) {
+		for _, c := range allVulnClasses {
+			if !clean(c) {
+				raw[c] = true
+			}
+		}
+	}
+	reads := false
+	for i := range u.Stmts {
+		st := &u.Stmts[i]
+		_, isSource := e.resolveSource(lang, st)
+		reads = reads || isSource
+		if !st.IsReturn {
+			continue
+		}
+		if isSource {
+			cleared := e.bindingCleared(lang, st.Returned)
+			add(func(c taint.VulnClass) bool { return cleared[c] })
+		}
+		for _, call := range st.Calls {
+			if own := resolveLocalCallee(call, summaries); own != nil {
+				maps.Copy(raw, own.returnsRaw)
+			}
+		}
+	}
+	if pass == nil && reads {
+		res := e.forwardPass(lang, u, map[string]taintInfo{}, summaries)
+		pass = &res
+	}
+	if pass == nil {
+		return raw
+	}
+	for i, v := range pass.returned {
+		for _, ti := range []taintInfo{pass.returnedAs[i], pass.state[v]} {
+			if ti.src.Call != "" && ti.src.Kind != SourceParameter {
+				add(func(c taint.VulnClass) bool { return pass.returnedClean[i][c] || ti.cleared[c] })
+			}
+		}
+	}
+	return raw
 }
 
 // sinkSeen is a sink as a caller of the summary tells it from another.
@@ -601,6 +661,9 @@ func summaryEqual(a, b *funcSummary) bool {
 	// What a function clears can shrink from one round to the next: a return is
 	// found raw only once the function it goes through is known (#1408).
 	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) {
+		return false
+	}
+	if !maps.Equal(a.returnsRaw, b.returnsRaw) {
 		return false
 	}
 	if len(a.sinksArg) != len(b.sinksArg) {

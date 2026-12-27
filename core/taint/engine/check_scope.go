@@ -162,10 +162,12 @@ func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint
 	return true
 }
 
-// helperBindingCleared returns the classes that a function of the file clears of the
-// sources in its arguments, where the whole expression is the call of it:
-// x = quoted(request.args.get("p")) is judged like p = …; x = quoted(p) (#1442).
-func (e *StructuralEngine) helperBindingCleared(lang, expr string, summaries map[string]*funcSummary) map[taint.VulnClass]bool {
+// helperBindingCleared returns the classes that a function of the file clears of every
+// source and every tainted variable in its arguments, where the whole expression is the
+// call of it: x = quoted(request.args.get("p")) is judged like p = …; x = quoted(p) (#1442).
+// from is the source of the statement. It has to stand in an argument: one that is found
+// elsewhere, such as the function's own name, is not cleaned by the call.
+func (e *StructuralEngine) helperBindingCleared(lang, expr string, line int, from *taint.Source, tainted map[string]taintInfo, summaries map[string]*funcSummary) map[taint.VulnClass]bool {
 	if len(summaries) == 0 {
 		return nil
 	}
@@ -177,21 +179,37 @@ func (e *StructuralEngine) helperBindingCleared(lang, expr string, summaries map
 	if sum == nil {
 		return nil
 	}
-	var out map[taint.VulnClass]bool
+	// What is left when every argument has taken away what it still carries.
+	out := map[taint.VulnClass]bool{}
+	for _, c := range allVulnClasses {
+		out[c] = true
+	}
+	seen := false
 	for i, arg := range splitTopLevelArgs(calls[0].codeArgs) {
-		holds := false
-		e.walkInlineSources(lang, arg, func(taint.Source, map[taint.VulnClass]bool) { holds = true })
-		if !holds {
+		source := false
+		e.walkInlineSources(lang, arg, func(s taint.Source, _ map[taint.VulnClass]bool) {
+			source, seen = true, seen || s.Call == from.Call
+		})
+		var held []taintInfo
+		for v := range tainted {
+			if containsWord(arg, v) {
+				held = append(held, tainted[v])
+			}
+		}
+		if !source && len(held) == 0 {
 			continue
 		}
 		if strings.HasPrefix(strings.TrimSpace(arg), "*") || strings.Contains(arg, "...") {
 			return nil // unpacked: which parameter gets it is unknown
 		}
 		clears := sum.sanitizesClass[sum.paramIndex(arg, i)]
-		if out == nil {
-			out = maps.Clone(clears)
-		}
-		maps.DeleteFunc(out, func(c taint.VulnClass, _ bool) bool { return !clears[c] })
+		maps.DeleteFunc(out, func(c taint.VulnClass, _ bool) bool {
+			raw := source || slices.ContainsFunc(held, func(ti taintInfo) bool { return !ti.clears(c, line) })
+			return raw && !clears[c]
+		})
+	}
+	if !seen {
+		return nil
 	}
 	return out
 }

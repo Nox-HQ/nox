@@ -676,7 +676,7 @@ func (e *StructuralEngine) forwardPass(
 		// sanitizer wrapping the source on this same line clears its classes.
 		if src, ok := e.resolveSource(lang, st); ok {
 			cleared := e.bindingCleared(lang, st.Expr)
-			for class := range e.helperBindingCleared(lang, st.Expr, summaries) {
+			for class := range e.helperBindingCleared(lang, st.Expr, st.Line, &src, tainted, summaries) {
 				cleared[class] = true
 			}
 			// bindingCleared reasons about the RHS EXPRESSION: it clears only the
@@ -1022,8 +1022,9 @@ func ownFunction(before, callee string, summaries map[string]*funcSummary) *func
 
 var ownObject = map[string]bool{"self": true, "this": true, "cls": true}
 
-// textJoiners put texts together and leave each as it is.
+// textJoiners put texts together, or make a text of one, and leave each as it is.
 var textJoiners = map[string]bool{
+	"str": true, "String": true, "String.valueOf": true, "strval": true,
 	"os.path.join": true, "path.join": true, "path.Join": true, "filepath.Join": true, "strings.Join": true, "String.format": true, "String.join": true, "fmt.Sprintf": true,
 }
 
@@ -1101,23 +1102,38 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 		if !ok {
 			continue
 		}
+		// The result carries every tainted argument it returns. It names the first, and is
+		// clean only of what all of them are.
+		var out taintInfo
+		found := false
 		for argIdx := range info.PositionalVars {
 			if !sum.returnsTaintedIf[argIdx] {
 				continue
 			}
 			for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line) {
-				cleared := map[taint.VulnClass]bool{}
-				for c, val := range op.ti.cleared {
-					cleared[c] = val
-				}
+				ti := cloneTaintInfo(op.ti)
 				for c, val := range sum.sanitizesClass[argIdx] {
-					cleared[c] = val
+					ti.cleared[c] = val
+					if val {
+						delete(ti.checkedAt, c) // cleaned, not only checked
+					}
+				}
+				parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
+				if found {
+					ti = weakMerge(out, ti)
+					out.cleared, out.checkedAt = ti.cleared, ti.checkedAt
+					// The object that the client filled may be what comes back.
+					out.whole, out.parsed = out.whole || parsed, out.parsed || parsed
+					continue
 				}
 				via := append(append([]string(nil), op.ti.via...), sum.name)
 				via = append(via, sum.returnVia[argIdx]...)
-				parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
-				return taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: cleared, checkedAt: op.ti.checkedAt, via: via, whole: parsed, parsed: parsed}, true
+				out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed}
+				found = true
 			}
+		}
+		if found {
+			return out, true
 		}
 	}
 	return taintInfo{}, false
