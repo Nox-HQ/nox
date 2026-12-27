@@ -27,7 +27,7 @@ var (
 	pyContextNewRe = regexp.MustCompile(`^\s*=\s*(?:ssl\.)?(?:create_default_context|SSLContext|_create_unverified_context)\s*\(`)
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
-	pyParametersRe = regexp.MustCompile(`\b(?:def[ \t]+\w+|lambda\b)`)
+	pyInnerRe      = regexp.MustCompile(`\b(?:def|class|lambda)\b`)
 	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
 	// port, the port, and nothing more before the path. A port may be filled in
@@ -53,6 +53,9 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 		return false
 	}
 	fn := pyFunction{code: code, start: start, end: end, regions: regions}
+	if fn.hasInner() {
+		return false
+	}
 	made, calls := 0, 0
 	for _, at := range fn.uses(m[1]) {
 		after := code[at+len(m[1]) : end]
@@ -105,34 +108,38 @@ func (fn pyFunction) startsStatement(at int) bool {
 	return strings.TrimSpace(line[strings.LastIndexByte(line, ';')+1:]) == ""
 }
 
-// isParameter reports whether at stands in the head of a function, also one inside
-// fn, or in a lambda: the name is then what a caller hands over.
-func (fn pyFunction) isParameter(at int) bool {
-	for _, m := range pyParametersRe.FindAllStringIndex(fn.code[fn.start:at], -1) {
-		from := fn.start + m[1]
-		if lexctx.KindAt(fn.regions, from-1) != lexctx.KindCode {
-			continue
-		}
-		depth := 0
-		for ; from < at; from++ {
-			if lexctx.KindAt(fn.regions, from) != lexctx.KindCode {
-				continue
-			}
-			switch fn.code[from] {
-			case '(', '[', '{':
-				depth++
-			case ')', ']', '}':
-				depth--
-			}
-			if fn.code[from] == ':' && depth <= 0 {
-				break
-			}
-		}
-		if from == at {
+// hasInner reports whether a function, a class or a lambda stands inside fn. A
+// name can mean something else there.
+func (fn pyFunction) hasInner() bool {
+	for _, m := range pyInnerRe.FindAllStringIndex(fn.code[fn.start:fn.end], -1) {
+		if at := fn.start + m[0]; strings.TrimSpace(fn.code[fn.start:at]) != "" && strings.TrimSpace(fn.code[fn.start:at]) != "async" &&
+			lexctx.KindAt(fn.regions, at) == lexctx.KindCode {
 			return true
 		}
 	}
 	return false
+}
+
+// isParameter reports whether at stands in the head of fn: the name is then what a
+// caller hands over.
+func (fn pyFunction) isParameter(at int) bool {
+	depth := 0
+	for i := fn.start; i < at; i++ {
+		if lexctx.KindAt(fn.regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch fn.code[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ':':
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // isOneCall reports whether the value set after the `=` behind at is one call and
@@ -292,11 +299,25 @@ func pyFunctionAround(code string, regions []lexctx.Region, off int) (start, end
 		if !pyDefRe.MatchString(line[level:]) {
 			continue
 		}
-		for end = at + len(line); end < len(code); {
+		depth := 0 // a line inside brackets goes on, however far it is indented
+		count := func(from, to int) {
+			for i := from; i < min(to, len(code)); i++ {
+				if strings.IndexByte("()[]{}", code[i]) >= 0 && lexctx.KindAt(regions, i) == lexctx.KindCode {
+					if strings.IndexByte("([{", code[i]) >= 0 {
+						depth++
+					} else {
+						depth--
+					}
+				}
+			}
+		}
+		end = at + len(line)
+		for count(at, end); end < len(code); {
 			next := lineAt(end + 1)
-			if !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level && !strings.HasPrefix(strings.TrimSpace(next), ")") {
+			if depth <= 0 && !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level {
 				break
 			}
+			count(end+1, end+1+len(next))
 			end += 1 + len(next)
 		}
 		return at, min(end, len(code)), true

@@ -57,7 +57,7 @@ func unverifiedToken(body *ast.BlockStmt, fset *token.FileSet, off int) (name st
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "ParseUnverified" || !isFreshValue(call.Args[1]) {
+		if !ok || sel.Sel.Name != "ParseUnverified" || holdsParse(sel.X) || !isFreshValue(call.Args[1]) {
 			return true
 		}
 		tok, _ := as.Lhs[0].(*ast.Ident)
@@ -68,6 +68,17 @@ func unverifiedToken(body *ast.BlockStmt, fset *token.FileSet, off int) (name st
 		return false
 	})
 	return name
+}
+
+// holdsParse reports whether another ParseUnverified stands in e, whose token this
+// one says nothing about.
+func holdsParse(e ast.Expr) (found bool) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && id.Name == "ParseUnverified"
+		return !found
+	})
+	return found
 }
 
 // isFreshValue: jwt.MapClaims{}, &jwt.RegisteredClaims{} or new(Claims).

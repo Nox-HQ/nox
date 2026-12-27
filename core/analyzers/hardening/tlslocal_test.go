@@ -33,6 +33,8 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"address by default", fn("(\n    url=\"https://127.0.0.1\",\n)", "CTX    return urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"any text for a port", fn("(x)", "CTX    return urllib.request.urlopen(f\"https://127.0.0.1:{x}/\", context=ctx)\n"), 2},
 		{"a choice on the next line", fn("(a, u)", "CTX    return urllib.request.urlopen(\"https://127.0.0.1\"\n        if a else u, context=ctx)\n"), 2},
+		{"another address after an unindented list", fn("(u)", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n    x = [\n1,\n]\n    urllib.request.urlopen(u, context=ctx)\n"), 2},
+		{"address set in an inner function", fn("()", "CTX    def g():\n        url = \"https://127.0.0.1\"\n        return url\n    return urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"host from a parameter", fn("(host)", "CTX    return urllib.request.urlopen(f\"https://{host}/\", context=ctx)\n"), 2},
 		{"address from a parameter", fn("(url)", "CTX    return urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"address set twice", fn("(u)", "CTX    url = \"https://127.0.0.1\"\n    if u:\n        url = u\n    return urllib.request.urlopen(url, context=ctx)\n"), 2},
