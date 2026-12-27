@@ -1,0 +1,425 @@
+package iac
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/rules/structural"
+	"gopkg.in/yaml.v3"
+)
+
+// IAC-155 is about a workflow someone starts by hand and that can do harm
+// without anyone else agreeing. Both halves are properties of a JOB: what its
+// token may write, which secrets it is given, whether an `environment:` holds
+// it back. The trigger's line alone shows neither (#1528).
+//
+// So the trigger is reported when one job that a manual start runs
+//
+//   - can write `contents`, `packages` or `id-token`, or deploy (`deployments`,
+//     `pages`, a self-hosted runner), or is handed a secret other than
+//     GITHUB_TOKEN, and
+//   - has no `environment:` and does not wait for a job that has one.
+//
+// Without `permissions:` the repository's setting decides, which nox cannot
+// see: that counts as able to write. A file that does not parse stays reported.
+
+const manualDispatchRuleID = "IAC-155"
+
+// harmfulScopes are the token permissions that publish, deploy or sign.
+var harmfulScopes = []string{"contents", "packages", "id-token", "deployments", "pages"}
+
+// decideManualDispatch keeps one IAC-155 per workflow, on its trigger, and only
+// where unapprovedHarm names a job.
+func decideManualDispatch(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, manualDispatchRuleID) {
+		return in
+	}
+	wf, ok := readDispatchWorkflow(content)
+	var job, harm string
+	if ok {
+		job, harm = wf.unapprovedHarm()
+	}
+	reported := false
+	out := in[:0]
+	for _, f := range in {
+		switch {
+		case f.RuleID != manualDispatchRuleID:
+		case reported:
+			drop(f, "the workflow's manual trigger is already reported")
+			continue
+		case !ok:
+			reported = true
+		case f.Location.StartLine != wf.triggerLine:
+			drop(f, "the words are not the workflow's trigger")
+			continue
+		case harm == "":
+			drop(f, "no job a manual start runs can write contents, packages or id-token, deploy, or read a secret without an environment")
+			continue
+		default:
+			reported = true
+			f.Metadata = withMeta(f.Metadata, "job", job)
+			f.Metadata = withMeta(f.Metadata, "reason", harm)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// dispatchWorkflow is a workflow as decideManualDispatch reads it.
+type dispatchWorkflow struct {
+	triggerLine int
+	permissions *yaml.Node
+	env         *yaml.Node
+	inputs      *yaml.Node // of a manual start
+	names       []string
+	jobs        map[string]*yaml.Node
+}
+
+// readDispatchWorkflow parses content; ok is false when it is not one YAML
+// document with events as keys under `on:`, and jobs. triggerLine is 0 when
+// none of the events is a manual start.
+func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
+	docs, err := structural.Parse(content)
+	if err != nil || len(docs) != 1 {
+		return dispatchWorkflow{}, false
+	}
+	wf := dispatchWorkflow{
+		permissions: mappingValue(docs[0], "permissions"),
+		env:         mappingValue(docs[0], "env"),
+		jobs:        map[string]*yaml.Node{},
+	}
+	on := resolved(mappingValue(docs[0], "on"))
+	if on == nil || on.Kind != yaml.MappingNode {
+		return dispatchWorkflow{}, false
+	}
+	for i := 0; i+1 < len(on.Content); i += 2 {
+		if on.Content[i].Value == "workflow_dispatch" {
+			wf.triggerLine = on.Content[i].Line
+			wf.inputs = resolved(mappingValue(resolved(on.Content[i+1]), "inputs"))
+		}
+	}
+	jobs := resolved(mappingValue(docs[0], "jobs"))
+	if jobs == nil || jobs.Kind != yaml.MappingNode || len(jobs.Content) == 0 {
+		return dispatchWorkflow{}, false
+	}
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		name := jobs.Content[i].Value
+		wf.names = append(wf.names, name)
+		wf.jobs[name] = resolved(jobs.Content[i+1])
+	}
+	return wf, true
+}
+
+// unapprovedHarm returns the first job that can do harm without an approval,
+// and what it can do; "" when there is none.
+func (wf dispatchWorkflow) unapprovedHarm() (job, harm string) {
+	known := map[string]bool{}
+	for _, name := range wf.names {
+		j := wf.jobs[name]
+		if skippedOnDispatch(scalar(mappingValue(j, "if"))) || wf.approved(name, known) {
+			continue
+		}
+		if why := wf.harm(j); why != "" {
+			return name, why
+		}
+	}
+	return "", ""
+}
+
+// approved reports whether the job starts only after an environment let it, its
+// own or that of a job it needs. A job whose if: calls a status function can run
+// also when the job it needs was refused.
+//
+// known holds the answers so far. A job whose answer is still being worked out
+// is in it as false, which ends a circle.
+func (wf dispatchWorkflow) approved(name string, known map[string]bool) bool {
+	if answer, ok := known[name]; ok {
+		return answer
+	}
+	known[name] = false
+	j := wf.jobs[name]
+	switch {
+	case j == nil:
+		return false
+	case wf.hasEnvironment(j):
+		known[name] = true
+	case waitsForNeeds(scalar(mappingValue(j, "if"))):
+		known[name] = slices.ContainsFunc(scalars(mappingValue(j, "needs")), func(need string) bool {
+			return wf.approved(need, known)
+		})
+	}
+	return known[name]
+}
+
+var (
+	statusFunctionRe = regexp.MustCompile(`(?i)\b(?:always|failure|cancelled|success)\s*\(\s*\)`)
+	successRe        = regexp.MustCompile(`(?i)^success\s*\(\s*\)$`)
+)
+
+// waitsForNeeds reports whether a job with this if: runs only when the jobs it
+// needs have succeeded: it calls no status function, or success() has to hold.
+func waitsForNeeds(cond string) bool {
+	return !statusFunctionRe.MatchString(cond) || slices.ContainsFunc(terms(cond), successRe.MatchString)
+}
+
+// hasEnvironment: `environment: name`, or a mapping with a name. An expression
+// can end in an empty text, and then the job has none. It counts where nox can
+// read that a manual start gets a name: there is text beside it, it ends in a
+// name whatever comes before, it asks for a manual start first, or it is a value
+// of the job's matrix or an input that cannot be empty.
+func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
+	n := resolved(mappingValue(j, "environment"))
+	if n != nil && n.Kind == yaml.MappingNode {
+		n = mappingValue(n, "name")
+	}
+	name := scalar(n)
+	if !strings.HasPrefix(name, "${{") || !strings.HasSuffix(name, "}}") {
+		return name != ""
+	}
+	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
+		return inputIsSet(resolved(mappingValue(wf.inputs, m[1])))
+	}
+	if m := matrixRe.FindStringSubmatch(name); len(m) == 2 {
+		return matrixIsSet(resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix")), m[1])
+	}
+	return namedRe.MatchString(name)
+}
+
+var (
+	inputRe  = regexp.MustCompile(`^\$\{\{\s*(?:github\.event\.)?inputs\.([\w-]+)\s*\}\}$`)
+	matrixRe = regexp.MustCompile(`^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$`)
+	namedRe  = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$|` +
+		`^\$\{\{\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*'[^']+'\s*(?:\|\||\}\})`)
+)
+
+// inputIsSet: a required input, or a choice. A default can be cleared by whoever
+// starts the workflow.
+func inputIsSet(input *yaml.Node) bool {
+	return scalar(mappingValue(input, "required")) == "true" ||
+		scalar(mappingValue(input, "type")) == "choice" && allNamed(mappingValue(input, "options"))
+}
+
+// matrixIsSet reports whether every job of the matrix has a text under key:
+// each value is one, and so is that of every entry under include.
+func matrixIsSet(matrix *yaml.Node, key string) bool {
+	values, include := mappingValue(matrix, key), resolved(mappingValue(matrix, "include"))
+	if values != nil && !allNamed(values) || values == nil && include == nil {
+		return false
+	}
+	if include == nil {
+		return true
+	}
+	return include.Kind == yaml.SequenceNode && !slices.ContainsFunc(include.Content, func(entry *yaml.Node) bool {
+		return !allNamed(mappingValue(resolved(entry), key))
+	})
+}
+
+// allNamed reports whether n is a text, or a list of them, written out.
+func allNamed(n *yaml.Node) bool {
+	texts := scalars(n)
+	return len(texts) > 0 && !slices.ContainsFunc(texts, func(s string) bool { return s == "" || strings.Contains(s, "${{") })
+}
+
+// harm says what the job can do, or "" when nothing on the list.
+func (wf dispatchWorkflow) harm(j *yaml.Node) string {
+	perms := mappingValue(j, "permissions")
+	if perms == nil {
+		perms = wf.permissions
+	}
+	if why := permissionHarm(resolved(perms)); why != "" {
+		return why
+	}
+	if readsSecret(j, map[*yaml.Node]bool{}) || readsSecret(wf.env, map[*yaml.Node]bool{}) || scalar(mappingValue(j, "secrets")) == "inherit" {
+		return "is handed a secret"
+	}
+	runsOn := resolved(mappingValue(j, "runs-on"))
+	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
+		runsOn = mappingValue(runsOn, "labels")
+	}
+	labels := scalars(runsOn)
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "matrix.") }) {
+		labels = append(labels, texts(mappingValue(j, "strategy"), map[*yaml.Node]bool{})...)
+	}
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+		return "runs on a self-hosted runner"
+	}
+	return ""
+}
+
+func permissionHarm(perms *yaml.Node) string {
+	const byDefault = "sets no permissions, so the repository's default decides"
+	if perms == nil {
+		return byDefault
+	}
+	if perms.Kind != yaml.MappingNode {
+		switch strings.ToLower(perms.Value) {
+		case "read-all":
+			return ""
+		case "write-all":
+			return "can write everything (write-all)"
+		}
+		return byDefault
+	}
+	for _, scope := range harmfulScopes {
+		if strings.EqualFold(scalar(mappingValue(perms, scope)), "write") {
+			return "can write " + scope
+		}
+	}
+	return ""
+}
+
+var (
+	textRe    = regexp.MustCompile(`(?:\[\s*)?'[^']*'`)
+	secretsRe = regexp.MustCompile(`(?i)(?:^|[^.\w-])secrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*'([\w-]+)'\s*\])?`)
+)
+
+// readsSecret reports whether an expression below n names a secret other than
+// GITHUB_TOKEN, whose rights the permissions decide. `secrets` by itself, as in
+// toJSON(secrets), is all of them.
+//
+// read holds the nodes already looked at: an anchor used many times is read once.
+func readsSecret(n *yaml.Node, read map[*yaml.Node]bool) bool {
+	if n == nil || read[n] {
+		return false
+	}
+	read[n] = true
+	if n.Kind == yaml.AliasNode {
+		return readsSecret(n.Alias, read)
+	}
+	for _, expr := range expressions(n.Value) {
+		for _, m := range secretsRe.FindAllStringSubmatch(withoutTexts(expr), -1) {
+			if !strings.EqualFold(m[1]+m[2], "GITHUB_TOKEN") {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return readsSecret(c, read) })
+}
+
+// withoutTexts returns expr without its quoted texts. One in square brackets
+// stays: secrets['NAME'] reads that secret.
+func withoutTexts(expr string) string {
+	return textRe.ReplaceAllStringFunc(expr, func(text string) string {
+		if text[0] == '[' {
+			return text
+		}
+		return "''"
+	})
+}
+
+// expressions returns the text of every ${{ … }} in s. A `}}` inside a quoted
+// text does not end one.
+func expressions(s string) []string {
+	var out []string
+	for {
+		_, rest, ok := strings.Cut(s, "${{")
+		if !ok {
+			return out
+		}
+		end, quoted := len(rest), false
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == '\'' {
+				quoted = !quoted
+			}
+			if !quoted && strings.HasPrefix(rest[i:], "}}") {
+				end = i
+				break
+			}
+		}
+		out = append(out, rest[:end])
+		s = rest[end:]
+	}
+}
+
+var eventTermRe = regexp.MustCompile(`^\(?\s*github\.event_name\s*(==|!=)\s*'([a-z_]+)'\s*\)?$`)
+
+// bracketAround reports whether an && stands inside brackets, where the parts
+// beside it do not have to hold by themselves: !(a && b).
+func bracketAround(cond string) bool {
+	depth := 0
+	for i := range len(cond) {
+		switch cond[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case '&':
+			if depth > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// terms returns the parts of a condition that all have to hold, or nil when it
+// is not a plain row of them.
+func terms(cond string) []string {
+	cond = strings.TrimSpace(cond)
+	if strings.HasPrefix(cond, "${{") && strings.HasSuffix(cond, "}}") {
+		cond = cond[3 : len(cond)-2]
+	}
+	if strings.Contains(cond, "||") || strings.Contains(cond, "${{") || bracketAround(cond) {
+		return nil
+	}
+	parts := strings.Split(cond, "&&")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// skippedOnDispatch reports whether a job's if: rules a manual start out: one
+// part that has to hold names another event or excludes this one.
+func skippedOnDispatch(cond string) bool {
+	return slices.ContainsFunc(terms(cond), func(term string) bool {
+		m := eventTermRe.FindStringSubmatch(term)
+		if len(m) != 3 {
+			return false
+		}
+		excludes, names := m[1] == "!=", m[2] == "workflow_dispatch"
+		return excludes == names
+	})
+}
+
+// resolved follows a YAML alias to what it stands for.
+func resolved(n *yaml.Node) *yaml.Node {
+	for i := 0; n != nil && n.Kind == yaml.AliasNode && i < 8; i++ {
+		n = n.Alias
+	}
+	return n
+}
+
+// scalars reads a single text or a list of them.
+func scalars(n *yaml.Node) []string {
+	n = resolved(n)
+	if n == nil || n.Kind != yaml.SequenceNode {
+		if s := scalar(n); s != "" {
+			return []string{s}
+		}
+		return nil
+	}
+	var out []string
+	for _, c := range n.Content {
+		out = append(out, scalar(c))
+	}
+	return out
+}
+
+// texts returns every text below n, each anchor read once.
+func texts(n *yaml.Node, read map[*yaml.Node]bool) []string {
+	if n = resolved(n); n == nil || read[n] {
+		return nil
+	}
+	read[n] = true
+	var out []string
+	if s := scalar(n); s != "" {
+		out = append(out, s)
+	}
+	for _, c := range n.Content {
+		out = append(out, texts(c, read)...)
+	}
+	return out
+}

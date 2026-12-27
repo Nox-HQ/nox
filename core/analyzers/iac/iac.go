@@ -163,6 +163,9 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// secrets: inherit is a finding only toward a mutable remote call. See
 	// reusable_workflow.go.
 	out = decideSecretsInherit(out, content, drop)
+	// A manual trigger matters for what the jobs behind it can do. See
+	// manual_dispatch.go.
+	out = decideManualDispatch(out, content, drop)
 	out = dropMatchesInComments(path, out, content, drop)
 	out = dropKindReferences(path, out, content, drop)
 	// A seccomp profile on the pod is inherited by its containers. See

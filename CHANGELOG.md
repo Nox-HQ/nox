@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A manual trigger is one finding, and only where it can do harm** ([#1528](https://github.com/Nox-HQ/nox/issues/1528)). IAC-155 now asks what each job behind `workflow_dispatch:` can do: write `contents`, `packages` or `id-token`, deploy, read a secret other than `GITHUB_TOKEN`, or run on a self-hosted runner. A job held back by an `environment:`, its own or that of a job it needs, doesn't count; an environment on some other job no longer hides it. Without `permissions:` the repository's setting decides, so that is still reported. The finding names the job. IAC-308 reported the same line and is retired: its waivers and baseline entries count for IAC-155. **nox names waivers that are no longer needed; please delete them.**
+
 ## [1.75.2] - 2026-12-27
 
 ### Fixed
