@@ -92,7 +92,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 	case "add":
 		named := len(specs) == 0
 		for _, s := range specs {
-			st.apkNames = append(st.apkNames, apkName.FindString(s.text))
+			st.apkNames = append(st.apkNames, askedName(s.text))
 			m := apkSpec.FindStringSubmatch(s.text)
 			if m == nil || s.redirects {
 				named = true
@@ -196,7 +196,7 @@ type askedNames map[string]bool
 func askedFor(contents image.Contents, steps stageSteps) askedNames {
 	asked := askedNames{}
 	for _, spec := range contents.ApkWorld {
-		asked[apkName.FindString(spec)] = true
+		asked[askedName(spec)] = true
 	}
 	for _, name := range steps.apkNames {
 		asked[name] = true
@@ -207,6 +207,15 @@ func askedFor(contents image.Contents, steps stageSteps) askedNames {
 		}
 	}
 	return asked
+}
+
+// askedName is the package a constraint is about, or "" where the shell puts something
+// into the name that nox can't read.
+func askedName(spec string) string {
+	if strings.ContainsAny(spec, "$`*?[{") {
+		return ""
+	}
+	return apkName.FindString(spec)
 }
 
 // onlyWith reports whether nothing but its install_if keeps p: alpine's ssl_client comes

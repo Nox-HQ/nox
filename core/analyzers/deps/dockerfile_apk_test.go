@@ -107,11 +107,12 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN apk add --no-cache 'busybox>=1.38.0-r15'":                             "",
 
 		// Asked for by name it stays, as does busybox when only ssl_client moves.
-		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": all,
-		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":          all,
-		"RUN apk add $PKGS 'busybox>=1.38.0-r13'":                   all,
-		"RUN apk add 'ssl_client>=1.38.0-r13'":                      all,
-		"RUN apk add 'busybox>=1.38.0-r13' || true":                 all,
+		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":         all,
+		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":                  all,
+		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'": all,
+		"RUN apk add $PKGS 'busybox>=1.38.0-r13'":                           all,
+		"RUN apk add 'ssl_client>=1.38.0-r13'":                              all,
+		"RUN apk add 'busybox>=1.38.0-r13' || true":                         all,
 
 		"RUN apk upgrade && apk add -X https://a.b/edge 'busybox>=1.38.0-r13'":                                                 all,
 		"RUN apk upgrade && apk add --repository=https://a.b/edge 'busybox>=1.38.0-r13'":                                       all,

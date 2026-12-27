@@ -60,11 +60,12 @@ func TestGet(t *testing.T) {
 		"Retry-After, past date": {answers: func() []answer {
 			return []answer{{Status: 503, RetryAfter: in(-time.Hour)}, fine}
 		}, requests: 2, took: time.Second},
-		"Retry-After, unreadable": {answers: list(answer{Status: 503, RetryAfter: "soon"}, fine), requests: 2, took: time.Second},
-		"Retry-After, too long":   {answers: list(answer{Status: 429, RetryAfter: "61"}), requests: 1, err: "HTTP 429"},
-		"Retry-After, enormous":   {answers: list(answer{Status: 429, RetryAfter: "9223372036854775807"}), requests: 1, err: "HTTP 429"},
-		"cancelled while waiting": {answers: list(answer{Status: 429, RetryAfter: "30"}), cancel: 2 * time.Second, requests: 1, took: 2 * time.Second, err: "context canceled"},
-		"cancelled while asking":  {answers: list(answer{Status: 200, Takes: time.Hour}), cancel: 2 * time.Second, requests: 1, took: 2 * time.Second, err: `Get "https://registry.test/f": context canceled`},
+		"Retry-After, unreadable":   {answers: list(answer{Status: 503, RetryAfter: "soon"}, fine), requests: 2, took: time.Second},
+		"Retry-After, too long":     {answers: list(answer{Status: 429, RetryAfter: "61"}), requests: 1, err: "HTTP 429"},
+		"Retry-After, in centuries": {answers: list(answer{Status: 503, RetryAfter: "Fri, 31 Dec 9999 23:59:59 GMT"}), requests: 1, err: "HTTP 503"},
+		"Retry-After, enormous":     {answers: list(answer{Status: 429, RetryAfter: "9223372036854775807"}), requests: 1, err: "HTTP 429"},
+		"cancelled while waiting":   {answers: list(answer{Status: 429, RetryAfter: "30"}), cancel: 2 * time.Second, requests: 1, took: 2 * time.Second, err: "context canceled"},
+		"cancelled while asking":    {answers: list(answer{Status: 200, Takes: time.Hour}), cancel: 2 * time.Second, requests: 1, took: 2 * time.Second, err: `Get "https://registry.test/f": context canceled`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

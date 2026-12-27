@@ -470,7 +470,7 @@ func (c *Client) download(ctx context.Context, ref Ref, kind, digest, cached str
 	if n > limit {
 		return 0, false, fmt.Errorf("%s: over the %d-byte budget", digest, limit)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); "sha256:"+got != digest {
+	if got := hex.EncodeToString(h.Sum(nil)); got != strings.TrimPrefix(digest, "sha256:") {
 		return 0, false, fmt.Errorf("%s: content does not match its digest (got sha256:%s)", digest, got)
 	}
 	return 0, false, os.Rename(tmp.Name(), cached)

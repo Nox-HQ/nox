@@ -64,7 +64,7 @@ func Do(ctx context.Context, try func() (wait time.Duration, again bool, err err
 		wait = max(wait, pause)
 		pause *= 3
 		deadline, limited := ctx.Deadline()
-		if !again || n == attempts || time.Since(start)+wait > maxElapsed || limited && time.Until(deadline) <= wait {
+		if !again || n == attempts || wait > maxElapsed-time.Since(start) || limited && time.Until(deadline) <= wait {
 			return withAttempts(err, n)
 		}
 		select {

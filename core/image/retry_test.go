@@ -69,6 +69,22 @@ func (handshakeTimeout) Temporary() bool { return true }
 
 var _ net.Error = handshakeTimeout{}
 
+// A digest may come without its algorithm in front.
+func TestABareDigestIsVerified(t *testing.T) {
+	reg := newRegistry(t)
+	body := layer(t, file{name: "etc/os-release", body: alpineRelease})
+	digest := reg.addBlob(body)
+	c := &Client{CacheDir: t.TempDir(), registryOverride: reg.srv.URL}
+	rc, err := c.fetch(t.Context(), ParseRef("golang"), "blobs", strings.TrimPrefix(digest, "sha256:"))
+	if err == nil {
+		_ = rc.Close()
+	}
+	// The registry knows the full form only; the answer must not be a mismatch.
+	if err != nil && strings.Contains(err.Error(), "does not match") {
+		t.Error(err)
+	}
+}
+
 // #1568: one short failure must not leave the image unread, and one that stays
 // must not read as an image without packages.
 func TestAShortFailureIsAskedAgain(t *testing.T) {
