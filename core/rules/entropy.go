@@ -254,6 +254,7 @@ func (m *EntropyMatcher) Match(content []byte, rule *Rule) []MatchResult {
 		// Tokenizer 4: hex strings (32+ chars).
 		extractClassRuns(lineStr, hexChars, 32, collectAs(candidateHex))
 
+		beside := map[string]bool{} // reported beside a placeholder
 		for _, c := range candidates {
 			if !candidateMatchesKinds(c.kinds, wantKinds) {
 				continue
@@ -287,7 +288,18 @@ func (m *EntropyMatcher) Match(content []byte, rule *Rule) []MatchResult {
 			if len(c.text) < minCandidateLen || len(c.text) > maxCandidateLen {
 				continue
 			}
-			if isLikelyNotSecret(c.text) {
+			if looksHarmless(c.text) {
+				continue
+			}
+			if containsTemplateBraces(c.text) {
+				for _, p := range besidePlaceholders(c.text) {
+					at := strconv.Itoa(c.col+p.at) + ":" + p.text
+					if looksHarmless(p.text) || hasSRIPrefix(p.text) || ShannonEntropy(p.text) < effective {
+						continue
+					}
+					beside[at] = true
+					results = append(results, MatchResult{Line: lineIdx + 1, Column: c.col + p.at, MatchText: p.text})
+				}
 				continue
 			}
 			// Subresource Integrity (SRI) hashes — a base64 digest prefixed by
@@ -298,7 +310,7 @@ func (m *EntropyMatcher) Match(content []byte, rule *Rule) []MatchResult {
 				continue
 			}
 			entropy := ShannonEntropy(c.text)
-			if entropy >= effective {
+			if entropy >= effective && !beside[strconv.Itoa(c.col)+":"+c.text] {
 				results = append(results, MatchResult{
 					Line:      lineIdx + 1, // 1-based
 					Column:    c.col,
@@ -509,6 +521,15 @@ func extractAssignmentRHS(line string, addFn func(col int, text string)) {
 			continue
 		}
 
+		// What stands behind ${prefix} is a value like any other (#1527).
+		for strings.HasPrefix(line[rhsStart:], "${") {
+			end := strings.IndexByte(line[rhsStart:min(len(line), rhsStart+maxPlaceholder)], '}')
+			if end < 0 {
+				break
+			}
+			rhsStart += end + 1
+		}
+
 		// Extract a contiguous token of alphanumeric + special chars.
 		rhsEnd := rhsStart
 		for rhsEnd < len(line) && isTokenChar(line[rhsEnd]) {
@@ -603,6 +624,12 @@ var (
 // git SHAs, Go import paths, file paths, camelCase identifiers, version
 // strings, and other patterns that would cause false positives.
 func isLikelyNotSecret(s string) bool {
+	// A template: its placeholders are never raw credentials.
+	return containsTemplateBraces(s) || looksHarmless(s)
+}
+
+// looksHarmless is isLikelyNotSecret for a candidate whose placeholders are looked at apart.
+func looksHarmless(s string) bool {
 	// Natural-language prose, SQL, error-message format strings, and prompt
 	// templates contain internal whitespace; a compact secret token — API key,
 	// token, hash, base64/hex blob — never does. This is the dominant
@@ -630,6 +657,11 @@ func isLikelyNotSecret(s string) bool {
 	// URLs starting with http:// or https://.
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return true
+	}
+
+	// An OpenSSH public key is meant to be shared (#1537).
+	if isSSHPublicKey(s) {
 		return true
 	}
 
@@ -702,12 +734,6 @@ func isLikelyNotSecret(s string) bool {
 	// (e.g. resolved_options.run_context_thread_id_key). Real secret tokens
 	// never follow this pattern.
 	if isLowercaseDotChain(s) {
-		return true
-	}
-
-	// Template expressions — contain '{' and '}' (Python f-strings, shell
-	// variable substitutions). Template placeholders are never raw credentials.
-	if containsTemplateBraces(s) {
 		return true
 	}
 
@@ -1016,9 +1042,47 @@ func isLowercaseDotChain(s string) bool {
 	return hasUnderscore
 }
 
+// maxPlaceholder is the longest ${name} that is stepped over.
+const maxPlaceholder = 200
+
+// tokenPiece is what a credential is written in, and nothing else.
+var tokenPiece = regexp.MustCompile(`^[\w+/=.~-]+$`)
+
+type piece struct {
+	at   int
+	text string
+}
+
+// besidePlaceholders returns what stands beside the placeholders of a template and could
+// be a credential: ${prefix}<key>. The placeholders themselves never are one (#1527).
+func besidePlaceholders(s string) []piece {
+	var out []piece
+	add := func(from, to int) {
+		if text := s[from:to]; tokenPiece.MatchString(text) {
+			out = append(out, piece{from, text})
+		}
+	}
+	depth, from := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			add(from, len(strings.TrimSuffix(s[:i], "$")))
+			depth++
+		case '}':
+			depth--
+			if depth < 0 {
+				return nil // no template
+			}
+			from = i + 1
+		}
+	}
+	add(from, len(s))
+	return out
+}
+
 // containsTemplateBraces returns true if s contains both '{' and '}',
 // indicating a template expression (Python f-strings, shell variable
-// substitution, etc.). Template placeholders are never raw credentials.
+// substitution, etc.).
 func containsTemplateBraces(s string) bool {
 	return strings.ContainsRune(s, '{') && strings.ContainsRune(s, '}')
 }

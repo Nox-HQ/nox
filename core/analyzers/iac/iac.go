@@ -168,6 +168,8 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// A seccomp profile on the pod is inherited by its containers. See
 	// seccomp_inherit.go.
 	out = dropSeccompInheritedFromPod(out, content, drop)
+	// A workload with its NetworkPolicy beside it. See network_policy.go.
+	out = dropIsolatedWorkloads(out, content, drop)
 	// IAC-296's claim is checked against the parsed Ingress. See ingress_tls.go.
 	out = dropIngressTLSNotEstablished(out, content, drop)
 	// Applicability is decided by the document, not by its name. See

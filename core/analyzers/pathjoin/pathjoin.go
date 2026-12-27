@@ -82,6 +82,12 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	}
 	var files srcfile.Reader
 	defer files.Close()
+	var code goCode
+	for _, art := range artifacts {
+		if lexctx.LangFromPath(art.Path) == lexctx.LangGo {
+			code.add(art.Path, art.AbsPath)
+		}
+	}
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -95,6 +101,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			continue
 		}
 		for _, f := range ScanFile(art.Path, lang, content) {
+			if lang == lexctx.LangGo && code.fixed(art.Path, f.Location.StartLine) {
+				continue
+			}
 			fs.Add(f)
 		}
 	}
@@ -209,17 +218,24 @@ type langSpec struct {
 	receiverReads *regexp.Regexp
 	// builder matches an expression that builds a path from pieces.
 	builder *regexp.Regexp
+	// ownField matches a field of the object the code belongs to, and leaves a join
+	// that an absolute part takes out of its base. Go has a reader of its own.
+	ownField, leaves *regexp.Regexp
 }
 
 var langs = map[lexctx.Lang]*langSpec{
 	lexctx.LangJavaScript: {
-		reads:   regexp.MustCompile(`(?:^|[^\w$.]|\b(?:fs|fsp|promises|fsPromises|fse)\.)(?:readFile|readFileSync|createReadStream|readdir|readdirSync|stat|statSync|lstat|lstatSync|access|accessSync|opendir)\s*\(|\b(?:res|reply|response)\.(?:sendFile|download)\s*\(`),
-		builder: regexp.MustCompile(`\b(?:path\.)?(?:join|resolve)\s*\(|` + "`" + `[^` + "`" + `]*\$\{|\+`),
+		reads:    regexp.MustCompile(`(?:^|[^\w$.]|\b(?:fs|fsp|promises|fsPromises|fse)\.)(?:readFile|readFileSync|createReadStream|readdir|readdirSync|stat|statSync|lstat|lstatSync|access|accessSync|opendir)\s*\(|\b(?:res|reply|response)\.(?:sendFile|download)\s*\(`),
+		builder:  regexp.MustCompile(`\b(?:path\.)?(?:join|resolve)\s*\(|` + "`" + `[^` + "`" + `]*\$\{|\+`),
+		ownField: regexp.MustCompile(`^this\.#?\w+$`),
+		leaves:   regexp.MustCompile(`\bresolve\s*\(`),
 	},
 	lexctx.LangPython: {
 		reads:         regexp.MustCompile(`(?:^|[^\w.])(?:open|send_file|send_from_directory|FileResponse|io\.open|codecs\.open)\s*\(|\bos\.(?:listdir|scandir|stat)\s*\(`),
 		receiverReads: regexp.MustCompile(`\b([A-Za-z_]\w*)\.(?:read_text|read_bytes|open|iterdir|stat)\s*\(`),
 		builder:       regexp.MustCompile(`\bos\.path\.join\s*\(|\bPath\s*\(|\bf["'][^"'\n]*\{|["'][^"'\n]*\{\}[^"'\n]*["']\.format\(|\s/\s|\+`),
+		ownField:      regexp.MustCompile(`^self\.\w+$`),
+		leaves:        regexp.MustCompile(`\bjoin\s*\(|\s/\s`),
 	},
 	lexctx.LangJava:   javaSpec,
 	lexctx.LangKotlin: javaSpec,
@@ -228,23 +244,29 @@ var langs = map[lexctx.Lang]*langSpec{
 		builder: regexp.MustCompile(`\b(?:filepath|path)\.Join\s*\(|\+|fmt\.Sprintf\s*\(`),
 	},
 	lexctx.LangCSharp: {
-		reads:   regexp.MustCompile(`\bFile\.(?:ReadAllText|ReadAllBytes|ReadAllLines|OpenRead|Open|ReadLines|Exists)\s*\(|\bDirectory\.(?:GetFiles|EnumerateFiles)\s*\(|\bPhysicalFile\s*\(`),
-		builder: regexp.MustCompile(`\bPath\.(?:Combine|Join)\s*\(|\$"[^"\n]*\{|\+`),
+		reads:    regexp.MustCompile(`\bFile\.(?:ReadAllText|ReadAllBytes|ReadAllLines|OpenRead|Open|ReadLines|Exists)\s*\(|\bDirectory\.(?:GetFiles|EnumerateFiles)\s*\(|\bPhysicalFile\s*\(`),
+		builder:  regexp.MustCompile(`\bPath\.(?:Combine|Join)\s*\(|\$"[^"\n]*\{|\+`),
+		ownField: regexp.MustCompile(`^(?:this\.\w+|_\w+)$`),
+		leaves:   regexp.MustCompile(`\bCombine\s*\(`),
 	},
 	lexctx.LangPHP: {
-		reads:   regexp.MustCompile(`(?:^|[^\w>])(?:file_get_contents|fopen|readfile|file|scandir|is_file|file_exists)\s*\(`),
-		builder: regexp.MustCompile(`\.\s*\$|\$\w+\s*\.|"[^"\n]*\$`),
+		reads:    regexp.MustCompile(`(?:^|[^\w>])(?:file_get_contents|fopen|readfile|file|scandir|is_file|file_exists)\s*\(`),
+		builder:  regexp.MustCompile(`\.\s*\$|\$\w+\s*\.|"[^"\n]*\$`),
+		ownField: regexp.MustCompile(`^\$this->\w+$`),
 	},
 	lexctx.LangRuby: {
-		reads:   regexp.MustCompile(`\bFile\.(?:read|open|readlines|foreach|binread)\s*\(|\bsend_file\s*\(|\bDir\.(?:entries|glob|children)\s*\(`),
-		builder: regexp.MustCompile(`\bFile\.join\s*\(|\bRails\.root\.join\s*\(|"[^"\n]*#\{|\+`),
+		reads:    regexp.MustCompile(`\bFile\.(?:read|open|readlines|foreach|binread)\s*\(|\bsend_file\s*\(|\bDir\.(?:entries|glob|children)\s*\(`),
+		builder:  regexp.MustCompile(`\bFile\.join\s*\(|\bRails\.root\.join\s*\(|"[^"\n]*#\{|\+`),
+		ownField: regexp.MustCompile(`^@\w+$`),
 	},
 }
 
 var javaSpec = &langSpec{
 	reads: regexp.MustCompile(`\bFiles\.(?:readString|readAllBytes|readAllLines|newInputStream|newBufferedReader|readAttributes|list|walk|lines|size|exists)\s*\(|` +
 		`\bnew\s+(?:java\.io\.)?(?:FileInputStream|FileReader|RandomAccessFile)\s*\(|\bnew\s+(?:FileSystemResource|UrlResource)\s*\(`),
-	builder: regexp.MustCompile(`\b(?:Path\.of|Paths\.get)\s*\(|\.resolve\s*\(|\bnew\s+(?:java\.io\.)?File\s*\(|\+`),
+	builder:  regexp.MustCompile(`\b(?:Path\.of|Paths\.get)\s*\(|\.resolve\s*\(|\bnew\s+(?:java\.io\.)?File\s*\(|\+`),
+	ownField: regexp.MustCompile(`^this\.\w+$`),
+	leaves:   regexp.MustCompile(`\.resolve\s*\(`),
 }
 
 // constPiece is a piece of a path that the code, not a caller, decides: a
@@ -270,8 +292,14 @@ var storedPiece = regexp.MustCompile(`^(?:[a-z]\w*\.)+(?:filePath|file_path|file
 var confined = regexp.MustCompile(`(?i)\.startsWith\s*\(|\.starts_with\s*\(|\.startswith\s*\(|is_relative_to|relative_to\(|commonpath|path\.relative\s*\(|filepath\.Rel\s*\(|` +
 	`realpath|basename\s*\(|getFileName\s*\(|Path\.GetFileName|File\.basename|secure_filename|sanitiz|safe_?(?:join|path|name|file)|` +
 	`isSafe|allow(?:ed|list)|whitelist|\.includes\s*\(|\.has\s*\(|\bin\s+(?:ALLOWED|VALID|\{)|containsKey\s*\(|\.contains\s*\(|` +
-	`\.matches\s*\(|\.MatchString\s*\(|/[gimsuy]*\.test\s*\(|re\.(?:fullmatch|match)\s*\(|/\^\[|Pattern\.compile|preg_match|\.\.\W|validate\w*(?:Path|Name|File)|assert\w*(?:Path|Inside|Within)|` +
+	`\.matches\s*\(|\.MatchString\s*\(|/[gimsuy]*\.test\s*\(|re\.(?:fullmatch|match)\s*\(|/\^\[|Pattern\.compile|preg_match|validate\w*(?:Path|Name|File)|assert\w*(?:Path|Inside|Within)|` +
 	`isInside|isWithin|within\w*\(|normalize\(\)\.startsWith|getCanonicalPath`)
+
+// refusesDots is a test for "..", or its removal: name.includes('..'), ".." in name,
+// name.replace("../", ""), name == "..". Two dots in the path itself refuse nothing, nor
+// does a spread (#1531).
+var refusesDots = regexp.MustCompile(`(?i)\b(?:includes?\??|contains\w*|indexOf|index|search|find|match|strpos|stripos|strstr|str_contains|hasPrefix|start_with\?|replace\w*|gsub!?|sub|str_replace|split|equals)\s*\([^()\n]{0,80}["'\x60/][^"'\x60\n]{0,4}\.\.(?:[^.\w]|$)|` +
+	`["'][/\\]?\.\.[/\\]?["']\s+(?:not\s+)?in\b|\bin\s*[\[({][^\])}\n]*["']\.\.["']|[!=]==?\s*["']\.\.["']|["']\.\.["']\s*[!=]==?`)
 
 // ScanFile returns the findings in one source file.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
@@ -384,7 +412,10 @@ func unconfined(spec *langSpec, text string, mask []byte, at int, arg string) (p
 	// A listing usually opens the loop that reads its entries, further up the
 	// function than a check on the name, so it gets a wider window -- and it
 	// counts only for a piece that iterates over it.
-	if confined.MatchString(window) || fromListing(text[linesAbove(text, from, 40):at+lineEnd], pieces) {
+	if confined.MatchString(window) || refusesDots.MatchString(window) || fromListing(text[linesAbove(text, from, 40):at+lineEnd], pieces) {
+		return nil, "", false
+	}
+	if spec.ownField != nil && spec.onlyFixedBehind(text, mask, at, expr, pieces[0]) {
 		return nil, "", false
 	}
 	return pieces, expr, true

@@ -144,7 +144,7 @@ func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) []taint.Flow {
 
 // hasEffect reports whether a summary changes anything for a caller.
 func hasEffect(s *funcSummary) bool {
-	return len(s.sinksArg) > 0 || len(s.returnsTaintedIf) > 0 || s.returnsSource != nil || len(s.sanitizesClass) > 0
+	return len(s.sinksArg) > 0 || len(s.returnsTaintedIf) > 0 || s.returnsSource != nil || len(s.returnsRaw) > 0 || len(s.sanitizesClass) > 0
 }
 
 // crossesFile reports whether a flow went through a summary of a function in

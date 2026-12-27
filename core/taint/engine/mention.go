@@ -112,7 +112,7 @@ func (e *StructuralEngine) anyRaw(lang string, st *taint.Statement, tainted map[
 	}
 	return slices.ContainsFunc(st.Reads, func(v string) bool {
 		ti, ok := tainted[v]
-		return ok && !ti.throughCall && !ti.cleared[class] && slices.Contains(e.mentions(lang, cmp.Or(st.Expr, st.Text), v, class), mentionRaw)
+		return ok && !ti.throughCall && !ti.clears(class, st.Line) && slices.Contains(e.mentions(lang, cmp.Or(st.Expr, st.Text), v, class), mentionRaw)
 	})
 }
 

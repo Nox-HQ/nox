@@ -47,6 +47,35 @@ func TestACommittedBaselineThatMatchesNothingIsAnError(t *testing.T) {
 	}
 }
 
+// A project that has fixed all it once accepted is clean, not drifted (#1542): had the
+// fingerprints moved, the findings would be open again. The scan has to show that it
+// looked at something.
+func TestAnOutdatedBaselineOfACleanProject(t *testing.T) {
+	high := func(s findings.Status) findings.Finding { return finding("SEC-001", findings.SeverityHigh, s) }
+	medium := finding("SEC-001", findings.SeverityMedium, findings.StatusNew)
+	for name, tc := range map[string]struct {
+		in   policy.CIGate
+		pass bool
+	}{
+		"files, no finding":            {policy.CIGate{SourceFiles: 3}, true},
+		"a medium finding is open":     {policy.CIGate{Findings: []findings.Finding{medium}}, true},
+		"a high one is hidden by VEX":  {policy.CIGate{Findings: []findings.Finding{high(findings.StatusVEXNotAffected)}}, true},
+		"nothing was read":             {policy.CIGate{}, false},
+		"a high finding is open":       {policy.CIGate{SourceFiles: 3, Findings: []findings.Finding{high(findings.StatusNew)}}, false},
+		"a code-security one is open":  {policy.CIGate{SourceFiles: 3, Findings: []findings.Finding{finding("PERM-001", findings.SeverityMedium, findings.StatusNew)}}, false},
+		"a required check did not run": {policy.CIGate{SourceFiles: 3, Degradations: []policy.Degradation{{Kind: "plugin"}}}, false},
+	} {
+		tc.in.FindingsWritten, tc.in.BaselineExists = true, true
+		r := policy.EvaluateCI(tc.in)
+		if r.Pass != tc.pass {
+			t.Errorf("%s: pass %v, want %v: %v", name, r.Pass, tc.pass, r.Errors)
+		}
+		if tc.pass && !strings.Contains(strings.Join(r.Warnings, " "), "baseline.json") {
+			t.Errorf("%s: passes without a word about the baseline", name)
+		}
+	}
+}
+
 // An ABSENT baseline stays report-only. Adopting the gate must not break a
 // build that was green, or the gate gets removed rather than adopted.
 func TestNoBaselineIsReportOnly(t *testing.T) {

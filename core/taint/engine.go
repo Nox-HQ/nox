@@ -54,6 +54,9 @@ type Statement struct {
 	// value: a name destructured from it (`const { a } = x`). Taint flows as
 	// for any assignment; the bound name is never the whole object.
 	FieldBinding bool
+	// Returned is the code view of what a return statement returns, or "" when the
+	// substrate does not carry it.
+	Returned string
 	// Expr is the code view (string literals blanked) of the expression this
 	// statement assigns to Assigns, or "" when the substrate does not carry it.
 	// The StructuralEngine scans it like a sink argument: a sanitizer wrapping
@@ -210,6 +213,19 @@ type Unit struct {
 	// FixedValues are checks against a list of literals that leave when the value
 	// is anything else (see engine/fixed_list.go).
 	FixedValues []FixedValue
+	// CheckScopes say, for a check in the condition of an if, what it does not
+	// cover (see engine/check_scope.go).
+	CheckScopes []CheckScope
+}
+
+// CheckScope is an if on Line whose condition may hold a check. Useless: its branch
+// stops nothing. Otherwise it stands in the block of another if, whose header is
+// Within, and which goes from line From to line Until.
+type CheckScope struct {
+	Line        int
+	Useless     bool
+	From, Until int
+	Within      string
 }
 
 // FixedValue is one check against a fixed list: after Line, up to and including

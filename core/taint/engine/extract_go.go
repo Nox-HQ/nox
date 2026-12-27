@@ -353,6 +353,7 @@ func (ex *goExtractor) emitReturn(u *unitDraft, st *ast.ReturnStmt) {
 	finalizeStmt(&out)
 	// The returned variables are exactly the free identifiers of the expressions.
 	out.returns = append([]string(nil), out.reads...)
+	out.value = strings.Join(textsWithCalls(st.Results), ", ")
 	out.isReturn = true
 	if stmtIsEmpty(&out) {
 		return

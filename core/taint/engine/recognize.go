@@ -131,6 +131,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	if st.assigns == "" && len(st.calls) == 0 && len(st.reads) == 0 {
 		return stmtDraft{}, false
 	}
+	st.value = exprCode
 	if st.assigns != "" {
 		st.expr = exprCode
 		st.fixedHost = fixedHostRe.MatchString(ll.raw)

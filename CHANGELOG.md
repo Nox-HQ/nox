@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.75.2] - 2026-12-27
+
+### Fixed
+- **Dockerfiles: a `PATH` with more than 64 directories is not followed.** Nox does not tell which program runs there, and trusts no pin behind it.
+- **PATH-001 judges what is joined behind the program's own directory** ([#1450](https://github.com/Nox-HQ/nox/issues/1450)). A field of the object itself, or the home or temporary directory, with only fixed names behind it is no longer reported. In Go, a constant, an entry of a fixed list, and what every caller of an unexported function passes count as fixed.
+- **PATH-001: two dots count as a check only where they are looked for or removed** ([#1531](https://github.com/Nox-HQ/nox/issues/1531)). `path.join(dir, '..', name)`, an import from `../` or a spread nearby no longer hides an unchecked path. A fixed file in a directory found from the program's own location is not reported.
+- **SEC-161 finds a key beside a placeholder** ([#1527](https://github.com/Nox-HQ/nox/issues/1527)): `API_KEY=${prefix}<key>` was skipped whole because of the braces. What stands beside the placeholder is now judged by itself; the placeholder and words beside it stay without a finding.
+- **CMDI-001 knows more ways to switch the shell on** ([#1423](https://github.com/Nox-HQ/nox/issues/1423)): `shell=1` or a variable in Python, `subprocess.run(['bash', '-c', cmd])`, `execFile` with `shell`, and `bash -lc`. `shell=0` and `shell=None` stay without a finding. Options that are kept in a variable and handed on (`**opts`, `spawn(cmd, [], options)`) are not followed yet ([#1554](https://github.com/Nox-HQ/nox/issues/1554)).
+- **SSRF-001 follows the right value** ([#1440](https://github.com/Nox-HQ/nox/issues/1440)): a parameter, a local or a property that only shares its name with a request parameter of another method is no longer reported, unless its method is handed that value. Newly found: Kotlin's `URL(url)`, `getForObject<String>(url)`, `hook?.url` and `?:`, a part of an address that is requested by itself in Java, a choice between two addresses, several annotations on a parameter, a field such as `hook.callback_url`, and a Python assignment continued on the next line. TAINT-006 knows a JAX-RS client made with a builder.
+- **Taint rules: a way to a sink that goes through more than 64 calls is not followed further.** A function is worked out after those it calls.
+- **The taint rules look at what a check covers** ([#1442](https://github.com/Nox-HQ/nox/issues/1442)). A path check whose branch only logs, one that comes after the use, and one that stands in an `if` about something else no longer clear what they do not cover. A cleaning call in a `return` counts, if every mention of the value stands in it, and a function that uses the raw value is reported also when it returns a clean one. A function that cleans its argument clears a request value handed to it directly, but nothing it returns from elsewhere, and `shlex.quote(p) + str(p)` is not clean. In Rails, the name `send_file` offers for a download is not its path.
+- **SEC-161 and SEC-162 no longer report an OpenSSH public key** ([#1537](https://github.com/Nox-HQ/nox/issues/1537)). Only a complete one counts, with every field of its type and nothing after it; anything else is still reported.
+- **IAC-131 no longer asks for a NetworkPolicy that is in the same file** ([#1538](https://github.com/Nox-HQ/nox/issues/1538)). The policy has to select the workload's pods, stand in the same namespace and keep some traffic out.
+- **`nox ci-gate` no longer fails a clean project because its baseline is empty or out of date** ([#1542](https://github.com/Nox-HQ/nox/issues/1542)). It still fails if a critical or high finding is open, or if the scan read nothing.
+
 ## [1.75.1] - 2026-12-27
 
 ### Fixed
