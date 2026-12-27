@@ -9,22 +9,17 @@ import (
 )
 
 // Whether the options of a call switch the shell on: shell=True, { shell: true }, or the
-// same in a dict or an object kept in a variable of the function (#1423). Options the
-// file does not show, such as a parameter, switch nothing on as far as this can tell.
+// same in a dict or an object that is written in the call (#1423). Options that stand
+// elsewhere, such as in a variable (#1554), switch nothing on as far as this can tell.
 
 var (
 	pyShellArg   = regexp.MustCompile(`^shell\s*=[^=]`)
 	pyShellEntry = regexp.MustCompile(`^(?:'shell'|"shell")\s*:\s*([\s\S]*)$`)
 	pyShellOff   = map[string]bool{"False": true, "0": true, "None": true, "''": true, `""`: true}
-	plainName    = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 )
 
-// options reads the options of the call at at.
-type options struct {
-	lang  lexctx.Lang
-	named *optionSets
-	at    int
-}
+// options reads the options of a call.
+type options struct{ lang lexctx.Lang }
 
 // on reports whether any of the arguments behind the command switches the shell on.
 func (o options) on(args []string) bool {
@@ -33,11 +28,7 @@ func (o options) on(args []string) bool {
 		return on
 	}
 	for _, a := range args {
-		if name := strings.TrimSpace(a); plainName.MatchString(name) {
-			if set := o.named.lookup(name, o.at); set != nil && set.on {
-				return true
-			}
-		} else if on, _ := o.jsObject(a); on {
+		if on, _ := o.jsObject(a); on {
 			return true
 		}
 	}
@@ -59,12 +50,7 @@ func (o options) pyArgs(args []string) (on, set bool) {
 			}
 			on, set = !pyShellOff[value], true
 		case strings.HasPrefix(code, "**"):
-			value := strings.TrimSpace(a[start+2:])
-			if plainName.MatchString(value) {
-				if dict := o.named.lookup(value, o.at); dict != nil && dict.says {
-					on, set = dict.on, true
-				}
-			} else if dictOn, dictSet := o.pyDict(value); dictSet {
+			if dictOn, dictSet := o.pyDict(strings.TrimSpace(a[start+2:])); dictSet {
 				on, set = dictOn, true
 			}
 		}
@@ -111,16 +97,8 @@ func (o options) jsObject(object string) (on, set bool) {
 		entry := object[start:end]
 		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
 			on, set = !jsShellOff[m[1]], true
-		} else if name, ok := strings.CutPrefix(entry, "..."); ok {
-			var spread *optionSet
-			if plainName.MatchString(name) {
-				spread = o.named.lookup(name, o.at)
-			}
-			if spread == nil {
-				on = on || set
-			} else if spread.says {
-				on, set = spread.on, true
-			}
+		} else if strings.HasPrefix(entry, "...") {
+			on = on || set
 		}
 	}
 	return on, set
