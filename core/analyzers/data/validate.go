@@ -115,6 +115,15 @@ var reservedEmailTLDs = []string{
 	"test",
 }
 
+// sshAlgorithmIdentifiers look like email addresses but are protocol tokens,
+// not mailboxes. Keep this list exact: excluding openssh.com as a domain would
+// hide a real address at that domain too.
+var sshAlgorithmIdentifiers = map[string]struct{}{
+	"sk-ssh-ed25519@openssh.com":       {},
+	"chacha20-poly1305@openssh.com":    {},
+	"ssh-ed25519-cert-v01@openssh.com": {},
+}
+
 // isReportableEmailMatch reports whether a DATA-001 candidate names a real
 // mailbox rather than a reserved documentation address, and is the rule's
 // ValidateMatch.
@@ -123,6 +132,10 @@ var reservedEmailTLDs = []string{
 // noreply@mail.example.com is excluded on the same grounds as
 // noreply@example.com.
 func isReportableEmailMatch(matchText string) bool {
+	address := strings.ToLower(strings.Trim(matchText, "\"'=: \t"))
+	if _, ok := sshAlgorithmIdentifiers[address]; ok {
+		return false
+	}
 	at := strings.LastIndex(matchText, "@")
 	if at < 0 {
 		return false

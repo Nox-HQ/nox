@@ -65,6 +65,24 @@ func TestARealAddressInCodeIsStillReported(t *testing.T) {
 	}
 }
 
+func TestOpenSSHAlgorithmNamesAreNotEmailAddresses(t *testing.T) {
+	for _, algorithm := range []string{
+		"sk-ssh-ed25519@openssh.com",
+		"chacha20-poly1305@openssh.com",
+		"ssh-ed25519-cert-v01@openssh.com",
+	} {
+		if dataFired(t, "config/sshd.conf", `HostKeyAlgorithms = "`+algorithm+`"`+"\n") {
+			t.Errorf("DATA-001 reported the OpenSSH algorithm name as PII: %s", algorithm)
+		}
+	}
+}
+
+func TestOtherAddressesAtOpenSSHDomainAreStillReported(t *testing.T) {
+	if !dataFired(t, "app/handlers.go", `alert_recipient = "jane.doe@openssh.com"`+"\n") {
+		t.Error("DATA-001 stopped reporting a non-algorithm address at openssh.com")
+	}
+}
+
 // TestANonContactFieldInAManifestStillReports. The manifest exclusion is scoped
 // to author/maintainer/contact fields, not to the whole file.
 func TestANonContactFieldInAManifestStillReports(t *testing.T) {
