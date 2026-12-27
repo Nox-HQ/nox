@@ -425,6 +425,20 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"the address is one entry of a literal collection of network addresses, the shape of a deny-list rather than a fetch target")
 			continue
 		}
+		// AI-017 is about a model call. In a document, a variable set by itself
+		// is a setting someone is told about; see doc_assignment.go.
+		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && !insideCall(content, &results[i]) {
+			a.refute(candidate, evidence.KindHeuristic,
+				"the line of a document sets a variable and calls no model")
+			continue
+		}
+		// AI-031 is about an agent's tools; see tool_list.go.
+		if results[i].RuleID == "AI-031" {
+			if why := notAShellToolList(artifact.Path, lang, content, &results[i]); why != "" {
+				a.refute(candidate, evidence.KindHeuristic, why)
+				continue
+			}
+		}
 		// AI-002 (prompt string concatenation of user input) fires on any
 		// interpolated-format-string-plus-user-variable shape, but that shape
 		// is just as common in a parameterised SQL call as in a real prompt.
