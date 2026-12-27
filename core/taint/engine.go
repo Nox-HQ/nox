@@ -216,6 +216,14 @@ type Unit struct {
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
+	// ArgvVars are the variables that only ever hold a program's arguments as a list
+	// that begins with its fixed name, or what the functions named here return, if all
+	// of them return such a list. ReturnsArgv says that every return gives such a
+	// list, and JSONAnswers are the lines that write a JSON answer sent as such (see
+	// engine/py_shapes.go).
+	ArgvVars    map[string][]string
+	ReturnsArgv bool
+	JSONAnswers map[int]bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch

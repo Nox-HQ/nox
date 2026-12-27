@@ -100,6 +100,8 @@ type funcSummary struct {
 	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
 	// an argument, the result is not clean of them.
 	returnsRaw map[taint.VulnClass]bool
+	// returnsArgv: see taint.Unit.ReturnsArgv.
+	returnsArgv bool
 }
 
 // sinkWay is the way from a function to a sink through the calls between: a list in
@@ -228,7 +230,7 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 	}
 	direct := map[at]bool{}
 	for i := range flows {
-		if len(flows[i].Path) == 0 {
+		if len(flows[i].Path) == 0 && flows[i].Source.Kind != taint.SourceArgv {
 			direct[at{flows[i].FilePath, flows[i].Sink.RuleID, flows[i].SinkLine}] = true
 		}
 	}
@@ -245,6 +247,13 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 			continue
 		}
 		if j, ok := taken[k]; ok {
+			if out[j].Source.Kind == taint.SourceArgv && f.Source.Kind != taint.SourceArgv {
+				// The caller that hands on a value from outside is the one to name.
+				first := out[j]
+				out[j] = *f
+				out[j].OtherPaths = append(append([][]taint.CallStep{first.Path}, first.OtherPaths...), f.OtherPaths...)
+				continue
+			}
 			// Another caller reaching the same sink: one finding, every path.
 			if !hasPath(out[j], f.Path) {
 				out[j].OtherPaths = append(out[j].OtherPaths, f.Path)
@@ -486,6 +495,7 @@ func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named ma
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
 	sum.params = u.Params
+	sum.returnsArgv = u.ReturnsArgv
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values

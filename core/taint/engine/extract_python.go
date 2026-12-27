@@ -330,6 +330,9 @@ func pyConditionalHeader(trimmed string) bool {
 // pyForHeader is a for loop header: the target and the iterated expression.
 var pyForHeader = regexp.MustCompile(`^(\s*(?:async\s+)?for\s+)(.+?)\s+in\s+(.+):\s*$`)
 
+// pyCounted is `enumerate(…)` as the whole of what a loop goes through.
+var pyCounted = regexp.MustCompile(`^\s*enumerate\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$`)
+
 // pyForBindings returns one assignment per target name of a `for` header,
 // each from the iterated expression: `for k, v in d.items():` binds k and v
 // from d.items(). The lines keep the header's offsets so a call in the
@@ -346,9 +349,15 @@ func pyForBindings(ll logicalLine) []logicalLine {
 		exprRaw = ll.raw[m[6]:m[7]]
 	}
 	var out []logicalLine
-	for _, t := range strings.Split(targets, ",") {
+	counted := pyCounted.FindStringSubmatchIndex(exprCode)
+	for i, t := range strings.Split(targets, ",") {
 		name := strings.Trim(strings.TrimSpace(t), "()[]* ")
 		if !isSimpleIdent(name) {
+			continue
+		}
+		if counted != nil && i == 0 && strings.Contains(targets, ",") {
+			// `for number, name in enumerate(names)`: the counter is a number.
+			out = append(out, logicalLine{line: ll.line, code: name + " = 0", raw: name + " = 0"})
 			continue
 		}
 		out = append(out, logicalLine{line: ll.line, code: name + " = " + exprCode, raw: name + " = " + exprRaw})
