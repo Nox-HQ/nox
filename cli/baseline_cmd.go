@@ -512,36 +512,17 @@ func baselineDiff(args []string) int {
 	}
 	ff := result.Findings.Findings()
 
-	current := make(map[string]struct{}, len(ff))
-	for i := range ff {
-		current[ff[i].Fingerprint] = struct{}{}
-	}
-	existing := make(map[string]*baseline.Entry, bl.Len())
-	for i := range bl.Entries {
-		existing[bl.Entries[i].Fingerprint] = &bl.Entries[i]
-	}
-
-	// Adds: findings present in the scan but not in baseline.
+	// Adds and prunes are counted as `baseline add` and `baseline update` count
+	// them: one entry for one finding, also where findings share a fingerprint.
 	var adds []findings.Finding
-	for i := range ff {
-		if _, ok := existing[ff[i].Fingerprint]; !ok {
-			adds = append(adds, ff[i])
-		}
+	for _, i := range bl.Uncovered(ff) {
+		adds = append(adds, ff[i])
 	}
-	// Prunes: baseline entries no longer matched by any current finding.
-	// Map iteration order is random in Go; sort for stable diff output
-	// so subsequent runs against the same baseline produce the same
-	// terminal output (helpful for piping to git diff or grep).
-	var prunes []baseline.Entry
-	for fp, e := range existing {
-		if _, ok := current[fp]; !ok {
-			prunes = append(prunes, *e)
-		}
-	}
-	sort.Slice(adds, func(i, j int) bool {
+	prunes := bl.Spare(ff)
+	sort.SliceStable(adds, func(i, j int) bool {
 		return adds[i].Fingerprint < adds[j].Fingerprint
 	})
-	sort.Slice(prunes, func(i, j int) bool {
+	sort.SliceStable(prunes, func(i, j int) bool {
 		return prunes[i].Fingerprint < prunes[j].Fingerprint
 	})
 

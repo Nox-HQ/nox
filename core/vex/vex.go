@@ -46,8 +46,9 @@ type Statement struct {
 	Subcomponents []string `json:"subcomponents,omitempty"`
 	// Timestamp is when the statement was made; without it, the document's counts.
 	Timestamp string `json:"timestamp,omitempty"`
-	// NoxLocations is a non-OpenVEX auxiliary field listing finding locations
-	// for the operator's convenience during triage. Consumers that don't
+	// NoxLocations is a non-OpenVEX auxiliary field listing finding locations.
+	// With NoxFingerprint, the statement accepts as many findings as it names
+	// places here (see overCount). Consumers that don't
 	// know about it can ignore it; OpenVEX validators will treat it as an
 	// unknown extension key.
 	NoxLocations   []string `json:"_nox_locations,omitempty"`
@@ -241,7 +242,8 @@ func LoadVEX(path string) (*Document, error) {
 // ApplyVEX sets the status of the findings that a statement of doc is about, and
 // returns how many. A statement fits a finding
 //
-//   - by the fingerprint it is pinned to, and then for no other finding (#1516);
+//   - by the fingerprint it is pinned to, and then for no other finding (#1516) and for
+//     as many as it names (see overCount);
 //   - by the rule ID, or a retired one the finding inherited
 //     (findings.Finding.RetiredRuleIDs);
 //   - for VULN-001, by the CVE or GHSA identifiers of the advisory.
@@ -273,6 +275,8 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document, project *Project) (int, []
 	}
 
 	applied := 0
+	shared := overCount(items, pinned)
+	open := map[int]bool{}       // findings no statement hides
 	visible := map[string]bool{} // rules with a finding no statement hides
 	there := map[string]bool{}   // fingerprints
 	for i := range items {
@@ -280,7 +284,11 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document, project *Project) (int, []
 		var fit []candidate
 		for _, fp := range append([]string{f.Fingerprint}, f.AliasFingerprints...) {
 			there[fp] = true
-			fit = append(fit, pinned[fp]...)
+			for _, c := range pinned[fp] {
+				if !shared[fp].over[i] || !c.hides() {
+					fit = append(fit, c)
+				}
+			}
 		}
 		ids := append([]string{f.RuleID}, f.RetiredRuleIDs...)
 		if f.RuleID == "VULN-001" {
@@ -304,6 +312,7 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document, project *Project) (int, []
 		h := decide(fit)
 		if h == nil {
 			visible[strings.ToUpper(f.RuleID)] = true
+			open[i] = f.Status.IsActive()
 			continue
 		}
 		if h.scope == byNoProduct && len(h.products()) == 0 {
@@ -324,7 +333,7 @@ func ApplyVEX(fs *findings.FindingSet, doc *Document, project *Project) (int, []
 			}
 		}
 	}
-	return applied, p.notes.list()
+	return applied, append(p.notes.list(), overNotes(items, shared, open, pinned)...)
 }
 
 var hidden = map[Status]findings.Status{

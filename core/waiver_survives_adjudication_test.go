@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -81,6 +82,7 @@ func waiversFor(t *testing.T, fs []findings.Finding) waiverCorpus {
 			Status:          vex.StatusNotAffected,
 			Justification:   "vulnerable_code_not_in_execute_path",
 			NoxFingerprint:  f.Fingerprint,
+			NoxLocations:    []string{fmt.Sprintf("%s:%d", f.Location.FilePath, f.Location.StartLine)}, // as vex init writes it
 		})
 		c.suppressions = append(c.suppressions, suppress.Suppression{
 			RuleIDs:  []string{f.RuleID},
