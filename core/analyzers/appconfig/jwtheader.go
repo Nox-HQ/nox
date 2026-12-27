@@ -24,24 +24,34 @@ var namesKey = []string{"kid", "x5t", "x5t#S256", "typ", "cty"}
 // that name has to be `tok.Header["field"]` or a comparison with nil. The
 // claims have to be a value written into the call, which nothing else can read.
 // Everything else, and code that does not parse, is reported.
-func readsOnlyKeyHeader(content []byte, off int) bool {
+func readsOnlyKeyHeader(content []byte) func(off int) bool {
 	file, fset := source.ParseGoFile("", content)
-	if file == nil {
-		return false
-	}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || off < fset.Position(fn.Pos()).Offset || off >= fset.Position(fn.End()).Offset {
-			continue
-		}
-		if redeclaresNew(file) {
+	return func(off int) bool {
+		if file == nil {
 			return false
 		}
-		name := unverifiedToken(fn.Body, fset, off)
-		return name != "" && !isResult(fn, name) && onlyHeaderFields(fn, name)
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			start, end := fset.Position(fn.Pos()).Offset, fset.Position(fn.End()).Offset
+			if off < start || off >= end {
+				continue
+			}
+			if end-start > maxHeaderFunction {
+				return false
+			}
+			name := unverifiedToken(fn.Body, fset, off)
+			return name != "" && !isResult(fn, name) && onlyHeaderFields(fn, name)
+		}
+		return false
 	}
-	return false
 }
+
+// maxHeaderFunction bounds the function read for each finding in it. What is
+// longer than people write stays reported.
+const maxHeaderFunction = 32 << 10
 
 // unverifiedToken returns the name the ParseUnverified call around off gives
 // its token, or "" when the token, its parts or its claims can be read in
@@ -81,40 +91,14 @@ func holdsParse(e ast.Expr) (found bool) {
 	return found
 }
 
-// isFreshValue: jwt.MapClaims{}, &jwt.RegisteredClaims{} or new(Claims).
+// isFreshValue: jwt.MapClaims{} or &jwt.RegisteredClaims{}. new(x) can hand on a
+// value there is, so it doesn't count.
 func isFreshValue(e ast.Expr) bool {
 	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
 		e = u.X
 	}
-	switch v := e.(type) {
-	case *ast.CompositeLit:
-		return len(v.Elts) == 0
-	case *ast.CallExpr:
-		fun, ok := v.Fun.(*ast.Ident)
-		return ok && fun.Name == "new"
-	}
-	return false
-}
-
-// redeclaresNew reports whether the file gives the name new to something else than
-// Go's own, which isFreshValue relies on.
-func redeclaresNew(file *ast.File) bool {
-	called := map[*ast.Ident]bool{}
-	found := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch v := n.(type) {
-		case *ast.CallExpr:
-			if id, ok := v.Fun.(*ast.Ident); ok {
-				called[id] = true
-			}
-		case *ast.SelectorExpr:
-			called[v.Sel] = true // a method or field of that name
-		case *ast.Ident:
-			found = found || v.Name == "new" && !called[v]
-		}
-		return !found
-	})
-	return found
+	lit, ok := e.(*ast.CompositeLit)
+	return ok && len(lit.Elts) == 0
 }
 
 // isResult reports whether name is a named result, which a bare return hands on.

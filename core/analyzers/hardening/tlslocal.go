@@ -36,6 +36,10 @@ var (
 	pyLocalIPRe  = regexp.MustCompile(`^["']([0-9a-fA-F:.]+)["']$`)
 )
 
+// maxLocalFunction bounds the function read for each setting in it. What is longer
+// than people write stays reported.
+const maxLocalFunction = 16 << 10
+
 // contextStaysLocal reports whether the setting at off is on such a context.
 // code is content with its comments blanked, at the same offsets.
 func contextStaysLocal(content []byte, code string, off int) bool {
@@ -49,11 +53,11 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 	}
 	regions := lexctx.Classify(lexctx.LangPython, content)
 	start, end, ok := pyFunctionAround(code, regions, off)
-	if !ok {
+	if !ok || end-start > maxLocalFunction {
 		return false
 	}
 	fn := pyFunction{code: code, start: start, end: end, regions: regions}
-	if fn.hasInner() {
+	if fn.hasInner() || strings.Contains(code, "set_tunnel") { // a tunnel ends at another host
 		return false
 	}
 	made, calls := 0, 0
@@ -254,12 +258,13 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			continue
 		}
 		// Only a use that hands the value on: as an argument, or in a text.
-		if line := fn.code[strings.LastIndexByte(fn.code[:at], '\n')+1 : at]; !strings.ContainsAny(line, "({") {
+		before := strings.TrimRight(fn.code[fn.start:at], " \t\r\n")
+		if !strings.ContainsAny(before[len(before)-1:], "(,{=") || !strings.ContainsAny(trimmed[:min(1, len(trimmed))], "),}:") {
 			return false
 		}
-		if strings.HasPrefix(trimmed, ":=") || strings.HasPrefix(trimmed, "=") && !strings.HasPrefix(trimmed, "==") {
-			return false
-		}
+	}
+	if regexp.MustCompile(`\bfor\b[^:\n]*\b` + expr + `\b[^:\n]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
+		return false // a loop sets it
 	}
 	if set < 0 {
 		return false
@@ -291,6 +296,9 @@ func pyFunctionAround(code string, regions []lexctx.Region, off int) (start, end
 	level := indent(lineAt(at))
 	for at > 0 && level > 0 {
 		at = strings.LastIndexByte(code[:at-1], '\n') + 1
+		if off-at > maxLocalFunction {
+			return 0, 0, false
+		}
 		line := lineAt(at)
 		if text := strings.TrimSpace(line); inString(at) || text == "" || indent(line) >= level || strings.HasPrefix(text, ")") {
 			continue // blank, deeper, or the end of a def written over several lines
@@ -312,7 +320,7 @@ func pyFunctionAround(code string, regions []lexctx.Region, off int) (start, end
 			}
 		}
 		end = at + len(line)
-		for count(at, end); end < len(code); {
+		for count(at, end); end < len(code) && end-at <= maxLocalFunction; {
 			next := lineAt(end + 1)
 			if depth <= 0 && !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level {
 				break
