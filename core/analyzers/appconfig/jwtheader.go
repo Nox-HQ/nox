@@ -9,10 +9,11 @@ import (
 	"github.com/nox-hq/nox/core/source"
 )
 
-// keyInHeader are the header fields that bring the key itself, or say where to
-// fetch it. Reading one before the signature is checked lets the sender choose
-// the key.
-var keyInHeader = []string{"jwk", "jku", "x5c", "x5u"}
+// namesKey are the header fields that name a key the reader already has, and the
+// two that say what the token is. Any other field is the sender's word: jwk, jku,
+// x5c and x5u bring the key itself or say where to fetch it, alg chooses how it is
+// checked, and a field of one's own can hold anything.
+var namesKey = []string{"kid", "x5t", "x5t#S256", "typ", "cty"}
 
 // readsOnlyKeyHeader reports whether the ParseUnverified call at off is there
 // to read a field of the token's header, such as the key ID that chooses the
@@ -32,6 +33,9 @@ func readsOnlyKeyHeader(content []byte, off int) bool {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil || off < fset.Position(fn.Pos()).Offset || off >= fset.Position(fn.End()).Offset {
 			continue
+		}
+		if redeclaresNew(file) {
+			return false
 		}
 		name := unverifiedToken(fn.Body, fset, off)
 		return name != "" && !isResult(fn, name) && onlyHeaderFields(fn, name)
@@ -79,6 +83,27 @@ func isFreshValue(e ast.Expr) bool {
 		return ok && fun.Name == "new"
 	}
 	return false
+}
+
+// redeclaresNew reports whether the file gives the name new to something else than
+// Go's own, which isFreshValue relies on.
+func redeclaresNew(file *ast.File) bool {
+	called := map[*ast.Ident]bool{}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.CallExpr:
+			if id, ok := v.Fun.(*ast.Ident); ok {
+				called[id] = true
+			}
+		case *ast.SelectorExpr:
+			called[v.Sel] = true // a method or field of that name
+		case *ast.Ident:
+			found = found || v.Name == "new" && !called[v]
+		}
+		return !found
+	})
+	return found
 }
 
 // isResult reports whether name is a named result, which a bare return hands on.
@@ -136,5 +161,5 @@ func isHarmlessField(e ast.Expr) bool {
 		return false
 	}
 	field, err := strconv.Unquote(lit.Value)
-	return err == nil && !slices.Contains(keyInHeader, field)
+	return err == nil && slices.Contains(namesKey, field)
 }

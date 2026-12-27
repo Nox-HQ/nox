@@ -23,6 +23,16 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"HTTPSConnection", fn("(port)", "CTX    return http.client.HTTPSConnection(\"127.0.0.1\", port, context=ctx)\n"), 0},
 		{"over several lines", fn("(\n    port,\n)", "CTX\n    return urllib.request.urlopen(\n        f\"https://127.0.0.1:{port}/x\",\n        context=ctx,\n    )\n"), 0},
 
+		{"the port of a server object", fn("(srv)", "CTX    return urllib.request.urlopen(f\"https://127.0.0.1:{srv.server_address[1]}/\", context=ctx)\n"), 0},
+		{"a text with lines of its own", fn("()", "CTX    body = \"\"\"\n{}\n\"\"\"\n    return urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 0},
+
+		{"another address after such a text", fn("(u)", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n    body = \"\"\"\n{}\n\"\"\"\n    urllib.request.urlopen(u, context=ctx)\n"), 2},
+		{"perhaps a shared context", fn("(a)", strings.Replace(ctx, "context()", "context() if a else shared", 1)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
+		{"address set in one case", fn("(url, a)", "CTX    if a:\n        url = \"https://127.0.0.1\"\n    return urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"address of an inner function's caller", fn("()", "CTX    url = \"https://127.0.0.1\"\n    return lambda url: urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"address by default", fn("(\n    url=\"https://127.0.0.1\",\n)", "CTX    return urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"any text for a port", fn("(x)", "CTX    return urllib.request.urlopen(f\"https://127.0.0.1:{x}/\", context=ctx)\n"), 2},
+		{"a choice on the next line", fn("(a, u)", "CTX    return urllib.request.urlopen(\"https://127.0.0.1\"\n        if a else u, context=ctx)\n"), 2},
 		{"host from a parameter", fn("(host)", "CTX    return urllib.request.urlopen(f\"https://{host}/\", context=ctx)\n"), 2},
 		{"address from a parameter", fn("(url)", "CTX    return urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"address set twice", fn("(u)", "CTX    url = \"https://127.0.0.1\"\n    if u:\n        url = u\n    return urllib.request.urlopen(url, context=ctx)\n"), 2},

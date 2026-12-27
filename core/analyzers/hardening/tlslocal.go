@@ -27,10 +27,12 @@ var (
 	pyContextNewRe = regexp.MustCompile(`^\s*=\s*(?:ssl\.)?(?:create_default_context|SSLContext|_create_unverified_context)\s*\(`)
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
+	pyParametersRe = regexp.MustCompile(`\b(?:def[ \t]+\w+|lambda\b)`)
 	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
-	// port, the port, which may be filled in, and nothing more before the path.
-	pyLocalURLRe = regexp.MustCompile(`^[fF]?["']https://(\[[0-9a-fA-F:.]+\]|[0-9.]+)(?::(?:\d+|\{[^{}"']*\}))?(?:[/?#][^"'\\]*)?["']$`)
+	// port, the port, and nothing more before the path. A port may be filled in
+	// from a value that is called one; any other text could hold `@` and a host.
+	pyLocalURLRe = regexp.MustCompile(`^[fF]?["']https://(\[[0-9a-fA-F:.]+\]|[0-9.]+)(?::(?:\d+|\{(?:[\w.()]*[pP][oO][rR][tT](?:\(\))?|[\w.]*server_address\[1\]|[\w.]*getsockname\(\)\[1\])\}))?(?:[/?#][^"'\\]*)?["']$`)
 	pyLocalIPRe  = regexp.MustCompile(`^["']([0-9a-fA-F:.]+)["']$`)
 )
 
@@ -45,16 +47,19 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 	if m == nil {
 		return false
 	}
-	start, end, ok := pyFunctionAround(code, off)
+	regions := lexctx.Classify(lexctx.LangPython, content)
+	start, end, ok := pyFunctionAround(code, regions, off)
 	if !ok {
 		return false
 	}
-	fn := pyFunction{content: content, code: code, start: start, end: end, regions: lexctx.Classify(lexctx.LangPython, content)}
+	fn := pyFunction{code: code, start: start, end: end, regions: regions}
 	made, calls := 0, 0
 	for _, at := range fn.uses(m[1]) {
 		after := code[at+len(m[1]) : end]
 		switch {
-		case pyContextNewRe.MatchString(after) && fn.startsStatement(at):
+		case fn.isParameter(at):
+			return false
+		case pyContextNewRe.MatchString(after) && fn.startsStatement(at) && fn.isOneCall(at+len(m[1])):
 			made++
 		case pyAttrSetRe.MatchString(after) && fn.startsStatement(at):
 		case pyContextArgRe.MatchString(code[start:at]) && fn.callsLoopback(at):
@@ -68,7 +73,6 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 
 // pyFunction is one function of a file.
 type pyFunction struct {
-	content    []byte
 	code       string
 	start, end int
 	regions    []lexctx.Region
@@ -99,6 +103,44 @@ func (fn pyFunction) uses(name string) []int {
 func (fn pyFunction) startsStatement(at int) bool {
 	line := fn.code[strings.LastIndexByte(fn.code[:at], '\n')+1 : at]
 	return strings.TrimSpace(line[strings.LastIndexByte(line, ';')+1:]) == ""
+}
+
+// isParameter reports whether at stands in the head of a function, also one inside
+// fn, or in a lambda: the name is then what a caller hands over.
+func (fn pyFunction) isParameter(at int) bool {
+	for _, m := range pyParametersRe.FindAllStringIndex(fn.code[fn.start:at], -1) {
+		from := fn.start + m[1]
+		if lexctx.KindAt(fn.regions, from-1) != lexctx.KindCode {
+			continue
+		}
+		depth := 0
+		for ; from < at; from++ {
+			if lexctx.KindAt(fn.regions, from) != lexctx.KindCode {
+				continue
+			}
+			switch fn.code[from] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth--
+			}
+			if fn.code[from] == ':' && depth <= 0 {
+				break
+			}
+		}
+		if from == at {
+			return true
+		}
+	}
+	return false
+}
+
+// isOneCall reports whether the value set after the `=` behind at is one call and
+// nothing more: `a() if x else b` is not.
+func (fn pyFunction) isOneCall(at int) bool {
+	at += strings.IndexByte(fn.code[at:], '=') + 1
+	end := at + len(strings.TrimRight(fn.code[at:fn.expressionEnd(at, false)], " \t\r"))
+	return end > at && fn.code[end-1] == ')' && fn.openBracket(end-1) == at+strings.IndexByte(fn.code[at:], '(')
 }
 
 // callsLoopback reports whether the call whose argument stands at `at` is
@@ -149,12 +191,12 @@ func (fn pyFunction) openBracket(at int) int {
 
 // firstArgument is the text of the first argument after the bracket at open.
 func (fn pyFunction) firstArgument(open int) string {
-	return strings.TrimSpace(fn.code[open+1 : fn.expressionEnd(open+1)])
+	return strings.TrimSpace(fn.code[open+1 : fn.expressionEnd(open+1, true)])
 }
 
 // expressionEnd is where the expression that begins at from ends: at a comma or
 // a closing bracket of its own level, a `;`, or the end of a line outside brackets.
-func (fn pyFunction) expressionEnd(from int) int {
+func (fn pyFunction) expressionEnd(from int, inBrackets bool) int {
 	depth := 0
 	for i := from; i < fn.end; i++ {
 		if lexctx.KindAt(fn.regions, i) == lexctx.KindString {
@@ -173,7 +215,7 @@ func (fn pyFunction) expressionEnd(from int) int {
 				return i
 			}
 		case '\n':
-			if depth == 0 && strings.TrimSpace(fn.code[from:i]) != "" {
+			if depth == 0 && !inBrackets && strings.TrimSpace(fn.code[from:i]) != "" {
 				return i
 			}
 		}
@@ -192,6 +234,9 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 	}
 	set := -1
 	for _, at := range fn.uses(expr) {
+		if fn.isParameter(at) {
+			return false
+		}
 		rest := fn.code[at+len(expr) : fn.end]
 		trimmed := strings.TrimLeft(rest, " \t")
 		if fn.startsStatement(at) && strings.HasPrefix(trimmed, "=") && !strings.HasPrefix(trimmed, "==") {
@@ -212,7 +257,7 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 	if set < 0 {
 		return false
 	}
-	value := strings.TrimSpace(fn.code[set:fn.expressionEnd(set)])
+	value := strings.TrimSpace(fn.code[set:fn.expressionEnd(set, false)])
 	return !pyNameRe.MatchString(value) && fn.isLoopbackURL(value)
 }
 
@@ -222,8 +267,9 @@ func isLoopback(host string) bool {
 }
 
 // pyFunctionAround returns the innermost function that off stands in, from its
-// def to the end of its block.
-func pyFunctionAround(code string, off int) (start, end int, ok bool) {
+// def to the end of its block. A line that begins inside a string is no line of
+// code, however far it is indented.
+func pyFunctionAround(code string, regions []lexctx.Region, off int) (start, end int, ok bool) {
 	indent := func(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
 	lineAt := func(i int) string {
 		if n := strings.IndexByte(code[i:], '\n'); n >= 0 {
@@ -231,12 +277,15 @@ func pyFunctionAround(code string, off int) (start, end int, ok bool) {
 		}
 		return code[i:]
 	}
+	inString := func(i int) bool {
+		return i > 0 && i < len(code) && lexctx.KindAt(regions, i) == lexctx.KindString && lexctx.KindAt(regions, i-1) == lexctx.KindString
+	}
 	at := strings.LastIndexByte(code[:off], '\n') + 1
 	level := indent(lineAt(at))
 	for at > 0 && level > 0 {
 		at = strings.LastIndexByte(code[:at-1], '\n') + 1
 		line := lineAt(at)
-		if text := strings.TrimSpace(line); text == "" || indent(line) >= level || strings.HasPrefix(text, ")") {
+		if text := strings.TrimSpace(line); inString(at) || text == "" || indent(line) >= level || strings.HasPrefix(text, ")") {
 			continue // blank, deeper, or the end of a def written over several lines
 		}
 		level = indent(line)
@@ -245,7 +294,7 @@ func pyFunctionAround(code string, off int) (start, end int, ok bool) {
 		}
 		for end = at + len(line); end < len(code); {
 			next := lineAt(end + 1)
-			if strings.TrimSpace(next) != "" && indent(next) <= level && !strings.HasPrefix(strings.TrimSpace(next), ")") {
+			if !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level && !strings.HasPrefix(strings.TrimSpace(next), ")") {
 				break
 			}
 			end += 1 + len(next)

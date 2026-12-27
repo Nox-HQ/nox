@@ -33,6 +33,9 @@ func TestUnverifiedTokenReadForItsKeyID(t *testing.T) {
 		{"the claims are kept", fn(str, "claims := jwt.MapClaims{}\n\ttok, _, err := p.ParseUnverified(token, claims)\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn claims[\"sub\"].(string)"), true},
 		{"the parts are kept", fn(str, "tok, parts, err := p.ParseUnverified(token, jwt.MapClaims{})\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn parts[1]"), true},
 		{"the sender says where the key is", fn(str, "PARSE\treturn fetch(tok.Header[\"jku\"].(string))"), true},
+		{"a field that grants something", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\t_ = err\n\treturn tok.Header[\"admin\"].(bool)"), true},
+		{"how it is checked", fn(str, "PARSE\treturn tok.Header[\"alg\"].(string)"), true},
+		{"new is no longer Go's own", fn(str, "claims := jwt.MapClaims{}\n\tnew := func() jwt.MapClaims { return claims }\n\ttok, _, err := p.ParseUnverified(token, new())\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn claims[\"sub\"].(string)"), true},
 		{"the whole header", fn(str, "PARSE\treturn keyFor(tok.Header)"), true},
 		{"does not parse", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n_ = tok.Header[\"kid\"]\n", true},
 	} {
