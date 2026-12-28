@@ -63,6 +63,7 @@ type code struct {
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
+	declared   map[int]map[string]bool   // engine.TextlessNames, once it is asked for
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {

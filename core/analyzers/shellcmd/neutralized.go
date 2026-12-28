@@ -8,6 +8,7 @@ import (
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/srcfile"
+	"github.com/nox-hq/nox/core/taint/engine"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -81,7 +82,7 @@ var (
 
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
-func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
+func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	names, converted := c.unconverted(cmdAt, cmdEnd)
 	if len(names) == 0 && !converted {
 		return false
@@ -90,12 +91,49 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 		return false
 	}
 	for _, name := range names {
-		if !c.boundToConversion(at, name) {
+		name, called := strings.CutSuffix(name, "(") // n() is no n
+		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
 			return false
 		}
 	}
 	return true
 }
+
+// declaredNumber reports whether name is declared as a number, a date or a UUID where the
+// call at at stands: `long id`. The taint rules trust the same names.
+func (c *code) declaredNumber(at int, name string) bool {
+	if c.declared == nil {
+		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
+	}
+	return c.declared[1+strings.Count(c.text[:at], "\n")][name]
+}
+
+// goFormatRe: Go's call that fills in a text.
+var goFormatRe = regexp.MustCompile("\\bfmt\\.Sprintf\\s*\\(\\s*[\"`]")
+
+// writesNumbers reports whether the text that opens at at fills in its values as they are
+// written out. %c makes any character of a number, and %v the name of a time's zone.
+func (c *code) writesNumbers(at int) bool {
+	end := strings.IndexByte(c.text[at+1:], c.text[at])
+	if end < 0 || strings.Contains(c.text[at+1:at+1+end], `\`) {
+		return false
+	}
+	after := strings.TrimLeft(c.text[at+2+end:], " \t\r\n")
+	if !strings.HasPrefix(after, ",") {
+		return false // more text
+	}
+	text := c.text[at+1 : at+1+end]
+	if goTextVerbRe.MatchString(text) && goTimeRe.MatchString(c.text) {
+		return false
+	}
+	return !strings.Contains(goVerbRe.ReplaceAllString(text, ""), "%")
+}
+
+var (
+	goVerbRe     = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dvsxXfgetb]|%%`)
+	goTextVerbRe = regexp.MustCompile(`%[-+0-9.]*[vs]`)
+	goTimeRe     = regexp.MustCompile(`\btime\.Time\b`)
+)
 
 // wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
 // if: ... endif. Neither braces nor indentation then show whether a binding ran
@@ -110,6 +148,14 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
+	if c.lang == lexctx.LangGo {
+		for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
+			if c.writesNumbers(from + m[1] - 1) {
+				open := m[0] + strings.IndexByte(expr[m[0]:], '(')
+				expr = expr[:m[0]] + strings.Repeat(" ", open-m[0]) + expr[open:]
+			}
+		}
+	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
 	rest, numbers, ok := takeOut(numberRe, rest)
 	if !ok {
@@ -135,12 +181,15 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		}
 		return m[:1] + "("
 	})
-	names = nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
+	names = nameOrCallRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
 	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
 		return nil, false
 	}
 	return names, numbers || escapes
 }
+
+// nameOrCallRe: a name, with the parenthesis behind it that calls it.
+var nameOrCallRe = regexp.MustCompile(nameRe.String() + `\(?`)
 
 // takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {

@@ -3,9 +3,12 @@ package engine
 import (
 	"go/ast"
 	"go/token"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // A value declared as a number, a date or a UUID holds no text a sink could read
@@ -227,9 +230,11 @@ func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool
 			dropBound(lang, line, clean)
 		}
 	}
+	maps.DeleteFunc(clean, func(_ string, ok bool) bool { return !ok })
 	if len(clean) == 0 {
 		return
 	}
+	u.clean = clean
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
 			info.textless, info.inHost, info.afterMinus = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
@@ -315,6 +320,37 @@ func beforeArrow(line string) []bool {
 		}
 	}
 	return arrow
+}
+
+// TextlessNames returns, for each line a statement starts on, the names that hold no text
+// there, for rules that read a file on their own (#1438). Where two functions have a
+// statement on one line, it is what both agree on.
+func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
+	out := map[int]map[string]bool{}
+	units := ExtractUnits("", lang, content)
+	for i := range units {
+		names, seen := units[i].Textless, map[int]bool{}
+		for j := range units[i].Stmts {
+			line := units[i].Stmts[j].Line
+			if seen[line] {
+				continue
+			}
+			seen[line] = true
+			before, found := out[line]
+			if !found {
+				out[line] = names
+				continue
+			}
+			both := map[string]bool{}
+			for name := range before {
+				if names[name] {
+					both[name] = true
+				}
+			}
+			out[line] = both
+		}
+	}
+	return out
 }
 
 // goBound are the names a Go function's body declares, in whatever way but as the
