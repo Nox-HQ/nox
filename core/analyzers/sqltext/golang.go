@@ -340,6 +340,11 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 			name = i.Name.Name
 		}
 		c.imports[name] = true
+		if i.Name == nil { // the package in x/go-store/v2 may be store
+			for _, part := range strings.FieldsFunc(importName(strings.Trim(i.Path.Value, "\"`")), func(r rune) bool { return r == '-' || r == '.' }) {
+				c.imports[part] = true
+			}
+		}
 		c.importsFmt = c.importsFmt || i.Name == nil && i.Path.Value == `"fmt"`
 	}
 	c.pkg.addFile(f)
@@ -355,6 +360,34 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 	}
 	ast.Walk(goTexts{c: c, fset: fset}, f)
 	return c
+}
+
+// ofPackage reports a name that an import gives here: store.Query, store.DB.Query. The same
+// name may be a variable in another function.
+func (c *goConstants) ofPackage(e ast.Expr, fn ast.Node) bool {
+	for {
+		s, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		e = s.X
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok || !c.imports[id.Name] {
+		return false
+	}
+	_, own := c.names(fn)[id.Name]
+	return !own
+}
+
+// ofFixed reports a call of the package strings that gets fixed text: it returns such.
+func (c *goConstants) ofFixed(call *ast.CallExpr, fn ast.Node) bool {
+	s, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := s.X.(*ast.Ident)
+	return ok && pkg.Name == "strings" && c.imports["strings"] && !c.declares("strings", fn)
 }
 
 // goTexts collects the joined names of a file.
@@ -391,7 +424,7 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 			}
 			ast.Walk(t, call.Fun)
 			name := "?" // also for a call inside another one: that gets the text in the end
-			if fun, ok := call.Fun.(*ast.SelectorExpr); ok && t.in == "" && t.c.pkg.isDatabase(fun.X, t.c.vars) {
+			if fun, ok := call.Fun.(*ast.SelectorExpr); ok && t.in == "" && !t.c.ofPackage(fun.X, t.fn) && t.c.pkg.isDatabase(fun.X, t.c.vars) {
 				name = fun.Sel.Name
 			}
 			t.in = name
@@ -471,7 +504,7 @@ func (c *goConstants) constant(e ast.Expr, fn ast.Node) bool {
 	case *ast.BinaryExpr:
 		return joins(x) && c.constant(x.X, fn) && c.constant(x.Y, fn)
 	case *ast.CallExpr:
-		return joins(x) && !slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return !c.constant(a, fn) })
+		return (joins(x) || c.ofFixed(x, fn)) && !slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return !c.constant(a, fn) })
 	case *ast.Ident:
 		return c.isConst(x.Name, fn)
 	}

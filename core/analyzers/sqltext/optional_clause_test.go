@@ -129,6 +129,22 @@ func TestGoVariableOfFixedText(t *testing.T) {
 			}
 		})
 	}
+	for _, c := range []struct {
+		imports, body string
+		want          bool
+	}{
+		// The name of a package is a variable in another function.
+		{"\t\"example.org/store\"\n", "more := ``\nstore.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
+		{"\t\"example.org/go-store/v2\"\n", "more := ``\nstore.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
+		{"", "more := ``\nstore := db\nstore.Query(`SELECT id FROM orders WHERE shop = ?`+more, shop)\n", true}, // not followed
+		{"\t\"strings\"\n", "const cols = `id`\ndb.Query(strings.TrimSpace(`SELECT `+cols+` FROM orders`) + ` WHERE id = ?`, shop)\n", false},
+		{"\t\"os\"\n", "const cols = `id`\ndb.Query(os.Getenv(`SELECT `+cols+` FROM orders`) + ` WHERE id = ?`, shop)\n", true},
+	} {
+		src := "package shop\n\nimport (\n\t\"database/sql\"\n" + c.imports + ")\n\nfunc other(store *sql.DB) {}\n\nfunc run(db *sql.DB, shop string) {\n" + c.body + "}\n"
+		if got := len(ScanFile("a.go", lexctx.LangGo, []byte(src))) > 0; got != c.want {
+			t.Errorf("reported = %v, want %v\n%s", got, c.want, src)
+		}
+	}
 	t.Run("a method of Box[string]", func(t *testing.T) {
 		src := "package shop\n\nimport (\n\t\"database/sql\"\n\t\"fmt\"\n)\n\nfunc (b Box[string]) run(db *sql.DB, shop int) {\nvar more string\ndb.Query(fmt.Sprintf(\"SELECT id FROM orders WHERE %s = ?\", more), shop)\n}\n"
 		if len(ScanFile("a.go", lexctx.LangGo, []byte(src))) == 0 {
