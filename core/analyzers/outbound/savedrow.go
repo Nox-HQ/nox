@@ -141,12 +141,13 @@ func (r *rowReader) always(at int) bool {
 
 var (
 	endsElse = regexp.MustCompile(`\b(?:else|do)$`)
-	// underOne ends what stands before the bracket of a condition or a loop, not of a call.
-	underOne = regexp.MustCompile(`(?:^|[^\w$.])(?:if|for|foreach|while|with|using|lock|synchronized|when|switch|catch)(?:\s+await)?\s*$`)
+	// ofMethod ends what stands before the bracket of a method's call: rows.first(id). No
+	// condition and no loop begins so.
+	ofMethod = regexp.MustCompile(`(?:\.|->|::)\s*[A-Za-z_]\w*\s*$`)
 )
 
-// endsCondition reports whether code ends with the head of a condition or a loop: if (a), else.
-// So does one whose bracket opens too far away.
+// endsCondition reports whether code may end with the head of a condition or a loop: if (a),
+// else. Only the call of a method is known to be none.
 func endsCondition(code string) bool {
 	if !strings.HasSuffix(code, ")") {
 		return endsElse.MatchString(code)
@@ -160,7 +161,7 @@ func endsCondition(code string) bool {
 			depth--
 		}
 		if depth == 0 {
-			return underOne.MatchString(code[:i])
+			return !ofMethod.MatchString(code[:i])
 		}
 	}
 	return true

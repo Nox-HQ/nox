@@ -299,18 +299,25 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 	return own
 }
 
-// setsTuple reports a tuple that is given values, (u, v) = (v, u), also as a part of one.
+// setsTuple reports a tuple that may be given values, (u, v) = (v, u), also as a part of one.
+// It is only read where it is a value: on the right side, handed to a call, or returned.
 func (c *checkedRedirects) setsTuple(i int32) bool {
 	if c.nodes[i].Kind != "tuple_expression" {
 		return false
 	}
-	for k := c.nodes[i].Kind; k == "tuple_expression" || k == "argument" || k == "parenthesized_expression"; k = c.nodes[i].Kind {
-		if p := c.nodes[i].Parent; c.nodes[p].Kind == "assignment_expression" {
-			return c.nodes[i].Field == "left"
+	for {
+		p := c.nodes[i].Parent
+		switch c.nodes[p].Kind {
+		case "tuple_expression", "argument", "parenthesized_expression":
+			i = p
+		case "assignment_expression":
+			return c.nodes[i].Field != "right"
+		case "variable_declarator", "equals_value_clause", "argument_list", "return_statement":
+			return false
+		default:
+			return true
 		}
-		i = c.nodes[i].Parent
 	}
-	return false
 }
 
 // compared reports an expression that only compares its operands: m.Child == null.
