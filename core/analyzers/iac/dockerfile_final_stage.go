@@ -156,16 +156,17 @@ func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 		if guessed {
 			guesses++
 		}
-		if len(bases) > 0 && expandArgs(stages[last].base, args) == unknown {
-			done = append(done, slices.Clone(chain)) // the build can name an image too
-		}
+		elsewhere := expandArgs(stages[last].base, args) == unknown // the build can name an image too
 		switch {
-		case len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages || guesses > maxGuesses:
+		case len(bases) == 0 || len(done)+len(open)+len(bases) >= maxImages || guesses > maxGuesses:
 			// Too many to tell apart: what they set is not taken for granted.
 			done = append(done, chain)
-		case len(bases) == 1:
+		case len(bases) == 1 && !elsewhere:
 			open = append(open, append(chain, bases[0]))
 		default:
+			if elsewhere {
+				done = append(done, slices.Clone(chain))
+			}
 			for _, b := range bases {
 				open = append(open, append(slices.Clone(chain), b))
 			}
