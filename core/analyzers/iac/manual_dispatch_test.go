@@ -298,28 +298,52 @@ func TestSmallFilesAreReadOnce(t *testing.T) {
 	}
 }
 
-// Jobs that share their parts, or a matrix, are not read again for each of them.
-func TestManyJobsAreReadOnce(t *testing.T) {
-	const n = 3000
-	var steps, systems, jobs strings.Builder
-	for i := range n {
-		fmt.Fprintf(&steps, "      - run: x%d\n", i)
-		fmt.Fprintf(&systems, "          - ubuntu-%d\n", i)
-		if i > 0 {
-			fmt.Fprintf(&jobs, "  j%d:\n    runs-on: ${{ matrix.os }}\n    strategy: *s\n    steps: *t\n    outputs:\n      o: x\n", i)
+// Jobs that share their parts by an alias don't make a small file a large one to read: it
+// is decided, or given up, at once.
+func TestManyJobsThatShareTheirParts(t *testing.T) {
+	list := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "          - ubuntu-%d\n", i)
+		}
+		return b.String()
+	}
+	for _, c := range []struct {
+		name, first, others string
+		systems             int
+		read                bool
+	}{
+		{"steps", "    runs-on: ubuntu-latest\n    steps: &s\n", "    runs-on: ubuntu-latest\n    steps: *s\n", 3000, true},
+		{"a matrix as large as GitHub runs", "    runs-on: ${{ matrix.os }}\n    strategy: &s\n      matrix:\n        os:\n", "    runs-on: ${{ matrix.os }}\n    strategy: *s\n", 60, true},
+		{"a matrix", "    runs-on: ${{ matrix.os }}\n    strategy: &s\n      matrix:\n        os:\n", "    runs-on: ${{ matrix.os }}\n    strategy: *s\n", 3000, false},
+		{"labels", "    runs-on: &s\n", "    runs-on: *s\n    strategy: {matrix: {os: [x]}}\n", 3000, false},
+		{"the jobs before", "    runs-on: ubuntu-latest\n    needs: &s\n", "    runs-on: ubuntu-latest\n    needs: *s\n", 3000, false},
+	} {
+		var jobs strings.Builder
+		for i := range 3000 {
+			fmt.Fprintf(&jobs, "  j%d:\n%s", i, c.others)
+		}
+		src := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  first:\n" + c.first + list(c.systems) + jobs.String()
+		start := time.Now()
+		wf, ok := readDispatchWorkflow([]byte(src))
+		if ok {
+			if job, why := wf.unapprovedHarm(); why != "" {
+				t.Errorf("%s: %s %s", c.name, job, why)
+			}
+		}
+		if ok != c.read {
+			t.Errorf("%s: read = %v, want %v", c.name, ok, c.read)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s: took %v", c.name, took)
 		}
 	}
-	src := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  j0:\n    runs-on: ${{ matrix.os }}\n    strategy: &s\n      matrix:\n        os:\n" +
-		systems.String() + "    steps: &t\n" + steps.String() + jobs.String()
-	start := time.Now()
-	wf, ok := readDispatchWorkflow([]byte(src))
-	if !ok {
-		t.Fatal("not read")
+	// Given up, it stays reported.
+	big := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: &s\n" + list(1000)
+	for i := range 1000 {
+		big += fmt.Sprintf("  j%d:\n    runs-on: *s\n", i)
 	}
-	if job, why := wf.unapprovedHarm(); why != "" {
-		t.Errorf("%s %s", job, why)
-	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("took %v", took)
+	if n := countRule(t, ".github/workflows/big.yml", big, "IAC-155"); n != 1 {
+		t.Errorf("IAC-155 %d times on a workflow too large to read, want 1", n)
 	}
 }

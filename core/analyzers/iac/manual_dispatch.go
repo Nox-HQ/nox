@@ -79,17 +79,10 @@ type dispatchWorkflow struct {
 	inputs      *yaml.Node // of a manual start
 	names       []string
 	jobs        map[string]*yaml.Node
-	selfHosted  bool // the file mentions such a runner somewhere
-	jobsOpen    bool // see jobsCanOpen
-	// Read once, however many jobs share them.
-	secretFree map[*yaml.Node]bool
-	runners    map[runnerKey]string
-}
-
-// runnerKey is what decides on which runner a job runs.
-type runnerKey struct {
-	labels string
-	matrix *yaml.Node
+	selfHosted  bool                // the file mentions such a runner somewhere
+	jobsOpen    bool                // see jobsCanOpen
+	secretFree  map[*yaml.Node]bool // read already, and names no secret
+	given       map[string]bool     // the inputs that always have a written value, see isGiven
 }
 
 // readDispatchWorkflow parses content; ok is false when it is not one YAML
@@ -106,7 +99,6 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		jobs:        map[string]*yaml.Node{},
 		selfHosted:  selfHostedRe.Match(content),
 		secretFree:  map[*yaml.Node]bool{},
-		runners:     map[runnerKey]string{},
 	}
 	on := resolved(mappingValue(docs[0], "on"))
 	if on == nil || on.Kind != yaml.MappingNode && slices.Contains(scalars(on), "workflow_dispatch") {
@@ -127,8 +119,57 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		wf.names = append(wf.names, name)
 		wf.jobs[name] = resolved(jobs.Content[i+1])
 	}
+	if wf.isTooLarge() {
+		return dispatchWorkflow{}, false
+	}
+	wf.given = givenInputs(wf.inputs)
 	wf.jobsOpen = wf.jobsCanOpen()
 	return wf, true
+}
+
+// maxDispatchText bounds the text read to decide a workflow, each part counted for every
+// job that names it: many jobs can share a list by an alias. GitHub's own limit is 256
+// jobs of a matrix, so no workflow that runs comes near. What is larger stays reported.
+const maxDispatchText = 4 << 20
+
+func (wf dispatchWorkflow) isTooLarge() bool {
+	inputs := 0
+	if wf.inputs != nil {
+		inputs = len(wf.inputs.Content)
+	}
+	known := map[*yaml.Node]int{}
+	total := 0
+	for _, j := range wf.jobs {
+		if j == nil {
+			continue
+		}
+		total += len(j.Content) + 8*inputs
+		for _, part := range []string{"runs-on", "strategy", "needs", "environment"} {
+			total += textSize(mappingValue(j, part), known)
+		}
+		if total > maxDispatchText {
+			return true
+		}
+	}
+	return false
+}
+
+// textSize is how much text n holds, what an alias stands for counted each time, up to
+// a little over maxDispatchText. known holds the answers so far.
+func textSize(n *yaml.Node, known map[*yaml.Node]int) int {
+	if n = resolved(n); n == nil {
+		return 0
+	}
+	if size, ok := known[n]; ok {
+		return size
+	}
+	known[n] = 0 // ends a circle
+	size := len(n.Value) + 1
+	for _, c := range n.Content {
+		size = min(size+textSize(c, known), maxDispatchText+1)
+	}
+	known[n] = size
+	return size
 }
 
 // unapprovedHarm returns the first job that can do harm without an approval,
@@ -225,24 +266,24 @@ func (wf dispatchWorkflow) handsOnUnwritten(e string) bool {
 
 // isGiven reports whether the input always has a value, and one of those written in the
 // file or an environment of the repository.
-func (wf dispatchWorkflow) isGiven(name string) bool {
-	inputs := wf.inputs
+func (wf dispatchWorkflow) isGiven(name string) bool { return wf.given[strings.ToLower(name)] }
+
+func givenInputs(inputs *yaml.Node) map[string]bool {
+	given := map[string]bool{}
 	if inputs == nil || inputs.Kind != yaml.MappingNode {
-		return false
+		return given
 	}
 	for i := 1; i < len(inputs.Content); i += 2 {
-		if !strings.EqualFold(inputs.Content[i-1].Value, name) {
-			continue
-		}
 		input := resolved(inputs.Content[i])
+		name := strings.ToLower(inputs.Content[i-1].Value)
 		switch scalar(mappingValue(input, "type")) {
 		case "choice":
-			return allNamed(scalars(mappingValue(input, "options")))
+			given[name] = allNamed(scalars(mappingValue(input, "options")))
 		case "environment":
-			return scalar(mappingValue(input, "required")) == "true"
+			given[name] = scalar(mappingValue(input, "required")) == "true"
 		}
 	}
-	return false
+	return given
 }
 
 const (
@@ -297,17 +338,6 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
 		labels = append(scalars(mappingValue(runsOn, "labels")), scalars(mappingValue(runsOn, "group"))...)
 	}
-	key := runnerKey{strings.Join(labels, "\x00"), matrixOf(j)}
-	why, known := wf.runners[key]
-	if !known {
-		why = wf.runnerHarm(j, labels)
-		wf.runners[key] = why
-	}
-	return why
-}
-
-// runnerHarm says what is wrong with a runner of these labels, or "".
-func (wf dispatchWorkflow) runnerHarm(j *yaml.Node, labels []string) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
@@ -399,13 +429,9 @@ func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
 	})
 }
 
-func matrixOf(j *yaml.Node) *yaml.Node {
-	return resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
-}
-
 // matrixValues are the texts that the matrix of j has for the names the labels can end in.
 func matrixValues(j *yaml.Node, labels []string) []string {
-	matrix := matrixOf(j)
+	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
 	if matrix == nil {
 		return nil
 	}
