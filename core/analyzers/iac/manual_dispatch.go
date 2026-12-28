@@ -164,63 +164,75 @@ var statusFunctionRe = regexp.MustCompile(`(?i)\b(?:always|failure|cancelled|suc
 // needs have succeeded, which a status function can change.
 func waitsForNeeds(cond string) bool { return !statusFunctionRe.MatchString(cond) }
 
-// hasEnvironment: `environment: name`, or a mapping with a name. An expression can
-// end in an empty text, and then the job has none. It counts with text beside it,
-// when it falls back to a written name (`… || 'staging'`), when it begins with one
-// for a manual start, or when it is a required input of type environment or a choice between
-// written names.
+// hasEnvironment: `environment: name`, or a mapping with a name, that holds the job back.
+// GitHub makes an environment that doesn't exist, without a reviewer, so the name has to
+// be one of those written in the file. An expression in it may compare whatever it likes,
+// but hand on only written texts and inputs with given values, and not end empty. Any
+// other value, also one that is fixed elsewhere (vars, a matrix, another job), counts as
+// no environment, and the job stays reported.
 func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	n := resolved(mappingValue(j, "environment"))
 	if n != nil && n.Kind == yaml.MappingNode {
 		n = mappingValue(n, "name")
 	}
-	name := scalar(n)
+	name := strings.TrimSpace(scalar(n))
 	if namedFirstRe.MatchString(name) && strings.Count(name, "${{") == 1 && strings.HasSuffix(name, "}}") {
 		return true
 	}
-	reached := wf.reached(j, []string{name})
-	if wf.isFreelyNamed(reached) || slices.ContainsFunc(reached, isNewEachTime) {
-		return false
+	found := expressions(name)
+	for _, e := range found {
+		rest := testRe.ReplaceAllString(comparisonRe.ReplaceAllString(e, ""), "")
+		rest = inputValueRe.ReplaceAllStringFunc(rest, func(ref string) string {
+			if wf.isGiven(inputValueRe.FindStringSubmatch(ref)[1]) {
+				return ""
+			}
+			return ref
+		})
+		if wordRe.MatchString(textRe.ReplaceAllString(rest, "")) {
+			return false
+		}
 	}
-	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
-		input := resolved(mappingValue(wf.inputs, m[1]))
-		return scalar(mappingValue(input, "required")) == "true" ||
-			scalar(mappingValue(input, "type")) == "choice" && allNamed(scalars(mappingValue(input, "options")))
-	}
-	if namedRe.MatchString(name) {
+	if strings.TrimSpace(expressionRe.ReplaceAllString(name, "")) != "" {
 		return true
 	}
-	before, _, expression := strings.Cut(name, "${{")
-	return strings.TrimSpace(before) != "" || expression && !strings.HasSuffix(strings.TrimSpace(name), "}}")
-}
-
-// isFreelyNamed reports whether whoever starts the workflow can write any name into one of
-// the texts. GitHub makes an environment that doesn't exist, without a reviewer.
-func (wf dispatchWorkflow) isFreelyNamed(name []string) bool {
-	names := handedOn(inputNameRe, name)
-	if wf.inputs == nil || wf.inputs.Kind != yaml.MappingNode {
+	if len(found) != 1 {
 		return false
 	}
-	for i := 1; i < len(wf.inputs.Content); i += 2 {
-		if (names[anyName] || names[strings.ToLower(wf.inputs.Content[i-1].Value)]) && isFreeText(resolved(wf.inputs.Content[i])) {
-			return true
+	last := strings.TrimSpace(found[0][strings.LastIndex(found[0], "||")+1:])
+	last = strings.TrimSpace(strings.TrimPrefix(last, "|"))
+	return writtenRe.MatchString(last) || inputValueRe.FindString(last) == last && last != ""
+}
+
+// isGiven reports whether the input always has a value, and one of those written in the
+// file or an environment of the repository.
+func (wf dispatchWorkflow) isGiven(name string) bool {
+	inputs := wf.inputs
+	if inputs == nil || inputs.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 1; i < len(inputs.Content); i += 2 {
+		if !strings.EqualFold(inputs.Content[i-1].Value, name) {
+			continue
+		}
+		input := resolved(inputs.Content[i])
+		switch scalar(mappingValue(input, "type")) {
+		case "choice":
+			return allNamed(scalars(mappingValue(input, "options")))
+		case "environment":
+			return scalar(mappingValue(input, "required")) == "true"
 		}
 	}
 	return false
 }
 
-// newEachTimeRe is a value of the run, or the branch it was started on: a name made of it
-// is that of a new environment.
-var newEachTimeRe = regexp.MustCompile(`(?i)\bgithub\s*(?:\.\s*|\[\s*')(?:run_id|run_number|run_attempt|sha|ref|ref_name|head_ref|actor|triggering_actor)\b(?:'\s*\])?\s*(==|!=|&&)?`)
-
-func isNewEachTime(name string) bool {
-	return slices.ContainsFunc(expressions(name), func(e string) bool {
-		return slices.ContainsFunc(newEachTimeRe.FindAllStringSubmatchIndex(e, -1), func(m []int) bool {
-			before := e[max(0, m[0]-maxTest):m[0]]
-			return m[2] < 0 && !comparedRe.MatchString(before) && !testsRe.MatchString(before)
-		})
-	})
-}
+var (
+	// comparisonRe is a value compared with a written text, testRe a function that only tests.
+	comparisonRe = regexp.MustCompile(`[\w.-]+\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*[\w.-]+`)
+	testRe       = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*\)`)
+	inputValueRe = regexp.MustCompile(`(?i)\b(?:github\.event\.)?inputs\.([\w-]+)`)
+	wordRe       = regexp.MustCompile(`\w`)
+	writtenRe    = regexp.MustCompile(`^'[^']+'$`)
+)
 
 // isFreeText: an input is a text of one's own, unless its type leaves only given values.
 func isFreeText(input *yaml.Node) bool {
@@ -232,8 +244,6 @@ func isFreeText(input *yaml.Node) bool {
 }
 
 var (
-	inputRe = regexp.MustCompile(`^\$\{\{\s*(?:github\.event\.)?inputs\.([\w-]+)\s*\}\}$`)
-	namedRe = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$`)
 	// namedFirstRe is the written name a manual start gets, whatever follows for others.
 	namedFirstRe = regexp.MustCompile(`^\$\{\{\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*'[^']+'\s*(?:\|\||\}\})`)
 )
@@ -261,7 +271,10 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	}
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
-		labels = wf.reached(j, labels)
+		labels = append(labels, matrixValues(j, labels)...)
+		if len(handedOn(needsRe, labels)) > 0 {
+			return "runs on a runner that another job chooses"
+		}
 		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			read := map[*yaml.Node]bool{}
@@ -285,97 +298,32 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	return ""
 }
 
-var (
-	neededOutputRe = regexp.MustCompile(`(?i)\bneeds` + memberRe + `\s*(?:\.\s*outputs|\[\s*'outputs'\s*\])(?:` + memberRe + `|\s*(\[)[^\]]*\])\s*(==|!=|<|>|&&)?`)
-	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
-)
-
-// memberRe is a member by its written name: .name or ['name'].
-const memberRe = `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
-
-// reached are the texts from of job j, and those an expression in them can end in: values
-// of the job's matrix and outputs of other jobs, through as many jobs as hand them on.
-// What a step does with what it is given nox can't read, so where a step makes the
-// output, every text its job is given counts.
-func (wf dispatchWorkflow) reached(j *yaml.Node, from []string) []string {
-	r := reader{read: map[*yaml.Node]bool{}, named: map[matrixName]bool{}}
-	out := slices.Clone(from)
-	jobs := make([]*yaml.Node, len(from)) // the job each text stands in
-	for i := range jobs {
-		jobs[i] = j
-	}
-	add := func(j *yaml.Node, texts []string) {
-		out = append(out, texts...)
-		for range texts {
-			jobs = append(jobs, j)
-		}
-	}
-	for i := 0; i < len(out); i++ {
-		add(jobs[i], r.matrixValues(jobs[i], out[i]))
-		for _, e := range expressions(out[i]) {
-			for _, m := range neededOutputRe.FindAllStringSubmatchIndex(e, -1) {
-				if m[8] >= 0 || comparedRe.MatchString(e[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
-					continue
-				}
-				needed := wf.jobs[e[m[2]:m[3]]]
-				output := resolved(mappingValue(needed, "outputs")) // all of them where the name is worked out
-				if m[4] >= 0 {
-					output = mappingValue(output, e[m[4]:m[5]])
-				}
-				made := texts(output, r.read)
-				add(needed, made)
-				if slices.ContainsFunc(made, stepOutputRe.MatchString) {
-					add(needed, texts(mappingValue(needed, "steps"), r.read))
-					add(needed, texts(mappingValue(needed, "env"), r.read))
-					add(needed, texts(wf.env, r.read))
-				}
-			}
-		}
-	}
-	return out
-}
-
-// reader reads each part of a workflow, and each name of a matrix, once.
-type reader struct {
-	read  map[*yaml.Node]bool
-	named map[matrixName]bool
-}
-
-type matrixName struct {
-	matrix *yaml.Node
-	name   string
-}
-
-// matrixValues are the texts that the matrix of j has for the names s can end in.
-func (r reader) matrixValues(j *yaml.Node, s string) []string {
+// matrixValues are the texts that the matrix of j has for the names the labels can end in.
+func matrixValues(j *yaml.Node, labels []string) []string {
 	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
 	if matrix == nil {
 		return nil
 	}
-	names := map[string]bool{}
-	for name := range handedOn(matrixRe, []string{s}) {
-		if key := (matrixName{matrix, name}); !r.named[key] {
-			r.named[key], names[name] = true, true
-		}
-	}
+	read := map[*yaml.Node]bool{} // each part once, however often it is named
+	names := handedOn(matrixRe, labels)
 	if len(names) == 0 {
 		return nil
 	}
 	if matrix.Kind != yaml.MappingNode || names[anyName] {
-		return texts(matrix, r.read)
+		return texts(matrix, read)
 	}
 	var out []string
 	take := func(m *yaml.Node) {
 		for i := 1; i < len(m.Content); i += 2 {
 			if names[strings.ToLower(m.Content[i-1].Value)] {
-				out = append(out, texts(m.Content[i], r.read)...)
+				out = append(out, texts(m.Content[i], read)...)
 			}
 		}
 	}
 	take(matrix)
 	include := resolved(mappingValue(matrix, "include"))
 	if include == nil || include.Kind != yaml.SequenceNode {
-		return append(out, texts(include, r.read)...)
+		return append(out, texts(include, read)...)
 	}
 	for _, entry := range include.Content {
 		if entry = resolved(entry); entry != nil && entry.Kind == yaml.MappingNode {
@@ -389,6 +337,7 @@ func (r reader) matrixValues(j *yaml.Node, s string) []string {
 var (
 	inputNameRe = referenceRe("inputs")
 	matrixRe    = referenceRe("matrix")
+	needsRe     = referenceRe("needs")
 	// comparedRe ends in a comparison.
 	comparedRe = regexp.MustCompile(`(?:==|!=|<|>|<=|>=)\s*(?:github\s*\.\s*event\s*\.\s*)?$`)
 	// testsRe ends in a function that only tests its arguments.

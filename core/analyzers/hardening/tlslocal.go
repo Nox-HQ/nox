@@ -245,29 +245,71 @@ func (fn pyFunction) callsLoopback(at int) bool {
 }
 
 // isFrom reports whether callee is that function of Python's own module: by its full
-// name, or by the name an import takes from it.
+// name, or by the name an import takes from it. The name has to mean that all through
+// the file: besides imports from there, it is only called or read from. An import under
+// another name, and a function replaced while the program runs, are not followed.
 func (fn pyFunction) isFrom(callee, module, name string) bool {
-	root, _, _ := strings.Cut(callee, ".")
-	if slices.ContainsFunc(fn.uses(root), fn.isParameter) {
-		return false // what a caller hands over
-	}
-	if callee == module+"."+name {
-		return true
-	}
 	parent, last, _ := strings.Cut(module, ".")
-	from, taken := module, name // from http.client import HTTPSConnection
-	if callee == last+"."+name {
-		from, taken = parent, last // from http import client
-	} else if callee != name {
+	root, _, _ := strings.Cut(callee, ".")
+	from := "" // the module that root is taken from; "" for `import urllib.request`
+	switch callee {
+	case module + "." + name:
+	case last + "." + name:
+		from = parent
+	case name:
+		from = module
+	default:
 		return false
 	}
-	key := from + " " + taken
-	if known, ok := fn.imports[key]; ok {
-		return known
+	key := from + " " + root
+	known, ok := fn.imports[key]
+	if !ok {
+		known = fn.meansOnly(root, from, name)
+		fn.imports[key] = known
 	}
-	fn.imports[key] = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+`+regexp.QuoteMeta(from)+`[ \t]+import[ \t]*(?:\([^)]*|[^(\n]*)\b`+taken+`\b`).MatchString(fn.code) &&
-		!regexp.MustCompile(`(?m)\b(?:def|class)[ \t]+`+taken+`\b|^[ \t]*`+taken+`[ \t]*=[^=]`).MatchString(fn.code)
-	return fn.imports[key]
+	return known
+}
+
+var pyImportRe = regexp.MustCompile(`(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b[ \t]*(?:\([^)]*\)|[^\n;(]*)|import[ \t]+[^\n;]*)`)
+
+// meansOnly reports whether root stands for what is imported from there and nothing else.
+func (fn pyFunction) meansOnly(root, from, name string) bool {
+	if regexp.MustCompile(`\bimport[ \t]*\*|\.` + name + `\s*=[^=]|\bas[ \t]+` + root + `\b`).MatchString(fn.code) {
+		return false
+	}
+	imports := pyImportRe.FindAllStringSubmatchIndex(fn.code, -1)
+	file := pyFunction{code: fn.code, end: len(fn.code), regions: fn.regions}
+	imported := false
+	for _, at := range file.uses(root) {
+		k, in := slices.BinarySearchFunc(imports, at, func(m []int, at int) int {
+			if at < m[0] {
+				return 1
+			} else if at >= m[1] {
+				return -1
+			}
+			return 0
+		})
+		if in {
+			of := ""
+			if imports[k][2] >= 0 {
+				of = fn.code[imports[k][2]:imports[k][3]]
+			}
+			// `from urllib.request import x` names urllib and binds nothing to it.
+			if namesModule := at < imports[k][3]; !namesModule && of != from {
+				return false
+			} else if !namesModule {
+				imported = true
+			}
+			continue
+		}
+		after := strings.TrimLeft(fn.code[at+len(root):], " \t")
+		before := strings.TrimRight(fn.code[:at], " \t")
+		if !strings.HasPrefix(after, ".") && !strings.HasPrefix(after, "(") ||
+			strings.HasSuffix(before, "def") || strings.HasSuffix(before, "class") {
+			return false
+		}
+	}
+	return imported
 }
 
 // openBracket is the round bracket that at stands in, or -1.
@@ -364,15 +406,16 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			return false // a pattern sets the names in it
 		}
 	}
-	if regexp.MustCompile(`\bfor\b(?:[^:\n]*|\s*\([^):]*)\b` + expr + `\b[^:\n]*(?:\bin\b|\n)`).MatchString(fn.code[fn.start:fn.end]) {
-		return false // a loop sets it
-	}
 	if set < 0 {
 		return false
 	}
 	value := strings.TrimSpace(fn.code[set:fn.expressionEnd(set, false)])
 	return !pyNameRe.MatchString(value) && fn.isLoopbackURL(value)
 }
+
+// pyKeywordRe is a word that stands before a bracket and calls nothing: `for(url, x) in`
+// and `as(url, x)` set the names in it.
+var pyKeywordRe = regexp.MustCompile(`\b(?:for|as|del|in|is|and|or|not|if|elif|else|while|with|return|yield|await|assert|raise|case|match|lambda)$`)
 
 // isHandedOn reports whether the name at `at` is only read: as an argument of a call,
 // or in the braces of a text. after is what follows it.
@@ -382,7 +425,7 @@ func (fn pyFunction) isHandedOn(at int, after string) bool {
 		return strings.HasPrefix(after, "}") || strings.HasPrefix(after, ":") && !strings.HasPrefix(after, ":=")
 	}
 	open := fn.openBracket(at)
-	return open > fn.start && (isWordByte(fn.code[open-1]) || fn.code[open-1] == ')' || fn.code[open-1] == ']') &&
+	return open > fn.start && !pyKeywordRe.MatchString(fn.code[fn.start:open]) && (isWordByte(fn.code[open-1]) || fn.code[open-1] == ')' || fn.code[open-1] == ']') &&
 		strings.ContainsAny(before[len(before)-1:], "(,=") && strings.ContainsAny(after[:min(1, len(after))], "),\n")
 }
 

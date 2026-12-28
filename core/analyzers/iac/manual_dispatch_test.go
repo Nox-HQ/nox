@@ -43,12 +43,16 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    strategy:\n      matrix:\n        target: ['${{ inputs.target }}']\n    environment: deploy-${{ matrix.target }}\n", true},
 		{"a written environment with an input behind it", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\n        required: true\npermissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}-${{ inputs.target }}\n", true},
+		{"an environment that a value set elsewhere", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ vars.TARGET }}\n", true},
+		{"an environment that another job names", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ needs.one.outputs.t }}\n", true},
+		{"an environment that a function makes", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ format('{0}', github.sha) }}\n", true},
+		{"an environment that the last choice leaves empty", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || '' }}\n", true},
 		{"an environment that is new for each run", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github.run_id }}\n", true},
 		{"an environment chosen by the branch", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}\n", false},
 		{"an environment that is new for each run, in brackets", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github['run_id'] }}\n", true},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
-		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
+		{"an environment with a written fallback", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [test, prod]\n" + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
 		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
 		{"an input that only chooses between runners", "on:\n  workflow_dispatch:\n    inputs:\n      big:\n        type: boolean\n" + readOnly +
@@ -57,7 +61,7 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    runs-on: ${{ inputs.mode == 'large' && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"the word in an input's description", "on:\n  workflow_dispatch:\n    inputs:\n      skip:\n        description: Skip self-hosted tests\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
-		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
+		{"an environment with text beside an input", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [test, prod]\n" + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
 		{"an input named secrets", dispatch + readOnly + job + "        env:\n          K: ${{ inputs.secrets }}\n", false},
 		{"the word secrets in a text", dispatch + readOnly + job + "        env:\n          K: ${{ contains(github.ref, 'secrets') }}\n", false},
 
@@ -113,8 +117,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      mode: ${{ inputs.mode }}\n    steps:\n      - run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.mode == 'large' && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"a free input handed on by a step", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: pick ${{ inputs.runner }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
-		{"a step that is not given the choice", "on:\n  workflow_dispatch:\n    inputs:\n      where:\n        type: choice\n        options: [cloud, self-hosted]\n" + readOnly +
-			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", false},
+		{"a runner that another job chooses", "on:\n  workflow_dispatch:\n    inputs:\n      where:\n        type: choice\n        options: [cloud, self-hosted]\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"a written output, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: self-hosted\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
 		{"an input on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
