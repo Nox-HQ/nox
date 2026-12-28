@@ -94,6 +94,13 @@ func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	}
 	for _, name := range names {
 		name, called := strings.CutSuffix(name, "(") // n() is no n
+		if c.lang == lexctx.LangRuby {
+			ok, escaped := c.alwaysConverted(at, name)
+			if called || !ok || escaped && c.quoted(cmdAt, cmdEnd, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`)) {
+				return false
+			}
+			continue
+		}
 		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
 			return false
 		}
@@ -132,11 +139,60 @@ var (
 	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
-// wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
-// if: ... endif. Neither braces nor indentation then show whether a binding ran
+// quoted reports whether something that re finds in the command stands in quotes of the
+// shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
+// quotes around the value are plain text, so $(…) in it runs.
+func (c code) quoted(from, to int, re *regexp.Regexp) bool {
+	found := re.FindAllStringIndex(c.mask[from:to], -1)
+	if len(found) == 0 {
+		return false
+	}
+	var literal byte // the sign that closes the text of the program
+	var in byte      // the quote of the shell that is open
+	quote := func(b byte) {
+		switch in {
+		case 0:
+			in = b
+		case b:
+			in = 0
+		}
+	}
+	for i := from; i < to && len(found) > 0; i++ {
+		b, end := c.text[i], i
+		switch {
+		case literal == 0:
+			if b == '"' || b == '\'' || b == '`' {
+				literal = b
+			}
+		case b == '\\' && i+1 < to:
+			if next := c.text[i+1]; next == '\'' || next == '"' {
+				quote(next)
+			}
+			end++
+		case b == '{' && c.mask[i] == '{': // a value filled in
+			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
+				end += closes
+			}
+		case b == literal:
+			literal = 0
+		case b == '\'' || b == '"':
+			quote(b)
+		}
+		for len(found) > 0 && from+found[0][1] <= end+1 {
+			if in != 0 {
+				return true
+			}
+			found = found[1:]
+		}
+		i = end
+	}
+	return false
+}
+
+// wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran
 // before the call, so only a conversion in the command itself counts.
 func (c code) wordBlocks() bool {
-	return c.lang == lexctx.LangRuby || c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
+	return c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
 }
 
 // unconverted takes the conversions out of the expression from from to to. On the
@@ -145,6 +201,9 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
+	if c.quoted(from, to, escapeRe) || c.shellQuote && c.quoted(from, to, escapePyRe) {
+		return nil, false
+	}
 	if c.goFmt {
 		for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
 			if c.writesNumbers(from + m[1] - 1) {

@@ -66,12 +66,13 @@ type code struct {
 	bindings   map[string]*regexp.Regexp // bindingRe by name
 	goFmt      bool                      // Go: fmt is the package, and nothing else has that name
 	ownWriter  map[string]bool           // which of str, String and strval may be the project's own
+	ruby       *rubyFile                 // filled when it is asked for
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 	declared   map[int]map[string]bool   // engine.TextlessNames, once it is asked for
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
-	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
+	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}, ruby: &rubyFile{}}
 	c.goFmt = lang == lexctx.LangGo && importsFmt(text) && !goFmtRe.MatchString(mask)
 	c.ownWriter = map[string]bool{}
 	for _, m := range ownWriterRe.FindAllStringSubmatch(mask, -1) {
