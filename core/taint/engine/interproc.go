@@ -102,6 +102,8 @@ type funcSummary struct {
 	returnsRaw map[taint.VulnClass]bool
 	// returnsArgv: see taint.Unit.ReturnsArgv.
 	returnsArgv bool
+	// returnsOthers: the result can hold more than own input and what it is passed.
+	returnsOthers bool
 }
 
 // sinkWay is the way from a function to a sink through the calls between: a list in
@@ -228,32 +230,41 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		file, rule string
 		line       int
 	}
+	key := func(f *taint.Flow) at { return at{f.FilePath, f.Sink.RuleID, f.SinkLine} }
+	// Own input gives way to a value from outside at the same sink.
+	outside, own := map[at]bool{}, false
+	for i := range flows {
+		if flows[i].OwnInput {
+			own = true
+		} else {
+			outside[key(&flows[i])] = true
+		}
+	}
+	if own {
+		flows = slices.Clone(flows)
+		slices.SortStableFunc(flows, func(a, b taint.Flow) int { return rank(a.OwnInput) - rank(b.OwnInput) })
+	}
 	direct := map[at]bool{}
 	for i := range flows {
-		if len(flows[i].Path) == 0 && flows[i].Source.Kind != taint.SourceArgv {
-			direct[at{flows[i].FilePath, flows[i].Sink.RuleID, flows[i].SinkLine}] = true
+		if k := key(&flows[i]); len(flows[i].Path) == 0 && (!flows[i].OwnInput || !outside[k]) {
+			direct[k] = true
 		}
 	}
 	taken := map[at]int{}
 	out := flows[:0:0]
 	for i := range flows {
 		f := &flows[i]
+		k := key(f)
 		if len(f.Path) == 0 {
-			out = append(out, *f)
+			if !f.OwnInput || !outside[k] {
+				out = append(out, *f)
+			}
 			continue
 		}
-		k := at{f.FilePath, f.Sink.RuleID, f.SinkLine}
 		if direct[k] {
 			continue
 		}
 		if j, ok := taken[k]; ok {
-			if out[j].Source.Kind == taint.SourceArgv && f.Source.Kind != taint.SourceArgv {
-				// The caller that hands on a value from outside is the one to name.
-				first := out[j]
-				out[j] = *f
-				out[j].OtherPaths = append(append([][]taint.CallStep{first.Path}, first.OtherPaths...), f.OtherPaths...)
-				continue
-			}
 			// Another caller reaching the same sink: one finding, every path.
 			if !hasPath(out[j], f.Path) {
 				out[j].OtherPaths = append(out[j].OtherPaths, f.Path)
@@ -264,7 +275,17 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		taken[k] = len(out)
 		out = append(out, *f)
 	}
+	if own {
+		sortFlows(out)
+	}
 	return out
+}
+
+func rank(last bool) int {
+	if last {
+		return 1
+	}
+	return 0
 }
 
 // hasPath reports whether f already carries path, as its own or another's.
@@ -516,10 +537,12 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				// the whole request object is decided at the call
 				// (interprocSinkFlows), so the summary keeps the sink.
 				whole: true,
+				own:   true, // the caller says what it is
 			},
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
 		pass = &res
+		sum.returnsOthers = sum.returnsOthers || res.returnsOthers
 
 		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
@@ -658,6 +681,9 @@ func summaryEqual(a, b *funcSummary) bool {
 		return false
 	}
 	if a.returnsSource != nil && a.returnsSource.src.Call != b.returnsSource.src.Call {
+		return false
+	}
+	if a.returnsSource != nil && a.returnsSource.own != b.returnsSource.own || a.returnsOthers != b.returnsOthers || a.returnsArgv != b.returnsArgv {
 		return false
 	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {

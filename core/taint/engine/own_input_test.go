@@ -1,0 +1,58 @@
+package engine
+
+import (
+	"testing"
+
+	"github.com/nox-hq/nox/core/lexctx"
+)
+
+// Own input is what nothing but the program's command line went into (#1565). core holds
+// the severity that follows from it.
+func TestOwnInput(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, src string
+		own       bool
+	}{
+		"joined with a request":    {"a.py", "import os, sys\nfrom flask import request\ndef handler():\n    base = sys.argv[1]\n    name = request.args.get('p')\n    open(os.path.join(base, name))\n", false},
+		"in one variable":          {"a.py", "import os, sys\nfrom flask import request\ndef handler():\n    base = sys.argv[1]\n    name = request.args.get('p')\n    full = base + name\n    open(full)\n", false},
+		"either one":               {"a.py", "import os, sys\nfrom flask import request\ndef handler():\n    p = sys.argv[1]\n    if p:\n        p = request.args.get('p')\n    open(p)\n", false},
+		"joined in a helper":       {"a.py", "import sys\nfrom flask import request\ndef combine(base, name):\n    return base + name\ndef handler():\n    base = sys.argv[1]\n    name = request.args.get('p')\n    full = combine(base, name)\n    open(full)\n", false},
+		"opened in a helper":       {"a.py", "import sys\nfrom flask import request\ndef show(base, name):\n    open(base + name)\ndef handler():\n    base = sys.argv[1]\n    name = request.args.get('p')\n    show(base, name)\n", false},
+		"helper adds a request":    {"a.py", "import sys\nfrom flask import request\ndef full(base):\n    return base + request.args.get('p')\ndef handler():\n    base = sys.argv[1]\n    p = full(base)\n    open(p)\n", false},
+		"helper opens both":        {"a.py", "import sys\nfrom flask import request\ndef show(base):\n    open(base + request.args.get('p'))\ndef handler():\n    base = sys.argv[1]\n    show(base)\n", false},
+		"in one line":              {"a.py", "import sys\nfrom flask import request\ndef handler():\n    open(sys.argv[1] + request.args.get('p'))\n", false},
+		"one line, kept":           {"a.py", "import sys\nfrom flask import request\ndef handler():\n    p = sys.argv[1] + request.args.get('p')\n    open(p)\n", false},
+		"read in a helper":         {"a.py", "import sys\ndef read(p):\n    return open(p).read()\nname = read(sys.argv[1])\nopen(name)\n", false},
+		"own, by argparse":         {"a.py", "import argparse, os\nfrom pathlib import Path\np = argparse.ArgumentParser()\np.add_argument('--db')\nargs = p.parse_args()\nbase = os.path.abspath(args.db)\nopen(os.path.join(base, 'a.txt'))\nopen(Path(args.db))\n", true},
+		"in one line, by name":     {"a.py", "import sys\nfrom flask import request\ndef handler():\n    open(sys.argv[1] + request.args['p'])\n", false},
+		"mixed, or own":            {"a.py", "import sys\nfrom flask import request\ndef handler():\n    base = sys.argv[1]\n    name = request.args.get('p')\n    full = base + name\n    if name:\n        full = sys.argv[2]\n    open(full)\n", false},
+		"given, or own":            {"a.py", "import sys\nfrom flask import request\ndef show(path):\n    if not path:\n        path = sys.argv[1]\n    open(path)\ndef handler():\n    show(request.args.get('p'))\n", false},
+		"own, go":                  {"a.go", "package main\n\nimport \"os\"\n\nfunc main() {\n\tp := os.Args[1]\n\tos.ReadFile(p)\n}\n", true},
+		"in one line, go":          {"a.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n)\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tos.ReadFile(os.Args[1] + r.FormValue(\"p\"))\n}\n", false},
+		"what the file says":       {"a.py", "import sys\np = sys.argv[1]\ninner = open(p).read()\nopen(inner)\n", false},
+		"helper picks one":         {"a.py", "import sys\nfrom flask import request\ndef pick(base, web):\n    if web:\n        return request.args.get('p')\n    return base\np = pick(sys.argv[1], True)\nopen(p)\n", false},
+		"in one line, go, by name": {"a.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n)\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tos.ReadFile(os.Args[1] + r.URL.Path)\n}\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lang := lexctx.LangPython
+			if tc.file == "a.go" {
+				lang = lexctx.LangGo
+			}
+			own, found := true, false
+			at := map[int]bool{}
+			for _, f := range NewStructuralEngine(nil).AnalyzeFile(ExtractUnits(tc.file, lang, []byte(tc.src))) {
+				if f.Sink.RuleID == "TAINT-004" {
+					found = true
+					if at[f.SinkLine] {
+						t.Errorf("line %d is reported twice", f.SinkLine)
+					}
+					at[f.SinkLine] = true
+					own = own && f.OwnInput
+				}
+			}
+			if !found || own != tc.own {
+				t.Errorf("found %v, own %v, want %v\n%s", found, own, tc.own, tc.src)
+			}
+		})
+	}
+}

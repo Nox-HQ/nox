@@ -355,7 +355,7 @@ func pyForBindings(ll logicalLine) []logicalLine {
 		if !isSimpleIdent(name) {
 			continue
 		}
-		if counted != nil && i == 0 && strings.Contains(targets, ",") {
+		if counted != nil && i == 0 && strings.Contains(targets, ",") && !strings.Contains(t, "*") {
 			// `for number, name in enumerate(names)`: the counter is a number.
 			out = append(out, logicalLine{line: ll.line, code: name + " = 0", raw: name + " = 0"})
 			continue

@@ -349,7 +349,7 @@ func (a *Analyzer) toFinding(flow *taint.Flow) findings.Finding {
 		meta["sink_role"] = flow.SinkRole
 	}
 	severity := severityForClass(sink.VulnClass)
-	if flow.Source.Kind == taint.SourceArgv && sink.VulnClass == taint.VulnPathTraversal && !flow.ThroughCall {
+	if flow.OwnInput && flow.Source.Kind == taint.SourceArgv && sink.VulnClass == taint.VulnPathTraversal {
 		// A file named on the program's own command line: whoever starts it can open
 		// that file anyway. What is read from it is another matter.
 		severity = findings.SeverityInfo

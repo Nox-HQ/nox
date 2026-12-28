@@ -298,6 +298,9 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
+	// OwnInput records that nothing reached the sink but what the program was given on
+	// its own command line (or, in a summary, its parameter).
+	OwnInput bool
 	// WholeParsed records that the value written to a mass-assignment sink
 	// is an object parsed, in the function reaching the sink, from text the
 	// client sent: whole whatever its caller passes (a cookie string). A

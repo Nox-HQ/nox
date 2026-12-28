@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -159,9 +161,43 @@ func (s *pyShapes) argv(i int32) bool {
 			return false
 		}
 		_, ok := s.literal(s.kids[i][0])
-		return ok && !namesShellProgram(s.str(i))
+		return ok && s.noShell(i)
 	}
 	return false
+}
+
+// runsText are words that make a program, or one it starts in turn, run a text.
+var runsText = map[string]bool{"ssh": true, "eval": true, "-c": true, "-lc": true, "-ic": true, "-e": true, "/c": true, "/k": true, "-command": true, "--command": true, "--eval": true}
+
+// noShell reports that no text written out in i names a shell, or tells a program to run
+// a text: ["sudo", "sh", "-c", x].
+func (s *pyShapes) noShell(i int32) bool {
+	for k := i; int(k) < len(s.nodes) && s.nodes[k].Start < s.nodes[i].End; k++ {
+		if s.kind(k) != "string" || !s.in(k, i) {
+			continue
+		}
+		word, plain := s.literal(k)
+		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)]) {
+			return false
+		}
+	}
+	return true
+}
+
+// meant reports that name, or the module before its dot, is what everyone means by it:
+// the file only calls it, or hands it on.
+func (s *pyShapes) meant(name string, names map[string][]int32) bool {
+	name, _, _ = strings.Cut(name, ".")
+	return !slices.ContainsFunc(names[name], func(i int32) bool {
+		n := s.nodes[i]
+		switch p := s.kind(n.Parent); {
+		case p == "call" && n.Field == "function", p == "attribute", p == "argument_list", p == "keyword_argument":
+			return false
+		case p == "dotted_name":
+			return s.kind(s.nodes[n.Parent].Parent) != "import_statement"
+		}
+		return true
+	})
 }
 
 // between is what stands between the two sides of a binary expression.
@@ -190,7 +226,7 @@ func (s *pyShapes) argvVars(fn int32, names map[string][]int32) map[string][]str
 		seen[name] = true
 		from, ok := []string{}, true
 		for _, u := range names[name] {
-			if !s.in(u, fn) || s.keepsArgv(u) {
+			if !s.in(u, fn) || s.keepsArgv(u, names) {
 				continue
 			}
 			made := s.madeBy(u)
@@ -224,24 +260,24 @@ var readsArgv = map[string]bool{
 
 // keepsArgv reports whether the use at i leaves a variable with a list that begins with
 // its fixed name: it is set to one, more is put behind it, or it is only read.
-func (s *pyShapes) keepsArgv(i int32) bool {
+func (s *pyShapes) keepsArgv(i int32, names map[string][]int32) bool {
 	n := s.nodes[i]
 	p := n.Parent
 	switch s.kind(p) {
 	case "assignment":
 		return n.Field == "left" && s.argv(s.child(p, "right"))
 	case "augmented_assignment":
-		return n.Field == "left" && strings.Contains(s.between(p), "+=")
+		return n.Field == "left" && strings.Contains(s.between(p), "+=") && s.noShell(p)
 	case "argument_list":
 		name, _ := s.call(s.nodes[p].Parent)
-		return readsArgv[name]
+		return readsArgv[name] && s.meant(name, names)
 	case "attribute":
 		call := s.nodes[p].Parent
 		if n.Field == "attribute" {
 			return true // another object's field
 		}
 		method := s.child(p, "attribute")
-		return s.kind(call) == "call" && s.child(call, "function") == p && method >= 0 && (s.str(method) == "append" || s.str(method) == "extend" || s.str(method) == "copy")
+		return s.kind(call) == "call" && s.child(call, "function") == p && s.noShell(call) && method >= 0 && (s.str(method) == "append" || s.str(method) == "extend" || s.str(method) == "copy")
 	case "return_statement", "interpolation", "list_splat", "keyword_argument":
 		return s.kind(p) != "keyword_argument" || n.Field == "name"
 	}
@@ -250,6 +286,9 @@ func (s *pyShapes) keepsArgv(i int32) bool {
 
 // returnsArgv reports whether every return of fn gives such a list.
 func (s *pyShapes) returnsArgv(fn int32, vars map[string][]string) bool {
+	if p := s.nodes[fn].Parent; s.kind(p) == "decorated_definition" {
+		return false // the decorator can return something else
+	}
 	returns := 0
 	for i := fn; int(i) < len(s.nodes) && s.nodes[i].Start < s.nodes[fn].End; i++ {
 		if k := s.kind(i); k != "return_statement" && k != "yield" || s.function(i) != fn {
@@ -272,7 +311,11 @@ func (s *pyShapes) returnsArgv(fn int32, vars map[string][]string) bool {
 // block or one around it.
 func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool {
 	var out map[int]bool
+	if !s.meant("json", names) {
+		return nil
+	}
 	var headers, writes []int32
+	raw := map[int]bool{} // lines with a write that is something else
 	for i := fn; int(i) < len(s.nodes) && s.nodes[i].Start < s.nodes[fn].End; i++ {
 		if s.kind(i) != "call" || s.function(i) != fn {
 			continue
@@ -290,7 +333,7 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 				continue
 			}
 			value, fixed := s.literal(args[1])
-			if !ok || !fixed || !strings.HasPrefix(strings.ToLower(value), "application/json") {
+			if !ok || !fixed || !jsonType.MatchString(value) {
 				return nil
 			}
 			headers = append(headers, i)
@@ -298,38 +341,56 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 	}
 	for _, w := range writes {
 		_, args := s.call(w)
-		if !s.dumped(args[0], fn, names) {
+		line := s.line(s.nodes[w].Start)
+		if s.kind(s.nodes[w].Parent) != "expression_statement" || !s.dumped(args[0], fn, names, map[string]bool{}) {
+			raw[line] = true
 			continue
 		}
 		for _, h := range headers {
+			if s.sender(h, ".send_header") != s.sender(w, ".wfile.write") {
+				continue
+			}
 			block := s.nodes[s.nodes[h].Parent].Parent // of the statement that sends it
 			if s.kind(s.nodes[h].Parent) == "expression_statement" && s.in(w, block) && s.nodes[h].Start < s.nodes[w].Start {
 				if out == nil {
 					out = map[int]bool{}
 				}
-				out[s.line(s.nodes[w].Start)] = true
+				out[line] = true
 			}
 		}
 	}
+	maps.DeleteFunc(out, func(line int, _ bool) bool { return raw[line] })
 	return out
 }
 
+var jsonType = regexp.MustCompile(`(?i)^application/json\s*(?:;|$)`)
+
+// sender is the object a method is called on, as it is written.
+func (s *pyShapes) sender(call int32, method string) string {
+	name, _ := s.call(call)
+	return strings.TrimSuffix(name, method)
+}
+
 // dumped reports text that json.dumps made, also when it is encoded.
-func (s *pyShapes) dumped(i, fn int32, names map[string][]int32) bool {
+func (s *pyShapes) dumped(i, fn int32, names map[string][]int32, seen map[string]bool) bool {
 	switch s.kind(i) {
 	case "call":
 		if name, _ := s.call(i); name == "json.dumps" {
 			return true
 		}
 		f := s.child(i, "function")
-		return s.kind(f) == "attribute" && s.child(f, "attribute") >= 0 && s.str(s.child(f, "attribute")) == "encode" && s.dumped(s.child(f, "object"), fn, names)
+		return s.kind(f) == "attribute" && s.child(f, "attribute") >= 0 && s.str(s.child(f, "attribute")) == "encode" && s.dumped(s.child(f, "object"), fn, names, seen)
 	case "identifier":
+		if seen[s.str(i)] {
+			return true // adds nothing of its own
+		}
+		seen[s.str(i)] = true
 		set := 0
 		for _, u := range names[s.str(i)] {
 			p := s.nodes[u].Parent
 			switch {
 			case !s.in(u, fn) || s.kind(p) == "argument_list" || s.kind(p) == "attribute":
-			case s.kind(p) == "assignment" && s.nodes[u].Field == "left" && s.kind(s.child(p, "right")) == "call" && s.dumped(s.child(p, "right"), fn, names):
+			case s.kind(p) == "assignment" && s.nodes[u].Field == "left" && s.kind(s.child(p, "right")) == "call" && s.dumped(s.child(p, "right"), fn, names, seen):
 				set++
 			default:
 				return false
@@ -344,8 +405,13 @@ func (s *pyShapes) dumped(i, fn int32, names map[string][]int32) bool {
 // fixed name of a program: a variable that only holds one, or what a function of the
 // project returns.
 func holdsArgv(unit *taint.Unit, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
-	if len(info.PositionalArgs) == 0 {
-		return false
+	if len(info.PositionalArgs) != 1 || strings.Contains(info.PositionalArgs[0], "*") {
+		return false // the third one can name another program
+	}
+	for name, value := range info.KeywordArgs { // in any order: one decides
+		if name == "executable" || name == "shell" && strings.TrimSpace(value) != "False" {
+			return false
+		}
 	}
 	arg := strings.TrimSpace(info.PositionalArgs[0])
 	if from, ok := unit.ArgvVars[arg]; ok {
@@ -361,21 +427,21 @@ func givesArgv(unit *taint.Unit, function string, summaries map[string]*funcSumm
 	if hasParam(unit, function) {
 		return false
 	}
-	imported := false
-	for key, sum := range summaries {
+	sum := ownFunction("", function, summaries)
+	found := sum != nil
+	if found && !sum.returnsArgv {
+		return false
+	}
+	for key, sum := range summaries { // in any order: every one it can be has to
 		name, external := strings.CutPrefix(key, externalKey(""))
 		if external && (name == function || strings.HasSuffix(name, "."+function)) {
 			if !sum.returnsArgv {
 				return false
 			}
-			imported = true
+			found = true
 		}
 	}
-	if imported {
-		return true
-	}
-	sum := ownFunction("", function, summaries)
-	return sum != nil && sum.returnsArgv
+	return found
 }
 
 // argvExec are the calls that take a program as a list.
