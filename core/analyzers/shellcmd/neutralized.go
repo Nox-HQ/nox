@@ -107,9 +107,6 @@ func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	if len(names) > 0 && c.wordBlocks() {
 		return false
 	}
-	if c.lang == lexctx.LangRuby {
-		return c.rubyNeutralized(at, names)
-	}
 	for _, name := range names {
 		name, called := strings.CutSuffix(name, "(") // n() is no n
 		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
@@ -141,22 +138,6 @@ func (c *code) declaredNumber(at int, name string) bool {
 		line++
 	}
 	return c.declared[line][name]
-}
-
-// rubyNeutralized reports whether each of the names in a command only ever holds what a
-// conversion to a number returned.
-func (c *code) rubyNeutralized(at int, names []string) bool {
-	seen := map[string]bool{}
-	for _, name := range names {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		if strings.HasSuffix(name, "(") || !c.alwaysConverted(at, name) {
-			return false
-		}
-	}
-	return true
 }
 
 // goFormatRe: Go's call that fills in a text.
@@ -323,10 +304,11 @@ func (c code) quoted(from, to int, found [][]int) bool {
 	return false
 }
 
-// wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran
+// wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
+// if: ... endif. Neither braces nor indentation then show whether a binding ran
 // before the call, so only a conversion in the command itself counts.
 func (c code) wordBlocks() bool {
-	return c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
+	return c.lang == lexctx.LangRuby || c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
 }
 
 // unconverted takes the conversions out of the expression from from to to. On the

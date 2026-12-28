@@ -228,9 +228,6 @@ type Unit struct {
 	// FixedCallers: nobody else can call the function, and its queries hold only literals
 	// (see engine/local_function.go).
 	FixedCallers bool
-	// JSONAnswers are the lines that write a JSON answer sent as such (see
-	// engine/py_json.go).
-	JSONAnswers map[int]bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch

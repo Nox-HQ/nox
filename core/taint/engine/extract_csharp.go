@@ -39,15 +39,17 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	type around struct {
 		unit  *unitDraft
 		depth int
+		short bool
 	}
 	var outer []around
+	short, ends := false, false // a method without braces ends with its semicolon
 	enter := func(u *unitDraft) {
-		outer = append(outer, around{cur, methodDepth})
-		cur, methodDepth = u, depth
+		outer = append(outer, around{cur, methodDepth, short})
+		cur, methodDepth, short = u, depth, false
 	}
 	leave := func() {
-		for len(outer) > 0 && depth <= methodDepth {
-			cur, methodDepth = outer[len(outer)-1].unit, outer[len(outer)-1].depth
+		for len(outer) > 0 && depth <= methodDepth && (ends || !short) {
+			cur, methodDepth, short = outer[len(outer)-1].unit, outer[len(outer)-1].depth, outer[len(outer)-1].short
 			outer = outer[:len(outer)-1]
 		}
 	}
@@ -60,6 +62,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		if trimmed == "" {
 			continue
 		}
+		ends = strings.Contains(trimmed, ";")
 		before := depth
 		depthHere := before - (len(trimmed) - len(strings.TrimLeft(trimmed, "}")))
 		jb.enter(depthHere)
@@ -90,9 +93,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 					u.stmts = append(u.stmts, csharpRead(blankLine(ll, at), returned)...)
 					enter(u) // it may go on: => new Order {
 					depth += braceDelta(trimmed)
-					if strings.TrimSpace(ll.code[at:]) != "" { // else it stands on the next line
-						leave()
-					}
+					short = true
+					leave()
 					continue
 				}
 				enter(u)
@@ -101,7 +103,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 			}
 		}
 		// The header stood on the line before.
-		if strings.HasPrefix(trimmed, "=>") && methodDepth == depth {
+		if strings.HasPrefix(trimmed, "=>") && methodDepth == depth && !short {
+			short = true
 			cur.lines = append(cur.lines, ll.code)
 			cur.stmts = append(cur.stmts, csharpRead(blankLine(ll, strings.Index(ll.code, "=>")+len("=>")), returned)...)
 			depth += braceDelta(trimmed)

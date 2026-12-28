@@ -482,11 +482,11 @@ func TestNeutralizedWordBlocks(t *testing.T) {
 		path, src string
 		reported  bool
 	}{
-		{"a.rb", "n = Integer(x)\nsystem(\"kill #{n}\")\n", false},
-		{"a.rb", "n = x.to_i\nsystem(\"kill #{n}\")\n", false},
+		{"a.rb", "n = Integer(x)\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = x.to_i\nsystem(\"kill #{n}\")\n", true},
 		{"a.rb", "n = Shellwords.escape(x)\nsystem(\"kill #{n}\")\n", true},
-		{"a.rb", "n = Integer(x); system(\"kill #{n}\")\n", false},
-		{"a.rb", "if ok\n  n = Integer(x)\nend\nsystem(\"kill #{n}\")\n", false},
+		{"a.rb", "n = Integer(x); system(\"kill #{n}\")\n", true},
+		{"a.rb", "if ok\n  n = Integer(x)\nend\nsystem(\"kill #{n}\")\n", true},
 		{"a.rb", "n = Integer(x)\nhs.each do |h|\n  system(\"kill #{n}\")\n  n = h\nend\n", true},
 		{"a.rb", "system(\"kill #{Integer(x)}\")\n", false},
 		{"a.rb", "system(\"kill #{x.to_i}\")\n", false},

@@ -256,6 +256,7 @@ type goIndex struct {
 	unreadAt []goPlace
 	waiting  map[goPlace]bool
 	served   []goServed
+	serveds  map[goBodyRef]goServeKind // what each ServeHTTP does, read once
 	forwards int
 	seen     map[goSeen]bool
 }
@@ -522,12 +523,24 @@ type goExec struct {
 	// texts are the parameters that a call hands a known text, and site is that call.
 	texts map[string]string
 	site  *goSite
-	// listeners are those the function opens on this machine, and where; servers is how
-	// many servers written out in it were looked at. told is what evidenceOf found out
+	// serving is shared with the closures in the function. told is what evidenceOf found out
 	// about the arguments of the call that is being followed.
+	serving *goServing
+	told    map[span]goEvidence
+}
+
+// goServing are the listeners a function opens on this machine, and where, and how many
+// servers written out in it were looked at.
+type goServing struct {
 	listeners map[string]int
 	servers   int
-	told      map[span]goEvidence
+}
+
+func (e *goExec) serves() *goServing {
+	if e.serving == nil {
+		e.serving = &goServing{}
+	}
+	return e.serving
 }
 
 // goLocal is one assignment of a handler local. held is false when the value
@@ -1198,7 +1211,7 @@ func (e *goExec) closure(rt *goRouter, lit span, prefix *span) {
 		child.prefix, child.opaque = p, child.opaque || !ok
 	}
 	names, _ := splitParams(code, span{lit.start + open + 1, pend}, false)
-	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, fn: e.fn, texts: e.texts, site: e.site, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
+	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, fn: e.fn, texts: e.texts, site: e.site, serving: e.serves(), vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
 	for k, v := range e.vars {
 		sub.vars[k] = v
 	}
@@ -1403,6 +1416,9 @@ func (e *goExec) serve(r *goRouter, label string) {
 		r.root.wrap = label
 	}
 }
+
+// goServeKind says whether a ServeHTTP only calls another one, and whether it checks who asks.
+type goServeKind struct{ handsOn, checks bool }
 
 // goServedAs is what the report says of a handler that is served.
 type goServedAs struct {

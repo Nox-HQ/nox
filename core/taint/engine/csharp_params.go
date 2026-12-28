@@ -95,7 +95,9 @@ func (c *csharpTypes) member(line string, depth int) (attrs []string, rest strin
 	attrs, c.attrs = c.attrs, nil
 	if n := len(c.open); n > 0 && !c.open[n-1].opened && c.open[n-1].depth == depth { // class A
 		t := &c.open[n-1] //     : ControllerBase
-		t.head += " " + rest
+		if len(t.head) < 4096 {
+			t.head += " " + rest
+		}
 		t.controller = t.controller || csharpControllerBase.MatchString(t.head)
 		t.opened = strings.ContainsAny(rest, "{;")
 		return attrs, rest

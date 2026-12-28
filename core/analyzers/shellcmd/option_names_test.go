@@ -43,6 +43,12 @@ func TestOptionsInAVariable(t *testing.T) {
 		"another's parameter":         {"a.js", on + "function f(options) { return options; }\n" + call, true},
 		"another's variable":          {"a.js", on + "function f() { let options = 1; options = 2; return options; }\n" + call, true},
 		"another's arrow":             {"a.js", on + "all.map(options => options.a);\n" + call, true},
+		"gone through":                {"a.js", on + "for (const k in options) log(k);\n" + call, true},
+		"a loop's, elsewhere":         {"a.js", on + "function g(all) { for (const options of all) use(options); }\n" + call, true},
+		"a loop sets it":              {"a.js", "let options = { shell: true };\nfor (options of all) use(options);\n" + call, false},
+		"given a type":                {"a.ts", on + "const y = options as T;\n" + call, true},
+		"python, gone through":        {"a.py", pyOn + "for k in opts:\n    log(k)\n" + pyRun, true},
+		"python, a loop sets it":      {"a.py", pyOn + "for opts in all:\n    log(opts)\n" + pyRun, false},
 		"set by another":              {"a.js", "let options = { shell: true };\nfunction f() { options = {}; }\n" + call, true}, // it may never be called
 		"a variable of its own":       {"a.js", on + "function f() {\n  const options = {};\n  " + call + "}\n", false},
 		"set again":                   {"a.js", "let options = { shell: true };\noptions = { cwd: d };\n" + call, false},

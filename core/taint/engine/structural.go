@@ -104,9 +104,6 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	attachLocalRedirects(lang, units, content)
 	attachFixedCallers(lang, units, content)
-	if lang == lexctx.LangPython {
-		attachPyShapes(units, content)
-	}
 	return units
 }
 
@@ -454,9 +451,6 @@ func (e *StructuralEngine) forwardPass(
 			// In Kotlin only the requests to an address need it, the calls it shares with Java.
 			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF && !info.Repeated) {
 				info = firstArgTaintFromState(info, tainted, inline)
-			}
-			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
-				continue // JSON, and sent as such
 			}
 
 			// An HTTP client call is server-side request forgery when the URL

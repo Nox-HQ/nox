@@ -481,6 +481,17 @@ func (o *optionNames) use(u int32) use {
 			return useRead
 		}
 		return o.pythonSets(u)
+	case "for_statement", "for_in_statement":
+		switch {
+		case n.Field == "right": // what the loop goes through
+			return useRead
+		case n.Field == "left" && o.python:
+			return o.pythonSets(u)
+		case n.Field == "left" && loopDeclares.MatchString(o.text[o.nodes[p].Start:o.nodes[u].Start]): // for (const options of all)
+			return useDeclares
+		}
+	case "as_expression", "satisfies_expression", "non_null_expression":
+		return useRead
 	case "assignment_expression":
 		if n.Field == "right" {
 			return useRead
@@ -499,6 +510,9 @@ func (o *optionNames) use(u int32) use {
 	}
 	return useOther
 }
+
+// loopDeclares is a loop with a variable of its own.
+var loopDeclares = regexp.MustCompile(`^for\s*(?:await\s*)?\(\s*(?:const|let|var)\b`)
 
 // pythonSets: an assignment makes a variable of the function, unless it says otherwise.
 func (o *optionNames) pythonSets(u int32) use {

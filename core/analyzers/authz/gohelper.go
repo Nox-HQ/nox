@@ -241,7 +241,7 @@ func (e *goExec) text(s span) (string, bool) {
 	if text, ok := e.texts[code]; ok {
 		return text, true
 	}
-	if inner, ok := strings.CutPrefix(code, "strings.ToUpper("); ok && strings.HasSuffix(inner, ")") {
+	if inner, ok := strings.CutPrefix(code, "strings.ToUpper("); ok && matchClose(code, len(code)-len(inner)-1) == len(code)-1 {
 		text, ok := e.text(span{s.start + len("strings.ToUpper("), s.end - 1})
 		return strings.ToUpper(text), ok
 	}
@@ -386,16 +386,25 @@ func (e *goExec) bindHandler(local bool, handler span) {
 		p, typ := e.valueType(a)
 		if p != nil && typ != "" {
 			if serve := p.method(typ, "ServeHTTP"); serve != nil {
-				body := serve.file.sans[serve.body.start:serve.body.end]
-				if goHandsOn.MatchString(body) {
+				ref := goBodyRef{serve.file, serve.body.start, serve.body.end}
+				kind, known := e.ix.serveds[ref]
+				if !known {
+					body := serve.file.sans[ref.from:ref.to]
+					kind = goServeKind{goHandsOn.MatchString(body), goInlineAuthRe.MatchString(body)}
+					if e.ix.serveds == nil {
+						e.ix.serveds = map[goBodyRef]goServeKind{}
+					}
+					e.ix.serveds[ref] = kind
+				}
+				if kind.handsOn {
 					return // it only has a router, whose routes are listed
 				}
-				if goInlineAuthRe.MatchString(body) {
+				if kind.checks {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 				line := lineAt(e.file.lineStarts, handler.start)
 				e.ix.served = append(e.ix.served, goServed{typ: typ, authn: authn, place: e.place(line),
-					loopback: local, body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
+					loopback: local, body: ref})
 				return
 			}
 		}
@@ -450,8 +459,8 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 	if e.fn == nil {
 		return e.localAddr(addr)
 	}
-	e.servers++
-	if e.servers > maxServers {
+	e.serves().servers++
+	if e.serving.servers > maxServers {
 		return false // each one reads the whole function
 	}
 	code := e.file.code[e.fn.body.start:e.fn.body.end]
@@ -499,10 +508,10 @@ func (e *goExec) listensHere(name string, at int) bool {
 	if !identOnly.MatchString(name) || slices.Contains(e.fn.params, name) {
 		return false
 	}
-	if e.listeners == nil {
-		e.listeners = e.localListeners()
+	if e.serves().listeners == nil {
+		e.serving.listeners = e.localListeners()
 	}
-	opened, ok := e.listeners[name]
+	opened, ok := e.serving.listeners[name]
 	return ok && opened < at
 }
 

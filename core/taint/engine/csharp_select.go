@@ -28,10 +28,13 @@ func dropTypeArguments(ll logicalLine) logicalLine {
 	return ll
 }
 
+// maxPicks is how many of them are looked at on a line. The rest is judged as it stands.
+const maxPicks = 64
+
 // dropConditions blanks the condition in `files.First(i => i.Name == name)`: it only picks
 // a record, which holds what the program stored, not what the request sent.
 func dropConditions(ll logicalLine) logicalLine {
-	for _, m := range csharpPicks.FindAllStringIndex(ll.code, -1) {
+	for _, m := range csharpPicks.FindAllStringIndex(ll.code, maxPicks) {
 		end := matchParen(ll.code, m[1]-1)
 		if end < 0 {
 			continue

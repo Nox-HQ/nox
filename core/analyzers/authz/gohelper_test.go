@@ -56,6 +56,8 @@ func guarded(w http.ResponseWriter, r *http.Request) {
 		"by way of another, unknown": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.read(all[0], freeze)\n")}, nil, []string{"api/routes.go:7"}},
 		"by way of two": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc (t *table) public(name string, h http.HandlerFunc) {\n\tt.read(\"/pub/\"+name, h)\n}\n\nfunc New() http.Handler {\n\troutes := &table{mux: http.NewServeMux()}\n\troutes.public(\"a\", freeze)\n\treturn routes.mux\n}\n"},
 			[]string{"GET /pub/a api/routes.go:11"}, nil},
+		"two in small letters": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\n\nfunc handle(mux *http.ServeMux, method, name string) {\n\tmux.HandleFunc(strings.ToUpper(method)+\" /x/\"+strings.ToUpper(name), nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"post\", \"a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			[]string{"POST /x/A a/a.go:14"}, nil},
 		"a method in small letters": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\n\nfunc handle(mux *http.ServeMux, method, path string) {\n\tmux.HandleFunc(strings.ToUpper(method)+\" \"+path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"post\", \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
 			[]string{"POST /a a/a.go:14"}, nil},
 		"a path that doubles": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n" + strings.Repeat("\tpath = path + path\n", 60) + "\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
