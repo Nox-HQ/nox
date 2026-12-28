@@ -527,12 +527,9 @@ func builtinBaseIaCRules() []rules.Rule {
 			// automatic minor/patch updates without adding meaningful supply-
 			// chain protection. See issue #63. Override via .nox.yml later.
 			//
-			// slsa-framework: its builders and generators MUST be called by
-			// tag; the builder verifies its own identity from the ref, so a
-			// SHA pin fails provenance generation (slsa-github-generator's
-			// README, slsa-framework/slsa-verifier#12). Reported before #1257
-			// only because a reusable workflow's path never matched.
-			extraMetadata: map[string]string{"publisher_allowlist": "actions,github,slsa-framework"},
+			// A SLSA builder has to be called by tag; reusable_workflow.go
+			// leaves out those workflows, called by a release tag.
+			extraMetadata: map[string]string{"publisher_allowlist": "actions,github"},
 		},
 		{
 			id: "IAC-014", severity: findings.SeverityHigh, confidence: findings.ConfidenceHigh,

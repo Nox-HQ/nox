@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Please move your waivers: an inline `nox:ignore` for IAC-121, IAC-122 or IAC-124 now belongs above the last `FROM`, not the first.** The rules report there, so a waiver above the first `FROM` of a build with several stages no longer counts, and the finding shows up again. nox names each waiver that matches nothing.
+- **IAC-013 rates a reusable workflow of the repository's own organisation as medium** ([#1281](https://github.com/Nox-HQ/nox/issues/1281)). Only people the organisation already trusts can move that branch or tag; the finding says so. nox knows the organisation by the remote `origin` on github.com. Workflows of others, actions, and a repository without that remote stay high.
+- **`slsa-framework` is no longer trusted as a whole** ([#1281](https://github.com/Nox-HQ/nox/issues/1281)). Only the builders and generators of `slsa-github-generator` at a release tag such as `@v2.1.0` are left out, because they have to be called that way. `@main`, `@v2` and the organisation's other workflows and actions are reported now.
+- **`nox model` leaves out infrastructure in example, demo, documentation and test files** ([#1258](https://github.com/Nox-HQ/nox/issues/1258)). It was counted as part of the system and opened cells in the summary. *What nox cannot see* names the files. The findings themselves stay in the report.
 
 ### Fixed
 
@@ -17,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **IAC-406, IAC-407 and IAC-408 need an autoscaler** ([#1552](https://github.com/Nox-HQ/nox/issues/1552)). An OpenAPI schema named `metrics` was taken for the metrics of a Kubernetes `HorizontalPodAutoscaler`.
 - **One short network failure no longer leaves a base image unread** ([#1568](https://github.com/Nox-HQ/nox/issues/1568)). A timeout, a dropped connection and an answer 429 or 5xx, of the registry or its token service, are asked again up to twice, with a growing pause or the one `Retry-After` names, within the time the scan has. If that doesn't help, the scan is degraded as before, and the message says how often nox tried. 401, 403, 404 and content that doesn't match its digest are final.
 - **`apk add 'busybox>=1.38.0-r13'` counts without an `apk upgrade` before it** ([#1539](https://github.com/Nox-HQ/nox/issues/1539)). apk moves `ssl_client` along with `busybox`, because Alpine installs it only as its companion. nox kept checking it at the base image's version. If the image or the Dockerfile asks for `ssl_client` by name, apk leaves it where it is, and it is still reported.
+- **Files encrypted with `rage` or to a YubiKey are recognised as ciphertext** ([#1288](https://github.com/Nox-HQ/nox/issues/1288)). The extra stanza `rage` writes and the `piv-p256` stanza of `age-plugin-yubikey` led to SEC-161 and SEC-162.
 
 ## [1.75.2] - 2026-12-27
 

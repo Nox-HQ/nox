@@ -410,7 +410,11 @@ func ageHeaderLen(raw []byte) (int, bool) {
 				break
 			}
 		}
-		if !validStanza(bytes.Split(args, []byte{' '}), rawBase64Len(body)) {
+		words := bytes.Split(args, []byte{' '})
+		if isGreaseStanza(words, rawBase64Len(body)) {
+			continue // it encrypts the file to nobody, so it doesn't count
+		}
+		if !validStanza(words, rawBase64Len(body)) {
 			return 0, false
 		}
 		stanzas++
@@ -425,6 +429,7 @@ const (
 	ageMLKEMShare    = 1120 // an ML-KEM-768 ciphertext and an X25519 share
 	ageScryptSalt    = 16
 	ageSSHTag        = 4    // the first bytes of the recipient key's hash
+	ageP256Point     = 33   // a compressed P-256 point (age-plugin-yubikey, piv-p256)
 	ageSSHRSAMinBody = 256  // RSA-OAEP under a key of 2048 bits or more
 	ageSSHRSAMaxBody = 2048 // 16384 bits
 )
@@ -436,9 +441,9 @@ var ageScryptWorkFactor = regexp.MustCompile(`^[1-9]\d?$`)
 // and the decoded length of its body (-1 when the body is not canonical raw
 // base64) -- has one of the fixed shapes age writes. A stanza's arguments are
 // text the header carries in clear, so a header with any other stanza is not
-// taken for an age file, and nothing in it is treated as ciphertext. Plugin
-// stanzas and rage's grease stanzas are not recognised: an armor holding one
-// is read as plain text, as before #1284.
+// taken for an age file, and nothing in it is treated as ciphertext. Of the
+// plugins, only age-plugin-yubikey's piv-p256 is known; an armor with a stanza
+// of another one is read as plain text, as before #1284.
 func validStanza(args [][]byte, bodyLen int) bool {
 	if len(args) == 0 {
 		return false
@@ -455,11 +460,38 @@ func validStanza(args [][]byte, bodyLen int) bool {
 	case "ssh-ed25519":
 		return len(args) == 3 && argLen(1, ageSSHTag) && argLen(2, ageX25519Share) &&
 			bodyLen == ageFileKeyWrap
+	case "piv-p256":
+		return len(args) == 3 && argLen(1, ageSSHTag) && argLen(2, ageP256Point) &&
+			bodyLen == ageFileKeyWrap
 	case "ssh-rsa":
 		return len(args) == 2 && argLen(1, ageSSHTag) &&
 			bodyLen >= ageSSHRSAMinBody && bodyLen <= ageSSHRSAMaxBody
 	}
 	return false
+}
+
+// Bounds of the stanza rage adds to every file so that readers learn to pass
+// over what they don't know (grease_the_joint in age-core's format.rs).
+const (
+	greaseWord = 8  // the longest random word
+	greaseArgs = 4  // the most arguments
+	greaseBody = 99 // the longest body, in bytes
+)
+
+// isGreaseStanza reports whether a stanza is such a one: "<word>-grease", up to
+// four words, and a short random body. No word is long enough to hold a
+// credential, so this lets no free text through (#1288).
+func isGreaseStanza(args [][]byte, bodyLen int) bool {
+	kind, ok := bytes.CutSuffix(args[0], []byte("-grease"))
+	if !ok || len(args) > 1+greaseArgs || bodyLen < 0 || bodyLen > greaseBody {
+		return false
+	}
+	for _, word := range append([][]byte{kind}, args[1:]...) {
+		if len(word) == 0 || len(word) > greaseWord || bytes.ContainsFunc(word, func(r rune) bool { return r < '!' || r > '~' }) {
+			return false
+		}
+	}
+	return true
 }
 
 // rawBase64Len returns the length b decodes to as canonical unpadded

@@ -1285,6 +1285,15 @@ func (fs *FindingSet) SetMetadata(i int, key, value string) {
 	fs.items[i].Metadata[key] = value
 }
 
+// SetSeverity replaces finding i's severity. For a scan stage that knows more
+// about the project than the analyzer did (core.rateOwnWorkflows).
+func (fs *FindingSet) SetSeverity(i int, s Severity) {
+	if i < 0 || i >= len(fs.items) {
+		return
+	}
+	fs.items[i].Severity = s
+}
+
 // SetMessage replaces finding i's message. For a scan stage that establishes
 // more than the analyzer could (core.raiseDependencyReachability); the
 // fingerprint was fixed when the finding was added and does not move, so a
