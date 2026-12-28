@@ -9,7 +9,6 @@ import (
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/srcfile"
-	"github.com/nox-hq/nox/core/taint/engine"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -107,71 +106,18 @@ func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	if len(names) > 0 && c.wordBlocks() {
 		return false
 	}
+	clear(c.escapes)
 	for _, name := range names {
-		name, called := strings.CutSuffix(name, "(") // n() is no n
-		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
+		name = strings.TrimSuffix(name, "(")
+		if !c.boundToConversion(at, name) {
 			return false
 		}
 	}
-	return true
-}
-
-// declaredNumber reports whether name is declared as a number, a date or a UUID where the
-// call at at stands: `long id`. The taint rules trust the same names.
-func (c *code) declaredNumber(at int, name string) bool {
-	if c.declared == nil {
-		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
+	if len(c.escapes) == 0 {
+		return true
 	}
-	if len(c.declared) == 0 {
-		return false
-	}
-	if c.lines == nil {
-		c.lines = []int{0}
-		for i := range len(c.text) {
-			if c.text[i] == '\n' {
-				c.lines = append(c.lines, i+1)
-			}
-		}
-	}
-	line, exact := slices.BinarySearch(c.lines, at)
-	if exact {
-		line++
-	}
-	return c.declared[line][name]
-}
-
-// goFormatRe: Go's call that fills in a text.
-var goFormatRe = regexp.MustCompile("\\bfmt\\.Sprintf\\s*\\(\\s*[\"`]")
-
-// writesNumbers reports whether the text that opens at at fills in its values as they are
-// written out. %c makes any character of a number.
-func (c *code) writesNumbers(at int) bool {
-	end := strings.IndexByte(c.text[at+1:], c.text[at])
-	if end < 0 || strings.Contains(c.text[at+1:at+1+end], `\`) {
-		return false
-	}
-	after := strings.TrimLeft(c.text[at+2+end:], " \t\r\n")
-	if !strings.HasPrefix(after, ",") {
-		return false // more text
-	}
-	format := c.text[at+1 : at+1+end]
-	var q quoting
-	for i := 0; i < len(format); i++ {
-		if format[i] != '%' {
-			q.read(format[i], format[min(i+1, len(format)-1)])
-			continue
-		}
-		verb := goVerbRe
-		if q.in != 0 {
-			verb = goNumberRe // in quotes of the shell an escape protects nothing
-		}
-		m := verb.FindString(format[i:])
-		if m == "" {
-			return false
-		}
-		i += len(m) - 1
-	}
-	return true
+	held := nameRe.FindAllStringIndex(c.mask[cmdAt:cmdEnd], -1)
+	return !c.quoted(cmdAt, cmdEnd, slices.DeleteFunc(held, func(m []int) bool { return !c.escapes[c.mask[cmdAt+m[0]:cmdAt+m[1]]] }))
 }
 
 // encodedQuote is a quote or a backtick by its number: \x22, \u0027, \140.
@@ -238,12 +184,6 @@ func (c code) makesCharacter(from, to int) bool {
 
 // shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
 var shiftRe = regexp.MustCompile(`(?:<<\s*\d+\s*)+(?:[;)}\],\n]|$)`)
-
-var (
-	goVerbRe   = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|[-+0]?\d*[vs]|%)`)
-	goNumberRe = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%)`)
-	goFmtRe    = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
-)
 
 // quoted reports whether one of the places found in the command stands in quotes of the
 // shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
@@ -319,17 +259,6 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
 	if c.quoted(from, to, escapeRe.FindAllStringIndex(expr, -1)) || c.shellQuote && c.quoted(from, to, escapePyRe.FindAllStringIndex(expr, -1)) {
 		return nil, false
-	}
-	if c.goFmt {
-		blank := []byte(expr)
-		for _, m := range goFormatRe.FindAllIndex(blank, -1) {
-			if c.writesNumbers(from + m[1] - 1) {
-				for i := m[0]; blank[i] != '('; i++ {
-					blank[i] = ' '
-				}
-			}
-		}
-		expr = string(blank)
 	}
 	if c.makesCharacter(from, to) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
 		return nil, false // "%c" % n and "" << n make a character of a number
@@ -583,6 +512,7 @@ func (c code) conversionBinding(start, end int, b []int, name string) bool {
 		return false // goes on below
 	}
 	names, converted := c.unconverted(start+from, start+from+len(value))
+	c.escapes[name] = escapeRe.MatchString(value) || c.shellQuote && escapePyRe.MatchString(value)
 	return converted && len(names) == 0
 }
 

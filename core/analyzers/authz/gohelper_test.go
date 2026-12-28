@@ -72,6 +72,8 @@ func guarded(w http.ResponseWriter, r *http.Request) {
 			[]string{"PUT /a a/a.go:11", "GET /a a/a.go:11"}, nil},
 		"a server that has another one": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\ntype server struct{ mux *httputil.ReverseProxy }\n\nfunc (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\ts.mux.ServeHTTP(w, r)\n}\n\nfunc main() {\n\thttp.ListenAndServe(\":80\", &server{})\n}\n"},
 			[]string{"ALL / a/a.go:12"}, nil},
+		"handed on in a return": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc add(mux *http.ServeMux, method, path string) error {\n\tmux.HandleFunc(method+\" \"+path, nil)\n\treturn nil\n}\n\nfunc read(mux *http.ServeMux, path string) error {\n\treturn add(mux, \"GET\", path)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\tread(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			[]string{"GET /a a/a.go:16"}, nil},
 		"a server that has a router": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\ntype server struct{ mux *http.ServeMux }\n\nfunc (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\ts.mux.ServeHTTP(w, r)\n}\n\nfunc main() {\n\thttp.ListenAndServe(\":80\", &server{})\n}\n"},
 			nil, nil},
 		"gorilla, an unknown method": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc handle(r *mux.Router, method string, h http.HandlerFunc) {\n\tr.HandleFunc(\"/a\", h).Methods(method)\n}\n\nfunc main() {\n\tr := mux.NewRouter()\n\thandle(r, \"PUT\", nil)\n\tr.HandleFunc(\"/b\", nil).Methods(verb)\n\thttp.ListenAndServe(\":80\", r)\n}\n"},

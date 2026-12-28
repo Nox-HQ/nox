@@ -219,15 +219,6 @@ type Unit struct {
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
-	// Textless are the names that hold no text wherever the function uses them: declared as
-	// a number, a date or a UUID, and never as anything else (engine/typed_values.go).
-	Textless map[string]bool
-	// LocalRedirects are the lines on which every redirect stays on the site (see
-	// engine/redirect_csharp.go).
-	LocalRedirects map[int]bool
-	// FixedCallers: nobody else can call the function, and its queries hold only literals
-	// (see engine/local_function.go).
-	FixedCallers bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch

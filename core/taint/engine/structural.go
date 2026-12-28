@@ -95,15 +95,12 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			Stmts:    stmts,
 			Params:   append([]string(nil), d.params...),
 			Guards:   guards,
-			Textless: d.clean,
 		})
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
-	attachLocalRedirects(lang, units, content)
-	attachFixedCallers(lang, units, content)
 	return units
 }
 
@@ -460,15 +457,15 @@ func (e *StructuralEngine) forwardPass(
 			// more often once summaries carried a getter's source to its
 			// callers. Decided on the taint state, like firstArgTaintFromState.
 			valueSlot, slotted := sinkValueSlot[sink.Call]
+			valueSlots := []int{valueSlot}
 			if lang == "csharp" && slotted {
 				if ofExtensions.MatchString(rawCall) {
 					valueSlot++ // behind the client
+					valueSlots[0] = valueSlot
 				}
-				if info.Repeated {
-					slotted = sink.Call != jsonDeserialize // which argument is the type, one call doesn't say for the other
-				} else {
+				if !info.Repeated { // where the value stands by its name, and where it would without one
 					valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
-					info.PositionalVars = withoutLabels(info)
+					valueSlots = append(valueSlots, valueSlot)
 				}
 			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
@@ -483,7 +480,6 @@ func (e *StructuralEngine) forwardPass(
 				}
 			}
 			slotted = slotted && hasInfo && len(info.PositionalVars) > 0
-			valueSlots := []int{valueSlot}
 			if hasInfo {
 				if slots := sqlTextSlots(lang, sink.Call, info); slots != nil {
 					// The slots decide alone: the first argument may be a context.
@@ -520,9 +516,6 @@ func (e *StructuralEngine) forwardPass(
 
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
-				if hasInfo && !info.Repeated && sink.VulnClass == taint.VulnSQLInjection && literalArgs[lang] {
-					continue // the text is a literal: who opened the database is not in it
-				}
 				argVars = st.Reads
 			}
 			if slotted {
@@ -551,11 +544,6 @@ func (e *StructuralEngine) forwardPass(
 					}
 				}
 				if !isTainted {
-					continue
-				}
-				if sink.VulnClass == taint.VulnOpenRedirect && unit.LocalRedirects[st.Line] {
-					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
-						"the target was checked to be on the site, or begins with a fixed path of it"))
 					continue
 				}
 				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
@@ -1384,10 +1372,6 @@ func htmlDecoded(st *taint.Statement) map[string]bool {
 func (e *StructuralEngine) resolveSink(lang, rawCall string) (taint.Sink, bool) {
 	for _, key := range suffixKeys(rawCall) {
 		if s, ok := e.cat.IsSink(lang, key); ok {
-			// Only the class itself: `this.JsonSerializer` is a member, which may be anything.
-			if key == jsonDeserialize && rawCall != key && rawCall != "System.Text.Json."+key {
-				continue
-			}
 			if receiverDisqualifies(lang, rawCall, key) || writesToConsole(lang, rawCall, s.VulnClass) {
 				return taint.Sink{}, false
 			}
@@ -1552,10 +1536,6 @@ type argOperand struct {
 	sourceVar string
 }
 
-// literalArgs are the languages in which a value inside a text counts as an argument's
-// variable, so that a call without one holds only literals.
-var literalArgs = map[string]bool{"python": true, "javascript": true, "java": true, "go": true}
-
 // namesArguments are the languages whose calls can name a parameter.
 var namesArguments = map[string]*regexp.Regexp{
 	"python": equalsArg, "kotlin": equalsArg, "scala": equalsArg,
@@ -1568,8 +1548,7 @@ var (
 )
 
 // byParameter returns the arguments of a call in the order of the parameters they are
-// given to: f(t=v, s="a") for `def f(s, t)`. An argument whose name is no parameter stays
-// where it is.
+// given to: f(t=v, s="a") for `def f(s, t)`. It also stays where it was written.
 func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.SinkArgInfo {
 	form := namesArguments[lang]
 	named := form != nil && (len(info.KeywordArgs) > 0 || slices.ContainsFunc(info.PositionalArgs, func(a string) bool { return form.MatchString(a) }))
@@ -1582,21 +1561,26 @@ func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.Si
 		vars[at], texts[at] = append(vars[at], v...), append(texts[at], a)
 	}
 	for i, v := range info.PositionalVars {
-		a, at := "", i
-		if i < len(info.PositionalArgs) {
-			a = info.PositionalArgs[i]
-			if m := form.FindStringSubmatch(a); m != nil {
-				if p := slices.Index(sum.params, m[1]); p >= 0 {
-					at = p
-					a = strings.TrimLeft(a[strings.Index(a, m[1])+len(m[1]):], " \t\r\n=:")
-					if lang == "ruby" && strings.TrimSpace(a) == "" {
-						a = m[1] // Ruby's run(cmd:) hands over the variable cmd
-					}
-					if !containsWord(a, m[1]) { // the name is the parameter's, no variable
-						v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
-					}
-				}
-			}
+		if i >= len(info.PositionalArgs) {
+			put(i, v, "")
+			continue
+		}
+		a := info.PositionalArgs[i]
+		put(i, v, a)
+		m := form.FindStringSubmatch(a)
+		if m == nil {
+			continue
+		}
+		at := slices.Index(sum.params, m[1])
+		if at < 0 || at == i {
+			continue
+		}
+		a = strings.TrimLeft(a[strings.Index(a, m[1])+len(m[1]):], " \t\r\n=:")
+		if lang == "ruby" && strings.TrimSpace(a) == "" {
+			a = m[1] // Ruby's run(cmd:) hands over the variable cmd
+		}
+		if !containsWord(a, m[1]) { // the name is the parameter's, no variable
+			v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
 		}
 		put(at, v, a)
 	}
@@ -2503,9 +2487,8 @@ var colonArgument = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
 // csharpValues are the names .NET gives the parameters that sinkValueSlot is about, by what
 // can go wrong: DownloadFile(address: a, fileName: b) requests a and writes b.
 var csharpValues = map[taint.VulnClass]map[string]bool{
-	taint.VulnSSRF:                  {"requestUri": true, "requestUriString": true, "address": true},
-	taint.VulnPathTraversal:         {"path": true, "physicalPath": true, "fileName": true},
-	taint.VulnUnsafeDeserialization: {"returnType": true},
+	taint.VulnSSRF:          {"requestUri": true, "requestUriString": true, "address": true},
+	taint.VulnPathTraversal: {"path": true, "physicalPath": true, "fileName": true},
 }
 
 // csharpValueSlot is where the argument for a slot stands, once some are given by name:
@@ -2520,40 +2503,14 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 			named = named || i <= slot
 		}
 	}
-	if class == taint.VulnUnsafeDeserialization && named {
-		// Deserialize<Order>(json: a, options: b) names its type in the brackets. Another
-		// argument than the type may only stand in its place by name.
-		if slot >= len(info.PositionalArgs) || colonArgument.MatchString(info.PositionalArgs[slot]) {
-			return len(info.PositionalArgs), true
-		}
-		return slot, true
-	}
 	return slot, !named
 }
 
-// withoutLabels are the variables of each argument without its own name: in contents: path,
-// the variable is path.
-func withoutLabels(info taint.SinkArgInfo) [][]string {
-	out := slices.Clone(info.PositionalVars)
-	for i, arg := range info.PositionalArgs {
-		m := colonArgument.FindStringSubmatchIndex(arg)
-		if m == nil || i >= len(out) {
-			continue
-		}
-		label, value := arg[m[2]:m[3]], identRE.FindAllString(arg[m[3]:], -1)
-		if !slices.Contains(value, label) {
-			out[i] = slices.DeleteFunc(slices.Clone(out[i]), func(v string) bool { return v == label })
-		}
-	}
-	return out
-}
+// ofExtensions is a call of an extension by its class: the client comes first.
+var ofExtensions = regexp.MustCompile(`(?:^|\.)HttpClientJsonExtensions\.`)
 
 // cacheNamed is a call on what is called a cache.
 var cacheNamed = regexp.MustCompile(`(?i)cache\.\w+$`)
-
-// jsonDeserialize is System.Text.Json's static call. It builds the type the code names and
-// no other, so what matters is the second argument, the type, and not the text.
-const jsonDeserialize = "JsonSerializer.Deserialize"
 
 // sinkValueSlot is, for the sinks whose signatures are known, the positional
 // argument that carries the dangerous value: the URL of an HTTP client call,
@@ -2562,7 +2519,6 @@ const jsonDeserialize = "JsonSerializer.Deserialize"
 // downloaded body was reported as path traversal. A sink not listed keeps the
 // any-argument rule.
 var sinkValueSlot = map[string]int{
-	jsonDeserialize: 1,
 	// Paths: the first argument of the file calls.
 	"fs.writeFile": 0, "fs.writeFileSync": 0, "fs.appendFile": 0, "fs.appendFileSync": 0,
 	"fs.readFile": 0, "fs.readFileSync": 0, "fs.createReadStream": 0, "fs.createWriteStream": 0,

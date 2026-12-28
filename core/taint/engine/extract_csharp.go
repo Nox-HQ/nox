@@ -85,7 +85,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 					bound = nil // no request gets here
 				}
 				u := &unitDraft{funcName: name, params: params, headerLine: ll.line, requestBound: bound,
-					textless: textlessParams(langCSharp, slots)}
+					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(header))), boundTypes: textlessParams(langCSharp, slots)}
 				units = append(units, u)
 				if isExpression {
 					at := strings.Index(ll.code, member) + body
@@ -166,47 +166,18 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 
 	out := make([]unitDraft, 0, len(units))
 	types := readTypeNames(lines)
-	ownSerializer := slices.ContainsFunc(lines, func(ll logicalLine) bool {
-		return declaresSerializer.MatchString(typeNamed.ReplaceAllString(ll.code, "0"))
-	})
 	for _, u := range units {
 		markTextless(langCSharp, u, types.holdsNoText)
 		// A number, a date or a GUID can carry no path, quote or command, only a port.
 		for name := range u.requestBound {
-			if types.holdsNoText(u.textless[name]) {
+			if types.holdsNoText(u.boundTypes[name]) {
 				u.requestBound[name] = requestBoundNumber
 			}
 		}
 		seedRequestBoundParams(u)
-		if ownSerializer {
-			renameSerializer(u)
-		}
 		out = append(out, *u)
 	}
 	return out
-}
-
-// declaresSerializer is a member, variable, parameter or class that is called JsonSerializer, too.
-var declaresSerializer = regexp.MustCompile(`\bJsonSerializer\b\s*(?:[^.\s]|$)`)
-
-// typeNamed only names a type, or gives .NET's own one its usual name.
-var typeNamed = regexp.MustCompile(`\b(?:typeof|nameof)\s*\(\s*[\w.]+\s*\)|^\s*(?:global\s+)?using\s+JsonSerializer\s*=\s*(?:global::)?System\.Text\.Json\.JsonSerializer\s*;?\s*$`)
-
-// renameSerializer makes its calls those of a member: this.JsonSerializer may be anything.
-func renameSerializer(u *unitDraft) {
-	for i := range u.stmts {
-		st := &u.stmts[i]
-		for j, call := range st.calls {
-			if call != jsonDeserialize {
-				continue
-			}
-			st.calls[j] = "this." + call
-			if info, ok := st.sinkArgs[call]; ok {
-				st.sinkArgs[st.calls[j]] = info
-				delete(st.sinkArgs, call)
-			}
-		}
-	}
 }
 
 // csharpUsing is a declaration that is cleaned up at the end of its block:

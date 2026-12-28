@@ -6752,14 +6752,7 @@
           "vuln_class": "unsafe_deserialization",
           "cwe": "CWE-502",
           "rule_id": "TAINT-005",
-          "note": "receiver-varies BinaryFormatter/JavaScriptSerializer/LosFormatter .Deserialize(tainted); JsonSerializer.Deserialize has its own entry"
-        },
-        {
-          "call": "JsonSerializer.Deserialize",
-          "vuln_class": "unsafe_deserialization",
-          "cwe": "CWE-502",
-          "rule_id": "TAINT-005",
-          "note": "System.Text.Json: only a type chosen by the request is dangerous, see sinkValueSlot"
+          "note": "receiver-varies BinaryFormatter/JavaScriptSerializer/LosFormatter .Deserialize(tainted); the safe generic JsonSerializer.Deserialize<T>()/DeserializeObject<T>() forms carry a type argument between the chain and '(', so the line recognizer does not read them as a call and they never match this bare key"
         },
         {
           "call": "JavaScriptSerializer.Deserialize",

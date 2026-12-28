@@ -2,6 +2,7 @@ package authz
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strconv"
@@ -222,6 +223,7 @@ type goPkg struct {
 	files   []*goFile
 	funcs   map[string]*goFunc
 	fields  map[string]goKind
+	routers map[string]bool // whether each field of a name is a router, once it is asked for
 	cached  map[string]*goRouter
 	useOn   map[string]bool
 	defMux  *goRouter
@@ -621,16 +623,21 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	e := newGoExec(ix, p, fn, args, opaque, depth, caller)
 	e.site, e.texts = site, texts
 	e.region(fn.body.start, fn.body.end)
-	// srv.Handler = auth(mux) serves what the field holds when the function
-	// is done with it, so it is judged at the end of the body (#1328).
-	for name := range e.wrapEvs {
-		if strings.HasSuffix(name, ".Handler") {
-			e.serveWrapped(name, fn.body.end-1)
-		}
-	}
-	e.judgeLateUses(fn.body.end - 1)
+	e.finish()
 	p.memo[key] = e.ret
 	return e.ret
+}
+
+// finish judges what only counts at the end of a function: srv.Handler = auth(mux) serves
+// what the field holds when the function is done with it (#1328).
+func (e *goExec) finish() {
+	end := e.fn.body.end - 1
+	for name := range e.wrapEvs {
+		if strings.HasSuffix(name, ".Handler") {
+			e.serveWrapped(name, end)
+		}
+	}
+	e.judgeLateUses(end)
 }
 
 // newGoExec prepares to run fn with the caller's routers bound to its parameters.
@@ -684,6 +691,9 @@ func (e *goExec) statement(s span) {
 	}
 	e.bindListeners(s) // also in return http.Serve(ln, h)
 	if rest, ok := strings.CutPrefix(code[s.start:s.end], "return"); ok && (rest == "" || !isIdentByte(rest[0])) {
+		for _, c := range findCalls(code, s) {
+			e.forward(c)
+		}
 		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 && e.ret == nil {
 			r := e.eval(args[0])
 			if r == nil {
@@ -1211,7 +1221,7 @@ func (e *goExec) closure(rt *goRouter, lit span, prefix *span) {
 		child.prefix, child.opaque = p, child.opaque || !ok
 	}
 	names, _ := splitParams(code, span{lit.start + open + 1, pend}, false)
-	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, fn: e.fn, texts: e.texts, site: e.site, serving: e.serves(), vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
+	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, fn: e.fn, texts: maps.Clone(e.texts), site: e.site, serving: e.serves(), vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
 	for k, v := range e.vars {
 		sub.vars[k] = v
 	}

@@ -2,14 +2,10 @@ package engine
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"maps"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // A value declared as a number, a date or a UUID holds no text a sink could read
@@ -231,11 +227,9 @@ func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool
 			dropBound(lang, line, clean)
 		}
 	}
-	maps.DeleteFunc(clean, func(_ string, ok bool) bool { return !ok })
 	if len(clean) == 0 {
 		return
 	}
-	u.clean = clean
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
 			info.textless, info.inHost, info.afterMinus = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
@@ -321,88 +315,6 @@ func beforeArrow(line string) []bool {
 		}
 	}
 	return arrow
-}
-
-// TextlessNames returns, for each line a statement starts on, the parameters that hold no
-// text there, for rules that read a file on their own (#1438). Where two functions have a
-// statement on one line, it is what both agree on.
-func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
-	out := map[int]map[string]bool{}
-	other := map[string]bool{}
-	switch lang {
-	case lexctx.LangGo:
-		var all bool
-		if other, all = goOtherNames(content); all {
-			return out
-		}
-	case lexctx.LangKotlin:
-		other["it"] = true // what a block without parameters is called with
-	}
-	units := ExtractUnits("", lang, content)
-	for i := range units {
-		// A variable of the function itself holds only from its declaration on, and in its
-		// block; before that, the name may be a field.
-		names, seen := map[string]bool{}, map[int]bool{}
-		for _, p := range units[i].Params {
-			names[p] = units[i].Textless[p] && !other[p]
-		}
-		for j := range units[i].Stmts {
-			line := units[i].Stmts[j].Line
-			if seen[line] {
-				continue
-			}
-			seen[line] = true
-			before, found := out[line]
-			if !found {
-				out[line] = names
-				continue
-			}
-			both := map[string]bool{}
-			for name := range before {
-				if names[name] && before[name] {
-					both[name] = true
-				}
-			}
-			out[line] = both
-		}
-	}
-	return out
-}
-
-// goOtherNames are the names that mean something else in a Go file, too: a time, which Go
-// writes out with the name of its zone, any text; or a parameter of a function literal.
-// all says that the file can't be read.
-func goOtherNames(content []byte) (names map[string]bool, all bool) {
-	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, true
-	}
-	names = map[string]bool{}
-	add := func(fields *ast.FieldList, onlyTimes bool) {
-		if fields == nil {
-			return
-		}
-		for _, f := range fields.List {
-			sel, ok := f.Type.(*ast.SelectorExpr)
-			if onlyTimes && (!ok || sel.Sel.Name != "Time") {
-				continue
-			}
-			for _, n := range f.Names {
-				names[n.Name] = true
-			}
-		}
-	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.FuncLit:
-			add(x.Type.Params, false)
-			add(x.Type.Results, false)
-		case *ast.FuncDecl:
-			add(x.Type.Params, true)
-		}
-		return true
-	})
-	return names, false
 }
 
 // goBound are the names a Go function's body declares, in whatever way but as the

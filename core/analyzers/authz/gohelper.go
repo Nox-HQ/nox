@@ -71,7 +71,9 @@ func (p *goPkg) findForwarders() {
 		}
 		body := fn.file.code[fn.body.start:fn.body.end]
 		for _, m := range goCallee.FindAllStringSubmatch(body, -1) {
-			calledIn[m[1]] = append(calledIn[m[1]], fn)
+			if in := calledIn[m[1]]; len(in) == 0 || in[len(in)-1] != fn {
+				calledIn[m[1]] = append(in, fn)
+			}
 		}
 		if goRegisters.MatchString(body) {
 			fn.takesPath = true
@@ -85,6 +87,7 @@ func (p *goPkg) findForwarders() {
 				todo = append(todo, fn)
 			}
 		}
+		delete(calledIn, todo[0].name) // each name once
 	}
 }
 
@@ -112,6 +115,7 @@ func (e *goExec) forward(c stmtCall) {
 	x := newGoExec(e.ix, p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
 	x.site, x.texts = site, texts
 	x.region(fn.body.start, fn.body.end)
+	x.finish()
 }
 
 // run runs a function that builds or gets routers, with the texts it is handed if it may
@@ -382,9 +386,22 @@ func (p *goPkg) handsOnToRouter(body string) bool {
 	if m == nil {
 		return false
 	}
+	routers, known := p.routers[m[1]]
+	if !known {
+		routers = p.routerField(m[1])
+		if p.routers == nil {
+			p.routers = map[string]bool{}
+		}
+		p.routers[m[1]] = routers
+	}
+	return routers
+}
+
+func (p *goPkg) routerField(name string) bool {
 	routers := false
+	field := regexp.MustCompile(`(?m)^[ \t]*(?:type\s+\w+\s+struct\s*\{[ \t]*)?` + name + `[ \t]+([*\w.]+)`)
 	for _, f := range p.files {
-		for _, d := range regexp.MustCompile(`(?m)^[ \t]*(?:type\s+\w+\s+struct\s*\{[ \t]*)?`+m[1]+`[ \t]+([*\w.]+)`).FindAllStringSubmatch(f.code, -1) {
+		for _, d := range field.FindAllStringSubmatch(f.code, -1) {
 			if !goRouterType.MatchString(d[1]) {
 				return false
 			}

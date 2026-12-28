@@ -195,7 +195,7 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 				hidden[f] = true
 				continue
 			}
-			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" {
+			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" || o.kind(o.parent(u)) == "for_in_statement" && !strings.HasPrefix(o.text[o.nodes[o.parent(u)].Start:o.nodes[u].Start], "for (var") {
 				s.blocks[o.block(u)] = true
 			} else {
 				s.vars = append(s.vars, u)
@@ -304,6 +304,7 @@ func (o *optionNames) isHidden(u, fn int32, hidden map[int32]bool) bool {
 // at at does not.
 func (o *optionNames) besideCall(u, fn int32, blocks map[int32]bool, at uint32) bool {
 	for p := o.parent(u); p > fn && len(blocks) > 0; p = o.parent(p) {
+		o.left--
 		if blocks[p] && !o.holds(p, at) {
 			return true
 		}
@@ -314,6 +315,7 @@ func (o *optionNames) besideCall(u, fn int32, blocks map[int32]bool, at uint32) 
 // ofClass reports a name set in the body of a class in fn, which its methods do not see.
 func (o *optionNames) ofClass(u, fn int32) bool {
 	for p := o.parent(u); p > fn; p = o.parent(p) {
+		o.left--
 		if o.kind(p) == "class_definition" {
 			return true
 		}
@@ -323,6 +325,9 @@ func (o *optionNames) ofClass(u, fn int32) bool {
 
 // block is what holds the statement of an assignment.
 func (o *optionNames) block(u int32) int32 {
+	if p := o.parent(u); o.kind(p) == "for_in_statement" && o.nodes[u].Field == "left" && loopDeclares.MatchString(o.text[o.nodes[p].Start:o.nodes[u].Start]) {
+		return p
+	}
 	for p := o.parent(u); p > 0; p = o.parent(p) {
 		switch o.kind(p) {
 		case "lexical_declaration", "variable_declaration", "expression_statement":
@@ -491,12 +496,14 @@ func (o *optionNames) use(u int32) use {
 			return useDeclares
 		}
 	case "as_expression", "satisfies_expression", "non_null_expression":
-		return useRead
+		if g := o.kind(o.parent(p)); g == "variable_declarator" || g == "arguments" {
+			return useRead // (options as T).shell = false sets it
+		}
 	case "assignment_expression":
 		if n.Field == "right" {
 			return useRead
 		}
-	case "default_parameter", "typed_default_parameter", "assignment_pattern", "object_assignment_pattern":
+	case "default_parameter", "typed_default_parameter", "assignment_pattern", "object_assignment_pattern", "required_parameter", "optional_parameter":
 		if n.Field == "value" || n.Field == "right" {
 			return useRead
 		}

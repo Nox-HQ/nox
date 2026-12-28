@@ -273,7 +273,7 @@ func userURL(expr string, up above, depth int) bool {
 			break
 		}
 	}
-	if below := as[len(as)-1]; below[0] >= up.at && loopWord.MatchString(up.code[:up.at]) { // the next time round
+	if below := as[len(as)-1]; below[0] >= up.at { // in a loop, that is the next time round
 		again := up
 		if again.at = below[2]; userURL(window[below[2]:below[3]], again, depth+1) {
 			return true
@@ -282,9 +282,6 @@ func userURL(expr string, up above, depth int) bool {
 	up.at = last[2]
 	return userURL(window[last[2]:last[3]], up, depth+1)
 }
-
-// loopWord begins a loop.
-var loopWord = regexp.MustCompile(`\b(?:for|foreach|forEach|while|do|loop|until|each|map)\b`)
 
 // requestAnnotation marks a parameter the framework fills from the request.
 const requestAnnotation = `@(?:RequestParam|PathVariable|QueryValue|QueryParam|PathParam|FormParam|RequestHeader)\b(?:\s*\([^)]*\))?`

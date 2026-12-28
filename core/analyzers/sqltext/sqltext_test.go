@@ -184,10 +184,6 @@ func TestGoConstants(t *testing.T) {
 		"a value in Sprintf":          {[]string{head + cols + get("", "", "fmt.Sprintf(\"SELECT %s FROM t WHERE id = %s\", cols, id)")}, true},
 		"Sprintf with a format value": {[]string{head + cols + get("", "", "fmt.Sprintf(id, cols)+cols+` WHERE id = ?`")}, true},
 		"a file that does not parse":  {[]string{head + cols + plain + "func {\n"}, true},
-		"a query":                     {[]string{"package store\n\nimport \"database/sql\"\n\ntype s struct{ db *sql.DB }\n\nfunc run(s s, shop string) {\n\tmore := ``\n\ts.db.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n}\n"}, false},
-		"a version in the path":       {[]string{"package store\n\nimport \"github.com/jackc/pgx/v5\"\n\nfunc run(db *pgx.Conn, shop string) {\n\tmore := ``\n\tdb.Query(ctx, `SELECT id FROM orders WHERE shop = `+more, shop)\n}\n"}, false},
-		"a field of the next file":    {[]string{"package store\n\nfunc run(s s, shop string) {\n\tmore := ``\n\ts.db.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n}\n", "package store\n\nimport \"database/sql\"\n\ntype s struct{ db *sql.DB }\n"}, false},
-		"a query of the package":      {[]string{"package store\n\nfunc run(w wrapper, shop string) {\n\tmore := ``\n\tw.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n}\n", "package store\n\nfunc (w wrapper) Query(q, more string) { w.db.Exec(q + more) }\n"}, true},
 		"a value on the next line":    {[]string{head + cols + get("", "", "cols+` WHERE id = ?`,\n\t\tid+cols")}, true},
 	} {
 		t.Run(name, func(t *testing.T) {

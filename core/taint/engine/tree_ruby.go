@@ -1,11 +1,6 @@
 package engine
 
-import (
-	"context"
-
-	"github.com/nox-hq/nox/core/lexctx"
-	"github.com/nox-hq/nox/core/treesitter"
-)
+import "github.com/nox-hq/nox/core/lexctx"
 
 // The tree-sitter front end for Ruby (ADR 0006, rule 4), narrower than the
 // other languages'. Ruby statements end at the newline, so the line segmenter
@@ -49,18 +44,4 @@ var rubyBodyKinds = map[string]bool{
 
 func rubyTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
 	return treeJoinedLines("ruby", rubyStatementKinds, rubyBodyKinds, content, regions)
-}
-
-// RubyTree returns the tree of a Ruby file, for rules that read a file on their own; nil
-// when the parser declines it.
-func RubyTree(content []byte) *treesitter.Tree {
-	p := sharedTreeParser()
-	if p == nil {
-		return nil
-	}
-	tree, lim := p.ParseFile(context.Background(), "ruby", content, treesitter.Budget{})
-	if lim != nil {
-		return nil
-	}
-	return tree
 }

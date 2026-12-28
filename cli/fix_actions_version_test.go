@@ -154,3 +154,25 @@ func TestRunActionsFix_TwoNames(t *testing.T) {
 		t.Errorf("in the dry run %d, applied %d, failed %d\n%s", dry, applied, failed, got)
 	}
 }
+
+// A working directory that a link leads to is the directory itself: .. is the one above it.
+func TestRealPathBehindALink(t *testing.T) {
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(top, "repo", "sub")
+	if err := os.MkdirAll(inside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(top, "link")
+	if err := os.Symlink(inside, link); err != nil {
+		t.Skip(err)
+	}
+	t.Chdir(link)
+	for path, want := range map[string]string{"..": filepath.Join(top, "repo"), ".": inside, link: inside, filepath.Join(top, "repo"): filepath.Join(top, "repo")} {
+		if got, err := realPath(path); err != nil || got != want {
+			t.Errorf("%s: %s, %v, want %s", path, got, err, want)
+		}
+	}
+}

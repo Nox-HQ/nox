@@ -462,14 +462,21 @@ func openInside(root, path string) (dir *os.Root, name string, err error) {
 // realPath is a path from the top without links. They go first: behind a link, .. leads to
 // the directory above its target.
 func realPath(path string) (string, error) {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", err
+	if !filepath.IsAbs(path) {
+		// The working directory may be named by a link, too.
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if dir, err = filepath.EvalSymlinks(dir); err != nil {
+			return "", err
+		}
+		if path, err = filepath.EvalSymlinks(path); err != nil || filepath.IsAbs(path) {
+			return path, err
+		}
+		return filepath.EvalSymlinks(filepath.Join(dir, path))
 	}
-	if path, err = filepath.Abs(path); err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(path) // the working directory may be named by one
+	return filepath.EvalSymlinks(path)
 }
 
 func applyRewrites(root, file string, rs []rewrite) error {

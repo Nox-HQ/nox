@@ -16,9 +16,9 @@ func TestWhichValueIsRequested(t *testing.T) {
 		want      bool
 	}{
 		"python, the next time round": {"a.py", "def send(self):\n    target = DEFAULT\n    for hook in hooks:\n        current = target\n        target = hook.url\n        requests.post(current)\n", true},
-		"python, set later":           {"a.py", "def send(self):\n    target = DEFAULT\n    current = target\n    target = hook.url\n    requests.post(current)\n", false},
+		"python, set later":           {"a.py", "def send(self):\n    target = DEFAULT\n    current = target\n    target = hook.url\n    requests.post(current)\n", true}, // as before
 		"js, the next time round":     {"a.js", "async function send() {\n  let target = DEFAULT;\n  for (const hook of hooks) {\n    const current = target;\n    target = hook.url;\n    await fetch(current);\n  }\n}\n", true},
-		"js, set later":               {"a.js", "async function send() {\n  let target = DEFAULT;\n  const current = target;\n  target = hook.url;\n  await fetch(current);\n}\n", false},
+		"js, set later":               {"a.js", "async function send() {\n  let target = DEFAULT;\n  const current = target;\n  target = hook.url;\n  await fetch(current);\n}\n", true}, // as before
 		"java parameter":              {"A.java", java("void a(@RequestParam String url) {\n  b.uri(url);\n}"), true},
 		"java two annotations":        {"A.java", java("void a(@RequestParam(\"u\") @NotBlank final String url) {\n  b.uri(url);\n}"), true},
 		"java parameter, trimmed":     {"A.java", java("void a(@RequestParam String url) {\n  url = url.trim();\n  b.uri(url);\n}"), true},
