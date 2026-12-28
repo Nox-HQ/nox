@@ -10,9 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // RFC 7515 §3 and RFC 7519 §7.1: the JOSE header and the claims set are JSON
@@ -358,30 +358,30 @@ func TestARNListIsNotReportedMidRun(t *testing.T) {
 // TestAdversarialLinesScanInBoundedTime: lead-shaped junk must not make the
 // scan superlinear. The JWT line is the review's input (an engine retry took
 // 369 s on it at 100 KB); the ARN line exercises a validated rule the same
-// way. The bound is generous: on main each takes well under a second.
+// way.
 func TestAdversarialLinesScanInBoundedTime(t *testing.T) {
-	const size = 100 << 10
-	lines := map[string]string{
-		"jwt-leads.py": `x = "` + strings.Repeat("IHs", size/3) + `.eyJhYmNkZWZnaGlqa2xt.c2lnbmF0dXJl";` + "\n",
-		"arn-junk.tf":  `x = "` + strings.Repeat("arn:aws:s3:::b:", size/15) + `"` + "\n",
-		// SEC-952's worst case: one non-compact lead, a 100 KB run the
-		// pattern accepts as a header, and a match the validator vetoes.
-		"sec952-vetoed-run.md": "Token: `ewog" + strings.Repeat("A", size) + ".e30.c2lnbmF0dXJl`\n",
+	lines := func(size int) map[string]string {
+		return map[string]string{
+			"jwt-leads.py": `x = "` + strings.Repeat("IHs", size/3) + `.eyJhYmNkZWZnaGlqa2xt.c2lnbmF0dXJl";` + "\n",
+			"arn-junk.tf":  `x = "` + strings.Repeat("arn:aws:s3:::b:", size/15) + `"` + "\n",
+			// SEC-952's worst case: one non-compact lead, a 100 KB run the
+			// pattern accepts as a header, and a match the validator vetoes.
+			"sec952-vetoed-run.md": "Token: `ewog" + strings.Repeat("A", size) + ".e30.c2lnbmF0dXJl`\n",
+		}
 	}
-	for name, content := range lines {
+	for name := range lines(0) {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			start := time.Now()
-			if _, err := NewAnalyzer().ScanArtifacts(context.Background(), []discovery.Artifact{{Path: name, AbsPath: path}}); err != nil {
-				t.Fatal(err)
-			}
-			if d := time.Since(start); d > 10*time.Second {
-				t.Fatalf("scanning %d bytes took %s", len(content), d)
-			}
+			testenv.Linear(t, 25<<10, func(n int) func() {
+				path := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(path, []byte(lines(n)[name]), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if _, err := NewAnalyzer().ScanArtifacts(context.Background(), []discovery.Artifact{{Path: name, AbsPath: path}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
 		})
 	}
 }
