@@ -105,7 +105,7 @@ func (s *pyShapes) noShell(i int32) bool {
 			continue
 		}
 		word, plain := s.literal(k)
-		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) || runsText[shellBasename(word)]) {
+		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) && !strings.HasPrefix(word, "--no") || runsText[shellBasename(word)]) {
 			return false
 		}
 	}

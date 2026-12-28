@@ -343,7 +343,7 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 var (
 	goServeRe   = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
 	goServesOn  = regexp.MustCompile(`(\w*)\s*\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
-	goAddrSet   = regexp.MustCompile(`\.\s*Addr\s*=[^=]`)
+	goAddrSet   = regexp.MustCompile(`(\w*)\s*\.\s*Addr\s*=[^=]`)
 	goServerRe  = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
 	goServerVar = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=\s*&?\s*http\s*\.\s*Server\s*$`)
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
@@ -417,34 +417,37 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 		return e.localAddr(addr)
 	}
 	code := e.file.code[e.fn.body.start:e.fn.body.end]
-	m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)])
+	name, serves, alone, others := "", false, 0, false
+	if m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)]); len(m) > 1 {
+		name = m[1]
+		for _, use := range regexp.MustCompile(`(?:^|[^\w.])`+name+`\b\s*(?:\.\s*(\w+))?`).FindAllStringSubmatch(code, -1) {
+			switch use[1] {
+			case "Serve", "ServeTLS":
+				serves = true
+			case "Shutdown", "Close":
+			case "":
+				alone++ // where it is made, or handed on
+			default:
+				others = true
+			}
+		}
+	}
+	// What is done to another one is done to this one, if it can go by another name.
+	own := func(of string) bool { return alone != 1 || of == name }
 	for _, on := range goServesOn.FindAllStringSubmatch(code, -1) {
-		if (len(m) == 0 || on[1] == m[1]) && !e.listensHere(strings.TrimSpace(on[2])) {
+		if own(on[1]) && !e.listensHere(strings.TrimSpace(on[2])) {
 			return false
 		}
 	}
-	if goAddrSet.MatchString(code) {
-		return false // it may be public
+	for _, set := range goAddrSet.FindAllStringSubmatch(code, -1) {
+		if own(set[1]) {
+			return false // it may be public
+		}
 	}
 	if addr.end > addr.start {
 		return e.localAddr(addr)
 	}
-	if m == nil {
-		return false
-	}
-	serves, alone := false, 0
-	for _, use := range regexp.MustCompile(`(?:^|[^\w.])`+m[1]+`\b\s*(?:\.\s*(\w+))?`).FindAllStringSubmatch(code, -1) {
-		switch use[1] {
-		case "Serve", "ServeTLS":
-			serves = true
-		case "Shutdown", "Close":
-		case "":
-			alone++ // where it is made, or handed on
-		default:
-			return false
-		}
-	}
-	return serves && alone == 1
+	return serves && alone == 1 && !others
 }
 
 // listensHere reports a listener that the function opens at a loopback address, and sets

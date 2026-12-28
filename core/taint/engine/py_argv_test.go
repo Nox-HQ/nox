@@ -22,6 +22,7 @@ func TestArgvLists(t *testing.T) {
 		"through find":          {"", "c = ['find', '.', '-exec', v, '{}', ';']\n    subprocess.run(c)", true},
 		"through an option":     {"", "c = ['tar', 'xf', 'a.tar', '--to-command', v]\n    subprocess.run(c)", true},
 		"set with a star":       {"", "c = ['tool', v]\n    *c, last = [v, 'x']\n    subprocess.run(c)", true},
+		"without a pager":       {"", "c = ['git', '--no-pager', 'log', '--', v]\n    subprocess.run(c)", false},
 		"spread":                {"", "c = ['tool', v]\n    print([*c, 1])\n    subprocess.run(c)", false},
 		"in a local":            {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
 		"more lists":            {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
