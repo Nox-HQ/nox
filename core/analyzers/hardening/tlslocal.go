@@ -257,9 +257,7 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			set = at + len(expr) + len(rest) - len(trimmed) + 1
 			continue
 		}
-		// Only a use that hands the value on: as an argument, or in a text.
-		before := strings.TrimRight(fn.code[fn.start:at], " \t\r\n")
-		if !strings.ContainsAny(before[len(before)-1:], "(,{=") || !strings.ContainsAny(trimmed[:min(1, len(trimmed))], "),}:") {
+		if !fn.isHandedOn(at, trimmed) {
 			return false
 		}
 	}
@@ -271,6 +269,18 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 	}
 	value := strings.TrimSpace(fn.code[set:fn.expressionEnd(set, false)])
 	return !pyNameRe.MatchString(value) && fn.isLoopbackURL(value)
+}
+
+// isHandedOn reports whether the name at `at` is only read: as an argument of a call,
+// or in the braces of a text. after is what follows it.
+func (fn pyFunction) isHandedOn(at int, after string) bool {
+	before := strings.TrimRight(fn.code[fn.start:at], " \t\r\n")
+	if strings.HasSuffix(before, "{") {
+		return strings.HasPrefix(after, "}") || strings.HasPrefix(after, ":") && !strings.HasPrefix(after, ":=")
+	}
+	open := fn.openBracket(at)
+	return open > fn.start && (isWordByte(fn.code[open-1]) || fn.code[open-1] == ')' || fn.code[open-1] == ']') &&
+		strings.ContainsAny(before[len(before)-1:], "(,=") && strings.ContainsAny(after[:min(1, len(after))], "),\n")
 }
 
 func isLoopback(host string) bool {
