@@ -107,27 +107,28 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN apk add --no-cache 'busybox>=1.38.0-r15'":                             "",
 
 		// Asked for by name it stays, as does busybox when only ssl_client moves.
-		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                    all,
-		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":                                             all,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client":                                    second,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":                        all,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client<1.38.0-r13'":                       all,
-		"RUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":         all,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"curl=$VERSION\"":                             second,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"ssl_client=$VERSION\"":                       all,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add curl=$VERSION":                                 all,
-		"RUN apk add 'busybox>=1.38.0-r13' && apk add ssl_client":                                      second,
-		"RUN apk add ssl_client && apk add 'busybox>=1.38.0-r13'":                                      all,
-		"RUN apk add 'busybox-binsh<2'\nRUN apk add 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'":    second,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": second,
-		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r15'": all,
-		"RUN v=add; apk \"$v\" ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                          all,
-		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                      all,
-		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                    all,
-		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'":                            all,
-		"RUN apk add $PKGS 'busybox>=1.38.0-r13'":                                                      all,
-		"RUN apk add 'ssl_client>=1.38.0-r13'":                                                         all,
-		"RUN apk add 'busybox>=1.38.0-r13' || true":                                                    all,
+		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                                     all,
+		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":                                                                              all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client":                                                                     second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":                                                         all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client<1.38.0-r13'":                                                        all,
+		"RUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":                                          all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"curl=$VERSION\"":                                                              second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"ssl_client=$VERSION\"":                                                        all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add curl=$VERSION":                                                                  all,
+		"RUN apk add 'busybox>=1.38.0-r13' && apk add ssl_client":                                                                       second,
+		"RUN apk add ssl_client && apk add 'busybox>=1.38.0-r13'":                                                                       all,
+		"RUN apk add 'busybox-binsh<2'\nRUN apk add 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'":                                     second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                  second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r15'":                                  all,
+		"RUN v=add; apk \"$v\" ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                           all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'busybox=1.38.0-r9'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": all,
+		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                       all,
+		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                     all,
+		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'":                                                             all,
+		"RUN apk add $PKGS 'busybox>=1.38.0-r13'":                                                                                       all,
+		"RUN apk add 'ssl_client>=1.38.0-r13'":                                                                                          all,
+		"RUN apk add 'busybox>=1.38.0-r13' || true":                                                                                     all,
 
 		"RUN apk upgrade && apk add -X https://a.b/edge 'busybox>=1.38.0-r13'":                                                 all,
 		"RUN apk upgrade && apk add --repository=https://a.b/edge 'busybox>=1.38.0-r13'":                                       all,
@@ -190,6 +191,16 @@ func TestAnApkFloorLeavesWhatIsNamed(t *testing.T) {
 	} {
 		if n := len(scanAlpine(t, db, floor).all); n != 3 {
 			t.Errorf("%s: %d findings, want the two of ssl_client and the later one of busybox", name, n)
+		}
+	}
+}
+
+// A version the image's own world file pins stays through an apk upgrade.
+func TestAnApkUpgradeLeavesWhatTheWorldFilePins(t *testing.T) {
+	const upgrade = "RUN apk upgrade && apk add 'busybox>=1.38.0-r13'"
+	for world, want := range map[string]int{"ssl_client=1.38.0-r9": 3, "ssl_client": 1, "ssl_client>1.0": 1} {
+		if n := len(scanAlpine(t, alpineDatabase+"\nworld: "+world, upgrade).all); n != want {
+			t.Errorf("%s: %d findings, want %d", world, n, want)
 		}
 	}
 }

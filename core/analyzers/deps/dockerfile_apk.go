@@ -96,7 +96,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 			if s.splits {
 				asked.name = "" // more names can come out of it
 			}
-			asked.held = strings.ContainsAny(s.text, "<=~") && !strings.Contains(s.text, ">")
+			asked.held = canHold(s.text)
 			st.apkNames = append(st.apkNames, asked)
 			m := apkSpec.FindStringSubmatch(s.text)
 			if m == nil || s.redirects {
@@ -164,7 +164,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			q, run := apks[j], by[j].run
 			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
 			exactly := q.Name + "=" + q.Version
-			free := unchanged && !steps.holdsApk(p.Name)
+			free := unchanged && !steps.holdsApk(p.Name) && !slices.ContainsFunc(contents.ApkWorld, func(spec string) bool { return askedName(spec) == p.Name && canHold(spec) })
 			if slices.Contains(p.Depends, exactly) || free && slices.Contains(steps.upgraded, run) ||
 				free && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, steps.firstAsk(by[j])) {
 				by[i] = by[j]
@@ -208,13 +208,24 @@ type askedPackage struct {
 	held bool
 }
 
-// firstAsk is the first command that asks for exactly what pin does. The same constraint
-// again changes nothing; another one in between is not followed.
+// firstAsk is the first command that asks for exactly what pin does, with no other
+// constraint on that package after it. The same constraint again changes nothing.
 func (st stageSteps) firstAsk(pin *aptPin) int {
-	i := slices.IndexFunc(st.floors, func(f aptPin) bool {
-		return f.binary == pin.binary && f.op == pin.op && f.version == pin.version
-	})
-	return st.floors[i].seq // pin is one of them
+	first := pin.seq
+	for i := len(st.floors) - 1; i >= 0; i-- {
+		if f := st.floors[i]; f.binary == pin.binary {
+			if f.op != pin.op || f.version != pin.version {
+				break
+			}
+			first = f.seq
+		}
+	}
+	return first
+}
+
+// canHold reports whether a constraint can keep an older version: =, ~ and < can.
+func canHold(spec string) bool {
+	return strings.ContainsAny(spec, "<=~") && !strings.Contains(spec, ">")
 }
 
 // holdsApk reports whether an apk add can keep that package at an older version.

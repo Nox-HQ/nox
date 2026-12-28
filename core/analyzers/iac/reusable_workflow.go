@@ -4,7 +4,10 @@ import (
 	"regexp"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/rules/structural"
 )
 
 // commitSHARe is a full commit SHA, the only ref a repository owner cannot move.
@@ -95,66 +98,36 @@ func withMeta(m map[string]string, key, value string) map[string]string {
 // repositories, are like anybody else's (#1281).
 var slsaBuilderRe = regexp.MustCompile(`(?i)^slsa-framework/slsa-github-generator/\.github/workflows/(?:builder|generator)_[\w-]+\.ya?ml@v\d+\.\d+\.\d+(?:-[\w.]+)?$`)
 
-// reusableRefRe is another repository's workflow: a file, as a job calls it. The
-// `uses:` of a step is an action, wherever it lies.
+// reusableRefRe is another repository's workflow, as a job calls it.
 var reusableRefRe = regexp.MustCompile(`(?i)^[\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/]+\.ya?ml@\S+$`)
 
-// calledWorkflow is the workflow that the `uses:` at at in line calls, or "". It is the
-// whole value as YAML reads it: one in quotes ends at the quote, and only in a mapping
-// written with braces does another one end at a comma or a brace.
-// open says that such a mapping began on a line before.
-func calledWorkflow(line string, at int, open bool) string {
-	_, value, _ := strings.Cut(line[at:], ":")
-	value = strings.TrimSpace(value)
-	switch {
-	case value == "":
-		return ""
-	case value[0] == '"' || value[0] == '\'':
-		quote := value[:1]
-		var rest string
-		value, rest, _ = strings.Cut(value[1:], quote)
-		if strings.HasPrefix(rest, quote) {
-			return "" // a quote inside the value; no release tag has one
-		}
-	default:
-		ends := " \t"
-		if strings.ContainsAny(line[:at], "{[") {
-			ends += ",{}[]"
-		}
-		if end := strings.IndexAny(value, ends); end >= 0 {
-			value = value[:end]
-		}
-		if open { // read from the line before, so only what can't be part of a tag goes
-			value = strings.TrimRight(value, ",{}[]")
-		}
+// calledWorkflows are the workflows of other repositories that jobs call, by the line and
+// column of their `uses`. The `uses` of a step is an action, wherever it lies.
+func calledWorkflows(content []byte) map[[2]int]string {
+	docs, err := structural.Parse(content)
+	if err != nil {
+		return nil
 	}
-	if !reusableRefRe.MatchString(value) {
-		return ""
-	}
-	return value
-}
-
-// flowGoesOn reports whether a mapping with braces is open after lines: the last one
-// that is not blank ends with a brace or, in one, with a comma.
-func flowGoesOn(lines []string) bool {
-	const maxLines = 50 // of one job on many lines
-	for i := len(lines) - 1; i >= max(0, len(lines)-maxLines); i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" || line[0] == '#' {
+	called := map[[2]int]string{}
+	for _, doc := range docs {
+		jobs := unaliased(mappingValue(doc, "jobs"))
+		if jobs == nil || jobs.Kind != yaml.MappingNode {
 			continue
 		}
-		if before, _, found := strings.Cut(line, " #"); found {
-			line = strings.TrimSpace(before)
+		for i := 1; i < len(jobs.Content); i += 2 {
+			job := unaliased(jobs.Content[i])
+			if job.Kind != yaml.MappingNode {
+				continue
+			}
+			for k := 0; k+1 < len(job.Content); k += 2 {
+				key, value := job.Content[k], scalar(job.Content[k+1])
+				if key.Value == "uses" && reusableRefRe.MatchString(value) {
+					called[[2]int{key.Line, key.Column}] = value
+				}
+			}
 		}
-		switch line[len(line)-1] {
-		case '{', '[':
-			return true
-		case ',':
-			continue
-		}
-		return false
 	}
-	return false
+	return called
 }
 
 // refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
@@ -164,18 +137,15 @@ func refineReusableCalls(in []findings.Finding, content []byte, drop refuteFunc)
 	if !hasAnyRule(in, "IAC-013") {
 		return in
 	}
-	lines := strings.Split(string(content), "\n")
+	workflows := calledWorkflows(content)
 	out := in[:0]
 	for _, f := range in {
-		// The finding begins at its own `uses:`; a line can hold several.
-		if n, col := f.Location.StartLine, f.Location.StartColumn; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) && col >= 1 && col <= len(lines[n-1]) {
-			if called := calledWorkflow(lines[n-1], col-1, flowGoesOn(lines[:n-1])); called != "" {
-				if slsaBuilderRe.MatchString(called) {
-					drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
-					continue
-				}
-				f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, called)
+		if called := workflows[[2]int{f.Location.StartLine, f.Location.StartColumn}]; f.RuleID == "IAC-013" && called != "" {
+			if slsaBuilderRe.MatchString(called) {
+				drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
+				continue
 			}
+			f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, called)
 		}
 		out = append(out, f)
 	}
