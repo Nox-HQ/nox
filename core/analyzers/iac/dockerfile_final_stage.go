@@ -156,9 +156,13 @@ func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 		if guessed {
 			guesses++
 		}
+		images := len(bases)
 		elsewhere := expandArgs(stages[last].base, args) == unknown // the build can name an image too
+		if elsewhere {
+			images++
+		}
 		switch {
-		case len(bases) == 0 || len(done)+len(open)+len(bases) >= maxImages || guesses > maxGuesses:
+		case len(bases) == 0 || len(done)+len(open)+images > maxImages || guesses > maxGuesses:
 			// Too many to tell apart: what they set is not taken for granted.
 			done = append(done, chain)
 		case len(bases) == 1 && !elsewhere:

@@ -155,6 +155,13 @@ func TestASmallDockerfileStaysSmall(t *testing.T) {
 	if n := len(finalImageTexts([]byte(stages.String() + "FROM ${BASE}\n"))); n > maxImages {
 		t.Errorf("%d images told apart, want at most %d", n, maxImages)
 	}
+	var full strings.Builder
+	for i := range maxImages {
+		fmt.Fprintf(&full, "FROM alpine:3.19 AS base-%d\nUSER 1000\n", i)
+	}
+	if n := len(finalImageTexts([]byte(full.String() + "FROM base-${TARGETARCH}\n"))); n != maxImages {
+		t.Errorf("%d images told apart, want all %d", n, maxImages)
+	}
 	if n := len(finalImageTexts([]byte(args.String() + "FROM alpine:3.19 AS a\nFROM ${A59}\n"))); n != 1 {
 		t.Errorf("%d images, want 1", n)
 	}
