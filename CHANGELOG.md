@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`nox fix --actions` raises the `version` input of nox's own action together with its pin** ([#1573](https://github.com/Nox-HQ/nox/issues/1573)). Before, CI went on scanning with the old nox. An input that an earlier run left behind is raised as well. For any other action, the output names a `version` or `*-version` input that stays at its value.
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
 ## [1.75.2] - 2026-12-27

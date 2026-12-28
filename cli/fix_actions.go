@@ -50,7 +50,8 @@ type actionPin struct {
 	ref     string // pinned ref (SHA or tag)
 	comment string // trailing comment, e.g. " # v4" ("" if none)
 	lineNo  int
-	prefix  string // the `uses:` line's leading portion (indent + "uses: ")
+	prefix  string         // the `uses:` line's leading portion (indent + "uses: ")
+	inputs  []versionInput // the versions its step hands over
 }
 
 // currentVersion is the version the pin currently tracks: the trailing
@@ -259,8 +260,13 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 				continue
 			}
 		default:
-			// Already SHA-pinned and up to date — nothing to do.
-			skipped++
+			// Already SHA-pinned and up to date. An earlier run may have raised the
+			// pin alone.
+			if edits := p.versionEdits(cur, false); len(edits) > 0 {
+				perFile[p.file] = append(perFile[p.file], rewrite{lineNo: -1, inputs: edits})
+			} else {
+				skipped++
+			}
 			continue
 		}
 
@@ -269,7 +275,7 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 			continue
 		}
 		newLine := fmt.Sprintf("%s@%s # %s%s", p.full, sha, tag, commentTail(p.comment))
-		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine})
+		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine, inputs: p.versionEdits(tag, tag != p.ref && outdated)})
 		fmt.Printf("plan: %s %s (%s)\n", p.full, why, short(sha))
 	}
 
@@ -291,9 +297,31 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 }
 
 type rewrite struct {
-	lineNo  int
+	lineNo  int // of the pin, -1 if it stays as it is
 	prefix  string
 	newRest string
+	inputs  []inputEdit
+}
+
+// inputEdit gives a version input another value.
+type inputEdit struct {
+	versionInput
+	to string
+}
+
+// versionEdits returns the inputs beside a pin that go with it to tag, and says what
+// happens to each one: nox knows that only of its own action.
+func (p *actionPin) versionEdits(tag string, raised bool) []inputEdit {
+	var out []inputEdit
+	for _, in := range p.inputs {
+		if to := in.raisedBy(p.full, tag); to != "" {
+			fmt.Printf("plan: %s %s: %s -> %s\n", p.full, in.name, in.value, to)
+			out = append(out, inputEdit{in, to})
+		} else if raised && (!ownActions[strings.ToLower(p.full)] || cmpVersion(in.value, tag) != 0) {
+			fmt.Printf("note: %s goes to %s, but its input %s stays at %s; check whether they belong together\n", p.full, tag, in.name, in.value)
+		}
+	}
+	return out
 }
 
 // collectActionPins walks .github/workflows and .github/actions under root and
@@ -365,6 +393,7 @@ func parsePins(root, path string) []actionPin {
 	if err != nil {
 		return nil
 	}
+	inputs := versionInputs(data)
 	var out []actionPin
 	for i, line := range strings.Split(string(data), "\n") {
 		m := usesRe.FindStringSubmatch(line)
@@ -384,6 +413,7 @@ func parsePins(root, path string) []actionPin {
 			comment: strings.TrimRight(m[4], "\r"),
 			lineNo:  i,
 			prefix:  m[1],
+			inputs:  inputs[i],
 		})
 	}
 	return out
@@ -396,6 +426,11 @@ func applyRewrites(file string, rs []rewrite) error {
 	}
 	lines := strings.Split(string(data), "\n")
 	for _, rw := range rs {
+		for _, in := range rw.inputs {
+			if err := in.writeInto(lines, in.to); err != nil {
+				return err
+			}
+		}
 		if rw.lineNo < 0 || rw.lineNo >= len(lines) {
 			continue
 		}
