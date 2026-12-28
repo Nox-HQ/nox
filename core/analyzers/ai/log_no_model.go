@@ -14,10 +14,12 @@ import (
 // is, and nothing in it or in its path has to do with a model.
 
 var (
-	personRe = regexp.MustCompile(`(?i)\b(?:stdin|isatty|getpass|readline|raw_input|inquirer|questionary|prompt_toolkit|terminal|tty)\b|interactive|\binput\(`)
+	personRe = regexp.MustCompile(`(?i)\b(?:stdin|isatty|getpass|readline|raw_input|inquirer|questionary|prompt_toolkit|terminal|tty)\b|interactive|\binput\(|\byes_?no\(`)
 	httpRe   = regexp.MustCompile(`\b(?:requests|httpx|aiohttp|urllib3?|axios|superagent|http\.Client|fetch)\b`)
-	// yesNoRe is a prompt that is a question to a person: yesno(prompt), and its text.
-	yesNoRe = regexp.MustCompile(`(?i)\byes_?no\(\s*prompt\b|\bprompt\s*=\s*\(?\s*["']`)
+	// yesNoRe is a prompt that is a question to a person, yesno(prompt), and promptTextRe the
+	// line that sets its text.
+	yesNoRe      = regexp.MustCompile(`(?i)\byes_?no\(\s*prompt\b`)
+	promptTextRe = regexp.MustCompile(`(?m)^[ \t]*(?:(?:const|let|var) )?prompt = \(?\s*["']`)
 	// sentRe is a prompt that is sent as such: {"prompt": text}.
 	sentRe = regexp.MustCompile(`(?i)["'](?:prompts?|completions?|messages)["']|/completions?\b`)
 )
@@ -34,7 +36,10 @@ func readNoModel(path string, content []byte) (is noModel) {
 		return is
 	}
 	if httpRe.Match(code) {
-		is.http = !fileNamesAgent(path, yesNoRe.ReplaceAll(code, nil))
+		if yesNoRe.Match(code) {
+			code = promptTextRe.ReplaceAll(yesNoRe.ReplaceAll(code, nil), nil)
+		}
+		is.http = !fileNamesAgent(path, code)
 	} else {
 		is.person = personRe.Match(code)
 	}
