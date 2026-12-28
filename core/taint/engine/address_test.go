@@ -5,10 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 func requests(t *testing.T, lang lexctx.Lang, src string) bool {
@@ -121,45 +121,46 @@ func TestFixedHost(t *testing.T) {
 		}
 	})
 	t.Run("calls in calls", func(t *testing.T) {
-		start := time.Now()
-		addressStart(langKotlin, strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000), strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000))
-		if took := time.Since(start); took > time.Second {
-			t.Errorf("took %v", took)
-		}
+		testenv.Linear(t, 5000, func(n int) func() {
+			e := strings.Repeat("URL(", n) + strings.Repeat(")", n)
+			return func() { addressStart(langKotlin, e, e) }
+		})
 	})
 	t.Run("many functions", func(t *testing.T) {
-		src := "package a\n\n"
-		for i := range 5000 {
-			src += fmt.Sprintf("var v%d string\n\nfunc f%d() { v%d = `a` }\n", i, i, i)
-		}
-		start := time.Now()
-		for _, u := range ExtractUnits("a.go", lexctx.LangGo, []byte(src)) {
-			if u.FuncName != "" && len(u.Unset) > 1 {
-				t.Fatalf("%s holds %d names of the package", u.FuncName, len(u.Unset))
+		testenv.Linear(t, 1250, func(n int) func() {
+			var src strings.Builder
+			src.WriteString("package a\n\n")
+			for i := range n {
+				fmt.Fprintf(&src, "var v%d string\n\nfunc f%d() { v%d = `a` }\n", i, i, i)
 			}
-		}
-		if took := time.Since(start); took > 20*time.Second {
-			t.Errorf("took %v", took)
-		}
+			return func() {
+				for _, u := range ExtractUnits("a.go", lexctx.LangGo, []byte(src.String())) {
+					if u.FuncName != "" && len(u.Unset) > 1 {
+						t.Fatalf("%s holds %d names of the package", u.FuncName, len(u.Unset))
+					}
+				}
+			}
+		})
 	})
 	t.Run("many variables", func(t *testing.T) {
-		u := taint.Unit{Stmts: []taint.Statement{{Line: 1, Assigns: "v0", Address: fixedAddress, Declares: true}}}
-		src := strings.Builder{}
-		src.WriteString("const v0 = '';\n")
-		for i := range 200000 {
-			u.Stmts = append(u.Stmts, taint.Statement{Line: i + 2, Assigns: fmt.Sprintf("v%d", i+1), Address: fmt.Sprintf("v%d", i), Declares: true})
-			fmt.Fprintf(&src, "const v%d = v%d + 1;\n", i+1, i)
-		}
-		slices.Reverse(u.Stmts)
-		units := []taint.Unit{u}
-		start := time.Now()
-		attachAddresses(lexctx.LangJavaScript, units, nil, []byte(src.String()))
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("took %v", took)
-		}
-		if !units[0].Addresses["v200000"] {
-			t.Error("the last one is not known")
-		}
+		testenv.Linear(t, 10000, func(n int) func() {
+			stmts := []taint.Statement{{Line: 1, Assigns: "v0", Address: fixedAddress, Declares: true}}
+			var src strings.Builder
+			src.WriteString("const v0 = '';\n")
+			for i := range n {
+				stmts = append(stmts, taint.Statement{Line: i + 2, Assigns: fmt.Sprintf("v%d", i+1), Address: fmt.Sprintf("v%d", i), Declares: true})
+				fmt.Fprintf(&src, "const v%d = v%d + 1;\n", i+1, i)
+			}
+			slices.Reverse(stmts)
+			last := fmt.Sprintf("v%d", n)
+			return func() {
+				units := []taint.Unit{{Stmts: stmts}}
+				attachAddresses(lexctx.LangJavaScript, units, nil, []byte(src.String()))
+				if !units[0].Addresses[last] {
+					t.Error("the last one is not known")
+				}
+			}
+		})
 	})
 }
 
