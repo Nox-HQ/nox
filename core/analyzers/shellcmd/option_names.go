@@ -114,6 +114,12 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 					binds[i] = 0
 				}
 			}
+		case parent == "for_in_statement" && n.Field == "left" && nodes[i-1].Field == "kind": // const x of xs
+			if binds[i] = p; nodes[i-1].Kind == "var" {
+				binds[i] = scope[i]
+			}
+		case parent == "catch_clause" && n.Field == "parameter":
+			binds[i] = p
 		case python && n.Field == "left" && (parent == "assignment" || parent == "for_statement"):
 			binds[i] = scope[i]
 		case n.Field == "key", n.Field == "right", n.Field == "type", n.Field == "value" && parent != "pair_pattern":
