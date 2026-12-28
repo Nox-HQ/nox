@@ -25,6 +25,7 @@ func TestRequestToASavedRow(t *testing.T) {
 		{"by position", "A.java", java(stmt + rs + read + send), 1},
 		{"in a loop", "A.java", java(stmt + rs + "while (r.next()) {\n  " + read + "  " + send + "\n}"), 1},
 		{"in a try", "A.java", java("try (var p = c.prepareStatement(\"SELECT url FROM webhook\"); var r = p.executeQuery()) {\n  String url = r.getString(\"url\");\n  " + send + "\n}"), 1},
+		{"taken before it changes", "A.java", java("String to = request.getParameter(\"url\");\nString url = to;\nto = \"https://a.example.com/\";\n" + send), 1},
 		{"at once", "A.java", java(stmt + rs + "HttpRequest.newBuilder(URI.create(r.getString(2))).build();"), 1},
 		{"by name", "A.java", java(strings.Replace(stmt, "w.url", "w.url AS target_url", 1) + rs + "String url = r.getString(\"target_url\");\n" + send), 1},
 		{"text in a variable", "A.java", java("String sql = \"SELECT id, \" +\n    \"url FROM webhook\";\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 1},
