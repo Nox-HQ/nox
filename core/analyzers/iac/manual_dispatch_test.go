@@ -47,6 +47,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"an environment that another job names", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ needs.one.outputs.t }}\n", true},
 		{"an environment that a function makes", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ format('{0}', github.sha) }}\n", true},
 		{"an environment that the last choice leaves empty", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || '' }}\n", true},
+		{"an input that chooses between two written names", "on:\n  workflow_dispatch:\n    inputs:\n      production:\n        type: boolean\n" + "permissions: write-all\n" + job + "    environment: ${{ inputs.production && 'prod' || 'staging' }}\n", false},
+		{"an input that chooses and one that names", "on:\n  workflow_dispatch:\n    inputs:\n      production:\n        type: string\n" + "permissions: write-all\n" + job + "    environment: ${{ github.ref && inputs.production || 'staging' }}\n", true},
 		{"an environment that is new for each run", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github.run_id }}\n", true},
 		{"an environment chosen by the branch", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}\n", false},
 		{"an environment that is new for each run, in brackets", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github['run_id'] }}\n", true},

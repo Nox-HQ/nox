@@ -226,8 +226,9 @@ func (wf dispatchWorkflow) isGiven(name string) bool {
 }
 
 var (
-	// comparisonRe is a value compared with a written text, testRe a function that only tests.
-	comparisonRe = regexp.MustCompile(`[\w.-]+\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*[\w.-]+`)
+	// comparisonRe is a value compared with a written text, or one that only decides whether
+	// what follows it counts (inputs.production && …); testRe is a function that only tests.
+	comparisonRe = regexp.MustCompile(`[\w.-]+\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*[\w.-]+|[\w.-]+\s*&&`)
 	testRe       = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*\)`)
 	inputValueRe = regexp.MustCompile(`(?i)\b(?:github\.event\.)?inputs\.([\w-]+)`)
 	wordRe       = regexp.MustCompile(`\w`)
