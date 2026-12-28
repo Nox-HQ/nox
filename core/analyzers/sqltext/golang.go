@@ -79,13 +79,16 @@ func (n goNames) addFile(f *ast.File) {
 	}
 }
 
-// database is the name under which goNames keeps a variable or field that is a database,
-// and nothing else of that name isn't. Only there does Query bind what comes after the
+// database is the name under which goNames keeps a variable that is a database, and nothing
+// else of that name isn't. Only there does Query bind what comes after the
 // text; what a type of the project does with it is its own.
 func database(name string) string { return "database " + name }
 
+// databaseField is that for the fields of the package's structs.
+func databaseField(name string) string { return "field " + name }
+
 // ownStruct is the name under which goNames keeps a struct of the package, if every type of
-// that name is one.
+// that name is one, and none takes over the fields of another type.
 func ownStruct(name string) string { return "struct " + name }
 
 var (
@@ -125,15 +128,21 @@ func (n goNames) addDatabases(packages map[string]bool, vars varTypes, node ast.
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.TypeSpec:
-			s, isStruct := node.Type.(*ast.StructType)
-			if isStruct {
-				for _, f := range s.Fields.List {
-					if len(f.Names) == 0 {
-						n.add(database(embedded(f.Type)), typed(f.Type))
-					}
+			st, isStruct := node.Type.(*ast.StructType)
+			for i := 0; isStruct && i < len(st.Fields.List); i++ {
+				f := st.Fields.List[i]
+				for _, id := range f.Names {
+					n.add(databaseField(id.Name), typed(f.Type))
+				}
+				if len(f.Names) == 0 {
+					n.add(databaseField(embedded(f.Type)), typed(f.Type))
+					isStruct = typed(f.Type)
 				}
 			}
 			n.add(ownStruct(node.Name.Name), isStruct)
+			return false
+		case *ast.StructType:
+			return false // without a name: its fields are no variables
 		case *ast.Field:
 			for _, id := range node.Names {
 				n.add(database(id.Name), typed(node.Type))
@@ -227,7 +236,7 @@ func (n goNames) isDatabase(e ast.Expr, vars varTypes) bool {
 		return n[database(e.Name)]
 	case *ast.SelectorExpr:
 		id, ok := e.X.(*ast.Ident)
-		return ok && n[database(e.Sel.Name)] && n[ownStruct(vars[id.Name])]
+		return ok && n[databaseField(e.Sel.Name)] && n[ownStruct(vars[id.Name])]
 	}
 	return false
 }
