@@ -3,10 +3,10 @@ package engine
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // Nobody but the calls in its block can call a local function (#1541).
@@ -83,17 +83,17 @@ func TestLocalFunctionWithLiterals(t *testing.T) {
 
 // One text for many commands is judged once.
 func TestLocalFunctionWithManyCommands(t *testing.T) {
-	src := "class A {\n static void Check(SqliteConnection c) {\n Has(c, \"a\");\n static void Has(SqliteConnection c, string table) {\n using var cmd = c.CreateCommand();\n var sql = \"SELECT a FROM \" + table;\n" +
-		strings.Repeat(" cmd.CommandText = sql;\n", 20000) + " cmd.ExecuteScalar();\n }\n }\n}\n"
-	units := []taint.Unit{{FuncName: "Has", Line: 4}}
-	start := time.Now()
-	attachFixedCallers(lexctx.LangCSharp, units, []byte(src))
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("took %v", took)
-	}
-	if !units[0].FixedCallers {
-		t.Error("not recognised")
-	}
+	testenv.Linear(t, 4000, func(n int) func() {
+		src := []byte("class A {\n static void Check(SqliteConnection c) {\n Has(c, \"a\");\n static void Has(SqliteConnection c, string table) {\n using var cmd = c.CreateCommand();\n var sql = \"SELECT a FROM \" + table;\n" +
+			strings.Repeat(" cmd.CommandText = sql;\n", n) + " cmd.ExecuteScalar();\n }\n }\n}\n")
+		return func() {
+			units := []taint.Unit{{FuncName: "Has", Line: 4}}
+			attachFixedCallers(lexctx.LangCSharp, units, src)
+			if !units[0].FixedCallers {
+				t.Error("not recognised")
+			}
+		}
+	})
 }
 
 // Only the function itself is judged, not another one on its line.
