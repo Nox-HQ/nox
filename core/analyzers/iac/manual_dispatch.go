@@ -211,7 +211,7 @@ func (wf dispatchWorkflow) isFreelyNamed(name []string) bool {
 
 // newEachTimeRe is a value of the run, or the branch it was started on: a name made of it
 // is that of a new environment.
-var newEachTimeRe = regexp.MustCompile(`(?i)\bgithub\s*\.\s*(?:run_id|run_number|run_attempt|sha|ref|ref_name|head_ref|actor|triggering_actor)\b\s*(==|!=|&&)?`)
+var newEachTimeRe = regexp.MustCompile(`(?i)\bgithub\s*(?:\.\s*|\[\s*')(?:run_id|run_number|run_attempt|sha|ref|ref_name|head_ref|actor|triggering_actor)\b(?:'\s*\])?\s*(==|!=|&&)?`)
 
 func isNewEachTime(name string) bool {
 	return slices.ContainsFunc(expressions(name), func(e string) bool {
@@ -286,7 +286,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 }
 
 var (
-	neededOutputRe = regexp.MustCompile(`(?i)\bneeds` + memberRe + `\s*(?:\.\s*outputs|\[\s*'outputs'\s*\])` + memberRe + `\s*(==|!=|<|>|&&)?`)
+	neededOutputRe = regexp.MustCompile(`(?i)\bneeds` + memberRe + `\s*(?:\.\s*outputs|\[\s*'outputs'\s*\])(?:` + memberRe + `|\s*(\[)[^\]]*\])\s*(==|!=|<|>|&&)?`)
 	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
 )
 
@@ -314,11 +314,15 @@ func (wf dispatchWorkflow) reached(j *yaml.Node, from []string) []string {
 		add(jobs[i], r.matrixValues(jobs[i], out[i]))
 		for _, e := range expressions(out[i]) {
 			for _, m := range neededOutputRe.FindAllStringSubmatchIndex(e, -1) {
-				if m[6] >= 0 || comparedRe.MatchString(e[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
+				if m[8] >= 0 || comparedRe.MatchString(e[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
 					continue
 				}
 				needed := wf.jobs[e[m[2]:m[3]]]
-				made := texts(mappingValue(resolved(mappingValue(needed, "outputs")), e[m[4]:m[5]]), r.read)
+				output := resolved(mappingValue(needed, "outputs")) // all of them where the name is worked out
+				if m[4] >= 0 {
+					output = mappingValue(output, e[m[4]:m[5]])
+				}
+				made := texts(output, r.read)
 				add(needed, made)
 				if slices.ContainsFunc(made, stepOutputRe.MatchString) {
 					add(needed, texts(mappingValue(needed, "steps"), r.read))

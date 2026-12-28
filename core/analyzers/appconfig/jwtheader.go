@@ -135,6 +135,12 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 					defined++
 				}
 			}
+		case *ast.RangeStmt:
+			for _, target := range []ast.Expr{v.Key, v.Value} {
+				if target != nil {
+					written[ast.Unparen(target)] = true
+				}
+			}
 		case *ast.IndexExpr:
 			if written[v] {
 				break

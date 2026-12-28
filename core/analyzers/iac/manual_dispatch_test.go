@@ -45,6 +45,7 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}-${{ inputs.target }}\n", true},
 		{"an environment that is new for each run", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github.run_id }}\n", true},
 		{"an environment chosen by the branch", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}\n", false},
+		{"an environment that is new for each run, in brackets", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github['run_id'] }}\n", true},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
@@ -140,6 +141,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      t: ${{ inputs.target }}\n    steps:\n      - run: x\n  a:\n    needs: one\n    permissions: write-all\n    environment: deploy-${{ needs.one.outputs.t }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n", true},
 		{"an input through the matrix and a variable of the job", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  one:\n    strategy:\n      matrix:\n        runner: ['${{ inputs.runner }}']\n    env:\n      RUNNER: ${{ matrix.runner }}\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ steps.p.outputs.r }}\n    steps:\n      - id: p\n        run: echo r=$RUNNER\n  a:\n    needs: one\n    runs-on: ${{ needs.one.outputs.r }}\n    steps:\n      - run: x\n", true},
+		{"an output whose name is worked out", dispatch + readOnly +
+			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      r: self-hosted\n    steps:\n      - run: x\n  a:\n    needs: one\n    runs-on: ${{ needs.one.outputs[vars.KEY] }}\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +

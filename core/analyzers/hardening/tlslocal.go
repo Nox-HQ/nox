@@ -247,6 +247,10 @@ func (fn pyFunction) callsLoopback(at int) bool {
 // isFrom reports whether callee is that function of Python's own module: by its full
 // name, or by the name an import takes from it.
 func (fn pyFunction) isFrom(callee, module, name string) bool {
+	root, _, _ := strings.Cut(callee, ".")
+	if slices.ContainsFunc(fn.uses(root), fn.isParameter) {
+		return false // what a caller hands over
+	}
 	if callee == module+"."+name {
 		return true
 	}
@@ -256,9 +260,6 @@ func (fn pyFunction) isFrom(callee, module, name string) bool {
 		from, taken = parent, last // from http import client
 	} else if callee != name {
 		return false
-	}
-	if slices.ContainsFunc(fn.uses(taken), fn.isParameter) {
-		return false // what a caller hands over
 	}
 	key := from + " " + taken
 	if known, ok := fn.imports[key]; ok {
