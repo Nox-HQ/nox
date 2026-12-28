@@ -345,6 +345,11 @@ func (o *optionNames) entrySet(i int32) (key string, ok bool) {
 	return key[1 : len(key)-1], true
 }
 
+// onlyReads are what a name or options.key may stand in, and is only read there.
+var onlyReads = wordSet("arguments argument_list spread_element dictionary_splat return_statement ternary_expression conditional_expression " +
+	"binary_expression boolean_operator comparison_operator if_statement pair array list object tuple call call_expression template_substitution " +
+	"interpolation await_expression await list_comprehension not_operator")
+
 type use int
 
 const (
@@ -357,11 +362,10 @@ const (
 func (o *optionNames) use(u int32) use {
 	n := &o.nodes[u]
 	p := o.parent(u)
-	switch o.kind(p) {
-	case "arguments", "argument_list", "spread_element", "dictionary_splat", "return_statement", "ternary_expression",
-		"conditional_expression", "binary_expression", "boolean_operator", "comparison_operator", "if_statement", "pair", "array", "list", "object",
-		"tuple", "call", "call_expression", "template_substitution", "interpolation", "await_expression", "await", "list_comprehension", "not_operator":
+	if onlyReads[o.kind(p)] {
 		return useRead
+	}
+	switch o.kind(p) {
 	case "arrow_function", "lambda":
 		return useDeclares // or its body, which sets nothing
 	case "parenthesized_expression":
@@ -384,9 +388,12 @@ func (o *optionNames) use(u int32) use {
 			if o.nodes[p].Field != "function" {
 				return useRead
 			}
-		case "delete_statement", "unary_expression", "update_expression":
-		default:
+		case "variable_declarator", "member_expression", "attribute", "subscript_expression", "subscript", "parenthesized_expression", "keyword_argument", "expression_statement":
 			return useRead
+		default: // [options.x] = v, for (options.x of v)
+			if onlyReads[o.kind(g)] {
+				return useRead
+			}
 		}
 	case "keyword_argument":
 		return useRead // its name, or a value that is handed over
