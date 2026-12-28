@@ -482,17 +482,9 @@ func builtinExpandedIaCRules() []rules.Rule {
 			remediation:  "Ensure the production environment has required reviewers, branch protection rules, and deployment gates configured in the repository settings.",
 			references:   []string{"https://cwe.mitre.org/data/definitions/693.html"},
 		},
-		{
-			id: "IAC-308", severity: findings.SeverityLow, confidence: findings.ConfidenceHigh,
-			pattern:      `(?i)workflow_dispatch:`,
-			description:  "GHA manual workflow dispatch enabled",
-			cwe:          "CWE-693",
-			keywords:     []string{"workflow_dispatch"},
-			filePatterns: ghaFilePatterns,
-			tags:         []string{"iac", "github-actions", "trigger"},
-			remediation:  "Verify that workflow_dispatch triggers are intended and that the workflow validates any user-supplied inputs to prevent injection attacks.",
-			references:   []string{"https://cwe.mitre.org/data/definitions/693.html"},
-		},
+		// IAC-308 (manual workflow dispatch enabled) retired into IAC-155, which
+		// reports the same line where a manual start can do harm. IAC-155's
+		// `retires` carries the alias that keeps waivers written against it.
 		{
 			id: "IAC-309", severity: findings.SeverityLow, confidence: findings.ConfidenceHigh,
 			pattern:      `(?i)cancel-in-progress:\s*true`,

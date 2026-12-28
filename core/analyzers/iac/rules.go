@@ -2027,22 +2027,18 @@ func builtinBaseIaCRules() []rules.Rule {
 		},
 		{
 			id: "IAC-155", severity: findings.SeverityMedium, confidence: findings.ConfidenceMedium,
-			// An absence rule, because the description is one, and because the
-			// negative lookahead it used to spell it with is not RE2 syntax:
-			// the pattern never compiled and the rule never fired.
-			//
-			// The span is the file. A `workflow_dispatch:` trigger and the
-			// `environment:` that gates it are in different places — the
-			// trigger is under `on:`, the environment on a job — so the
-			// question is whether the workflow declares one anywhere.
-			absenceAnchor:   `(?im)^[ \t]*workflow_dispatch[ \t]*:`,
-			absenceProperty: `(?im)^[ \t]*environment[ \t]*:`,
-			absenceSpan:     "file",
-			description:     "GitHub Actions manual trigger without environment approval",
-			cwe:             "CWE-284", keywords: []string{"workflow_dispatch"},
+			// The pattern finds the trigger; whether a job behind it can do
+			// harm without an approval is decided from the parsed workflow
+			// (manual_dispatch.go).
+			pattern: `(?im)(?:^[ \t]*|[{,][ \t]*)["']?\bworkflow_dispatch["']?[ \t]*:`,
+			// IAC-308 reported the same line, whatever the workflow could do
+			// (#1528). Its waivers keep counting here.
+			retires:     []rules.RetiredRule{{ID: "IAC-308", Pattern: `(?i)workflow_dispatch:`}},
+			description: "GitHub Actions manual trigger without environment approval",
+			cwe:         "CWE-284", keywords: []string{"workflow_dispatch"},
 			filePatterns: []string{"*.yml", "*.yaml"},
 			tags:         []string{"iac", "github-actions", "ci-cd"},
-			remediation:  "Require environment approval for workflow_dispatch triggers that perform sensitive operations. Use GitHub environments with required reviewers for deployment gates.",
+			remediation:  "Put the job that publishes, deploys or reads secrets behind an environment with required reviewers, or give the workflow only the permissions it needs (e.g. permissions: contents: read). Check what a manual run passes in through inputs.",
 			references:   []string{"https://cwe.mitre.org/data/definitions/284.html"},
 		},
 		{

@@ -55,6 +55,11 @@
     "pattern": "(?i)hostIPC:\\s*true"
   },
   {
+    "owner": "IAC-155",
+    "retired": "IAC-308",
+    "pattern": "(?i)workflow_dispatch:"
+  },
+  {
     "owner": "IAC-018",
     "retired": "IAC-310",
     "pattern": "(?i)continue-on-error:\\s*true"

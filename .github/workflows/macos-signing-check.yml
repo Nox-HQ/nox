@@ -16,7 +16,7 @@ name: macOS signing check
 # MACOS_* secret, before the next release depends on it.
 
 on:
-  workflow_dispatch: # nox:ignore IAC-308 -- a manual check is the point; the release environment gates each run
+  workflow_dispatch: # a manual check is the point; the release environment gates each run
 
 permissions:
   contents: read

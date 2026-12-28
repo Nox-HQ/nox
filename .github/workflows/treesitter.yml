@@ -17,7 +17,7 @@ on:
     paths:
       - 'scripts/treesitter/**'
       - 'core/treesitter/wasm/**'
-  workflow_dispatch: {} # nox:ignore IAC-308,IAC-155 -- re-proves the committed modules on demand; it publishes nothing
+  workflow_dispatch: {} # re-proves the committed modules on demand; it publishes nothing
 
 permissions:
   contents: read
