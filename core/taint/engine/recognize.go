@@ -53,6 +53,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	lhs, rhs := splitAssignment(lang, code)
 	if lhs != "" {
 		st.assigns = lhs
+		st.declares = declaresRe.MatchString(code[:max(strings.Index(code, lhs), 0)]) && !elseRe.MatchString(code)
 		st.textless = textlessBinding(lang, code)
 	}
 	exprCode := code
@@ -98,6 +99,9 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 		for _, v := range info.taintedArgVars {
 			reads[v] = struct{}{}
 		}
+		if _, twice := st.sinkArgs[calls[i].callee]; twice {
+			info.addresses, info.namedAddresses = nil, nil // it holds for one of the calls only
+		}
 		st.sinkArgs[calls[i].callee] = info
 	}
 	for r := range reads {
@@ -135,6 +139,12 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	if st.assigns != "" {
 		st.expr = exprCode
 		st.fixedHost = fixedHostRe.MatchString(ll.raw)
+		if eq := strings.IndexByte(code, '=') + 1; lhs != "" && len(code) == len(ll.raw) {
+			st.address = addressStart(lang, code[eq:], ll.raw[eq:])
+			if (lang == langJavaScript || lang == langRuby) && wraps[lang].MatchString(strings.TrimSpace(code[eq:])) {
+				st.address = "" // u.hostname = … gives it another host
+			}
+		}
 		// Read from the whole line, not the aligned RHS: the RHS is the TRIMMED
 		// code view, and a literal is blank there, so a leading or trailing
 		// literal -- the "SELECT ..." of `q = "SELECT ..." + id` -- is trimmed
@@ -144,6 +154,12 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	}
 	return st, true
 }
+
+var (
+	// declaresRe: a type or a word like let stands before the variable.
+	declaresRe = regexp.MustCompile(`[\w>\]?]\s+$`)
+	elseRe     = regexp.MustCompile(`^\W*(?:else|do)\s+\w+\s*=`)
+)
 
 // splitAssignment splits an assignment into (lhs var, rhs expr). It recognizes a
 // single top-level `=` (not `==`, `!=`, `<=`, `>=`, `:=`, or augmented ops like

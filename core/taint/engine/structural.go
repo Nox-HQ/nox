@@ -95,6 +95,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			Stmts:    stmts,
 			Params:   append([]string(nil), d.params...),
 			Guards:   guards,
+			Unset:    d.unset,
 		})
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
@@ -103,6 +104,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	attachLocalRedirects(lang, units, content)
 	attachFixedCallers(lang, units, content)
+	attachAddresses(lang, units, outerNames(lang, drafts), content)
 	return units
 }
 
@@ -145,6 +147,8 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
 		FixedHost:    d.fixedHost,
+		Address:      d.address,
+		Declares:     d.declares,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {
@@ -164,6 +168,8 @@ func toStatement(d *stmtDraft) taint.Statement {
 				PositionalVars:        copyPositional(a.positionalVars),
 				PositionalArgs:        append([]string(nil), a.positionalArgs...),
 				ArgTexts:              a.argTexts,
+				Addresses:             a.addresses,
+				NamedAddresses:        a.namedAddresses,
 				KeywordVars:           copyKeywordVars(a.keywordVars),
 				KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 				PromptRoles:           copyRoles(a.promptRoles),
@@ -530,6 +536,15 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if op, isInline := inline[v]; onlyBesidePath(&sink, info, v) || isInline && optionBesidePath(&sink, info, op.slot) {
 					continue // the name offered for a download, its type
+				}
+				if sink.VulnClass == taint.VulnSSRF {
+					slots := valueSlots
+					if !slotted {
+						slots = nil
+					}
+					if inFixedAddress(unit, info, slots, sinkValueKeyword[sink.Call], v, inline) {
+						continue // it chooses a path or a query, not the server
+					}
 				}
 				ti, isTainted := tainted[v]
 				sourceVar := v

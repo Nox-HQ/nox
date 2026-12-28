@@ -69,6 +69,11 @@ type Statement struct {
 	Text string
 	// FixedHost says that the assigned value holds the text of an address up to its path.
 	FixedHost bool
+	// Address is what the text assigned here begins with, as the address of a request:
+	// a fixed host, or a variable (see engine/address.go).
+	Address string
+	// Declares says that the statement declares the variable it assigns.
+	Declares bool
 	// Beside are the variables whose own text goes into the assigned value, outside
 	// every call that does not hand its argument on: `o.tool() + to` lists to,
 	// `o.find(to)` doesn't. Set by an extractor that carries no Expr; nil when unknown.
@@ -153,6 +158,9 @@ type SinkArgInfo struct {
 	// only of a call with another in its arguments. What cleans a value there cleans
 	// the place it stands in.
 	ArgTexts []string
+	// Addresses and NamedAddresses are the same as Statement.Address for each argument.
+	Addresses      []string
+	NamedAddresses map[string]string
 	// KeywordVars maps each keyword argument's name to the variables in its
 	// value, and KeywordArgs to the value's code-view text (literals blank):
 	// `requests.post(url=target, json=body)` gives url -> [target]. It lets a
@@ -222,6 +230,10 @@ type Unit struct {
 	// FixedCallers: nobody else can call the function, and its queries hold only literals
 	// (see engine/local_function.go).
 	FixedCallers bool
+	// Addresses are the variables that only ever hold an address with a fixed host.
+	Addresses map[string]bool
+	// Unset are the variables that are declared without a value.
+	Unset []string
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch
