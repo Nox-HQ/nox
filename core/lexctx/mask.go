@@ -30,6 +30,19 @@ func MaskNonCode(lang Lang, content []byte) []byte {
 	return out
 }
 
+// WithoutComments returns a copy of content with the comments blank and everything else,
+// the text of literals too, as it is.
+func WithoutComments(lang Lang, content []byte) []byte {
+	out := make([]byte, len(content))
+	copy(out, content)
+	for _, r := range Classify(lang, content) {
+		if r.Kind == KindComment {
+			blank(out, r.Start, r.End)
+		}
+	}
+	return out
+}
+
 // stringDelimiters returns the span of a string region's body: after a
 // leading prefix (up to two letters) and its opening quotes, before the closing
 // quotes. A continuation has neither prefix nor opening quote.
