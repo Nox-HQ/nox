@@ -12,8 +12,8 @@ func TestShellToolList(t *testing.T) {
 		name, file, src string
 		want            bool
 	}{
-		{"names that only end in run", "mod_test.go", `var siblingTools = []string{"alpha", "beta", "netrun", "gamma"}`, false},
-		{"that also beside an agent", "a.py", "from langchain import agents\ntools = [\"netrun\", \"prune\", \"trunk\"]\n", false},
+		{"names that only end in run", "mod_test.go", `var siblingTools = []string{"alpha", "beta", "dryrun", "gamma"}`, false},
+		{"that also beside an agent", "a.py", "from langchain import agents\ntools = [\"dryrun\", \"prune\", \"trunk\"]\n", false},
 		{"a list of commands without an agent", "build.py", "tools = [\"shell\", \"run_command\"]\nfor t in tools: check(t)\n", false},
 		{"User-Agent is no agent", "a.py", "h = {'User-Agent': 'x'}\ntools = [\"shell\"]\n", false},
 
@@ -27,8 +27,8 @@ func TestShellToolList(t *testing.T) {
 		{"an agent called UserAgent", "a.py", "tools = [\"shell\"]\nworker = UserAgent(tools=tools)\n", true},
 		{"litellm", "a.py", "import litellm\ntools = [\"shell\"]\n", true},
 		{"a schema in single quotes", "a.py", "tools = [{'type': 'function', 'function': {'name': 'run_command', 'parameters': {}}}]\n", true},
-		{"run_command behind netrun", "a.py", "from crewai import Crew\ntools = [\"netrun\", \"run_command\"]\n", true},
-		{"on a later line", "a.py", "from crewai import Crew\ntools = [\"netrun\",\n  \"run_command\"]\n", true},
+		{"run_command behind dryrun", "a.py", "from crewai import Crew\ntools = [\"dryrun\", \"run_command\"]\n", true},
+		{"on a later line", "a.py", "from crewai import Crew\ntools = [\"dryrun\",\n  \"run_command\"]\n", true},
 		{"powershell", "a.py", "import openai\ntools = [\"powershell\"]\n", true},
 		{"execute_code", "a.py", "import anthropic\ntools = [\"execute_code\"]\n", true},
 		{"a tool's class", "a.py", "tools = [ShellTool()]\n", true},

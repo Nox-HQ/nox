@@ -11,7 +11,7 @@ import (
 
 // AI-031's pattern finds a list assigned to a name that ends in "tools" or
 // "functions" and one of its words somewhere on the line, also as the end of
-// another word: "netrun" ends in "run" (#1530). Two things make such a list an
+// another word: "dryrun" ends in "run" (#1530). Two things make such a list an
 // agent's tools:
 //
 //   - a word stands by itself or is a whole part of a name: run_command,
