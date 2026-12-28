@@ -3,9 +3,9 @@ package sqltext
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A Go variable that only ever gets fixed text is fixed text (#1559).
@@ -158,13 +158,10 @@ func TestGoVariableOfFixedText(t *testing.T) {
 		}
 	})
 	t.Run("a deep value", func(t *testing.T) {
-		const n = 5000
-		src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\nvar c0" + strings.Repeat(", c", n) + " = " + strings.Repeat("``, ", n) + strings.Repeat("- ", n) + "1\n" + query + "}\n"
-		start := time.Now()
-		ScanFile("a.go", lexctx.LangGo, []byte(src))
-		if took := time.Since(start); took > time.Second {
-			t.Errorf("took %v", took)
-		}
+		testenv.Linear(t, 1000, func(n int) func() {
+			src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\nvar c0" + strings.Repeat(", c", n) + " = " + strings.Repeat("``, ", n) + strings.Repeat("- ", n) + "1\n" + query + "}\n"
+			return func() { ScanFile("a.go", lexctx.LangGo, []byte(src)) }
+		})
 	})
 	t.Run("another package named fmt", func(t *testing.T) {
 		src := "package shop\n\nimport (\n\t\"database/sql\"\n\tfmt \"example.com/x\"\n)\n\nfunc run(db *sql.DB, shop string) {\nmore := `a`\ndb.Query(fmt.Sprintf(\"SELECT id FROM orders WHERE %s = ?\", more), shop)\n}\n"
@@ -173,46 +170,43 @@ func TestGoVariableOfFixedText(t *testing.T) {
 		}
 	})
 	t.Run("many queries", func(t *testing.T) { // the variable is read once
-		src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\n" + strings.Repeat("more = ` AND a = 1`\n", 4000) + strings.Repeat(query, 4000) + "}\n"
-		c := newGoConstants([]byte(src), func(string) goNames { return nil })
-		start := time.Now()
-		for i := range 4000 {
-			if !c.only([]string{"more"}, 4007+i, 4007+i) {
-				t.Fatalf("query %d is not fixed", i)
+		testenv.Linear(t, 1000, func(n int) func() {
+			src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\n" + strings.Repeat("more = ` AND a = 1`\n", n) + strings.Repeat(query, n) + "}\n"
+			return func() {
+				c := newGoConstants([]byte(src), func(string) goNames { return nil })
+				for i := range n {
+					if !c.only([]string{"more"}, 7+n+i, 7+n+i) {
+						t.Fatalf("query %d is not fixed", i)
+					}
+				}
 			}
-		}
-		if took := time.Since(start); took > 2*time.Second {
-			t.Errorf("took %v", took)
-		}
+		})
 	})
 	t.Run("many constants", func(t *testing.T) { // the list is read once
-		const n = 20000
-		src := "package shop\n\nconst c0" + strings.Repeat(", c", n) + " = ``" + strings.Repeat(", ``", n) + "\n"
-		start := time.Now()
-		newGoConstants([]byte(src), func(string) goNames { return nil })
-		if took := time.Since(start); took > 2*time.Second {
-			t.Errorf("took %v", took)
-		}
+		testenv.Linear(t, 5000, func(n int) func() {
+			src := "package shop\n\nconst c0" + strings.Repeat(", c", n) + " = ``" + strings.Repeat(", ``", n) + "\n"
+			return func() { newGoConstants([]byte(src), func(string) goNames { return nil }) }
+		})
 	})
 	t.Run("many blocks", func(t *testing.T) { // the place of a name is searched, not walked to
-		src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\n" + strings.Repeat("{\nx := ``\n_ = x\nmore = x\n}\n", 30000) + query + "}\n"
-		start := time.Now()
-		if got := ScanFile("a.go", lexctx.LangGo, []byte(src)); len(got) != 0 {
-			t.Errorf("%d findings, want none", len(got))
-		}
-		if took := time.Since(start); took > 3*time.Second {
-			t.Errorf("took %v", took)
-		}
+		testenv.Linear(t, 5000, func(n int) func() {
+			src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\n" + strings.Repeat("{\nx := ``\n_ = x\nmore = x\n}\n", n) + query + "}\n"
+			return func() {
+				if got := ScanFile("a.go", lexctx.LangGo, []byte(src)); len(got) != 0 {
+					t.Errorf("%d findings, want none", len(got))
+				}
+			}
+		})
 	})
 	t.Run("a long sum", func(t *testing.T) {
-		src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\nmore = more" + strings.Repeat(" + more", 50000) + "\n" + query + "}\n"
-		start := time.Now()
-		if got := ScanFile("a.go", lexctx.LangGo, []byte(src)); len(got) != 0 {
-			t.Errorf("%d findings, want none", len(got))
-		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("took %v", took)
-		}
+		testenv.Linear(t, 10000, func(n int) func() {
+			src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\nmore = more" + strings.Repeat(" + more", n) + "\n" + query + "}\n"
+			return func() {
+				if got := ScanFile("a.go", lexctx.LangGo, []byte(src)); len(got) != 0 {
+					t.Errorf("%d findings, want none", len(got))
+				}
+			}
+		})
 	})
 	t.Run("many variables", func(t *testing.T) { // each is read once
 		src := "package shop\n\nimport \"database/sql\"\n\nfunc run(db *sql.DB, shop string) {\nmore := ``\n" + strings.Repeat("more = more + more + more\n", 20000) + query + "}\n"
