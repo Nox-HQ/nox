@@ -143,7 +143,7 @@ func fillsIn(expr string) bool {
 	last := 0          // behind the last sign that is no space
 	for i := range len(expr) {
 		switch b := expr[i]; b {
-		case ' ', '\t', '\r', '\n':
+		case ' ', '\t', '\r', '\n', '\\': // the last one goes on in the next line
 			continue
 		case '(':
 			numbers = append(numbers, wholeNumberRe.MatchString(expr[max(0, last-16):last]))
@@ -185,6 +185,9 @@ func (c code) makesCharacter(from, to int) bool {
 // shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
 var shiftRe = regexp.MustCompile(`(?:<<\s*\d+\s*)+(?:[;)}\],\n]|$)`)
 
+// rubyPercent is a text written as %(…) or %Q{…}.
+var rubyPercent = regexp.MustCompile(`%[Qq]?[(\[{<|!/]`)
+
 // quoted reports whether one of the places found in the command stands in quotes of the
 // shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
 // quotes around the value are plain text, so $(…) in it runs.
@@ -192,6 +195,10 @@ func (c code) quoted(from, to int, found [][]int) bool {
 	if len(found) == 0 {
 		return false
 	}
+	if c.lang == lexctx.LangRuby && rubyPercent.MatchString(c.text[from:to]) && strings.ContainsAny(c.text[from:to], "'\"`") {
+		return true // which quotes are the shell's in %(…) is not read
+	}
+	masked := []byte(c.mask[from:to])
 	var literal byte // the sign that closes the text of the program
 	signs := 1       // and how many of them do
 	var q quoting
@@ -219,8 +226,8 @@ func (c code) quoted(from, to int, found [][]int) bool {
 			}
 			end++
 		case b == '{' && c.mask[i] == '{': // a value filled in
-			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
-				end += closes
+			if closes := matchClose(masked, i-from); closes > 0 {
+				end = from + closes
 			}
 		case b == literal && (signs == 1 || strings.HasPrefix(c.text[i:to], strings.Repeat(string(b), 3))):
 			literal, end = 0, i+signs-1
@@ -512,7 +519,7 @@ func (c code) conversionBinding(start, end int, b []int, name string) bool {
 		return false // goes on below
 	}
 	names, converted := c.unconverted(start+from, start+from+len(value))
-	c.escapes[name] = escapeRe.MatchString(value) || c.shellQuote && escapePyRe.MatchString(value)
+	c.escapes[name] = c.escapes[name] || escapeRe.MatchString(value) || c.shellQuote && escapePyRe.MatchString(value)
 	return converted && len(names) == 0
 }
 

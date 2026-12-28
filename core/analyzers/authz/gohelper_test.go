@@ -72,6 +72,8 @@ func guarded(w http.ResponseWriter, r *http.Request) {
 			[]string{"PUT /a a/a.go:11", "GET /a a/a.go:11"}, nil},
 		"a server that has another one": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\ntype server struct{ mux *httputil.ReverseProxy }\n\nfunc (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\ts.mux.ServeHTTP(w, r)\n}\n\nfunc main() {\n\thttp.ListenAndServe(\":80\", &server{})\n}\n"},
 			[]string{"ALL / a/a.go:12"}, nil},
+		"another Get": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\ntype server struct{ mux *http.ServeMux }\n\nfunc (s *server) Get(path string, h http.HandlerFunc) {\n\ts.mux.HandleFunc(\"GET \"+path, h)\n}\n\nfunc main() {\n\ts := &server{mux: http.NewServeMux()}\n\ts.Get(\"/a\", func(w http.ResponseWriter, r *http.Request) { use(r.URL.Query().Get(\"id\"), r.Header.Get(name)) })\n\thttp.ListenAndServe(\":80\", s.mux)\n}\n"},
+			[]string{"GET /a a/a.go:13"}, nil},
 		"handed on in a return": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc add(mux *http.ServeMux, method, path string) error {\n\tmux.HandleFunc(method+\" \"+path, nil)\n\treturn nil\n}\n\nfunc read(mux *http.ServeMux, path string) error {\n\treturn add(mux, \"GET\", path)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\tread(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
 			[]string{"GET /a a/a.go:16"}, nil},
 		"a server that has a router": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\ntype server struct{ mux *http.ServeMux }\n\nfunc (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {\n\ts.mux.ServeHTTP(w, r)\n}\n\nfunc main() {\n\thttp.ListenAndServe(\":80\", &server{})\n}\n"},

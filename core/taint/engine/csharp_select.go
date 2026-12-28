@@ -13,13 +13,23 @@ var (
 // dropTypeArguments blanks the type arguments between a call's name and its parenthesis. A
 // Deserialize that names its type builds no other, and is not read as a call.
 func dropTypeArguments(ll logicalLine) logicalLine {
-	for _, m := range csharpTypeArgs.FindAllStringSubmatchIndex(ll.code, -1) {
-		if strings.HasSuffix(ll.code[:m[2]], "Deserialize") || strings.HasSuffix(ll.code[:m[2]], "DeserializeObject") {
+	found := csharpTypeArgs.FindAllStringSubmatchIndex(ll.code, -1)
+	if len(found) == 0 {
+		return ll
+	}
+	code, raw := []byte(ll.code), []byte(ll.raw)
+	for _, m := range found {
+		if name := ll.code[:m[2]]; strings.HasSuffix(name, "Deserialize") || strings.HasSuffix(name, "DeserializeObject") {
 			continue
 		}
-		ll.code = blankRange(ll.code, m[2], m[3])
-		ll.raw = blankRange(ll.raw, m[2], min(m[3], len(ll.raw)))
+		for i := m[2]; i < m[3]; i++ {
+			code[i] = ' '
+			if i < len(raw) {
+				raw[i] = ' '
+			}
+		}
 	}
+	ll.code, ll.raw = string(code), string(raw)
 	return ll
 }
 

@@ -177,3 +177,11 @@ func TestJavaClientNameUsedTwice(t *testing.T) {
 		})
 	}
 }
+
+// Of two requests in one statement, the first counts as well.
+func TestTwoRequestsInAStatement(t *testing.T) {
+	src := "import org.springframework.http.RequestEntity;\nclass A {\n  void a(HttpServletRequest request) {\n    String v = request.getParameter(\"v\");\n    use(RequestEntity.get(v), RequestEntity.get(\"https://a.example/\"));\n  }\n}\n"
+	if got := analyzeRuleIDs(t, "A.java", lexctx.LangJava, src); !slices.Contains(got, "TAINT-006") {
+		t.Errorf("not reported: %v", got)
+	}
+}

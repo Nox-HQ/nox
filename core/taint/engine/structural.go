@@ -2115,6 +2115,11 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 			return false
 		}
 		return true
+	case "spring_rest_client.exchange", "spring_rest_client.execute", "spring_rest_client.put", "spring_rest_client.delete",
+		"RequestEntity.get", "RequestEntity.head", "RequestEntity.options", "RequestEntity.delete",
+		"RequestEntity.post", "RequestEntity.put", "RequestEntity.patch", "Request.Builder.url":
+		// The address comes first. Of several calls, only the last one is known.
+		return info.FirstArgTainted || info.Repeated
 	case "prepareStatement", "prepareCall", "addBatch", "executeUpdate",
 		"queryForObject", "queryForList", "queryForMap", "queryForRowSet", "batchUpdate",
 		// JPA's createNativeQuery(sql, resultClass) and JdbcTemplate.query(sql,
@@ -2129,9 +2134,6 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		"options.uri", "method.uri", "newBuilder.uri", "HttpRequest.newBuilder",
 		"getForEntity", "getForObject", "postForEntity", "postForObject", "postForLocation",
 		"patchForObject", "headForHeaders", "optionsForAllow", "restTemplate.exchange",
-		"spring_rest_client.exchange", "spring_rest_client.execute", "spring_rest_client.put", "spring_rest_client.delete",
-		"RequestEntity.get", "RequestEntity.head", "RequestEntity.options", "RequestEntity.delete",
-		"RequestEntity.post", "RequestEntity.put", "RequestEntity.patch", "Request.Builder.url",
 		"client.target", "newClient.target", "HttpClient.create", "Jsoup.connect",
 		"HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead", "build.target",
 		// Java expression languages and Handlebars: the expression or template

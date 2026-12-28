@@ -22,7 +22,7 @@ import (
 type goSite struct {
 	caller *goExec
 	args   []span
-	start  int
+	start  int // where the arguments begin
 	line   int
 }
 
@@ -96,6 +96,7 @@ func isGoString(t string) bool { return strings.TrimSpace(t) == "string" }
 // forward runs the function that c calls with the texts it is handed.
 func (e *goExec) forward(c stmtCall) {
 	fn, p := e.ix.resolve(e.pkg, e.file, c.callee)
+	byName := false // some method of that name, whatever it is called on
 	if parts := strings.Split(c.callee, "."); len(parts) > 1 && e.file.imports[parts[0]] == "" {
 		var segs []seg
 		for _, name := range parts[:len(parts)-1] {
@@ -103,6 +104,8 @@ func (e *goExec) forward(c stmtCall) {
 		}
 		if q, typ, known := e.chainType(segs); known && q != nil {
 			fn, p = q.method(typ, parts[len(parts)-1]), q
+		} else {
+			byName = true
 		}
 	}
 	if fn == nil || fn == e.fn || e.depth >= 8 || !fn.takesPath || fn.builder {
@@ -113,10 +116,23 @@ func (e *goExec) forward(c stmtCall) {
 		e.ix.unreadAt = append(e.ix.unreadAt, e.place(lineAt(e.file.lineStarts, c.start)))
 		return
 	}
+	if byName && !hasPath(texts) { // c.Get("user")
+		return
+	}
 	x := newGoExec(e.ix, p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
 	x.site, x.texts = site, texts
 	x.region(fn.body.start, fn.body.end)
 	x.finish()
+}
+
+// hasPath reports whether one of the texts holds a path.
+func hasPath(texts map[string]string) bool {
+	for _, text := range texts {
+		if strings.Contains(text, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 // run runs a function that builds or gets routers, with the texts it is handed if it may
@@ -146,7 +162,7 @@ func (e *goExec) handing(fn *goFunc, list span, start int) (site *goSite, texts 
 			texts[name] = text
 		}
 	}
-	return &goSite{caller: e, args: args, start: start, line: lineAt(e.file.lineStarts, start)}, texts
+	return &goSite{caller: e, args: args, start: list.start, line: lineAt(e.file.lineStarts, start)}, texts
 }
 
 // place is where a registration that depends on the call is written: the call.

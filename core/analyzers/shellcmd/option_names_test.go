@@ -202,6 +202,19 @@ func TestManyOptions(t *testing.T) {
 	}
 }
 
+// What one call finds out too far away says nothing about a nearer one.
+func TestNearerSpread(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("const o0 = { shell: true };\n")
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&b, "const o%d = { ...o%d };\n", i, i-1)
+	}
+	src := b.String() + "spawn('ls ' + x, [], o40);\nspawn('ls ' + x, [], o20);\n"
+	if got := ScanFile("a.js", lexctx.LangJavaScript, []byte(src)); len(got) != 1 {
+		t.Errorf("%d findings, want the second call", len(got))
+	}
+}
+
 // Objects that spread one another are followed so far and no further.
 func TestManySpreads(t *testing.T) {
 	for n, want := range map[int]bool{3: true, 20000: false} {

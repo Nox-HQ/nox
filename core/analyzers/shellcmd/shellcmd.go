@@ -202,7 +202,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	decls := declared{text: text, mask: mask}
 	seen := map[int]bool{}
 	names := sync.OnceValue(func() *optionNames { return newOptionNames(path, lang, text) })
-	known := map[int]bool{}
+	known := map[int]spreadAnswer{}
 	held := func(name string, at int) (string, int, bool) { return names().lookup(name, at) }
 	var out []findings.Finding
 	for _, sp := range specs {

@@ -26,8 +26,17 @@ type options struct {
 	at   int
 	held func(name string, at int) (object string, start int, ok bool)
 	// known holds the answers so far, by where the object is set.
-	known map[int]bool
+	known map[int]spreadAnswer
 	depth int // how many objects lead here
+	// cut is set when that was too many to go on.
+	cut *bool
+}
+
+// spreadAnswer says whether an object switches the shell on. A no that was cut short at a
+// depth holds from there on only.
+type spreadAnswer struct {
+	on    bool
+	cutAt int // 0 if it was not
 }
 
 // maxSpreads is how many objects are followed that spread another one.
@@ -41,17 +50,26 @@ func (o options) named(name string) bool {
 	}
 	name = strings.TrimSpace(name)
 	o.depth++
-	if o.held == nil || o.depth > maxSpreads || !isName(name) {
+	if o.held == nil || !isName(name) {
+		return false
+	}
+	if o.cut == nil {
+		o.cut = new(bool)
+	}
+	if o.depth > maxSpreads {
+		*o.cut = true
 		return false
 	}
 	object, start, ok := o.held(name, o.at)
 	if !ok {
 		return false
 	}
-	if on, seen := o.known[start]; seen {
-		return on
+	if a, seen := o.known[start]; seen && (a.cutAt == 0 || o.depth >= a.cutAt) {
+		*o.cut = *o.cut || a.cutAt > 0
+		return a.on
 	}
-	known := start
+	known, before := start, *o.cut
+	*o.cut = false
 	o.at = start // what it spreads was set above it
 	on := false
 	if o.lang == lexctx.LangPython {
@@ -60,8 +78,13 @@ func (o options) named(name string) bool {
 		on, _ = o.jsObject(object)
 	}
 	if o.known != nil {
-		o.known[known] = on
+		a := spreadAnswer{on: on}
+		if *o.cut && !on {
+			a.cutAt = o.depth
+		}
+		o.known[known] = a
 	}
+	*o.cut = *o.cut || before
 	return on
 }
 
