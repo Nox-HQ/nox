@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox-core/degrade"
-
 	"github.com/nox-hq/nox/core/image"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/vex"
 )
 
@@ -174,6 +174,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" {
 			continue
 		}
+		workcount.Add(workcount.UseScan, 1+len(p.Depends)+len(p.InstallIf))
 		with := func(d string) (int, bool) {
 			j, ok := exactly[d]
 			return j, ok && apks[j].Origin == p.Origin
@@ -242,6 +243,7 @@ type askedPackage struct {
 // what the last one does, with no other constraint on it in between. The same constraint
 // again changes nothing.
 func (st stageSteps) firstAsks() map[string]int {
+	workcount.Add(workcount.UseScan, len(st.floors))
 	first, before := map[string]int{}, map[string]aptPin{}
 	for _, f := range st.floors {
 		if b, ok := before[f.binary]; !ok || b.op != f.op || b.version != f.version {
@@ -260,6 +262,7 @@ func canHold(spec string) bool {
 // holding are the packages that an apk add, or a line of the image's world file, can keep
 // at an older version.
 func (st stageSteps) holding(world []string) map[string]bool {
+	workcount.Add(workcount.UseScan, len(st.apkNames)+len(world))
 	held := map[string]bool{}
 	for _, p := range st.apkNames {
 		held[p.name] = held[p.name] || p.held

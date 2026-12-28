@@ -4,9 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox-core/degrade"
 	"github.com/nox-hq/nox/core/discovery"
@@ -287,12 +287,14 @@ func TestAWordOverLines(t *testing.T) {
 		}
 	}
 	const n = 200_000
-	start := time.Now()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	ins, _ = readDockerfileInstructions([]byte("RUN x\\\n" + strings.Repeat("x\\\n", n) + "x\n"))
 	if len(ins) != 1 || len(ins[0].segs) != 1 || len(ins[0].segs[0].text) != n+2 {
 		t.Errorf("not one word: %d parts", len(ins[0].segs))
 	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %v", took)
+	runtime.ReadMemStats(&after)
+	if copied := after.TotalAlloc - before.TotalAlloc; copied > 1<<30 { // joined again for each line, it is 40 GB
+		t.Errorf("%d MB written for a text of %d lines", copied>>20, n)
 	}
 }

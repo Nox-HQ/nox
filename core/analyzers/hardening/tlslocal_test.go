@@ -3,7 +3,8 @@ package hardening
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // #1519: a connection to 127.0.0.1 never leaves the machine, so nobody on the
@@ -126,7 +127,7 @@ func localCall(constructor string) string {
 func TestManySettingsOfOneContextAreReadOnce(t *testing.T) {
 	code := "import ssl\nfrom urllib.request import urlopen\n\ndef f():\n ctx = ssl.create_default_context()\n url = \"https://127.0.0.1\"\n" +
 		strings.Repeat(" ctx.check_hostname=False\n urlopen(url,context=ctx)\n", 300)
-	start := time.Now()
+	stop := workcount.Start()
 	f := pyFile{content: []byte(code), code: code}
 	for at := 0; ; at++ {
 		i := strings.Index(code[at:], "ctx.check_hostname")
@@ -138,7 +139,8 @@ func TestManySettingsOfOneContextAreReadOnce(t *testing.T) {
 			t.Fatalf("the setting at %d is not local", at)
 		}
 	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("took %v", took)
+	// Each use looks back through the function a few times; for each setting it would be billions.
+	if work := stop()[workcount.UseScan]; work == 0 || work > int64(10*600*len(code)) {
+		t.Errorf("read %d bytes of a function of %d", work, len(code))
 	}
 }

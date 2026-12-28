@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // #1528: a manual trigger is a finding where a job behind it can do harm
@@ -330,7 +331,7 @@ func TestManyJobsThatShareTheirParts(t *testing.T) {
 			fmt.Fprintf(&jobs, "  j%d:\n%s", i, c.others)
 		}
 		src := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  first:\n" + c.first + list(c.systems) + jobs.String()
-		start := time.Now()
+		stop := workcount.Start()
 		wf, ok := readDispatchWorkflow([]byte(src))
 		if ok {
 			if job, why := wf.unapprovedHarm(); why != "" {
@@ -340,8 +341,8 @@ func TestManyJobsThatShareTheirParts(t *testing.T) {
 		if ok != c.read {
 			t.Errorf("%s: read = %v, want %v", c.name, ok, c.read)
 		}
-		if took := time.Since(start); took > 10*time.Second {
-			t.Errorf("%s: took %v", c.name, took)
+		if work := stop()[workcount.Rescan]; work > maxDispatchText+int64(len(src)) {
+			t.Errorf("%s: read %d bytes of a file of %d", c.name, work, len(src))
 		}
 	}
 	var options, users strings.Builder

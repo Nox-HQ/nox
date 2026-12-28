@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/rules/structural"
 	"gopkg.in/yaml.v3"
 )
@@ -557,6 +558,7 @@ func readsSecret(n *yaml.Node, read map[*yaml.Node]bool) bool {
 		return false
 	}
 	read[n] = true
+	workcount.Add(workcount.Rescan, 1+len(n.Value))
 	if n.Kind == yaml.AliasNode {
 		return readsSecret(n.Alias, read)
 	}
@@ -664,6 +666,7 @@ func texts(n *yaml.Node, read map[*yaml.Node]bool) []string {
 		return nil
 	}
 	read[n] = true
+	workcount.Add(workcount.Rescan, 1+len(n.Value))
 	var out []string
 	if s := scalar(n); s != "" {
 		out = append(out, s)

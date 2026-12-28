@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -142,6 +143,7 @@ type pyFunction struct {
 // uses returns where name stands as a word in the function's code. Text in a
 // string does not count; a name in an f-string's braces does.
 func (fn pyFunction) uses(name string) []int {
+	workcount.Add(workcount.UseScan, fn.end-fn.start)
 	var out []int
 	for at := fn.start; ; {
 		i := strings.Index(fn.code[at:fn.end], name)
@@ -346,6 +348,7 @@ func (fn pyFunction) meansOnly(root, from, name string) bool {
 // openBracket is the round bracket that at stands in, or -1.
 func (fn pyFunction) openBracket(at int) int {
 	depth := 0
+	workcount.Add(workcount.UseScan, at-fn.start)
 	for i := at - 1; i >= fn.start; i-- {
 		if lexctx.KindAt(fn.regions, i) != lexctx.KindCode {
 			continue

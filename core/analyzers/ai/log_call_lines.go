@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/rules"
 )
@@ -115,9 +116,11 @@ func joinLogCalls(regions []lexctx.Region, content []byte) ([]byte, []span) {
 		}
 		closing := matchingCloseParen(regions, content, open)
 		if closing < 0 {
+			workcount.Add(workcount.Rescan, min(maxLogCallScan, len(content)-open))
 			past = open + maxLogCallScan // a call too long to read, or none
 			continue
 		}
+		workcount.Add(workcount.Rescan, closing-open)
 		past = closing
 		if bytes.IndexByte(content[open:closing], '\n') < 0 {
 			continue

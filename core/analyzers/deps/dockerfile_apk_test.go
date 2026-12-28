@@ -6,12 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox-core/degrade"
-
 	"github.com/nox-hq/nox-core/vulnsource"
 	"github.com/nox-hq/nox/core/image"
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // The packages of alpine:3.25 that busybox and openssl are installed as.
@@ -233,7 +232,7 @@ func TestAnApkFloorSaysWhatItLeaves(t *testing.T) {
 }
 
 // Many packages of one source, each named and half of them with a floor, are read in one
-// pass: comparing each with each and with every name takes minutes.
+// pass: comparing each with each and with every name is millions of steps.
 func TestManyApkFloorsAreReadOnce(t *testing.T) {
 	const n = 3000
 	var db, add, world strings.Builder
@@ -244,9 +243,9 @@ func TestManyApkFloorsAreReadOnce(t *testing.T) {
 			fmt.Fprintf(&add, " 'part%d>=2.0-r0'", i)
 		}
 	}
-	start := time.Now()
+	stop := workcount.Start()
 	scanAlpine(t, db.String()+"\nworld:"+world.String(), "RUN apk add"+add.String())
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("took %v", took)
+	if work := stop()[workcount.UseScan]; work == 0 || work > 10*n {
+		t.Errorf("%d names compared for %d packages", work, n)
 	}
 }

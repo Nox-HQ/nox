@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
@@ -224,11 +224,9 @@ func TestALogCallOverLinesIsReportedOnce(t *testing.T) {
 // Many calls that never close cost no more than the text is long.
 func TestUnclosedLogCallsAreNotReadAgainAndAgain(t *testing.T) {
 	src := []byte("prompt = 1\n" + strings.Repeat("print(\n", 150_000))
-	start := time.Now()
-	if _, err := NewAnalyzer().logCallsOverLines("a.py", lexctx.LangPython, src); err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Errorf("took %s", d)
+	stop := workcount.Start()
+	_, err := NewAnalyzer().logCallsOverLines("a.py", lexctx.LangPython, src)
+	if work := stop()[workcount.Rescan]; err != nil || work > 2*int64(len(src)) {
+		t.Errorf("read %d bytes of a text of %d, %v", work, len(src), err)
 	}
 }
