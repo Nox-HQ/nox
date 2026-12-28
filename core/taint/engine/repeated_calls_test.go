@@ -46,9 +46,20 @@ func TestHarmlessCallBehindAnother(t *testing.T) {
 func TestManyArgumentsForOneParameter(t *testing.T) {
 	testenv.Linear(t, 2000, func(n int) func() {
 		info := taint.SinkArgInfo{}
+		info.PositionalArgs, info.PositionalVars = []string{"a"}, [][]string{nil}
 		for range n {
 			info.PositionalArgs, info.PositionalVars = append(info.PositionalArgs, "s: v"), append(info.PositionalVars, []string{"v"})
 		}
 		return func() { byParameter("csharp", info, &funcSummary{params: []string{"s"}}) }
 	})
+}
+
+// What cleans one argument says nothing about another that is given by name.
+func TestCleanArgumentBesideANamedOne(t *testing.T) {
+	src := "<?php\nfunction asks($a, $b) {\n  system($b);\n}\nfunction h() {\n  $v = $_GET[\"v\"];\n  asks(b: CALL, a: escapeshellarg($v));\n}\n"
+	for value, want := range map[string]bool{"$v": true, "escapeshellarg($v)": false} {
+		if got := slices.Contains(analyzeRuleIDs(t, "a.php", lexctx.LangPHP, strings.Replace(src, "CALL", value, 1)), "TAINT-002"); got != want {
+			t.Errorf("%s: reported = %v, want %v", value, got, want)
+		}
+	}
 }

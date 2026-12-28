@@ -62,7 +62,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		if trimmed == "" {
 			continue
 		}
-		ends = ll.ended || strings.Contains(trimmed, ";")
+		ends = ll.ended || strings.HasSuffix(trimmed, ";")
 		before := depth
 		depthHere := before - (len(trimmed) - len(strings.TrimLeft(trimmed, "}")))
 		jb.enter(depthHere)
@@ -73,7 +73,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		// carry its opening `{` on the same line (K&R vs Allman brace style); the
 		// body's `{` is counted by braceDelta whichever line it lands on. A
 		// `return ...;` line is never a header (`return new Foo(x)`).
-		if attrs, member := declared.member(trimmed, depthHere); member != "" && !strings.HasPrefix(member, "return") {
+		if attrs, member := declared.member(trimmed, depthHere, ends); member != "" && !strings.HasPrefix(member, "return") {
 			header, body, isExpression := csharpExpressionBody(member)
 			if !isExpression {
 				header = member

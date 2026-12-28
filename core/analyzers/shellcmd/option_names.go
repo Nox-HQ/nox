@@ -195,7 +195,7 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 				hidden[f] = true
 				continue
 			}
-			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" || o.kind(o.parent(u)) == "for_in_statement" && !strings.HasPrefix(o.text[o.nodes[o.parent(u)].Start:o.nodes[u].Start], "for (var") {
+			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" || o.kind(o.parent(u)) == "for_in_statement" && !loopVar.MatchString(o.text[o.nodes[o.parent(u)].Start:o.nodes[u].Start]) {
 				s.blocks[o.block(u)] = true
 			} else {
 				s.vars = append(s.vars, u)
@@ -474,7 +474,7 @@ func (o *optionNames) use(u int32) use {
 				return useRead
 			}
 		}
-	case "keyword_argument":
+	case "keyword_argument", "global_statement", "nonlocal_statement":
 		return useRead // its name, or a value that is handed over
 	case "variable_declarator":
 		if n.Field == "name" {
@@ -518,6 +518,9 @@ func (o *optionNames) use(u int32) use {
 	return useOther
 }
 
+// loopVar is one whose variable belongs to the function.
+var loopVar = regexp.MustCompile(`^for\s*(?:await\s*)?\(\s*var\b`)
+
 // loopDeclares is a loop with a variable of its own.
 var loopDeclares = regexp.MustCompile(`^for\s*(?:await\s*)?\(\s*(?:const|let|var)\b`)
 
@@ -539,6 +542,8 @@ func (o *optionNames) parameter(u int32) use {
 				return useDeclares
 			}
 			return useOther
+		case k == "variable_declarator" && o.nodes[i].Field == "name": // const { options } = b
+			return useDeclares
 		case k == "function_type", k == "constructor_type", k == "call_signature", k == "method_signature":
 			return useRead // a name in a type
 		case k == "statement_block", k == "block":

@@ -66,6 +66,7 @@ func TestCSharpActionParameters(t *testing.T) {
 		"behind one without a body":  {controller("public abstract string A(string e);\npublic IActionResult X(string d) => Ok(File.ReadAllText(d));\n"), true},
 		"behind one on its own line": {controller("public string A(string e) { return e; }\npublic IActionResult X(string d) => Ok(File.ReadAllText(d));\n"), true},
 		"a field behind a short one": {controller("public string A(string e) => e;\nprivate string f = File.ReadAllText(d);\n"), false},
+		"a lambda with a block":      {controller("public IActionResult X(string d) => items\n    .Select(i => { return i; })\n    .Read(File.ReadAllText(d));\n"), true},
 		"behind two functions":       {controller("public IActionResult X(string d)\n{\n    int A(int a) {\n        int B(int b) => b;\n        return B(a);\n    }\n    return Ok(File.ReadAllText(d));\n}\n"), true},
 		"a list of it":               {controller("public IActionResult X(IList<string> d)\n{\n    return Ok(File.ReadAllText(d[0]));\n}\n"), true},
 		"body on the next line":      {controller("public IActionResult X(string d)\n    => Ok(File.ReadAllText(d));\n"), true},
@@ -281,5 +282,21 @@ func TestCSharpCacheIsNoRequest(t *testing.T) {
 		if got := csharpRule(t, src, "TAINT-006"); got != want {
 			t.Errorf("%s: reported = %v, want %v", call, got, want)
 		}
+	}
+}
+
+// What stands before a controller without a body of its own ends there.
+func TestCSharpControllerBehindARecord(t *testing.T) {
+	src := "public record Dto(string Name);\n[ApiController]\npublic class Files\n{\n    public string X(string d)\n    {\n        return File.ReadAllText(d);\n    }\n}\n"
+	if !csharpRule(t, src, "TAINT-004") {
+		t.Error("not reported")
+	}
+}
+
+// Of two calls in one statement, neither is lost.
+func TestCSharpTwoRequests(t *testing.T) {
+	src := "public class A : Controller\n{\n    public async Task X(string d)\n    {\n        await Task.WhenAll(client.PostAsync(d, body), client.PostAsync(\"https://a.example/\", \"b\"));\n    }\n}\n"
+	if !csharpRule(t, src, "TAINT-006") {
+		t.Error("not reported")
 	}
 }

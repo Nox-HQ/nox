@@ -161,7 +161,7 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 		slices.SortStableFunc(all, func(a, b nameScope) int { return cmp.Compare(a.from, b.from) })
 		for i := range all {
 			up := i - 1
-			for up >= 0 && all[up].to < all[i].to {
+			for up >= 0 && (all[up].to < all[i].to || all[up].to == all[i].to && all[up].field == all[i].field) {
 				up = all[up].up
 			}
 			all[i].up = up

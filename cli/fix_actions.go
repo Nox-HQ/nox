@@ -468,6 +468,9 @@ func realPath(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if path != "" && os.IsPathSeparator(path[0]) { // on Windows, \repo is on the current drive
+			return filepath.EvalSymlinks(filepath.VolumeName(dir) + path)
+		}
 		if dir, err = filepath.EvalSymlinks(dir); err != nil {
 			return "", err
 		}

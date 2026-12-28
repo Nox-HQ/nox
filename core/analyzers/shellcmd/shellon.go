@@ -27,7 +27,11 @@ type options struct {
 	held func(name string, at int) (object string, start int, ok bool)
 	// known holds the answers so far, by where the object is set.
 	known map[int]bool
+	depth int // how many objects lead here
 }
+
+// maxSpreads is how many objects are followed that spread another one.
+const maxSpreads = 32
 
 // named reports whether the options kept under a name switch the shell on. Only a yes
 // counts: what else might have changed them is too much to know for a no.
@@ -36,7 +40,8 @@ func (o options) named(name string) bool {
 		name = string(lexctx.WithoutComments(lexctx.LangJavaScript, []byte(name)))
 	}
 	name = strings.TrimSpace(name)
-	if o.held == nil || !isName(name) {
+	o.depth++
+	if o.held == nil || o.depth > maxSpreads || !isName(name) {
 		return false
 	}
 	object, start, ok := o.held(name, o.at)

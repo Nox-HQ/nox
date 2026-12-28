@@ -463,7 +463,9 @@ func (e *StructuralEngine) forwardPass(
 					valueSlot++ // behind the client
 					valueSlots[0] = valueSlot
 				}
-				if !info.Repeated { // where the value stands by its name, and where it would without one
+				if info.Repeated {
+					slotted = false // the slot is known for the last call only
+				} else { // where the value stands by its name, and where it would without one
 					valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
 					valueSlots = append(valueSlots, valueSlot)
 				}
@@ -837,8 +839,17 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 		if !ok {
 			continue
 		}
-		named := info.KeywordArgs
-		info = byParameter(lang, info, sum)
+		flows, ways := e.argumentFlows(lang, unit, st, tainted, sum, info)
+		out, chains = append(out, flows...), append(chains, ways...)
+	}
+	return out, chains
+}
+
+// argumentFlows are the flows through one call of a helper.
+func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, sum *funcSummary, call taint.SinkArgInfo) ([]taint.Flow, []*sinkWay) {
+	var out []taint.Flow
+	var chains []*sinkWay
+	for _, info := range byParameter(lang, call, sum) {
 		for argIdx := range info.PositionalVars {
 			sinks, has := sum.sinksArg[argIdx]
 			if !has {
@@ -870,7 +881,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {
 						continue // the argument itself is wrapped: helper(escape(x))
 					}
-					if as.environment && handedByName(named, sum, argIdx) {
+					if as.environment && handedByName(call.KeywordArgs, sum, argIdx) {
 						continue // execute(cmd, env=os.environ.copy()): not the command
 					}
 					if op.ti.src.Kind == SourceParameter && as.chain != nil && as.chain.calls >= maxWay {
@@ -1122,35 +1133,36 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 		if !ok {
 			continue
 		}
-		info = byParameter(lang, info, sum)
 		// The result carries every tainted argument it returns. It names the first, and is
 		// clean only of what all of them are.
 		var out taintInfo
 		found := false
-		for argIdx := range info.PositionalVars {
-			if !sum.returnsTaintedIf[argIdx] {
-				continue
-			}
-			for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line) {
-				ti := cloneTaintInfo(op.ti)
-				for c, val := range sum.sanitizesClass[argIdx] {
-					ti.cleared[c] = val
-					if val {
-						delete(ti.checkedAt, c) // cleaned, not only checked
-					}
-				}
-				parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
-				if found {
-					ti = weakMerge(out, ti)
-					out.cleared, out.checkedAt = ti.cleared, ti.checkedAt
-					// The object that the client filled may be what comes back.
-					out.whole, out.parsed = out.whole || parsed, out.parsed || parsed
+		for _, info := range byParameter(lang, info, sum) {
+			for argIdx := range info.PositionalVars {
+				if !sum.returnsTaintedIf[argIdx] {
 					continue
 				}
-				via := append(append([]string(nil), op.ti.via...), sum.name)
-				via = append(via, sum.returnVia[argIdx]...)
-				out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed}
-				found = true
+				for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line) {
+					ti := cloneTaintInfo(op.ti)
+					for c, val := range sum.sanitizesClass[argIdx] {
+						ti.cleared[c] = val
+						if val {
+							delete(ti.checkedAt, c) // cleaned, not only checked
+						}
+					}
+					parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
+					if found {
+						ti = weakMerge(out, ti)
+						out.cleared, out.checkedAt = ti.cleared, ti.checkedAt
+						// The object that the client filled may be what comes back.
+						out.whole, out.parsed = out.whole || parsed, out.parsed || parsed
+						continue
+					}
+					via := append(append([]string(nil), op.ti.via...), sum.name)
+					via = append(via, sum.returnVia[argIdx]...)
+					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed}
+					found = true
+				}
 			}
 		}
 		if found {
@@ -1547,28 +1559,22 @@ var (
 	colonArg  = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
 )
 
-// byParameter returns the arguments of a call in the order of the parameters they are
-// given to: f(t=v, s="a") for `def f(s, t)`. It also stays where it was written.
-func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.SinkArgInfo {
+// byParameter returns the arguments of a call as they are written and, if some are given by
+// the name of a parameter that stands elsewhere, those once more at its place: f(t=v, s="a")
+// for `def f(s, t)`.
+func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) []taint.SinkArgInfo {
 	form := namesArguments[lang]
-	named := form != nil && (len(info.KeywordArgs) > 0 || slices.ContainsFunc(info.PositionalArgs, func(a string) bool { return form.MatchString(a) }))
-	if !named || info.Repeated || len(sum.params) == 0 {
-		return info
+	if form == nil || info.Repeated || len(sum.params) == 0 {
+		return []taint.SinkArgInfo{info}
 	}
-	vars := make([][]string, max(len(info.PositionalVars), len(sum.params)))
-	texts := make([][]string, len(vars))
+	vars, texts := make([][]string, len(sum.params)), make([][]string, len(sum.params))
+	moved := false
 	put := func(at int, v []string, a string) {
-		vars[at], texts[at] = append(vars[at], v...), append(texts[at], a)
+		vars[at], texts[at], moved = append(vars[at], v...), append(texts[at], a), true
 	}
-	for i, v := range info.PositionalVars {
-		if i >= len(info.PositionalArgs) {
-			put(i, v, "")
-			continue
-		}
-		a := info.PositionalArgs[i]
-		put(i, v, a)
+	for i, a := range info.PositionalArgs {
 		m := form.FindStringSubmatch(a)
-		if m == nil {
+		if m == nil || i >= len(info.PositionalVars) {
 			continue
 		}
 		at := slices.Index(sum.params, m[1])
@@ -1579,22 +1585,27 @@ func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.Si
 		if lang == "ruby" && strings.TrimSpace(a) == "" {
 			a = m[1] // Ruby's run(cmd:) hands over the variable cmd
 		}
+		v := info.PositionalVars[i]
 		if !containsWord(a, m[1]) { // the name is the parameter's, no variable
 			v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
 		}
 		put(at, v, a)
 	}
 	for name, value := range info.KeywordArgs { // written with =
-		if p := slices.Index(sum.params, name); p >= 0 && form == equalsArg {
-			put(p, info.KeywordVars[name], value)
+		if at := slices.Index(sum.params, name); at >= 0 && form == equalsArg {
+			put(at, info.KeywordVars[name], value)
 		}
 	}
-	args := make([]string, len(vars))
+	if !moved {
+		return []taint.SinkArgInfo{info}
+	}
+	args := make([]string, len(texts))
 	for i := range texts {
 		args[i] = strings.Join(texts[i], ", ")
 	}
-	info.PositionalVars, info.PositionalArgs = vars, args
-	return info
+	named := info
+	named.PositionalVars, named.PositionalArgs = vars, args
+	return []taint.SinkArgInfo{info, named}
 }
 
 // argOperands returns every tainted value reaching positional slot argIdx of a

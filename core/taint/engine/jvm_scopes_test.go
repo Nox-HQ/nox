@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/internal/testenv"
 )
 
@@ -34,4 +35,12 @@ func TestClassHead(t *testing.T) {
 			t.Errorf("%q: %v, want %v", head, got, want)
 		}
 	}
+}
+
+// Many declarations of a name in one block make a use behind it no slower.
+func TestManyDeclarationsOfAName(t *testing.T) {
+	testenv.Linear(t, 1000, func(n int) func() {
+		src := []byte("import org.springframework.web.client.RestTemplate;\nclass A {\n  void a() {\n" + strings.Repeat("    RestTemplate rest;\n", n) + "  }\n  void b() {\n" + strings.Repeat("    rest.put(a, b);\n", n) + "  }\n}\n")
+		return func() { ExtractUnits("A.java", lexctx.LangJava, src) }
+	})
 }

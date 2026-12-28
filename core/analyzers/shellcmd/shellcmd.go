@@ -219,7 +219,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang, m[0], held, known}) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang: lang, at: m[0], held: held, known: known}) {
 				continue
 			}
 			cmdAt := open + 1

@@ -48,6 +48,9 @@ func TestOptionsInAVariable(t *testing.T) {
 		"a loop's, before it":         {"a.js", on + "for (const options of all) use(options);\n" + call, true},
 		"a default of another":        {"a.ts", on + "function f(x: string, y = options) {\n  " + call + "}\n", true},
 		"set through a type":          {"a.ts", on + "(options as T).shell = false;\n" + call, false},
+		"python, global":              {"a.py", pyOn + "def f(x):\n    global opts\n    " + pyRun, true},
+		"taken apart elsewhere":       {"a.js", on + "function g(x) {\n  " + call + "}\nfunction h(b) {\n  const { options } = b;\n  use(options);\n}\n", true},
+		"a var in a loop":             {"a.js", on + "function g(x, all) {\n  for(var options of all) use(options);\n  " + call + "}\n", false},
 		"a loop sets it":              {"a.js", "let options = { shell: true };\nfor (options of all) use(options);\n" + call, false},
 		"given a type":                {"a.ts", on + "const y = options as T;\n" + call, true},
 		"python, gone through":        {"a.py", pyOn + "for k in opts:\n    log(k)\n" + pyRun, true},
@@ -137,7 +140,7 @@ func TestOptionsInAVariable(t *testing.T) {
 		"python, a lambda's":          {"a.py", pyOn + "f = lambda opts: " + pyRun, false},
 		"python, another lambda's":    {"a.py", pyOn + "f = lambda opts: opts\n" + pyRun, true},
 		"python, no assignment":       {"a.py", pyOn + "g(opts={'a': 1})\n" + pyRun, true},
-		"python, set by another":      {"a.py", pyOn + "def f():\n    global opts\n    opts = {}\n" + pyRun, false},
+		"python, set by another":      {"a.py", pyOn + "def f():\n    global opts\n    opts = {}\n" + pyRun, true}, // it may never be called
 		"python, another's":           {"a.py", pyOn + "def f():\n    opts = {}\n    return opts\n" + pyRun, true},
 		"python, by its key":          {"a.py", pyOn + "opts['shell'] = False\n" + pyRun, false},
 		"python, updated":             {"a.py", pyOn + "opts |= more\n" + pyRun, false},
@@ -196,5 +199,15 @@ func TestManyOptions(t *testing.T) {
 	src = strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 1500)
 	if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))); got != 1500 {
 		t.Errorf("%d findings, want 1500", got)
+	}
+}
+
+// Objects that spread one another are followed so far and no further.
+func TestManySpreads(t *testing.T) {
+	for n, want := range map[int]bool{3: true, 20000: false} {
+		src := "let o = { shell: true };\n" + strings.Repeat("o = { ...o };\n", n) + "spawn('ls ' + x, [], o);\n"
+		if got := len(ScanFile("a.js", lexctx.LangJavaScript, []byte(src))) > 0; got != want {
+			t.Errorf("%d: reported = %v, want %v", n, got, want)
+		}
 	}
 }

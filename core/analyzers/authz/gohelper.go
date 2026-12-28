@@ -109,7 +109,8 @@ func (e *goExec) forward(c stmtCall) {
 		return
 	}
 	site, texts := e.handing(fn, c.args, c.start)
-	if site == nil {
+	if site == nil { // too many of them
+		e.ix.unreadAt = append(e.ix.unreadAt, e.place(lineAt(e.file.lineStarts, c.start)))
 		return
 	}
 	x := newGoExec(e.ix, p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))

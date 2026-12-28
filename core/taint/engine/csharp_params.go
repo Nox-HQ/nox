@@ -85,8 +85,9 @@ type csharpType struct {
 }
 
 // member takes the attributes off a line and returns the rest with all attributes of the
-// member it declares. It is to be called for every line, at its depth.
-func (c *csharpTypes) member(line string, depth int) (attrs []string, rest string) {
+// member it declares. It is to be called for every line, at its depth. ended says that a
+// semicolon stood behind it.
+func (c *csharpTypes) member(line string, depth int, ended bool) (attrs []string, rest string) {
 	own, rest := csharpAttributes(line)
 	c.attrs = append(c.attrs, own...)
 	if rest == "" {
@@ -99,7 +100,7 @@ func (c *csharpTypes) member(line string, depth int) (attrs []string, rest strin
 			t.head += " " + rest
 		}
 		t.controller = t.controller || csharpControllerBase.MatchString(t.head)
-		t.opened = strings.ContainsAny(rest, "{;")
+		t.opened = ended || strings.Contains(rest, "{")
 		return attrs, rest
 	}
 	for len(c.open) > 0 && c.open[len(c.open)-1].depth >= depth && !strings.HasPrefix(rest, "{") {
@@ -107,7 +108,7 @@ func (c *csharpTypes) member(line string, depth int) (attrs []string, rest strin
 	}
 	if m := csharpClass.FindStringSubmatch(rest); m != nil {
 		c.open = append(c.open, csharpType{depth, strings.HasSuffix(m[1], "Controller") ||
-			slices.Contains(attrs, "ApiController") || csharpControllerBase.MatchString(rest), strings.ContainsAny(rest, "{;"), rest})
+			slices.Contains(attrs, "ApiController") || csharpControllerBase.MatchString(rest), ended || strings.Contains(rest, "{"), rest})
 	}
 	return attrs, rest
 }
