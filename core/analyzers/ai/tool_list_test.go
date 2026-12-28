@@ -60,6 +60,8 @@ func TestTokenLimitInADocument(t *testing.T) {
 		{"a bracket in a comment", "docs/api.md", fence + "py\nclient.create(  # see docs)\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
 		{"a bracket in a text", "docs/api.md", fence + "py\nclient.create(prompt=\"Explain )\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"a bracket in a text of a call in a sentence", "docs/api.md", "Use `client.create(prompt=\"Explain )\", max_tokens=1000000)` for that.\n", true},
+		{"the same between two backquotes", "docs/api.md", "Use ``client.create(prompt=\"Explain )\", max_tokens=1000000)`` for that.\n", true},
+		{"a call after a # between backquotes", "docs/api.md", "Not `a # b` but client.create(max_tokens=1000000).\n", true},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
 		{"a call in code", "a.py", "client.create(max_tokens=1000000)\n", true},
 		{"a variable in code", "a.py", "MAX_TOKENS = 1000000\n", true},

@@ -56,13 +56,16 @@ func (d docBlocks) insideCall(content []byte, f *findings.Finding) bool {
 	for i := d.starts[b]; i < at; i++ {
 		switch c := content[i]; c {
 		case '`':
+			for i+1 < at && content[i+1] == '`' {
+				i++ // two begin and end code like one
+			}
 			code = fenced || !code
 		case '"', '\'':
 			if code {
 				i = endOfText(content, i, at)
 			}
 		case '#', '/':
-			if code && beginsComment(content, i) {
+			if fenced && beginsComment(content, i) {
 				i = endOfLine(content, i, at)
 			}
 		case '(':

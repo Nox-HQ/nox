@@ -30,7 +30,7 @@ var (
 		`[a-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
 	// agentWordRe is what a file says that hands tools to a model.
 	agentWordRe = regexp.MustCompile(`(?i)agent|langchain|langgraph|llama_?index|crewai|autogen|openai|anthropic|claude|gemini|bedrock|mistral|ollama|` +
-		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)["']\s*:`)
+		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
 	// userAgentRe is the HTTP header, no agent.
 	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]?agent`)
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
