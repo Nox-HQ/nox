@@ -82,7 +82,7 @@ type dispatchWorkflow struct {
 }
 
 // readDispatchWorkflow parses content; ok is false when it is not one YAML
-// document with events as keys under `on:`, and jobs. triggerLine is 0 when
+// document with events and jobs, or names a manual start in a list. triggerLine is 0 when
 // none of the events is a manual start.
 func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 	docs, err := structural.Parse(content)
@@ -95,10 +95,10 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		jobs:        map[string]*yaml.Node{},
 	}
 	on := resolved(mappingValue(docs[0], "on"))
-	if on == nil || on.Kind != yaml.MappingNode {
+	if on == nil || on.Kind != yaml.MappingNode && slices.Contains(scalars(on), "workflow_dispatch") {
 		return dispatchWorkflow{}, false
 	}
-	for i := 0; i+1 < len(on.Content); i += 2 {
+	for i := 0; on.Kind == yaml.MappingNode && i+1 < len(on.Content); i += 2 {
 		if on.Content[i].Value == "workflow_dispatch" {
 			wf.triggerLine = on.Content[i].Line
 			wf.inputs = resolved(mappingValue(resolved(on.Content[i+1]), "inputs"))
@@ -273,7 +273,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
-		if len(handedOn(needsRe, labels)) > 0 {
+		if slices.ContainsFunc(labels, readsAnotherJob) {
 			return "runs on a runner that another job chooses"
 		}
 		names := handedOn(inputNameRe, labels)
@@ -297,6 +297,16 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		return "runs on a self-hosted runner"
 	}
 	return ""
+}
+
+var needsRe = regexp.MustCompile(`(?i)\bneeds\b`)
+
+// readsAnotherJob reports whether an expression in label hands on something of the jobs
+// before, in whatever way it is written. One compared with a written text only chooses.
+func readsAnotherJob(label string) bool {
+	return slices.ContainsFunc(expressions(label), func(e string) bool {
+		return needsRe.MatchString(withoutTexts(comparisonRe.ReplaceAllString(e, "")))
+	})
 }
 
 // matrixValues are the texts that the matrix of j has for the names the labels can end in.
@@ -338,7 +348,6 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 var (
 	inputNameRe = referenceRe("inputs")
 	matrixRe    = referenceRe("matrix")
-	needsRe     = referenceRe("needs")
 	// comparedRe ends in a comparison.
 	comparedRe = regexp.MustCompile(`(?:==|!=|<|>|<=|>=)\s*(?:github\s*\.\s*event\s*\.\s*)?$`)
 	// testsRe ends in a function that only tests its arguments.
@@ -346,11 +355,11 @@ var (
 )
 
 // anyName stands for a name that an expression works out, matrix[vars.KEY], or for all of
-// them, toJSON(matrix).
+// them, toJSON(matrix) and matrix.*.
 const anyName = "["
 
 func referenceRe(context string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b` + context + `(?:'\s*\])?\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\]|(\)))` +
+	return regexp.MustCompile(`(?i)\b` + context + `(?:'\s*\])?\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[[^\]]*\]|\.\s*\*)|(\)))` +
 		`(?:\s*\.\s*[\w*-]+|\s*\[[^\]]*\])*\s*(==|!=|<|>|&&)?`)
 }
 
@@ -504,7 +513,7 @@ func scalars(n *yaml.Node) []string {
 }
 
 var (
-	expressionRe   = regexp.MustCompile(`(?s)\$\{\{.*?\}\}`)
+	expressionRe   = regexp.MustCompile(`\$\{\{(?:'[^']*'|[^'])*?\}\}`)
 	comparedTextRe = regexp.MustCompile(`(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)`)
 )
 

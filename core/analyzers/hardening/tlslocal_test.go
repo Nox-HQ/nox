@@ -59,6 +59,8 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"urllib of another package", "import ssl\nfrom mylib import urllib\n" + strings.TrimPrefix(fn("()", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), imports), 2},
 		{"another function under that name", "from mylib import fetch as urlopen\n" + fn("()", "CTX    urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
 		{"urlopen replaced", fn("()", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n") + "\nurllib.request.urlopen = fetch\n", 2},
+		{"a context of a function of its own", "def create_default_context():\n    return shared\n\n" + fn("()", "    ctx = create_default_context()\n    ctx.check_hostname = False\n    ctx.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
+		{"a host set together with the port", fn("(h)", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", context=ctx)\n    c.host, c.port = h, 443\n    c.request(\"GET\", \"/\")\n"), 2},
 		{"a setting shared with another context", fn("()", "    ctx = ssl.create_default_context()\n    ctx.verify_mode = remote.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
@@ -93,7 +95,7 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 // What concerns the whole file is read once, however many settings it has.
 func TestAFileIsReadOnceForAllItsSettings(t *testing.T) {
 	one := "def f():\n    ctx = ssl.create_default_context()\n    ctx.check_hostname = False\n    urlopen(\"https://127.0.0.1\", context=ctx)\n"
-	code := "from urllib.request import urlopen\n" + strings.Repeat(one, 50)
+	code := "import ssl\nfrom urllib.request import urlopen\n" + strings.Repeat(one, 50)
 	f := pyFile{content: []byte(code), code: code}
 	settings := 0
 	for at := 0; ; settings++ {

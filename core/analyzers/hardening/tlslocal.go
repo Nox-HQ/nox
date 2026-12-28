@@ -25,11 +25,11 @@ import (
 
 var (
 	pyContextSetRe = regexp.MustCompile(`^(\w+)\.(?:check_hostname|verify_mode)\s*=[^=]`)
-	pyContextNewRe = regexp.MustCompile(`^\s*=\s*(?:ssl\.)?(?:create_default_context|SSLContext|_create_unverified_context)\s*\(`)
+	pyContextNewRe = regexp.MustCompile(`^\s*=\s*((?:ssl\.)?(create_default_context|SSLContext|_create_unverified_context))\s*\(`)
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
 	pyInnerRe      = regexp.MustCompile(`\b(?:def|class|lambda)\b`)
-	pyHostSetRe    = regexp.MustCompile(`\.host\s*=[^=]`)
+	pyHostSetRe    = regexp.MustCompile(`\.host\b|\bsetattr\b`)
 	pyCaseRe       = regexp.MustCompile(`(?m)^[ \t]*case\b`)
 	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
@@ -51,7 +51,7 @@ type pyFile struct {
 	read    bool
 	regions []lexctx.Region
 	tunnel  bool // a connection may go through to another host
-	setHost bool // a host is set on something
+	setHost bool // a host may be set on something
 	imports map[string]bool
 	reads   int // for the test
 }
@@ -95,7 +95,7 @@ func (f *pyFile) staysLocal(off int) bool {
 		switch {
 		case fn.isParameter(at):
 			return false
-		case pyContextNewRe.MatchString(after) && fn.startsStatement(at) && fn.isOneCall(at+len(m[1])):
+		case fn.makesContext(after) && fn.startsStatement(at) && fn.isOneCall(at+len(m[1])):
 			made++
 		case pyAttrSetRe.MatchString(after) && fn.startsStatement(at) && fn.isOneTarget(at):
 		case pyContextArgRe.MatchString(code[start:at]) && fn.callsLoopback(at):
@@ -242,6 +242,13 @@ func (fn pyFunction) callsLoopback(at int) bool {
 		return len(m) == 2 && isLoopback(m[1])
 	}
 	return false
+}
+
+// makesContext reports whether what follows a name sets it to a new context of the ssl
+// module: a function of one's own can hand out one that is used elsewhere too.
+func (fn pyFunction) makesContext(after string) bool {
+	m := pyContextNewRe.FindStringSubmatch(after)
+	return len(m) == 3 && fn.isFrom(m[1], "ssl", m[2])
 }
 
 // isFrom reports whether callee is that function of Python's own module: by its full
