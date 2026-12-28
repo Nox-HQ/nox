@@ -202,6 +202,24 @@ var (
 	platformArgRe = regexp.MustCompile(`^(?:BUILD|TARGET)(?:PLATFORM|OS|ARCH|VARIANT)$`)
 )
 
+// quotedFields splits at blanks outside quotes.
+func quotedFields(s string) []string {
+	var quote rune
+	return strings.FieldsFunc(s, func(r rune) bool {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		default:
+			return r == ' ' || r == '\t'
+		}
+		return false
+	})
+}
+
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
 // ones a FROM can use.
 func globalArgs(lines []logicalLine, firstFrom int) map[string]string {
@@ -214,7 +232,7 @@ func globalArgs(lines []logicalLine, firstFrom int) map[string]string {
 		if m == nil {
 			continue
 		}
-		for _, f := range strings.Fields(m[1]) {
+		for _, f := range quotedFields(m[1]) {
 			if name, value, ok := strings.Cut(f, "="); ok {
 				args[name] = expandArgs(strings.Trim(value, `"'`), args)
 			}

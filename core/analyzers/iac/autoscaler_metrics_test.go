@@ -20,10 +20,25 @@ func TestAChainOfMergesIsReadOnce(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(b.String()), &doc); err != nil {
 		t.Fatal(err)
 	}
-	kinds := mergedKinds{known: map[*yaml.Node]*yaml.Node{}}
+	kinds := newMergedKinds()
 	kinds.autoscalerLines(&doc)
 	if kinds.read != n {
 		t.Errorf("read %d mappings, want %d", kinds.read, n)
+	}
+}
+
+// So is a list that many mappings merge.
+func TestAMergedListIsReadOnce(t *testing.T) {
+	const n = 300
+	var doc yaml.Node
+	list := "- &all [" + strings.Repeat("{x: 1}, ", n) + "{x: 1}]\n" + strings.Repeat("- {<<: *all}\n", n)
+	if err := yaml.Unmarshal([]byte(list), &doc); err != nil {
+		t.Fatal(err)
+	}
+	kinds := newMergedKinds()
+	kinds.autoscalerLines(&doc)
+	if kinds.read > 3*n {
+		t.Errorf("read %d nodes for %d mappings", kinds.read, 2*n)
 	}
 }
 
@@ -66,6 +81,10 @@ func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
 		}
 		if n := countRule(t, "merged-twice.yaml", strings.Replace(hpa(metric), "kind: HorizontalPodAutoscaler", "<<: {<<: {kind: HorizontalPodAutoscaler}}", 1), id); n != 1 {
 			t.Errorf("%s fired %d times on a kind merged twice, want 1", id, n)
+		}
+		elsewhere := "items:\n  - kind: Other\n    spec: &s\n      metrics:\n        - type: " + metric + "\n  - kind: HorizontalPodAutoscaler\n    spec: *s\n"
+		if n := countRule(t, "alias.yaml", elsewhere, id); n != 1 {
+			t.Errorf("%s fired %d times on a spec written elsewhere, want 1", id, n)
 		}
 		list := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec:\n      metrics:\n        - type: " + metric + "\n"
 		if n := countRule(t, "list.yaml", list, id); n != 1 {

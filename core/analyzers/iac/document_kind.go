@@ -708,14 +708,20 @@ var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
 var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler\b`)
 
 // mergedKinds reads the kind of the mappings of a file: a mapping's own, or the first
-// one that what it merges (<<) has. Each mapping is read once, however many merge it.
+// one that what it merges (<<) has. Each mapping, and each list of mappings that is
+// merged, is read once, however many merge it.
 type mergedKinds struct {
 	known map[*yaml.Node]*yaml.Node
-	read  int // mappings read, for the test
+	lined map[*yaml.Node]bool // parts written elsewhere, whose lines are listed
+	read  int                 // nodes read, for the test
+}
+
+func newMergedKinds() *mergedKinds {
+	return &mergedKinds{known: map[*yaml.Node]*yaml.Node{}, lined: map[*yaml.Node]bool{}}
 }
 
 func (k *mergedKinds) of(n *yaml.Node) *yaml.Node {
-	if n = unaliased(n); n == nil || n.Kind != yaml.MappingNode {
+	if n = unaliased(n); n == nil {
 		return nil
 	}
 	if kind, ok := k.known[n]; ok {
@@ -723,15 +729,15 @@ func (k *mergedKinds) of(n *yaml.Node) *yaml.Node {
 	}
 	k.known[n] = nil // ends a circle
 	k.read++
-	kind := mappingValue(n, "kind")
-	if kind == nil {
-		merged := unaliased(mappingValue(n, "<<"))
-		from := []*yaml.Node{merged}
-		if merged != nil && merged.Kind == yaml.SequenceNode {
-			from = merged.Content
+	var kind *yaml.Node
+	switch n.Kind {
+	case yaml.MappingNode:
+		if kind = mappingValue(n, "kind"); kind == nil {
+			kind = k.of(mappingValue(n, "<<"))
 		}
-		for i := 0; i < len(from) && kind == nil; i++ {
-			kind = k.of(from[i])
+	case yaml.SequenceNode:
+		for i := 0; i < len(n.Content) && kind == nil; i++ {
+			kind = k.of(n.Content[i])
 		}
 	}
 	k.known[n] = kind
@@ -749,12 +755,29 @@ func unaliased(n *yaml.Node) *yaml.Node {
 // whose kind is an autoscaler: a document, or one item of a List.
 func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
 	if n.Kind == yaml.MappingNode && scalar(k.of(n)) == "HorizontalPodAutoscaler" {
-		return [][2]int{{n.Line, maxLine(n)}}
+		return k.lines(n)
 	}
 	var out [][2]int
 	for _, c := range n.Content {
 		out = append(out, k.autoscalerLines(c)...)
 	}
+	return out
+}
+
+// lines are those of n, and of the parts of it that an alias takes from elsewhere.
+func (k *mergedKinds) lines(n *yaml.Node) [][2]int {
+	out := [][2]int{{n.Line, maxLine(n)}}
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode && n.Alias != nil && !k.lined[n.Alias] {
+			k.lined[n.Alias] = true
+			out = append(out, k.lines(n.Alias)...)
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(n)
 	return out
 }
 
@@ -768,7 +791,7 @@ func autoscalerSpans(content []byte) [][2]int {
 		}
 		return nil
 	}
-	kinds := mergedKinds{known: map[*yaml.Node]*yaml.Node{}}
+	kinds := newMergedKinds()
 	var spans [][2]int
 	for _, doc := range docs {
 		spans = append(spans, kinds.autoscalerLines(doc)...)

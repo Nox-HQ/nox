@@ -220,6 +220,10 @@ func (h *heredocLines) end(text string, after int) int {
 	return end
 }
 
+// escapeRe is the parser directive that sets what continues a line, among the comments
+// a Dockerfile begins with.
+var escapeRe = regexp.MustCompile("(?i)^(?:[ \\t]*#[ \\t]*\\w+[ \\t]*=[^\\n]*\\n)*[ \\t]*#[ \\t]*escape[ \\t]*=[ \\t]*([`\\\\])[ \\t\\r]*(?:\\n|$)")
+
 // logicalLines joins backslash continuations and drops comments, blank lines
 // and the text of heredocs, keeping the line each statement starts on.
 func logicalLines(src string) []logicalLine {
@@ -228,6 +232,10 @@ func logicalLines(src string) []logicalLine {
 	start := 0
 	raw := strings.Split(src, "\n")
 	bodies := heredocLines{raw: raw}
+	escape := "\\"
+	if m := escapeRe.FindStringSubmatch(src); m != nil {
+		escape = m[1]
+	}
 	for i := 0; i < len(raw); i++ {
 		trimmed := strings.TrimSpace(raw[i])
 		if strings.HasPrefix(trimmed, "#") || trimmed == "" && buf.Len() == 0 { // a comment doesn't end an instruction
@@ -236,8 +244,8 @@ func logicalLines(src string) []logicalLine {
 		if buf.Len() == 0 {
 			start = i + 1
 		}
-		if strings.HasSuffix(trimmed, "\\") {
-			buf.WriteString(strings.TrimSuffix(trimmed, "\\") + " ")
+		if strings.HasSuffix(trimmed, escape) {
+			buf.WriteString(strings.TrimSuffix(trimmed, escape) + " ")
 			continue
 		}
 		buf.WriteString(trimmed)
