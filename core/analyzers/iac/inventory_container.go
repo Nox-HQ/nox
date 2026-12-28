@@ -191,9 +191,6 @@ func (h *heredocLines) index() {
 	h.at, h.atTab = map[string][]int{}, map[string][]int{}
 	for i, l := range h.raw {
 		l = strings.TrimRight(l, "\r")
-		if len(l) > 256 {
-			continue
-		}
 		h.at[l] = append(h.at[l], i)
 		h.atTab[strings.TrimLeft(l, "\t")] = append(h.atTab[strings.TrimLeft(l, "\t")], i)
 	}
