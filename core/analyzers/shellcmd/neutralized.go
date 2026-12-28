@@ -174,7 +174,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 	var literal byte // the sign that closes the text of the program
 	var q quoting
 	unclear := false
-	for i := from; i < to; i++ {
+	for i := from; i < to && len(found) > 0; i++ {
 		b, end := c.text[i], i
 		switch {
 		case literal == 0:
@@ -190,6 +190,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			case 'n', 'r', 't', '\n':
 			default:
 				unclear = true
+				q.some = q.some || next == '`'
 			}
 			end++
 		case b == '{' && c.mask[i] == '{': // a value filled in
@@ -202,14 +203,14 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			q.read(b, c.text[min(i+1, len(c.text)-1)])
 		}
 		for len(found) > 0 && from+found[0][1] <= end+1 {
-			if q.in != 0 {
+			if q.in != 0 || unclear && q.some {
 				return true
 			}
 			found = found[1:]
 		}
 		i = end
 	}
-	return unclear && q.some
+	return false
 }
 
 // wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran

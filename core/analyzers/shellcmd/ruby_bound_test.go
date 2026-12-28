@@ -153,6 +153,8 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.py", "def a(x):\n    os.system(f'echo \"\\\\$(text {shlex.quote(x)})\"')\n", true},
 		{"a.py", "def a(x):\n    os.system(r'echo \\\\\"' + shlex.quote(x) + '\"')\n", true},
 		{"a.py", "def a(x):\n    os.system('find . -name ' + shlex.quote(x) + ' -exec rm {} \\\\;')\n", false},
+		{"a.py", "def a(x):\n    os.system('find . -name ' + shlex.quote(x) + ' -exec rm \"{}\" \\\\;')\n", false},
+		{"a.rb", "def a(x)\n  system(\"echo \\`#{Shellwords.escape(x)}\\`\")\nend\n", true},
 		{"a.py", "def a(x):\n    os.system('ls ' + shlex.quote(x) + '\\n')\n", false},
 		{"a.py", "def a(x):\n    os.system(f'echo `date` {shlex.quote(x)}')\n", false},
 		{"a.py", "def a(x):\n    os.system(f'kill $(cat {shlex.quote(x)})')\n", false},
