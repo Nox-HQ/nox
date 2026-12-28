@@ -1,9 +1,31 @@
 package iac
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+// Mappings that each merge the one before are read once each.
+func TestAChainOfMergesIsReadOnce(t *testing.T) {
+	const n = 300
+	var b strings.Builder
+	b.WriteString("- &a0 {x: 1}\n")
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "- &a%d {<<: *a%d}\n", i, i-1)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(b.String()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	kinds := mergedKinds{known: map[*yaml.Node]*yaml.Node{}}
+	kinds.autoscalerLines(&doc)
+	if kinds.read != n {
+		t.Errorf("read %d mappings, want %d", kinds.read, n)
+	}
+}
 
 // #1552: a schema property named metrics is no autoscaler.
 func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
