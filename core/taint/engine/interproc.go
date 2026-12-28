@@ -613,6 +613,10 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			sum.sanitizesClass[idx] = cleared
 		}
 	}
+	if len(u.Params) == 0 {
+		res := e.forwardPass(lang, u, nil, summaries)
+		sum.returnsOthers = res.returnsOthers
+	}
 	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
 	for idx, cleared := range sum.sanitizesClass {
 		maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return sum.returnsRaw[c] })

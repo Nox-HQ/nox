@@ -15,7 +15,7 @@ func extractPython(lines []logicalLine) []unitDraft {
 	// Literal-keyed containers become one variable per key; see keyed.go.
 	rewriteKeyedContainers(langPython, lines)
 	// enumerate counts, unless the file has one of its own.
-	counts := !slices.ContainsFunc(lines, func(l logicalLine) bool { return ownEnumerate.MatchString(l.code) })
+	counts := !slices.ContainsFunc(lines, func(l logicalLine) bool { return ownEnumerate(l.code) })
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
 	scopes := newScopeStack(module)
@@ -333,8 +333,14 @@ func pyConditionalHeader(trimmed string) bool {
 // pyForHeader is a for loop header: the target and the iterated expression.
 var pyForHeader = regexp.MustCompile(`^(\s*(?:async\s+)?for\s+)(.+?)\s+in\s+(.+):\s*$`)
 
-// ownEnumerate gives the name enumerate another meaning.
-var ownEnumerate = regexp.MustCompile(`\benumerate\s*=[^=]|\bdef\s+enumerate\b|\bimport\b.*\benumerate\b`)
+// enumerates is each use of the name enumerate, with what stands before and behind it.
+var enumerates = regexp.MustCompile(`(\bdef\s+)?\benumerate\b\s*(\(?)`)
+
+// ownEnumerate reports a line that does anything with the name but call it: the file may
+// have one of its own.
+func ownEnumerate(code string) bool {
+	return slices.ContainsFunc(enumerates.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "" || m[2] == "" })
+}
 
 // pyCounted is `enumerate(…)` as the whole of what a loop goes through.
 var pyCounted = regexp.MustCompile(`^\s*enumerate\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$`)

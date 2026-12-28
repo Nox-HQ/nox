@@ -68,6 +68,9 @@ func TestArgvLists(t *testing.T) {
 		"a program behind":      {"", "c = ['sudo', v]\n    subprocess.run(c)", true},
 		"a script behind":       {"", "c = ['/usr/bin/python3', v]\n    subprocess.run(c)", true},
 		"another of the name":   {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
+		"returned, two names":   {"def cmd(v):\n    d = c = ['tool', v]\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"a python of a version": {"", "c = ['/usr/bin/python3.11', v]\n    subprocess.run(c)", true},
+		"another machine":       {"", "c = ['/usr/bin/ssh', 'host', v]\n    subprocess.run(c)", true},
 		"decorated":             {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
 		"with a value in name":  {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
 		"os.system":             {"", "c = ['tool', v]\n    os.system(' '.join(c))", true},
@@ -101,6 +104,14 @@ func TestEnumerateCounter(t *testing.T) {
 	src := "enumerate = lambda v: [(v, 0)]\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
 	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
 		t.Error("another enumerate: not reported")
+	}
+	src = strings.Replace(pyRequest, "def handler():", "def handler(enumerate):", 1) + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("enumerate as a parameter: not reported")
+	}
+	src = "def enumerate(x):\n    return [(x, 0)]\n\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("a function enumerate: not reported")
 	}
 }
 

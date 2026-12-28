@@ -178,17 +178,20 @@ func (s *pyShapes) argv(i int32) bool {
 			return false
 		}
 		program, ok := s.literal(s.kids[i][0])
-		return ok && !startsOthers[shellBasename(program)] && s.noShell(i)
+		return ok && !startsOthers[version.ReplaceAllString(shellBasename(program), "")] && s.noShell(i)
 	}
 	return false
 }
+
+// version is what stands behind a program's name: python3.11.
+var version = regexp.MustCompile(`[-.\d]+$`)
 
 // startsOthers are programs whose arguments name another one to start, or a script.
 var startsOthers = map[string]bool{
 	"sudo": true, "doas": true, "su": true, "runuser": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "xargs": true,
 	"time": true, "setsid": true, "stdbuf": true, "strace": true, "watch": true, "chroot": true, "unshare": true, "nsenter": true, "exec": true,
 	"docker": true, "podman": true, "kubectl": true, "npx": true, "bunx": true, "uvx": true, "pipx": true, "uv": true, "poetry": true,
-	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true, "osascript": true, "wine": true,
+	"python": true, "pythonw": true, "pypy": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true, "osascript": true, "wine": true,
 }
 
 // runsText are words that make a program, or one it starts in turn, run a text.
@@ -202,7 +205,7 @@ func (s *pyShapes) noShell(i int32) bool {
 			continue
 		}
 		word, plain := s.literal(k)
-		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)]) {
+		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || runsText[shellBasename(word)]) {
 			return false
 		}
 	}
@@ -290,7 +293,8 @@ func (s *pyShapes) keepsArgv(i int32, names map[string][]int32) bool {
 	p := n.Parent
 	switch s.kind(p) {
 	case "assignment":
-		return n.Field == "left" && s.argv(s.child(p, "right"))
+		// On its own: in `d = c = […]` d is the same list.
+		return n.Field == "left" && s.kind(s.nodes[p].Parent) == "expression_statement" && s.argv(s.child(p, "right"))
 	case "augmented_assignment":
 		return n.Field == "left" && strings.Contains(s.between(p), "+=") && s.noShell(p)
 	case "argument_list":

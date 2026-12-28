@@ -35,6 +35,7 @@ func TestOwnInput(t *testing.T) {
 		"beside an unknown name":   {"a.py", "import os, sys\ndef handler(z):\n    out = sys.argv[1]\n    for name in z.namelist():\n        open(os.path.join(out, name), 'wb')\n", false},
 		"beside a field":           {"a.py", "import os, sys\ndef handler():\n    out = sys.argv[1]\n    open(os.path.join(out, cfg.name), 'wb')\n", false},
 		"beside a parameter":       {"a.py", "import sys\ndef extract(name):\n    base = sys.argv[1]\n    open(base + name, 'wb')\n", false},
+		"a helper without any":     {"a.py", "import sys\nfrom flask import request\ndef suffix():\n    if x:\n        return request.args.get('p')\n    return 'a'\nbase = sys.argv[1]\nopen(base + suffix())\n", false},
 		"both own, in a helper":    {"a.py", "import sys\ndef show(base, name):\n    open(base + name)\na = sys.argv[1]\nb = sys.argv[2]\nshow(a, b)\n", true},
 		"unknown the second time":  {"a.py", "import os, sys\ndef show(p):\n    open(p)\ndef all(base, z):\n    show(base)\n    for n in z.namelist():\n        show(base + n)\na = sys.argv[1]\nall(a, 1)\n", false},
 		"beside a fixed name":      {"a.py", "import os, sys\nout = sys.argv[1]\nname = 'a.txt'\nopen(os.path.join(out, name), 'wb')\n", true},
