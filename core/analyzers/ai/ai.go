@@ -385,6 +385,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	results = append(results, overLines...)
 	// Read once for a file, and only when a finding asks.
 	blocks := sync.OnceValue(func() docBlocks { return readBlocks(content) })
+	regions := sync.OnceValue(func() []lexctx.Region { return lexctx.Classify(lang, content) })
 	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
 		// Each drop below records WHY before it drops, exactly as the
@@ -446,7 +447,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		}
 		// AI-031 is about an agent's tools; see tool_list.go.
 		if results[i].RuleID == "AI-031" {
-			if why := notAShellToolList(lang, content, &results[i], namesAgent); why != "" {
+			if why := notAShellToolList(regions, content, &results[i], namesAgent); why != "" {
 				a.refute(candidate, evidence.KindHeuristic, why)
 				continue
 			}

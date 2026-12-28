@@ -30,7 +30,7 @@ var (
 		`[a-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
 	// agentWordRe is what a file says that hands tools to a model.
 	agentWordRe = regexp.MustCompile(`(?i)agent|langchain|langgraph|llama_?index|crewai|autogen|openai|anthropic|claude|gemini|bedrock|mistral|ollama|` +
-		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|"(?:function|parameters)"\s*:`)
+		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)["']\s*:`)
 	// userAgentRe is the HTTP header, no agent.
 	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]?agent`)
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
@@ -43,10 +43,10 @@ func fileNamesAgent(path string, content []byte) bool {
 }
 
 // notAShellToolList says why an AI-031 match is no agent's tool list, or "".
-// namesAgent is fileNamesAgent of the file.
-func notAShellToolList(lang lexctx.Lang, content []byte, f *findings.Finding, namesAgent func() bool) string {
+// regions and namesAgent, which is fileNamesAgent, read the file when first asked.
+func notAShellToolList(regions func() []lexctx.Region, content []byte, f *findings.Finding, namesAgent func() bool) string {
 	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
-	list, ok := listAfter(lang, content, start)
+	list, ok := listAfter(regions, content, start)
 	if !ok {
 		return ""
 	}
@@ -62,14 +62,14 @@ func notAShellToolList(lang lexctx.Lang, content []byte, f *findings.Finding, na
 // listAfter returns what stands, its comments blanked, between the brackets of the first list at or
 // after from: `[…]`, or the braces of a Go `[]string{…}`. ok is false when it
 // does not end within maxToolList.
-func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool) {
+func listAfter(readRegions func() []lexctx.Region, content []byte, from int) (list []byte, ok bool) {
 	limit := min(len(content), from+maxToolList)
 	open := bytes.IndexByte(content[from:limit], '[')
 	if open < 0 {
 		return nil, false
 	}
 	open += from
-	regions := lexctx.Classify(lang, content)
+	regions := readRegions()
 	if m := goSliceRe.FindIndex(content[open:limit]); m != nil {
 		open = elementsOf(regions, content, open, open+m[1]-1, limit)
 	}

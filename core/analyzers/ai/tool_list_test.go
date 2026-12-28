@@ -19,6 +19,7 @@ func TestShellToolList(t *testing.T) {
 
 		{"handed to an agent", "a.py", "tools = [\"shell\", \"run_command\"]\nagent = Agent(tools=tools)\n", true},
 		{"runShell", "a.ts", "import { Agent } from 'x'\nconst tools = ['read', 'runShell']\n", true},
+		{"a schema in single quotes", "a.py", "tools = [{'type': 'function', 'function': {'name': 'run_command', 'parameters': {}}}]\n", true},
 		{"run_command behind netrun", "a.py", "from crewai import Crew\ntools = [\"netrun\", \"run_command\"]\n", true},
 		{"on a later line", "a.py", "from crewai import Crew\ntools = [\"netrun\",\n  \"run_command\"]\n", true},
 		{"powershell", "a.py", "import openai\ntools = [\"powershell\"]\n", true},
@@ -58,6 +59,7 @@ func TestTokenLimitInADocument(t *testing.T) {
 		{"three quotes that are escaped", "docs/api.md", fence + "py\nclient.create(prompt=\"\"\"Show \\\"\"\" )\"\"\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"a bracket in a comment", "docs/api.md", fence + "py\nclient.create(  # see docs)\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
 		{"a bracket in a text", "docs/api.md", fence + "py\nclient.create(prompt=\"Explain )\", max_tokens=1000000)\n" + fence + "\n", true},
+		{"a bracket in a text of a call in a sentence", "docs/api.md", "Use `client.create(prompt=\"Explain )\", max_tokens=1000000)` for that.\n", true},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
 		{"a call in code", "a.py", "client.create(max_tokens=1000000)\n", true},
 		{"a variable in code", "a.py", "MAX_TOKENS = 1000000\n", true},

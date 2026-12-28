@@ -24,6 +24,9 @@ var placeholderPasswords = map[string]bool{"p": true, "pw": true, "pass": true, 
 // plainHostRe is a name without a dot, as a local machine or a container has.
 var plainHostRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$`)
 
+// numberHostRe is an address written as one number: 134744072 is 8.8.8.8.
+var numberHostRe = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]+|\d+)$`)
+
 // elsewhereRe is a parameter that replaces what the address says: another host, a
 // service, or the password itself.
 var elsewhereRe = regexp.MustCompile(`(?i)host|service|pass|pwd|secret|token`)
@@ -75,5 +78,5 @@ func isLocalPlaceholderDSN(url string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.IsLoopback()
 	}
-	return plainHostRe.MatchString(host)
+	return plainHostRe.MatchString(host) && !numberHostRe.MatchString(host)
 }

@@ -91,6 +91,8 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.py", "log.info(\n    \"no prompt for %s\",\n    user,\n)", false},
 		{"AI-006", "a.py", "log.info(\n    \"used %d\",\n    usage.prompt_tokens,\n)", false},
 		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(prompt),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[\"prompt\"]),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data.get(\"prompt\")),\n)", false},
 		{"AI-006", "a.py", "log.info(\n    x,  # the prompt\n    y,\n)", false},
 		{"AI-006", "a.py", "log.info(\n    x,\n)\nsend(prompt)", false},
 		{"AI-006", "a.py", "catalog.create(\n    prompt,\n)", false},

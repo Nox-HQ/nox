@@ -47,7 +47,7 @@ var (
 	// does not hold it: prompt_tokens, prompt.length, api_key_id.
 	aboutValueRe = regexp.MustCompile(`(?i:(?:^|[_.])(?:` + aboutWords + `))$|(?:Count|Tokens?|Len|Length|Size|Ids?|IDs?|Names?|Version|Hash|Type|File|Path|Usage|Models?|Index|Total|Used|Format|Error|Reason|Status|Limit|Feedback)$`)
 	// measuresRe is what stands before a value that is only measured or tested.
-	measuresRe = regexp.MustCompile(`(?:\b(?:len|bool|type|id|hash|count|isinstance)\(\s*|\b(?:if|not)\s+|!)(?:[\w.]|\[[\w."']*\])*$`)
+	measuresRe = regexp.MustCompile(`(?:\b(?:len|bool|type|id|hash|count|isinstance)\(\s*|\b(?:if|not)\s+|!)(?:[\w.]|\[[\w."']*\])*(?:(?:\[|\.get\(\s*)["'])?$`)
 	// keyReadRe is a key read from what the name holds: .get("model"), ["model"].
 	keyReadRe = regexp.MustCompile(`^(?:\(|\[)\s*["']([\w-]+)["']`)
 )

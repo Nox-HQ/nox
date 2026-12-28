@@ -47,13 +47,16 @@ func readBlocks(content []byte) docBlocks {
 func (d docBlocks) insideCall(content []byte, f *findings.Finding) bool {
 	at := min(lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn), len(content))
 	b := sort.SearchInts(d.starts, at+1) - 1
-	code := d.fenced[b]
+	fenced := d.fenced[b]
+	code := fenced // also between backquotes in a sentence
 	if at-maxToolList > d.starts[b] {
 		return true // what stands before is not read, so it may be a call
 	}
 	var open []bool // for each bracket still open: does it hold arguments or an object?
 	for i := d.starts[b]; i < at; i++ {
 		switch c := content[i]; c {
+		case '`':
+			code = fenced || !code
 		case '"', '\'':
 			if code {
 				i = endOfText(content, i, at)

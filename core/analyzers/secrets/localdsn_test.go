@@ -29,6 +29,8 @@ func TestLocalPlaceholderDSN(t *testing.T) {
 		{"host with a domain", pg + "user:pw@db.internal.io:5432/app", findings.SeverityCritical},
 		{"private address", pg + "user:pw@10.0.0.5/app", findings.SeverityCritical},
 		{"IPv6 address", pg + "user:pw@[2001:db8::1]/app", findings.SeverityCritical},
+		{"an address written as a number", pg + "user:pw@134744072:5432/app", findings.SeverityCritical},
+		{"an address written as a hex number", pg + "user:pw@0x08080808:5432/app", findings.SeverityCritical},
 		{"long random password", pg + "user:Xq7vT2mKp9Lw4RzB@localhost:5432/app", findings.SeverityCritical},
 		{"short password of its own", pg + "admin:s3cr3t-Pa55@localhost:5432/app", findings.SeverityCritical},
 		{"several hosts", pg + "user:pw@db1,db2.internal.io/app", findings.SeverityCritical},
