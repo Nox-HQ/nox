@@ -40,11 +40,12 @@ type optionNames struct {
 	uses   map[int32]use // what is known about a name so far
 	// outer are the names that a Python function takes from outside.
 	outer map[outerName]bool
+	found map[outerName]*nameSets // see setsIn
 }
 
 // newOptionNames reads a file; its lookups find nothing when it does not parse.
 func newOptionNames(path string, lang lexctx.Lang, text string) *optionNames {
-	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}, uses: map[int32]use{}, outer: map[outerName]bool{}, python: lang == lexctx.LangPython}
+	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}, uses: map[int32]use{}, outer: map[outerName]bool{}, found: map[outerName]*nameSets{}, python: lang == lexctx.LangPython}
 	if !strings.Contains(text, "shell") {
 		return o // no options say anything about it
 	}
@@ -122,13 +123,12 @@ func (o *optionNames) function(i int32) int32 {
 // lookup returns the text of the object or dict that name holds at an offset, and where
 // it is set.
 func (o *optionNames) lookup(name string, at int) (object string, start int, ok bool) {
-	all := o.names[name]
-	if len(all) == 0 {
+	if len(o.names[name]) == 0 {
 		return "", 0, false
 	}
 	offset := uint32(at)
 	for fn := o.around(offset, 0); ; fn = o.function(fn) {
-		value, found := o.valueIn(fn, all, offset)
+		value, found := o.valueIn(fn, name, offset)
 		if found {
 			if value < 0 {
 				return "", 0, false
@@ -148,64 +148,119 @@ func (o *optionNames) lookup(name string, at int) (object string, start int, ok 
 	}
 }
 
-// valueIn is the value a name gets in fn, for the call at at. found says that the name
-// belongs to fn; the value is -1 if it can't be told.
-func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, found bool) {
+// nameSets is what a function does to a name, without what functions within it do to a
+// variable of their own.
+type nameSets struct {
+	set []nameSet
+	// vars are those that make it a variable of the whole function, and blocks are the
+	// blocks that have one for themselves.
+	vars   []int32
+	blocks map[int32]bool
+}
+
+// nameSet is one place that sets a name, or may do so.
+type nameSet struct {
+	use   int32
+	end   uint32 // of the block it stands in
+	outer int    // the last one before it whose block ends later, -1 for none
+}
+
+// setsIn collects that once for each function and name.
+func (o *optionNames) setsIn(fn int32, name string) *nameSets {
+	key := outerName{fn, name}
+	if s := o.found[key]; s != nil {
+		return s
+	}
+	s := &nameSets{blocks: map[int32]bool{}}
+	o.found[key] = s
+	all := o.names[name]
 	from, _ := slices.BinarySearch(all, fn)
 	hidden := map[int32]bool{} // the functions within fn that have a variable of the name
-	others := map[int32]bool{} // the blocks beside the call that have one
-	var set []int32            // what else than reads there is
+	var set []int32
 	for _, u := range all[from:] {
 		if o.nodes[u].Start >= o.nodes[fn].End {
 			break
 		}
 		o.left--
-		if o.left < 0 {
-			return -1, true
-		}
 		how, known := o.uses[u]
 		if !known {
 			how = o.use(u)
 			o.uses[u] = how
 		}
-		switch how {
-		case useRead:
+		if how == useRead {
 			continue
-		case useDeclares:
+		}
+		if how == useDeclares {
 			if f := o.function(u); f != fn {
 				hidden[f] = true
 				continue
 			}
-			if b := o.block(u); o.kind(o.parent(o.parent(u))) == "lexical_declaration" && !o.holds(b, at) {
-				others[b] = true
-				continue
+			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" {
+				s.blocks[o.block(u)] = true
+			} else {
+				s.vars = append(s.vars, u)
 			}
 		}
 		set = append(set, u)
 	}
-	value = -1
-	inner := o.around(at, fn)
 	for _, u := range set {
-		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || inner != fn && o.ofClass(u, fn) {
+		if o.isHidden(u, fn, hidden) {
 			continue
 		}
-		// What was set last before the call counts. What a branch or a function sets may
-		// not: a shell that was on stays on.
-		before := o.nodes[u].Start < at
-		if before && o.holds(o.block(u), at) && (fn != inner || !o.holds(o.parent(u), at)) {
-			value = o.object(u)
+		n := nameSet{use: u, end: o.nodes[o.block(u)].End, outer: len(s.set) - 1}
+		for n.outer >= 0 && s.set[n.outer].end <= n.end {
+			n.outer = s.set[n.outer].outer
 		}
-		switch {
-		case before || o.uses[u] == useDeclares:
-			found = true
-		case fn == inner, o.function(u) == inner:
-			continue // options.shell = false behind the call: the name may belong to a function around it
-		}
-		if !before && fn != inner {
-			return -1, true // it may be set again before the function runs
+		s.set = append(s.set, n)
+	}
+	return s
+}
+
+// valueIn is the value a name gets in fn, for the call at at. found says that the name
+// belongs to fn; the value is -1 if it can't be told.
+func (o *optionNames) valueIn(fn int32, name string, at uint32) (value int32, found bool) {
+	s, inner := o.setsIn(fn, name), o.around(at, fn)
+	counts := func(u int32) bool {
+		o.left--
+		return !o.besideCall(u, fn, s.blocks, at) && (inner == fn || !o.ofClass(u, fn))
+	}
+	first, _ := slices.BinarySearchFunc(s.set, at, func(n nameSet, at uint32) int { return cmp.Compare(o.nodes[n.use].Start, at) })
+	if fn != inner {
+		for _, n := range s.set[first:] {
+			// options.shell = false behind the call: the name may belong to a function between.
+			if o.uses[n.use] != useDeclares && o.function(n.use) == inner {
+				o.left--
+				continue
+			}
+			if o.left < 0 || counts(n.use) {
+				return -1, true // it may be set again before the function runs
+			}
 		}
 	}
-	return value, found
+	found = slices.ContainsFunc(s.vars, func(u int32) bool { return o.left < 0 || counts(u) })
+	// What was set last before the call counts. What a branch or a function sets may not:
+	// a shell that was on stays on, also one that is set outside of fn. So whatever stands in
+	// a block that has ended is passed over.
+	for i := first - 1; i >= 0; {
+		n := s.set[i]
+		o.left--
+		if o.left < 0 {
+			return -1, true
+		}
+		if n.end <= at {
+			i = n.outer
+			continue
+		}
+		i--
+		if !counts(n.use) {
+			continue
+		}
+		if fn != inner || !o.holds(o.parent(n.use), at) {
+			return o.object(n.use), true
+		}
+		found = found || o.uses[n.use] == useDeclares
+	}
+	return -1, found
 }
 
 // around is the innermost function at an offset, looked for from fn.
@@ -239,10 +294,11 @@ func (o *optionNames) isHidden(u, fn int32, hidden map[int32]bool) bool {
 	return false
 }
 
-// within reports whether i stands in one of the blocks, looked for up to fn.
-func (o *optionNames) within(i, fn int32, blocks map[int32]bool) bool {
-	for p := o.parent(i); p > fn && len(blocks) > 0; p = o.parent(p) {
-		if blocks[p] {
+// besideCall reports whether u stands in one of the blocks, looked for up to fn, and the call
+// at at does not.
+func (o *optionNames) besideCall(u, fn int32, blocks map[int32]bool, at uint32) bool {
+	for p := o.parent(u); p > fn && len(blocks) > 0; p = o.parent(p) {
+		if blocks[p] && !o.holds(p, at) {
 			return true
 		}
 	}
@@ -355,6 +411,9 @@ var onlyReads = wordSet("arguments argument_list spread_element dictionary_splat
 	"binary_expression boolean_operator comparison_operator if_statement pair array list object tuple call call_expression template_substitution " +
 	"interpolation await_expression await list_comprehension not_operator unary_expression")
 
+// dictReads are the methods of a dict that leave it as it is.
+var dictReads = wordSet("get items keys values copy")
+
 type use int
 
 const (
@@ -390,7 +449,7 @@ func (o *optionNames) use(u int32) use {
 				return useRead
 			}
 		case "call", "call_expression":
-			if o.nodes[p].Field != "function" {
+			if o.nodes[p].Field != "function" || o.python && dictReads[o.str(o.child(p, "attribute"))] {
 				return useRead
 			}
 		case "unary_expression":

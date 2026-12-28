@@ -136,6 +136,13 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo '#{名前}'\")\nend\n", true},
 		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo #{名前}\")\nend\n", false},
 		{"a.rb", "def a(x, y)\n  n = Integer(x)\n  /(?<=a)(?<n>.*)/ =~ y\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"\\x25c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"%\\x63\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"'%s'\" % Shellwords.escape(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"%s\" % Shellwords.escape(x)\n  system(\"echo #{n}\")\nend\n", false},
+		{"a.py", "def a(x):\n    os.system(\"echo '%s'\" % shlex.quote(x))\n", true},
+		{"a.py", "def a(x):\n    os.system(\"echo 'a' %s\" % shlex.quote(x))\n", false},
+		{"a.py", "def a(x):\n    os.system(\"echo '100%%' %s\" % shlex.quote(x))\n", false},
 		{"a.rb", "def a(x)\n  n = \"%cid\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%<n>c\" % { n: Integer(x) }\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%-3c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
@@ -182,15 +189,18 @@ func TestEscapeInQuotes(t *testing.T) {
 
 // Neither the calls nor the variables of a file make it slow to read.
 func TestManyCommands(t *testing.T) {
-	for name, line := range map[string]string{"a.py": "os.system(cmd + str(n))\n", "a.rb": "v%d = Integer(x)\nsystem(\"echo #{v%[1]d}\")\n", "A.java": "    Runtime.getRuntime().exec(\"x \" + n);\n"} {
+	for name, line := range map[string]string{"a.py": "os.system(cmd + str(n))\n", "a.rb": "v%d = Integer(x)\nsystem(\"echo #{v%[1]d}\")\n", "A.java": "    Runtime.getRuntime().exec(\"x \" + n);\n", "a.go": "fmt.Sprintf(\"%d\", n) + "} {
 		t.Run(name, func(t *testing.T) {
 			testenv.Linear(t, 700, func(n int) func() {
 				var b strings.Builder
 				if name == "A.java" {
 					b.WriteString("class A {\n  void z(long n) {\n")
 				}
+				if name == "a.go" {
+					b.WriteString("package a\n\nimport \"fmt\"\n\nfunc z(n int) {\n\texec.Command(\"sh\", \"-c\", ")
+				}
 				for i := range n {
-					if strings.Contains(line, "%d") {
+					if name == "a.rb" {
 						fmt.Fprintf(&b, line, i)
 					} else {
 						b.WriteString(line)
@@ -198,6 +208,9 @@ func TestManyCommands(t *testing.T) {
 				}
 				if name == "A.java" {
 					b.WriteString("  }\n}\n")
+				}
+				if name == "a.go" { // one long command
+					b.WriteString("\"\").Run()\n}\n")
 				}
 				src := []byte(b.String())
 				return func() { ScanFile(name, lexctx.LangFromPath(name), src) }

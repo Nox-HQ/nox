@@ -55,6 +55,10 @@ func TestOptionsInAVariable(t *testing.T) {
 		"set further down":            {"a.js", call + "var options = { shell: true };\n", false},
 		"dict, an option read":        {"a.py", "opts = {'shell': True, 'cwd': d}\ncwd = opts['cwd']\n" + pyRun, true},
 		"dict, off with a comment":    {"a.py", "opts = {'shell': False  # not needed\n}\n" + pyRun, false},
+		"dict, read by its method":    {"a.py", pyOn + "cwd = opts.get('cwd')\nfor k, v in opts.items():\n    g(k)\n" + pyRun, true},
+		"dict, taken out":             {"a.py", pyOn + "opts.pop('shell')\n" + pyRun, false},
+		"of the file, off at times":   {"a.js", on + "function f(x, safe) {\n  if (safe) { options.shell = false; }\n  " + call + "}\n", true},
+		"of the file, off in another": {"a.js", on + "function f(x) {\n  function g() { options.shell = false; }\n  " + call + "}\n", true},
 		"dict, by its method":         {"a.py", pyOn + "opts.update(more)\n" + pyRun, false},
 		"an option read":              {"a.js", on + "const e = options.env;\nif (options.cwd) g();\n" + call, true},
 		"set in a pattern":            {"a.js", on + "[options.shell] = [false];\n" + call, false},
@@ -137,19 +141,40 @@ func TestOptionsInAVariable(t *testing.T) {
 	}
 }
 
-// Many calls with many names are read in a bounded time: each call looks at every use of the
-// name, up to maxLookups.
+// Each of many calls finds its options, in a time that grows with their number.
 func TestManyOptions(t *testing.T) {
-	testenv.Linear(t, 5000, func(n int) func() {
-		var b strings.Builder
-		for i := range n {
-			fmt.Fprintf(&b, "options = { ...options, a: %d };\nspawn('ls ' + x, [], options);\n", i)
-		}
-		return func() { ScanFile("a.js", lexctx.LangJavaScript, []byte(b.String())) }
-	})
-	// None is dropped in a file of an ordinary size.
-	src := strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 500)
-	if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))); got != 500 {
-		t.Errorf("%d findings, want 500", got)
+	for name, line := range map[string]string{
+		"set again":  "options = { shell: true };\nspawn('ls ' + x, [], options);\n",
+		"at times":   "if (y) { options.shell = false; }\nspawn('ls ' + x, [], options);\n",
+		"in blocks":  "{ let options = {}; g(options); }\nspawn('ls ' + x, [], options);\n",
+		"its own":    "function g%d(options) { options.shell = false; }\nspawn('ls ' + x, [], options);\n",
+		"in another": "function f%d(x) { spawn('ls ' + x, [], options); }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 500, func(n int) func() {
+				src := "let options = { shell: true };\n"
+				for i := range n {
+					src += strings.Replace(line, "%d", fmt.Sprint(i), 1)
+				}
+				o := newOptionNames("a.js", lexctx.LangJavaScript, src)
+				return func() {
+					o.left = maxLookups
+					for at := strings.Index(src, "spawn"); at >= 0; {
+						if _, _, ok := o.lookup("options", at); !ok {
+							t.Fatal("no options")
+						}
+						next := strings.Index(src[at+1:], "spawn")
+						if next < 0 {
+							break
+						}
+						at += 1 + next
+					}
+				}
+			})
+		})
+	}
+	src := strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 1500)
+	if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))); got != 1500 {
+		t.Errorf("%d findings, want 1500", got)
 	}
 }

@@ -188,8 +188,11 @@ func (c *code) writesNumbers(at int) bool {
 var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})(?:22|27|60)|u\{0*(?:22|27|60)\}|0?4[27]|140)`)
 
 // characterRe is a place in a format that makes a character of a number: %c, %-5c, %1$c,
-// %<n>c, %(n)c.
-var characterRe = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*c`)
+// %<n>c, %(n)c. The letter can be written by its number, and so can the percent sign.
+var (
+	characterRe      = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*(?:c|\\[xuU0-7])`)
+	encodedPercentRe = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})25|u\{0*25\}|0?45)`)
+)
 
 // wholeNumberRe is the name of a conversion where a % can fill in a format: in Python and Ruby.
 var wholeNumberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:int|float|len|Integer|Float)\s*$`)
@@ -228,6 +231,9 @@ func (c code) makesCharacter(from, to int) bool {
 		return false
 	}
 	for i := from; i < to; i++ {
+		if c.text[i] == '\\' && c.mask[i] != '\\' && encodedPercentRe.MatchString(c.text[i:min(i+11, to)]) {
+			return true
+		}
 		if c.text[i] != '%' || c.mask[i] == '%' {
 			continue
 		}
@@ -258,7 +264,7 @@ func (c code) quoted(from, to int, found [][]int) bool {
 	}
 	var literal byte // the sign that closes the text of the program
 	var q quoting
-	unclear := false
+	unclear, fills := false, fillsIn(c.mask[from:to]) // the value may go where a %s stands
 	for i := from; i < to && len(found) > 0; i++ {
 		b, end := c.text[i], i
 		switch {
@@ -284,6 +290,12 @@ func (c code) quoted(from, to int, found [][]int) bool {
 			}
 		case b == literal:
 			literal = 0
+		case b == '%' && fills:
+			if c.text[i+1] == '%' {
+				end++ // a written percent
+			} else if q.in != 0 || unclear && q.some {
+				return true
+			}
 		default:
 			q.read(b, c.text[min(i+1, len(c.text)-1)])
 		}
@@ -314,12 +326,15 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		return nil, false
 	}
 	if c.goFmt {
-		for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
+		blank := []byte(expr)
+		for _, m := range goFormatRe.FindAllIndex(blank, -1) {
 			if c.writesNumbers(from + m[1] - 1) {
-				open := m[0] + strings.IndexByte(expr[m[0]:], '(')
-				expr = expr[:m[0]] + strings.Repeat(" ", open-m[0]) + expr[open:]
+				for i := m[0]; blank[i] != '('; i++ {
+					blank[i] = ' '
+				}
 			}
 		}
+		expr = string(blank)
 	}
 	if c.makesCharacter(from, to) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
 		return nil, false // "%c" % n and "" << n make a character of a number
@@ -383,20 +398,25 @@ var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)
 
 // takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
+	left := []byte(expr)
+	var out strings.Builder
 	for {
-		loc := re.FindStringIndex(expr)
+		loc := re.FindIndex(left)
 		if loc == nil {
-			return expr, found, true
+			out.Write(left)
+			return out.String(), found, true
 		}
-		end := matchClose([]byte(expr), loc[1]-1)
+		end := matchClose(left, loc[1]-1)
 		if end < 0 {
 			return "", false, false
 		}
 		start := loc[0]
-		if !isIdent(expr[start]) {
+		if !isIdent(left[start]) {
 			start++
 		}
-		expr, found = expr[:start]+"0"+expr[end+1:], true
+		out.Write(left[:start])
+		out.WriteByte('0')
+		left, found = left[end+1:], true
 	}
 }
 
