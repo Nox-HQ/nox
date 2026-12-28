@@ -268,7 +268,7 @@ func (fn pyFunction) isFrom(callee, module, name string) bool {
 	default:
 		return false
 	}
-	key := from + " " + root
+	key := from + " " + root + " " + name
 	known, ok := fn.imports[key]
 	if !ok {
 		known = fn.meansOnly(root, from, name)
