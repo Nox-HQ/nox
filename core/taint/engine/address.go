@@ -50,7 +50,7 @@ var (
 	// fillsIn are the calls that fill in a text, their first argument. Rust's format!( is
 	// read as format (.
 	fillsIn = map[langKind]*regexp.Regexp{
-		langJava: javaFormat, langKotlin: javaFormat, langScala: javaFormat, langGroovy: javaFormat, langSwift: regexp.MustCompile(`^String\s*\(format:\s*`),
+		langJava: javaFormat, langKotlin: javaFormat, langScala: javaFormat, langGroovy: javaFormat, langSwift: regexp.MustCompile(`^String\s*\(format:`),
 		langCSharp: regexp.MustCompile(`^(?:[Ss]tring|String)\.Format\s*\(`), langLua: regexp.MustCompile(`^string\.format\s*\(`),
 		langRuby: regexp.MustCompile(`^(?:sprintf|format)\s*\(`), langPHP: regexp.MustCompile(`^sprintf\s*\(`), langPerl: regexp.MustCompile(`^sprintf\s*\(`),
 		langRust: regexp.MustCompile(`^format \(`),
@@ -86,6 +86,9 @@ func startWithin(lang langKind, code, raw string, calls int) string {
 			return ""
 		}
 		end := strings.LastIndexByte(code, ')')
+		if i == 1 && label.MatchString(code[len(head):end]) {
+			return "" // string.Format(arg0: a, format: b)
+		}
 		args, _ := startsWithin(lang, code[len(head):end], raw[len(head):end], calls-1)
 		if len(args) == 0 || i == 0 && len(args) != 1 {
 			return ""

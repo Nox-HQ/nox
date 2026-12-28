@@ -176,7 +176,7 @@ func TestFixedHostLanguages(t *testing.T) {
 			[]string{"HTTParty.get(\"https://#{k}/v1\")", "HTTParty.get(\"https://api#{k}.example.com/\")", "u = URI.parse(\"https://a.example.com/\" + k)\n  u.host = k\n  HTTParty.get(u)", "url = \"https://a.example.com/\"\n  url = k if x\n  HTTParty.get(url)", "HTTParty.get(k || \"https://a.example.com/\")"}},
 		{lexctx.LangCSharp, "csharp", "class A {\n  async Task F(HttpClient client) {\n    var k = Request.Query[\"k\"];\n    %s\n  }\n}\n",
 			[]string{"await client.GetAsync($\"https://a.example.com/v1?k={k}\");", "var url = \"https://a.example.com/v1?k=\" + k;\n    await client.GetAsync(url);"},
-			[]string{"await client.GetAsync($\"https://{k}/v1\");", "var url = \"https://a.example.com/\";\n    pick(ref url);\n    await client.GetAsync(url + k);", "if (x) url = \"https://a.example.com/\";\n    await client.GetAsync(url + k);", "var url = x ? \"https://a.example.com/\" : k;\n    await client.GetAsync(url);"}},
+			[]string{"await client.GetAsync($\"https://{k}/v1\");", "var url = string.Format(arg0: \"https://a.example.com/\", format: k);\n    await client.GetAsync(url);", "var url = \"https://a.example.com/\";\n    pick(ref url);\n    await client.GetAsync(url + k);", "if (x) url = \"https://a.example.com/\";\n    await client.GetAsync(url + k);", "var url = x ? \"https://a.example.com/\" : k;\n    await client.GetAsync(url);"}},
 		{lexctx.LangJava, "java wrapped", "class A {\n  void f(HttpServletRequest req) throws Exception {\n    String k = req.getParameter(\"k\");\n    %s\n  }\n}\n",
 			[]string{"URL url = new URL(\"https://a.example.com/v1?k=\" + k);\n    url.openStream();", "HttpRequest.newBuilder(URI.create(\"https://a.example.com/v1?k=\" + k));", "String u = String.format(\"https://a.example.com/v1?k=%%s\", k);\n    HttpRequest.newBuilder(URI.create(u));"},
 			[]string{"URL url = new URL(\"https://\" + k + \"/v1\");\n    url.openStream();", "URL url = new URL(base, \"https://a.example.com/\" + k);\n    URL v = new URL(k);\n    v.openStream();", "HttpRequest.newBuilder(URI.create(\"https://a.example.com/\").resolve(k));", "String u = String.format(k, \"https://a.example.com/\");\n    HttpRequest.newBuilder(URI.create(u));", "String u = String.format(\"https://%%s/v1\", k);\n    HttpRequest.newBuilder(URI.create(u));"}},
@@ -202,8 +202,8 @@ func TestFixedHostLanguages(t *testing.T) {
 			[]string{"Source.fromURL(s\"https://a.example.com/v1?k=$k\")"},
 			[]string{"Source.fromURL(s\"https://$k/v1\")"}},
 		{lexctx.LangSwift, "swift", "func f() {\n  let k = ProcessInfo.processInfo.environment[\"K\"]!\n  %s\n}\n",
-			[]string{"let u = URL(string: \"https://a.example.com/v1?k=\\(k)\")!\n  URLSession.shared.dataTask(with: u)", "let url = URL(string: \"https://a.example.com/v1?k=\\(k)\")!\n  URLSession.shared.dataTask(with: url)"},
-			[]string{"let url = URL(string: \"https://\\(k)/v1\")\n  URLSession.shared.dataTask(with: url)"}},
+			[]string{"let s = String(format: \"https://a.example.com/%%@\", k)\n  let url = URL(string: s)!\n  URLSession.shared.dataTask(with: url)", "let u = URL(string: \"https://a.example.com/v1?k=\\(k)\")!\n  URLSession.shared.dataTask(with: u)", "let url = URL(string: \"https://a.example.com/v1?k=\\(k)\")!\n  URLSession.shared.dataTask(with: url)"},
+			[]string{"let url = URL(string: \"https://\\(k)/v1\")\n  URLSession.shared.dataTask(with: url)", "let s = String(format: \"https://%%@/\", \"https://a.example.com/\" + k)\n  let url = URL(string: s)!\n  URLSession.shared.dataTask(with: url)"}},
 	} {
 		for want, bodies := range map[bool][]string{false: tc.fixed, true: tc.open} {
 			for _, body := range bodies {
