@@ -118,6 +118,10 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    runs-on: ${{ inputs.mode == 'self-hosted' && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"self-hosted is one of the two", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs.mode == 'own' && 'self-hosted' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
+		{"a script that writes what it compares with", "on:\n  workflow_dispatch:\n    inputs:\n      x:\n        type: string\n" + readOnly +
+			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ steps.p.outputs.r }}\n    steps:\n      - id: p\n        run: if [[ $m == 'self-hosted' ]]; then echo r=$m; fi\n  a:\n    needs: one\n    runs-on: ${{ needs.one.outputs.r }}\n    steps:\n      - run: x\n", true},
+		{"an output on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      mode: ${{ inputs.mode }}\n    steps:\n      - run: x\n  a:\n    needs: one\n    runs-on: ${{ 'large' == needs.one.outputs.mode && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
