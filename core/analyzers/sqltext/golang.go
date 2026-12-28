@@ -74,13 +74,13 @@ func (n goNames) addFile(f *ast.File) {
 	for _, d := range f.Decls {
 		if d, ok := d.(*ast.GenDecl); ok {
 			n.addDecl(d)
-			n.addDatabases(packages, d)
+			n.addDatabases(packages, nil, d)
 		}
 	}
 }
 
-// database is the name under which goNames keeps a variable or field that is a database,
-// and nothing else of that name isn't. Only there does Query bind what comes after the
+// database is the name under which goNames keeps a variable that is a database, and nothing
+// else of that name isn't, or a field of a struct of the package ("store.db"). Only there does Query bind what comes after the
 // text; what a type of the project does with it is its own.
 func database(name string) string { return "database " + name }
 
@@ -105,23 +105,25 @@ func databasePackages(f *ast.File) map[string]bool {
 	return packages
 }
 
-// addDatabases notes which names within node are databases. packages are those of its file.
-func (n goNames) addDatabases(packages map[string]bool, node ast.Node) {
-	of := func(e ast.Expr) (pkg, name string) {
-		if s, ok := e.(*ast.SelectorExpr); ok {
-			return lastName(s.X), s.Sel.Name
-		}
-		return "", ""
-	}
+// addDatabases notes which names within node are databases. packages and vars are those of its file.
+func (n goNames) addDatabases(packages map[string]bool, vars varTypes, node ast.Node) {
 	typed := func(e ast.Expr) bool {
 		if s, ok := e.(*ast.StarExpr); ok {
 			e = s.X
 		}
-		pkg, _ := of(e)
-		return packages[pkg]
+		s, ok := e.(*ast.SelectorExpr)
+		return ok && packages[varTypes{}.handle(s.X)]
 	}
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
+		case *ast.TypeSpec:
+			if s, ok := node.Type.(*ast.StructType); ok {
+				for _, f := range s.Fields.List {
+					for _, id := range f.Names {
+						n.add(database(node.Name.Name+"."+id.Name), typed(f.Type))
+					}
+				}
+			}
 		case *ast.Field:
 			for _, id := range node.Names {
 				n.add(database(id.Name), typed(node.Type))
@@ -144,14 +146,81 @@ func (n goNames) addDatabases(packages map[string]bool, node ast.Node) {
 				}
 				made := false
 				if call, ok := node.Rhs[0].(*ast.CallExpr); ok && i == 0 {
-					from, method := of(call.Fun)
-					made = packages[from] && opensDatabase.MatchString(method) || partOfDatabase.MatchString(method) && n[database(from)]
+					if s, ok := call.Fun.(*ast.SelectorExpr); ok {
+						from := vars.handle(s.X)
+						made = packages[from] && opensDatabase.MatchString(s.Sel.Name) || partOfDatabase.MatchString(s.Sel.Name) && n[database(from)]
+					}
 				}
 				n.add(database(id.Name), made)
 			}
 		}
 		return true
 	})
+}
+
+// varTypes are the types of the variables of a file, "" once two of one name differ or
+// the type isn't written there.
+type varTypes map[string]string
+
+func varTypesOf(f *ast.File) varTypes {
+	types := varTypes{}
+	add := func(name, typ string) {
+		if before, known := types[name]; known && before != typ {
+			typ = ""
+		}
+		types[name] = typ
+	}
+	named := func(e ast.Expr) string {
+		if s, ok := e.(*ast.StarExpr); ok {
+			e = s.X
+		}
+		if id, ok := e.(*ast.Ident); ok {
+			return id.Name
+		}
+		return ""
+	}
+	ast.Inspect(f, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.TypeSpec:
+			return false // its fields are no variables
+		case *ast.Field:
+			for _, id := range node.Names {
+				add(id.Name, named(node.Type))
+			}
+		case *ast.ValueSpec:
+			for _, id := range node.Names {
+				add(id.Name, named(node.Type))
+			}
+		case *ast.AssignStmt:
+			for _, e := range node.Lhs {
+				if id, ok := e.(*ast.Ident); ok && node.Tok == token.DEFINE {
+					add(id.Name, "")
+				}
+			}
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{node.Key, node.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					add(id.Name, "")
+				}
+			}
+		}
+		return true
+	})
+	return types
+}
+
+// handle names a variable, db, or a field by its struct: store.db for s.db. Any other
+// field may belong to a type of another package: "".
+func (v varTypes) handle(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		if id, ok := e.X.(*ast.Ident); ok && v[id.Name] != "" {
+			return v[id.Name] + "." + e.Sel.Name
+		}
+	}
+	return ""
 }
 
 // importName is the name a package goes by if the import gives none: v5 is a version.
@@ -217,6 +286,7 @@ type goConstants struct {
 	inBody map[ast.Node]*goVariables
 	// importsFmt: `import "fmt"`, by its own name.
 	importsFmt bool
+	vars       varTypes
 	imports    goNames // the packages, by the names they go by here
 }
 
@@ -238,9 +308,15 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 		c.importsFmt = c.importsFmt || i.Name == nil && i.Path.Value == `"fmt"`
 	}
 	c.pkg.addFile(f)
-	c.pkg.addDatabases(databasePackages(f), f)
+	packages := databasePackages(f)
+	for name := range inFunction(f) {
+		delete(packages, name) // it is something else here
+	}
+	c.vars = varTypesOf(f)
+	c.pkg.addDatabases(packages, c.vars, f)
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)
+		delete(c.vars, name) // a variable of the next file
 	}
 	ast.Walk(goTexts{c: c, fset: fset}, f)
 	return c
@@ -280,7 +356,7 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 			}
 			ast.Walk(t, call.Fun)
 			name := "?" // also for a call inside another one: that gets the text in the end
-			if fun, ok := call.Fun.(*ast.SelectorExpr); ok && t.in == "" && t.c.pkg[database(lastName(fun.X))] {
+			if fun, ok := call.Fun.(*ast.SelectorExpr); ok && t.in == "" && t.c.pkg[database(t.c.vars.handle(fun.X))] {
 				name = fun.Sel.Name
 			}
 			t.in = name
@@ -306,17 +382,6 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 		t.in = "?" // something is done with the text first
 	}
 	return t
-}
-
-// lastName is db for db and s.db.
-func lastName(e ast.Expr) string {
-	switch e := e.(type) {
-	case *ast.Ident:
-		return e.Name
-	case *ast.SelectorExpr:
-		return e.Sel.Name
-	}
-	return ""
 }
 
 // joins reports whether e makes one text of several.
