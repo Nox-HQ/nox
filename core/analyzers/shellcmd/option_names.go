@@ -195,7 +195,7 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 				hidden[f] = true
 				continue
 			}
-			if o.kind(o.parent(o.parent(u))) == "lexical_declaration" || o.kind(o.parent(u)) == "for_in_statement" && !loopVar.MatchString(o.text[o.nodes[o.parent(u)].Start:o.nodes[u].Start]) {
+			if o.kind(o.declaration(u)) == "lexical_declaration" || o.kind(o.parent(u)) == "for_in_statement" && !loopVar.MatchString(o.text[o.nodes[o.parent(u)].Start:o.nodes[u].Start]) {
 				s.blocks[o.block(u)] = true
 			} else {
 				s.vars = append(s.vars, u)
@@ -323,6 +323,18 @@ func (o *optionNames) ofClass(u, fn int32) bool {
 	return false
 }
 
+// declaration is what declares a name, also as a part of a pattern: const { a: [b] } = c.
+func (o *optionNames) declaration(u int32) int32 {
+	for p := o.parent(u); p > 0; p = o.parent(p) {
+		if k := o.kind(p); k == "variable_declarator" {
+			return o.parent(p)
+		} else if !strings.HasSuffix(k, "pattern") {
+			break
+		}
+	}
+	return 0
+}
+
 // block is what holds the statement of an assignment.
 func (o *optionNames) block(u int32) int32 {
 	if p := o.parent(u); o.kind(p) == "for_in_statement" && o.nodes[u].Field == "left" && loopDeclares.MatchString(o.text[o.nodes[p].Start:o.nodes[u].Start]) {
@@ -437,7 +449,7 @@ const (
 func (o *optionNames) use(u int32) use {
 	n := &o.nodes[u]
 	p := o.parent(u)
-	if onlyReads[o.kind(p)] {
+	if onlyReads[o.kind(p)] || n.Field == "condition" {
 		return useRead
 	}
 	switch o.kind(p) {
@@ -486,7 +498,7 @@ func (o *optionNames) use(u int32) use {
 			return useRead
 		}
 		return o.pythonSets(u)
-	case "for_statement", "for_in_statement":
+	case "for_statement", "for_in_statement", "for_in_clause":
 		switch {
 		case n.Field == "right": // what the loop goes through
 			return useRead

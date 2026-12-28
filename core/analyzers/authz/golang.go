@@ -1274,7 +1274,11 @@ func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers
 	if e.site != nil {
 		// The same one again for every call of the function, unless the call gives it its path.
 		seen := goSeen{rt, method, pat, place}
-		if e.ix.seen[seen] || len(e.ix.seen) >= maxForwards {
+		if e.ix.seen[seen] {
+			return
+		}
+		if len(e.ix.seen) >= maxForwards { // too many of them
+			e.ix.unreadAt = append(e.ix.unreadAt, place)
 			return
 		}
 		e.ix.seen[seen] = true

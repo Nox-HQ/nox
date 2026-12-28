@@ -403,30 +403,23 @@ func (p *goPkg) handsOnToRouter(body string) bool {
 	if m == nil {
 		return false
 	}
-	routers, known := p.routers[m[1]]
-	if !known {
-		routers = p.routerField(m[1])
-		if p.routers == nil {
-			p.routers = map[string]bool{}
+	if p.routers == nil {
+		p.routers = map[string]bool{}
+		for _, f := range p.files {
+			for _, d := range goFields.FindAllStringSubmatch(f.code, -1) {
+				for _, name := range strings.Split(d[1], ",") {
+					name = strings.TrimSpace(name)
+					before, known := p.routers[name]
+					p.routers[name] = goRouterType.MatchString(d[2]) && (before || !known)
+				}
+			}
 		}
-		p.routers[m[1]] = routers
 	}
-	return routers
+	return p.routers[m[1]]
 }
 
-func (p *goPkg) routerField(name string) bool {
-	routers := false
-	field := regexp.MustCompile(`(?m)^[ \t]*(?:type\s+\w+\s+struct\s*\{[ \t]*)?` + name + `[ \t]+([*\w.]+)`)
-	for _, f := range p.files {
-		for _, d := range field.FindAllStringSubmatch(f.code, -1) {
-			if !goRouterType.MatchString(d[1]) {
-				return false
-			}
-			routers = true
-		}
-	}
-	return routers
-}
+// goFields are names with their type at the start of a line, as in a struct.
+var goFields = regexp.MustCompile(`(?m)^[ \t]*(?:type\s+\w+\s+struct\s*\{[ \t]*)?(\w+(?:[ \t]*,[ \t]*\w+)*)[ \t]+([*\w.]+)`)
 
 // goRouterType is a type whose routes are read.
 var goRouterType = regexp.MustCompile(`^(?:\*http\.ServeMux|chi\.Router|\*chi\.Mux|\*mux\.Router|\*gin\.Engine|\*echo\.Echo)$`)

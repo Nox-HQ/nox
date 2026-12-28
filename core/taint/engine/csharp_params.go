@@ -99,7 +99,9 @@ func (c *csharpTypes) member(line string, depth int, ended bool) (attrs []string
 		if len(t.head) < 4096 {
 			t.head += " " + rest
 		}
-		t.controller = t.controller || csharpControllerBase.MatchString(t.head)
+		if !t.controller && len(t.head) < 4096 {
+			t.controller = csharpControllerBase.MatchString(t.head)
+		}
 		t.opened = ended || strings.Contains(rest, "{")
 		return attrs, rest
 	}
