@@ -65,6 +65,7 @@ func TestRubyBound(t *testing.T) {
 		"def a(x)\n  n = nil\n  m = [x].map { |v| n = Shellwords.escape(v) }\n  m.first << x\n  " + run + "end\n": true,
 		"def a(xs)\n  n = nil\n  xs.each { |v| n = Shellwords.escape(v); log(v) }\n  " + run + "end\n":            false,
 		"def a(x)\n  n = \"%c\" % Integer(x)\n  " + run + "end\n":                                                 true,
+		"def a(x)\n  n = Integer(x) << 1\n  " + run + "end\n":                                                     false,
 		"def a(x)\n  n = \"\" << Integer(x)\n  " + run + "end\n":                                                  true,
 		"def a(x)\n  n = \"%d\" % Integer(x)\n  " + run + "end\n":                                                 false,
 		"def a(x)\n  n = [Integer(x), x]\n  " + run + "end\n":                                                     true,

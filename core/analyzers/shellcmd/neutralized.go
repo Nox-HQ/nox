@@ -131,15 +131,31 @@ func (c *code) writesNumbers(at int) bool {
 	if !strings.HasPrefix(after, ",") {
 		return false // more text
 	}
-	format, verbs := c.text[at+1:at+1+end], goVerbRe
-	if strings.ContainsAny(format, "'\"`") {
-		verbs = goNumberRe // in quotes of the shell an escape protects nothing
+	for format, verbs := c.text[at+1:at+1+end], goVerbRe; ; {
+		open := strings.IndexAny(format, "'\"`")
+		if open < 0 {
+			return !strings.Contains(verbs.ReplaceAllString(format, ""), "%")
+		}
+		if strings.Contains(verbs.ReplaceAllString(format[:open], ""), "%") {
+			return false
+		}
+		closes := strings.IndexByte(format[open+1:], format[open])
+		if closes < 0 {
+			closes = len(format) - open - 1
+		}
+		// In quotes of the shell an escape protects nothing.
+		if strings.Contains(goNumberRe.ReplaceAllString(format[open+1:open+1+closes], ""), "%") {
+			return false
+		}
+		format = format[min(len(format), open+closes+2):]
 	}
-	return !strings.Contains(verbs.ReplaceAllString(format, ""), "%")
 }
 
 // characterRe is a place in a format that makes a character of a number.
-var characterRe = regexp.MustCompile(`%[-+0# ]*\d*c\b`)
+var characterRe = regexp.MustCompile(`(?:^|[^%])(?:%%)*%[-+0# ]*\d*c\b`)
+
+// appendsRe is Ruby's text << n; n << 1 is a number.
+var appendsRe = regexp.MustCompile(`<<\s*[^\s\d]`)
 
 var (
 	goVerbRe   = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
@@ -220,7 +236,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 			}
 		}
 	}
-	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && strings.Contains(expr, "<<") {
+	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && appendsRe.MatchString(expr) {
 		return nil, false // "%c" % n and "" << n make a character of a number
 	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
