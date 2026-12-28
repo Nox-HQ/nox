@@ -278,14 +278,18 @@ func (c code) quoted(from, to int, found [][]int) bool {
 		return false
 	}
 	var literal byte // the sign that closes the text of the program
+	signs := 1       // and how many of them do
 	var q quoting
 	unclear, fills := false, fillsIn(c.mask[from:to]) // the value may go where a %s stands
 	for i := from; i < to && len(found) > 0; i++ {
 		b, end := c.text[i], i
 		switch {
 		case literal == 0:
-			if b == '"' || b == '\'' || b == '`' {
-				literal = b
+			if (b == '"' || b == '\'' || b == '`') && c.mask[i] == b { // and not in a comment
+				literal, signs = b, 1
+				if three := strings.Repeat(string(b), 3); b != '`' && strings.HasPrefix(c.text[i:to], three) {
+					signs, end = 3, i+2
+				}
 			}
 		case b == '\\' && i+1 < to:
 			// What a backslash leaves of the next sign depends on the kind of text, and then
@@ -303,8 +307,8 @@ func (c code) quoted(from, to int, found [][]int) bool {
 			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
 				end += closes
 			}
-		case b == literal:
-			literal = 0
+		case b == literal && (signs == 1 || strings.HasPrefix(c.text[i:to], strings.Repeat(string(b), 3))):
+			literal, end = 0, i+signs-1
 		case b == '%' && fills:
 			if c.text[i+1] == '%' {
 				end++ // a written percent

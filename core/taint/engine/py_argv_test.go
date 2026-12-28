@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/treesitter"
 	"github.com/nox-hq/nox/internal/testenv"
 )
 
@@ -35,6 +36,21 @@ func TestArgvLists(t *testing.T) {
 		"kept, behind another start":      {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    print(subprocess.run(v), subprocess.run(c))", true},
 		"behind another function's start": {"def cmd(v):\n    return ['tool', v]\n", "print(subprocess.call(v), subprocess.run(cmd(v)))", true},
 		"behind one in a helper":          {"def cmd(v):\n    return ['tool', v]\n\ndef go(p):\n    print(subprocess.run(p), subprocess.run(cmd(p)))\n", "go(v)", true},
+		"an option, unpacked":             {"", "o, n = '--to-command', 1\n    c = ['tar', o, v]\n    subprocess.run(c)", true},
+		"an option, unpacked deeper":      {"", "(n, [o, *m]) = 1, ['--to-command', 2]\n    c = ['tar', o, v]\n    subprocess.run(c)", true},
+		"an option in a loop":             {"", "for o in ['--to-command']:\n        c = ['tar', o, v]\n        subprocess.run(c)", true},
+		"an option in a loop of two":      {"", "for i, o in enumerate(['--to-command']):\n        c = ['tar', o, v]\n        subprocess.run(c)", true},
+		"a plain option in a loop":        {"", "for o in ['-a', '-b']:\n        c = ['tool', o, v]\n        subprocess.run(c)", false},
+		"unpacked out of a call":          {"", "o, n = load()\n    c = ['tool', o, v]\n    subprocess.run(c)", false},
+		"beside an empty call":            {"", "o = load()\n    c = ['tool', o, v]\n    subprocess.run(v)", true},
+		"an option, the rest of a list":   {"", "n, *o = 1, '--to-command'\n    c = ['tar', *o, v]\n    subprocess.run(c)", true},
+		"an option in a comprehension":    {"", "c = ['tar', *[x for o in ['--to-command'] for x in (o, v)]]\n    subprocess.run(c)", true},
+		"asked for by a joined name":      {"", "o = request.args['x' + 'sh']\n    c = ['tool', o]\n    subprocess.run(c)", false},
+		"unpacked too deep":               {"", "((((((((((o,),),),),),),),),),) = load()\n    c = ['tool', o, v]\n    subprocess.run(c)", true},
+		"an option in a text":             {"", "c = ['tar', 'xf', 'a.tar', f'--to-command={v}']\n    subprocess.run(c)", true},
+		"a shell in a text":               {"", "c = ['tool', f'sh -c {v}']\n    subprocess.run(c)", true},
+		"a plain option in a text":        {"", "c = ['tool', f'--name={v}']\n    subprocess.run(c)", false},
+		"a program with a digit":          {"", "c = ['m4', v]\n    subprocess.run(c)", true},
 		"with a shell":                    {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
 		"a shell":                         {"def cmd(v):\n    return ['sh', '-c', v]\n", "subprocess.run(cmd(v))", true},
 		"the program":                     {"def cmd(v):\n    return [v, 'x']\n", "subprocess.run(cmd(v))", true},
@@ -172,6 +188,9 @@ func TestManyArgvUses(t *testing.T) {
 			return "import subprocess\nc = ['tool', 'x']\n" + strings.Repeat("subprocess.run(c)\n", n)
 		},
 		"parts": func(n int) string { return "c = ['tool']" + strings.Repeat(" + ['x']", n/4) + "\n" },
+		"texts": func(n int) string {
+			return "import subprocess\no = 'a'" + strings.Repeat(" + 'a'", n/2) + "\nc = ['tool', o]\nsubprocess.run(c)\n"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testenv.Linear(t, 1000, func(n int) func() {
@@ -261,4 +280,23 @@ func TestArgvStartsAcrossFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Which function a node stands in takes no longer for one that stands deep in others.
+func TestFunctionOfDeepNodes(t *testing.T) {
+	testenv.Linear(t, 1000, func(n int) func() {
+		nodes := make([]treesitter.Node, n)
+		for i := range nodes {
+			nodes[i] = treesitter.Node{Kind: "assignment", Parent: int32(i) - 1}
+		}
+		nodes[1].Kind = "function_definition"
+		return func() {
+			s := pyShapes{nodes: nodes}
+			for i := range nodes {
+				if got := s.function(int32(i)); i > 1 && got != 1 || i <= 1 && got != 0 {
+					t.Fatalf("node %d stands in %d", i, got)
+				}
+			}
+		}
+	})
 }

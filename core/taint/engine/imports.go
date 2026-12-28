@@ -479,7 +479,7 @@ func expandSinkArgs(st *stmtDraft, t aliasTable) {
 	}
 	for call, info := range st.sinkArgs {
 		expanded := expandChain(call, t)
-		if expanded == "" {
+		if expanded == "" || expanded == call {
 			continue
 		}
 		if other, exists := st.sinkArgs[expanded]; exists { // called by both names

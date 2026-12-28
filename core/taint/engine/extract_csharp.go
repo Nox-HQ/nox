@@ -77,6 +77,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 					at := strings.Index(ll.code, member) + body
 					u.lines = append(u.lines, ll.code)
 					u.stmts = append(u.stmts, csharpRead(blankLine(ll, at), returned)...)
+					cur, methodDepth = u, depth // it may go on: => new Order {
+					depth += braceDelta(trimmed)
+					leave()
 					continue
 				}
 				cur = u
@@ -89,6 +92,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		if strings.HasPrefix(trimmed, "=>") && methodDepth == depth {
 			cur.lines = append(cur.lines, ll.code)
 			cur.stmts = append(cur.stmts, csharpRead(blankLine(ll, strings.Index(ll.code, "=>")+len("=>")), returned)...)
+			depth += braceDelta(trimmed)
 			leave()
 			continue
 		}

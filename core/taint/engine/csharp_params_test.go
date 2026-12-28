@@ -44,6 +44,15 @@ func TestCSharpActionParameters(t *testing.T) {
 		"second class":             {service("") + controller(method("public IActionResult X(string d)")), true},
 		"action result elsewhere":  {service(method("public ActionResult X(string d)")), true},
 
+		"a set of it":               {controller("public IActionResult X(ISet<string> d)\n{\n    return Ok(File.ReadAllText(d.First()));\n}\n"), true},
+		"behind an expression":      {controller("public Order Make(string e) => new Order {\n    A = 1\n};\n" + method("public string X(string d)")), true},
+		"behind one on its line":    {controller("public string Y(string k)\n    => k switch {\n    _ => \"a\"\n};\n" + method("public string X(string d)")), true},
+		"in an expression's braces": {controller("public Order X(string d) => new Order {\n    A = File.ReadAllText(d)\n};\n"), true},
+		"base on its line":          {"public class Files\n    : ControllerBase\n{\n" + method("public string X(string d)") + "\n}\n", true},
+		"base on the third line":    {"public class Files\n    : IFiles,\n      ControllerBase\n{\n" + method("public string X(string d)") + "\n}\n", true},
+		"another base on its line":  {"public class Files\n    : FileStore\n{\n" + method("public string X(string d)") + "\n}\n", false},
+		"behind a short controller": {"public class HomeController : ControllerBase { }\npublic class Files\n{\n" + method("public string X(string d)") + "\n}\n", false},
+		"a controller in it":        {"public class Files\n{\n    private FilesController c;\n" + method("public string X(string d)") + "\n}\n", false},
 		"a list of it":              {controller("public IActionResult X(IList<string> d)\n{\n    return Ok(File.ReadAllText(d[0]));\n}\n"), true},
 		"body on the next line":     {controller("public IActionResult X(string d)\n    => Ok(File.ReadAllText(d));\n"), true},
 		"a keyed service":           {controller(method("public string X([FromKeyedServices(\"a\")] Cache d)")), false},
@@ -262,6 +271,16 @@ func TestCSharpUnknownArgumentName(t *testing.T) {
 	for args, want := range map[string]bool{"filename: a, b": false, "a, contents: b": true} {
 		if _, ok := csharpValueSlot(taint.VulnPathTraversal, taint.SinkArgInfo{PositionalArgs: strings.Split(args, ",")}, 0); ok != want {
 			t.Errorf("%s: %v, want %v", args, ok, want)
+		}
+	}
+}
+
+// Only an address is a request: a cache has a GetStringAsync, too.
+func TestCSharpCacheIsNoRequest(t *testing.T) {
+	for call, want := range map[string]bool{"_cache.GetStringAsync(d)": false, "this.distributedCache.GetStringAsync(d)": false, "_http.GetStringAsync(d)": true, "cacheClient.Http.GetStringAsync(d)": true} {
+		src := "public class A : Controller\n{\n    public async Task<IActionResult> X(string d)\n    {\n        return Ok(await " + call + ");\n    }\n}\n"
+		if got := csharpRule(t, src, "TAINT-006"); got != want {
+			t.Errorf("%s: reported = %v, want %v", call, got, want)
 		}
 	}
 }

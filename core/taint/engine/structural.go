@@ -1499,6 +1499,9 @@ func writesToConsole(lang, rawCall string, class taint.VulnClass) bool {
 // receiverDisqualifies reports a receiver that makes a bare-name sink some
 // other object's method.
 func receiverDisqualifies(lang, rawCall, key string) bool {
+	if lang == "csharp" && key == "GetStringAsync" {
+		return cacheNamed.MatchString(rawCall) // IDistributedCache has one, too, and asks no server for an address
+	}
 	// In Java and Kotlin a call on exactly `super` or `this` is the enclosing
 	// class's own method: `super.execute(file, name)` is not JDBC's
 	// Statement.execute. A field receiver (`this.statement.execute`) is still
@@ -2591,6 +2594,9 @@ func withoutLabels(info taint.SinkArgInfo) [][]string {
 	}
 	return out
 }
+
+// cacheNamed is a call on what is called a cache.
+var cacheNamed = regexp.MustCompile(`(?i)cache\w*\.\w+$`)
 
 // jsonDeserialize is System.Text.Json's static call. It builds the type the code names and
 // no other, so what matters is the second argument, the type, and not the text.

@@ -49,11 +49,12 @@ func (f *unitFacts) startsPrograms(line int) int {
 }
 
 // fixedHere reports a variable that the function only gives values without a name in them.
+// A parameter also holds what the caller gives it.
 func (f *unitFacts) fixedHere(name string) bool {
 	fixed, known := f.fixed[name]
 	if !known {
 		at := f.setsOf(name)
-		fixed = len(at) > 0 && !slices.ContainsFunc(at, func(i int) bool {
+		fixed = len(at) > 0 && !slices.Contains(f.unit.Params, name) && !slices.ContainsFunc(at, func(i int) bool {
 			st := &f.unit.Stmts[i]
 			return len(st.Reads)+len(st.Calls)+len(st.Chains) > 0 || st.FieldBinding
 		})

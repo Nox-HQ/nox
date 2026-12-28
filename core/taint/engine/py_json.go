@@ -24,6 +24,8 @@ type pyShapes struct {
 	known map[string]bool    // what meant has said about a name
 	names map[string][]int32 // the uses of each name
 	plain map[string]bool    // what noShell has said about a name
+	// within is the function around each node, once function has been asked.
+	within []int32
 }
 
 // attachPyShapes records on each unit the lines that write such an answer, and the lists
@@ -101,12 +103,18 @@ func (s *pyShapes) kind(i int32) string {
 
 // function is the function that node i stands in, 0 for none.
 func (s *pyShapes) function(i int32) int32 {
-	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
-		if k := s.nodes[p].Kind; k == "function_definition" || k == "lambda" {
-			return p
+	if s.within == nil { // a node stands behind its parent
+		s.within = make([]int32, len(s.nodes))
+		for n := 1; n < len(s.nodes); n++ {
+			p := s.nodes[n].Parent
+			if k := s.nodes[max(p, 0)].Kind; p > 0 && (k == "function_definition" || k == "lambda") {
+				s.within[n] = p
+			} else if p > 0 {
+				s.within[n] = s.within[p]
+			}
 		}
 	}
-	return 0
+	return s.within[i]
 }
 
 // call takes `a.b.c(args)` apart; name is "" for anything else.

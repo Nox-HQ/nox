@@ -78,8 +78,8 @@ func savedURL(e string, up above) bool {
 	return false
 }
 
-// fixedText is a text and nothing else, up to the end of a line.
-var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")[ \t]*(?:[;\r\n]|$)`)
+// fixedText is a text without a value in it and nothing else, up to the end of a line.
+var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"(?:[^"$#\n]|#[^{$@"\n])*")[ \t]*(?:[;\r\n]|$)`)
 
 var (
 	// oneColumn is a column of a row by its name or number.

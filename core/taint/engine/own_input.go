@@ -22,10 +22,17 @@ var keepsOwn = map[string]bool{
 	"parse_args": true, "parse_known_args": true, "opts": true,
 }
 
+// ownHolders are what those calls and handingOnCalls stand behind, next to a value that is
+// known itself: registry.resolve(name) may ask a table.
+var ownHolders = map[string]bool{
+	"os": true, "path": true, "pathlib": true, "posixpath": true, "ntpath": true, "filepath": true, "fs": true, "strings": true, "bytes": true, "fmt": true,
+	"Path": true, "PurePath": true, "Paths": true, "File": true, "String": true, "str": true,
+}
+
 // ownStatement reports whether a statement works on nothing but own input.
 func (e *StructuralEngine) ownStatement(lang string, given bool, facts *unitFacts, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
 	return e.ownSources(lang, st) && e.ownNames(lang, given, facts, st, st.Reads, tainted) &&
-		!slices.ContainsFunc(st.Calls, func(c string) bool { return !e.ownCall(lang, c, summaries) })
+		!slices.ContainsFunc(st.Calls, func(c string) bool { return !e.ownCall(lang, c, tainted, summaries) })
 }
 
 // ownArguments reports the same of what a call in the statement is given.
@@ -43,14 +50,14 @@ func (e *StructuralEngine) ownArguments(lang string, given bool, facts *unitFact
 	}
 	// The call can be a source too: open(p) also gives what the file holds.
 	return (len(texts) > 0 || e.ownSources(lang, st)) && e.ownNames(lang, given, facts, st, names, tainted) &&
-		!slices.ContainsFunc(texts, func(t string) bool { return !e.ownText(lang, t, summaries) })
+		!slices.ContainsFunc(texts, func(t string) bool { return !e.ownText(lang, t, tainted, summaries) })
 }
 
-func (e *StructuralEngine) ownText(lang, code string, summaries map[string]*funcSummary) bool {
+func (e *StructuralEngine) ownText(lang, code string, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
 	own := true
 	e.walkInlineSources(lang, code, func(s taint.Source, _ map[taint.VulnClass]bool) { own = own && s.Kind == taint.SourceArgv })
 	return own && !slices.ContainsFunc(topLevelCalls(code), func(c callChain) bool {
-		return !e.ownCall(lang, c.callee, summaries) || !e.ownText(lang, c.codeArgs, summaries)
+		return !e.ownCall(lang, c.callee, tainted, summaries) || !e.ownText(lang, c.codeArgs, tainted, summaries)
 	})
 }
 
@@ -78,14 +85,20 @@ func (e *StructuralEngine) ownNames(lang string, given bool, facts *unitFacts, s
 	})
 }
 
-func (e *StructuralEngine) ownCall(lang, call string, summaries map[string]*funcSummary) bool {
+func (e *StructuralEngine) ownCall(lang, call string, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
 	if _, ok := e.sourceForChain(lang, call); ok {
 		return true // which one, ownSources asks
 	}
 	if sum := resolveLocalCallee(call, summaries); sum != nil {
 		return !sum.returnsOthers && (sum.returnsSource == nil || sum.returnsSource.own)
 	}
-	return handsOn([]string{call}) || keepsOwn[call] || keepsOwn[call[strings.LastIndexByte(call, '.')+1:]]
+	dot := strings.LastIndexByte(call, '.')
+	if !handsOn([]string{call}) && !keepsOwn[call] && !keepsOwn[call[dot+1:]] {
+		return false
+	}
+	holder, _, _ := strings.Cut(call, ".")
+	_, known := tainted[holder]
+	return dot < 0 || known || ownHolders[holder]
 }
 
 // onlyLeads reports a name that the statement uses for nothing but what stands behind its

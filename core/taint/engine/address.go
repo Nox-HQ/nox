@@ -23,7 +23,7 @@ import (
 // of the variable the text begins with, or "" for what can't be told.
 const fixedAddress = `"`
 
-const hostText = `https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?]|#(?:[^{]|$))`
+const hostText = `https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?]|#(?:[^{@$]|$))`
 
 var (
 	hostStart = regexp.MustCompile("^(?:\"\"\"|'''|[\"'`])" + hostText)

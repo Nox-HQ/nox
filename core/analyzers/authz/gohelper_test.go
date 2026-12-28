@@ -239,6 +239,94 @@ func TestOneRouteGuardedInPublic(t *testing.T) {
 	}
 }
 
+// The same, with routers that the function builds anew for each path it is handed.
+func TestOneRouteOnTwoBuiltRouters(t *testing.T) {
+	const build = "func build(path string) *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(path, nil)\n\tmux.HandleFunc(\"/health\", nil)\n\treturn mux\n}\n\n"
+	local, public := "\tgo http.ListenAndServe(\"127.0.0.1:80\", build(\"/a\"))\n", "\tgo http.ListenAndServe(\":80\", build(\"/b\"))\n"
+	for name, c := range map[string]struct {
+		body     string
+		loopback bool
+	}{"local first": {local + public, false}, "public first": {public + local, false}, "both local": {local + local, true}} {
+		a, _ := scanFiles(t, goMain(httpHead+build, c.body))
+		found := 0
+		for _, r := range a.Routes() {
+			if r.Path == "/health" {
+				found++
+				if r.Loopback != c.loopback {
+					t.Errorf("%s: %+v, on this machine only: want %v", name, r, c.loopback)
+				}
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s: %d routes /health, want one", name, found)
+		}
+	}
+}
+
+// What is open to more people comes first, then what fewer checks guard.
+func TestExposed(t *testing.T) {
+	order := []int{ // each more open than the next
+		exposed(false, "", "", false), exposed(false, "", "", true), exposed(false, "login", "", false), exposed(false, "login", "admin", false),
+		exposed(true, "", "", false), exposed(true, "", "", true), exposed(true, "login", "", false),
+	}
+	for i := range order[1:] {
+		if order[i] <= order[i+1] {
+			t.Errorf("place %d is not more open than the next: %v", i, order)
+		}
+	}
+}
+
+// Of two public routers, the one without a check counts, whatever their order.
+func TestOneRouteOpenOnTheSecondRouter(t *testing.T) {
+	const build = "func build(path string) *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(path, nil)\n\tmux.HandleFunc(\"/users\", nil)\n\treturn mux\n}\n\n"
+	guarded, open := "\tgo http.ListenAndServe(\":80\", requireAuth(build(\"/a\")))\n", "\tgo http.ListenAndServe(\":81\", build(\"/b\"))\n"
+	for body, want := range map[string]bool{guarded + open: false, open + guarded: false, guarded + guarded: true} {
+		a, _ := scanFiles(t, goMain(httpHead+build, body))
+		found := false
+		for _, r := range a.Routes() {
+			if r.Path == "/users" {
+				found = true
+				if (r.Authn != "") != want {
+					t.Errorf("%+v, behind a check: want %v\n%s", r, want, body)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no route /users\n%s", body)
+		}
+	}
+}
+
+// A handler that a function serves at the address it is handed is listed once for each call.
+func TestServedAtAHandedAddress(t *testing.T) {
+	const server = "type server struct{}\n\nfunc (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n\n"
+	run := func(name string) string {
+		return "func " + name + "(addr string) {\n\thttp.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(addr, &server{})\n}\n\n"
+	}
+	for name, c := range map[string]struct {
+		head, body string
+		want       []bool // for each, whether it is on this machine only
+	}{
+		"local":              {run("run"), "\trun(\"127.0.0.1:80\")\n", []bool{true}},
+		"public":             {run("run"), "\trun(\":80\")\n", []bool{false}},
+		"never called":       {run("run"), "", []bool{false}},
+		"others may call it": {run("Run"), "\tRun(\"127.0.0.1:80\")\n", []bool{false, true}},
+		"with two routers": {"func run(mux *http.ServeMux) {\n\tmux.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(\":80\", &server{})\n}\n\n",
+			"\ta, b := http.NewServeMux(), http.NewServeMux()\n\trun(a)\n\trun(b)\n", []bool{false}},
+	} {
+		a, _ := scanFiles(t, goMain(httpHead+server+c.head, c.body))
+		var got []bool
+		for _, r := range a.Routes() {
+			if r.Handler == "server" {
+				got = append(got, r.Loopback)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: served on this machine only %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // A router that is only served on this machine says so in the report.
 func TestARouterOnThisMachine(t *testing.T) {
 	a, _ := scanFiles(t, goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(\"127.0.0.1:80\", mux)\n"))

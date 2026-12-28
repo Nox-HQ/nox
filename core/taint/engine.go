@@ -119,7 +119,7 @@ type SinkArgInfo struct {
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
 	// Repeated says that the statement calls the function more than once. The rest holds for
-	// one of the calls only, so nothing here makes the statement harmless.
+	// one of the calls only, so an exception must not go by it.
 	Repeated bool
 	// ShellTrue records that a shell=True / shell:true keyword was passed —
 	// the trigger that turns subprocess.*/spawn into a real command-injection

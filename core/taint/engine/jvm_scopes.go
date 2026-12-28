@@ -55,8 +55,7 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 		short []int // the parameters of a function without braces: fun size(m: Map) = m.size
 	}
 	blocks := []block{{class: true}}
-	type waiting struct{ scope, depth int }
-	var parameters []waiting // until the brackets close and a body opens
+	parameters, deepest := map[int][]int{}, 0 // by depth, until the brackets close and a body opens
 	scopes := make([]nameScope, len(declared))
 	known := make([]bool, len(declared))
 	depth, head, next, bracket := 0, 0, 0, 0
@@ -68,8 +67,11 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 		top.short = nil
 	}
 	drop := func() {
-		if len(parameters) > 0 {
-			parameters = slices.DeleteFunc(parameters, func(w waiting) bool { return w.depth >= depth })
+		if len(parameters) == 0 {
+			deepest = depth
+		}
+		for ; deepest >= depth; deepest-- {
+			delete(parameters, deepest)
 		}
 	}
 	for at := 0; at < len(code); at++ {
@@ -77,7 +79,7 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 			scopes[next] = nameScope{declaredName: declared[next], from: line(at)}
 			top := &blocks[len(blocks)-1]
 			if depth > top.depth {
-				parameters = append(parameters, waiting{next, depth - 1})
+				parameters[depth-1], deepest = append(parameters[depth-1], next), max(deepest, depth-1)
 				continue
 			}
 			known[next], top.holds = true, append(top.holds, next)
@@ -103,16 +105,13 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 				ended(top, at)
 			}
 			begin := 0 // where the expression does, once it is asked for
-			for _, w := range parameters {
-				if w.depth != depth {
-					continue
-				}
+			for _, scope := range parameters[depth] {
 				// Where the expression ends takes more to tell. A client counts up to the
 				// next function, anything else only on the line it begins on, so that it
 				// hides none.
-				known[w.scope] = true
-				if scopes[w.scope].kind != "" {
-					top.short = append(top.short, w.scope)
+				known[scope] = true
+				if scopes[scope].kind != "" {
+					top.short = append(top.short, scope)
 				} else {
 					if begin == 0 {
 						begin = at + 1
@@ -120,19 +119,17 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 					for begin < len(code)-1 && (code[begin] == ' ' || code[begin] == '\t' || code[begin] == '\r' || code[begin] == '\n') {
 						begin++
 					}
-					scopes[w.scope].to = line(min(begin, len(code)-1))
+					scopes[scope].to = line(min(begin, len(code)-1))
 				}
 			}
 			drop()
 		case '{':
 			b := block{from: at, class: classHead.Match(code[head:at]), depth: depth}
-			parameters = slices.DeleteFunc(parameters, func(w waiting) bool {
-				if w.depth == depth {
-					known[w.scope], b.holds = true, append(b.holds, w.scope)
-					scopes[w.scope].field = b.class // class A(val rest: RestTemplate)
-				}
-				return w.depth >= depth
-			})
+			for _, scope := range parameters[depth] {
+				known[scope], b.holds = true, append(b.holds, scope)
+				scopes[scope].field = b.class // class A(val rest: RestTemplate)
+			}
+			drop()
 			blocks = append(blocks, b)
 			head = at + 1
 		case '}':

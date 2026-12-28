@@ -1404,6 +1404,24 @@ func (e *goExec) serve(r *goRouter, label string) {
 	}
 }
 
+// exposed says how open a route is, for comparison: to everyone first, then by its checks.
+func exposed(loopback bool, authn, authz string, guardUnseen bool) int {
+	open := 0
+	if !loopback {
+		open += 8
+	}
+	if authn == "" {
+		open += 4
+	}
+	if authz == "" {
+		open += 2
+	}
+	if !guardUnseen {
+		open++
+	}
+	return open
+}
+
 // routes turns the recorded registrations into the route table.
 func (ix *goIndex) routes() ([]Route, []routeView) {
 	var routes []Route
@@ -1422,7 +1440,7 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		root := rec.rt.root
 		loopback := root.loopback && !root.exposed
 		at, again := seen[key]
-		if again && (loopback || !routes[at].Loopback) {
+		if again && exposed(loopback, authn, authz, opaque) <= exposed(routes[at].Loopback, routes[at].Authn, routes[at].Authz, views[at].guardUnseen) {
 			continue
 		}
 		reader := ReaderGo
@@ -1436,14 +1454,22 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),
 			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }}
 		if again {
-			// A function that builds routers registers it on each: the public one counts, with its own checks.
+			// A function that builds routers registers it on each: the one that is open to more counts.
 			routes[at], views[at] = rt, view
 			continue
 		}
 		seen[key] = len(routes)
 		routes, views = append(routes, rt), append(views, view)
 	}
+	told := map[goPlace]bool{}
 	for _, h := range ix.served {
+		told[h.at] = told[h.at] || h.told
+	}
+	for _, h := range ix.served {
+		// What a function serves for nobody in particular counts only if no call is known.
+		if !h.told && told[h.at] {
+			continue
+		}
 		rt := Route{Method: "ALL", Path: "/", FilePath: h.place.file, Line: h.place.line, Authn: h.authn, Reader: ReaderGo,
 			Handler: h.typ, Loopback: h.loopback, AuthnUnseen: h.authn == ""}
 		routes = append(routes, rt)

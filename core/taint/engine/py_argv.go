@@ -103,7 +103,7 @@ func (s *pyShapes) startsFixed(i int32) bool {
 			return false
 		}
 		program, ok := s.literal(s.kids[i][0])
-		return ok && !startsOthers[programName(program)] && !batchFile.MatchString(program)
+		return ok && !startsOthers[programName(program)] && !startsOthers[shellBasename(program)] && !batchFile.MatchString(program)
 	}
 	return false
 }
@@ -146,8 +146,8 @@ func (s *pyShapes) noShell(i int32) bool {
 		fine, known := s.plain[name]
 		if !known {
 			fine = !slices.ContainsFunc(s.names[name], func(use int32) bool {
-				value := s.setTo(use)
-				return value >= 0 && !s.noShellText(value, nil)
+				value, set := s.setTo(use)
+				return set && (value < 0 || !s.noShellText(value, nil))
 			})
 			if s.plain == nil {
 				s.plain = map[string]bool{}
@@ -158,56 +158,76 @@ func (s *pyShapes) noShell(i int32) bool {
 	})
 }
 
-// setTo is the value that the name at i is given, or has as a parameter; -1 for none.
-func (s *pyShapes) setTo(i int32) int32 {
-	n := s.nodes[i]
-	switch k := s.kind(n.Parent); {
-	case (k == "assignment" || k == "augmented_assignment") && n.Field == "left":
-		return s.child(n.Parent, "right")
-	case (k == "default_parameter" || k == "typed_default_parameter" || k == "named_expression") && n.Field == "name":
-		return s.child(n.Parent, "value")
+// maxUnpacked is how deep a name may stand in what a value is taken apart into.
+const maxUnpacked = 8
+
+// setTo is the value that the name at i is given, or has as a parameter, or that it is a
+// part of: a, (b, c) = … and for a, b in …. It is -1 if that can't be told, and set is
+// false if the name is only read.
+func (s *pyShapes) setTo(i int32) (value int32, set bool) {
+	for deep := 0; ; deep++ {
+		n := s.nodes[i]
+		switch k := s.kind(n.Parent); {
+		case k == "pattern_list" || k == "tuple_pattern" || k == "list_pattern" || k == "list_splat_pattern":
+			if deep == maxUnpacked {
+				return -1, true
+			}
+			i = n.Parent
+			continue
+		case (k == "assignment" || k == "augmented_assignment" || k == "for_statement") && n.Field == "left":
+			right := s.child(n.Parent, "right")
+			return right, right >= 0
+		case (k == "default_parameter" || k == "typed_default_parameter" || k == "named_expression") && n.Field == "name":
+			return s.child(n.Parent, "value"), true
+		}
+		return -1, false
 	}
-	return -1
 }
 
 // separates is a text of nothing but punctuation and line breaks: v.rstrip("\n"). It names
 // no program, whatever is done with it.
 var separates = regexp.MustCompile(`^(?:\\[nrt]|[^\w\\])*$`)
 
-// onlyAsks reports a text in value that something is looked up by, args["cmd"] or
-// args.get("cmd"), but not the default in args.get("x", "sh"), nor what a function of a
-// module is given.
-func (s *pyShapes) onlyAsks(i, value int32) bool {
-	for ; i != value; i = s.nodes[i].Parent {
-		p := s.nodes[i].Parent
-		if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" {
-			return true
-		}
-		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kids[p][0] == i && s.kind(s.child(call, "function")) == "attribute" {
-			f := s.child(call, "function")
-			of, method := s.child(f, "object"), s.str(s.child(f, "attribute"))
-			if (method == "get" || method == "getlist") && (s.kind(of) != "identifier" || !slices.ContainsFunc(s.names[s.str(of)], s.importedAs)) {
-				return true
-			}
-		}
+// asks reports that something is looked up by i, args["cmd"] or args.get("cmd"), but not
+// the default in args.get("x", "sh"), nor what a function of a module is given.
+func (s *pyShapes) asks(i int32) bool {
+	p := s.nodes[i].Parent
+	if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" {
+		return true
 	}
-	return false
+	call := s.nodes[p].Parent
+	if s.kind(p) != "argument_list" || s.kind(call) != "call" || !slices.Equal(s.kids[p][:min(1, len(s.kids[p]))], []int32{i}) || s.kind(s.child(call, "function")) != "attribute" {
+		return false
+	}
+	f := s.child(call, "function")
+	of, method := s.child(f, "object"), s.str(s.child(f, "attribute"))
+	return (method == "get" || method == "getlist") && (s.kind(of) != "identifier" || !slices.ContainsFunc(s.names[s.str(of)], s.importedAs))
 }
 
 // noShellText is noShell for the texts written out in i; names says it of a name.
 func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
+	asked := map[int32]bool{} // what stands in something that is only asked for
 	for k := i; int(k) < len(s.nodes) && s.nodes[k].Start < s.nodes[i].End; k++ {
 		if !s.in(k, i) {
+			continue
+		}
+		if names == nil && k != i && (asked[s.nodes[k].Parent] || s.asks(k)) {
+			asked[k] = true
 			continue
 		}
 		if s.kind(k) == "identifier" && names != nil && !names(s.str(k)) {
 			return false
 		}
-		if s.kind(k) != "string" || names == nil && s.onlyAsks(k, i) {
+		if s.kind(k) != "string" {
 			continue
 		}
 		word, plain := s.literal(k)
-		if !plain {
+		if !plain { // f"--to-command={v}"
+			for _, part := range s.kids[k] {
+				if s.kind(part) == "string_content" && slices.ContainsFunc(strings.Fields(s.str(part)), namesShell) {
+					return false
+				}
+			}
 			continue
 		}
 		words := []string{word}

@@ -257,3 +257,26 @@ func TestNamesHandedByReference(t *testing.T) {
 		}
 	}
 }
+
+// Ruby also fills in "#@name" and "#$name", without braces.
+func TestRubyNameInATextWithoutBraces(t *testing.T) {
+	for text, want := range map[string]string{`"https://a.example#@x"`: "", `"https://a.example#$x"`: "", `"https://a.example#{x}"`: "", `"https://a.example/#@x"`: fixedAddress, `"https://a.example#x"`: fixedAddress} {
+		if got := addressStart(langRuby, text, text); got != want {
+			t.Errorf("%s begins with %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Parameters that wait for the end of their brackets are not looked at again and again.
+func TestManyWaitingParameters(t *testing.T) {
+	testenv.Linear(t, 1000, func(n int) func() {
+		code := []byte("class A { void f(" + strings.Repeat("RestTemplate r, ", n) + "(" + strings.Repeat("; ", n) + strings.Repeat("a = b ", n))
+		var declared []declaredName
+		for at := range len(code) {
+			if code[at] == 'r' && code[at+1] == ',' {
+				declared = append(declared, declaredName{name: "r", kind: "rest", at: at})
+			}
+		}
+		return func() { scopesOf(code, slices.Clone(declared)) }
+	})
+}

@@ -48,3 +48,11 @@ func TestHarmlessCallBehindAnother(t *testing.T) {
 		})
 	}
 }
+
+// A cursor that is called cursor is called once, not once under each name.
+func TestOneCallUnderItsOwnName(t *testing.T) {
+	src := "import sqlite3, sys\ncursor = sqlite3.connect(sys.argv[1]).cursor()\nprint(cursor.execute('SELECT 1'), sys.argv[1])\n"
+	if got := analyzeRuleIDs(t, "a.py", lexctx.LangPython, src); slices.Contains(got, "TAINT-001") {
+		t.Errorf("a fixed query is reported: %v\n%s", got, src)
+	}
+}
