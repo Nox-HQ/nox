@@ -12,23 +12,26 @@ import (
 func Linear(t testing.TB, n int, input func(n int) func()) {
 	t.Helper()
 	small, large := input(n), input(4*n)
-	var one, four time.Duration
+	// Quick work is repeated until it takes long enough to be compared.
+	times := 1
+	for times < 1<<16 && took(times, small) < time.Millisecond {
+		times *= 2
+	}
 	// The shortest of several runs is the one that was disturbed the least.
-	for round := 1; round <= 9; round++ {
-		one, four = shortest(one, small), shortest(four, large)
-		if round >= 3 && four <= 8*max(one, time.Millisecond) {
+	one, four := took(times, small), took(times, large)
+	for round := 2; round <= 9; round++ {
+		one, four = min(one, took(times, small)), min(four, took(times, large))
+		if round >= 3 && four <= 8*one {
 			return
 		}
 	}
-	t.Errorf("%d things took %v, and four times as many %v", n, one, four)
+	t.Errorf("%d things took %v, and four times as many %v", n, one/time.Duration(times), four/time.Duration(times))
 }
 
-func shortest(before time.Duration, run func()) time.Duration {
+func took(times int, run func()) time.Duration {
 	start := time.Now()
-	run()
-	took := max(time.Since(start), 1)
-	if before == 0 {
-		return took
+	for range times {
+		run()
 	}
-	return min(before, took)
+	return time.Since(start)
 }
