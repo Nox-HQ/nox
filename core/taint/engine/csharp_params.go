@@ -95,12 +95,10 @@ func (c *csharpTypes) member(line string, depth int, ended bool) (attrs []string
 	}
 	attrs, c.attrs = c.attrs, nil
 	if n := len(c.open); n > 0 && !c.open[n-1].opened && c.open[n-1].depth == depth { // class A
-		t := &c.open[n-1] //     : ControllerBase
-		if len(t.head) < 4096 {
+		t := &c.open[n-1]       //     : ControllerBase
+		if len(t.head) < 4096 { // no line is read more than a few times
 			t.head += " " + rest
-		}
-		if !t.controller && len(t.head) < 4096 {
-			t.controller = csharpControllerBase.MatchString(t.head)
+			t.controller = t.controller || csharpControllerBase.MatchString(t.head)
 		}
 		t.opened = ended || strings.Contains(rest, "{")
 		return attrs, rest

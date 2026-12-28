@@ -300,3 +300,11 @@ func TestCSharpTwoRequests(t *testing.T) {
 		t.Error("not reported")
 	}
 }
+
+// A class is a controller by its base, however long the line is that names it.
+func TestCSharpLongClassLine(t *testing.T) {
+	src := "class A\n  : ControllerBase, " + strings.Repeat("IOne, ", 1000) + "ITwo\n{\n  public string Get(string name)\n  {\n    return System.IO.File.ReadAllText(name);\n  }\n}\n"
+	if !csharpRule(t, src, "TAINT-004") {
+		t.Error("not reported")
+	}
+}

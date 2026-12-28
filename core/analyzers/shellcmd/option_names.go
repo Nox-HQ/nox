@@ -236,8 +236,8 @@ func (o *optionNames) valueIn(fn int32, name string, at uint32) (value int32, fo
 			if o.left < 0 {
 				return -1, true
 			}
-			// options.shell = false behind the call: the name may belong to a function between.
-			if o.uses[n.use] != useDeclares && o.function(n.use) == inner {
+			// What a function does to it counts nowhere else: it may never be called.
+			if o.uses[n.use] != useDeclares && o.function(n.use) != fn {
 				continue
 			}
 			if counts(n.use) {
@@ -433,34 +433,25 @@ func (o *optionNames) entrySet(i int32) (key string, ok bool) {
 	return key[1 : len(key)-1], true
 }
 
-// onlyReads are what a name or options.key may stand in, and is only read there.
-var onlyReads = wordSet("arguments argument_list spread_element dictionary_splat return_statement ternary_expression conditional_expression " +
-	"binary_expression boolean_operator comparison_operator if_statement pair array list object tuple call call_expression template_substitution " +
-	"interpolation await_expression await list_comprehension not_operator unary_expression")
-
 // dictReads are the methods of a dict that leave it as it is.
 var dictReads = wordSet("get items keys values copy")
 
 type use int
 
 const (
-	useOther    use = iota // it may be changed, or can't be told
+	useOther    use = iota // it is changed in another way than by a plain assignment
 	useRead                // it is only read, or another thing of that name
 	useDeclares            // a variable of the function it stands in
 )
 
-// use says what a name is there for.
+// use says what a name is there for. Changes are what written knows, a method of the object
+// that may change it, and what declares another variable. Everything else reads it.
 func (o *optionNames) use(u int32) use {
 	n := &o.nodes[u]
 	p := o.parent(u)
-	if onlyReads[o.kind(p)] || n.Field == "condition" {
-		return useRead
-	}
 	switch o.kind(p) {
 	case "arrow_function", "lambda":
 		return useDeclares // or its body, which sets nothing
-	case "parenthesized_expression":
-		return useRead
 	case "member_expression", "attribute", "subscript_expression", "subscript":
 		if n.Field == "attribute" || n.Field == "index" || n.Field == "subscript" {
 			return useRead
@@ -468,28 +459,17 @@ func (o *optionNames) use(u int32) use {
 		if key, ok := o.entrySet(p); ok && key != "shell" {
 			return useRead // another option
 		}
-		// Written are options.x = v, options.x += v and delete options.x; a method may
-		// change them all.
-		switch g := o.parent(p); o.kind(g) {
-		case "assignment", "assignment_expression", "augmented_assignment", "augmented_assignment_expression":
-			if o.nodes[p].Field != "left" {
-				return useRead
-			}
-		case "call", "call_expression":
-			if o.nodes[p].Field != "function" || o.python && dictReads[o.str(o.child(p, "attribute"))] {
-				return useRead
-			}
-		case "unary_expression":
-			if !strings.HasPrefix(o.str(g), "delete") {
-				return useRead
-			}
-		case "variable_declarator", "member_expression", "attribute", "subscript_expression", "subscript", "parenthesized_expression", "keyword_argument", "expression_statement":
-			return useRead
-		default: // [options.x] = v, for (options.x of v)
-			if onlyReads[o.kind(g)] {
-				return useRead
-			}
+		// options.x = v, options.x += v and delete options.x; and a method may change them all.
+		if o.written(p) {
+			return useOther
 		}
+		if k := o.kind(o.parent(p)); (k == "call" || k == "call_expression") && o.nodes[p].Field == "function" {
+			if o.python && dictReads[o.str(o.child(p, "attribute"))] {
+				return useRead
+			}
+			return useOther
+		}
+		return useRead
 	case "keyword_argument", "global_statement", "nonlocal_statement":
 		return useRead // its name, or a value that is handed over
 	case "variable_declarator":
@@ -502,22 +482,12 @@ func (o *optionNames) use(u int32) use {
 			return useRead
 		}
 		return o.pythonSets(u)
-	case "for_statement", "for_in_statement", "for_in_clause":
+	case "for_statement", "for_in_statement":
 		switch {
-		case n.Field == "right": // what the loop goes through
-			return useRead
 		case n.Field == "left" && o.python:
 			return o.pythonSets(u)
 		case n.Field == "left" && loopDeclares.MatchString(o.text[o.nodes[p].Start:o.nodes[u].Start]): // for (const options of all)
 			return useDeclares
-		}
-	case "as_expression", "satisfies_expression", "non_null_expression":
-		if g := o.kind(o.parent(p)); g == "variable_declarator" || g == "arguments" {
-			return useRead // (options as T).shell = false sets it
-		}
-	case "assignment_expression":
-		if n.Field == "right" {
-			return useRead
 		}
 	case "default_parameter", "typed_default_parameter", "assignment_pattern", "object_assignment_pattern", "required_parameter", "optional_parameter":
 		if n.Field == "value" || n.Field == "right" {
@@ -531,7 +501,40 @@ func (o *optionNames) use(u int32) use {
 	default:
 		return o.parameter(u)
 	}
-	return useOther
+	return o.changed(u)
+}
+
+func (o *optionNames) changed(i int32) use {
+	if o.written(i) {
+		return useOther
+	}
+	return useRead
+}
+
+// written reports whether a name, or an entry like options.shell, stands where something gets
+// a value or loses it: x = v, [x] = v, for (x of v), v as x, delete x, import x.
+func (o *optionNames) written(i int32) bool {
+	for {
+		p := o.parent(i)
+		field := o.nodes[i].Field
+		switch k := o.kind(p); {
+		case strings.HasSuffix(k, "assignment") || strings.HasSuffix(k, "assignment_expression") || k == "for_statement" || k == "for_in_statement":
+			return field == "left"
+		case k == "named_expression":
+			return field == "name"
+		case k == "unary_expression":
+			return strings.HasPrefix(o.str(p), "delete")
+		case k == "assignment_pattern" && field == "right": // a default
+			return false
+		case strings.HasPrefix(k, "import_"), k == "aliased_import", k == "namespace_import", k == "update_expression", k == "delete_statement", k == "as_pattern_target", k == "catch_clause":
+			return true
+		case strings.HasSuffix(k, "pattern"), k == "pattern_list", k == "expression_list", k == "dotted_name", k == "parenthesized_expression", k == "as_expression", k == "satisfies_expression", k == "non_null_expression":
+		case (k == "member_expression" || k == "subscript_expression") && field == "object": // (options as T).shell
+		default:
+			return false
+		}
+		i = p
+	}
 }
 
 // loopVar is one whose variable belongs to the function.
@@ -557,16 +560,16 @@ func (o *optionNames) parameter(u int32) use {
 			if f := o.nodes[i].Field; f == "parameters" || f == "parameter" {
 				return useDeclares
 			}
-			return useOther
+			return o.changed(u)
 		case k == "variable_declarator" && o.nodes[i].Field == "name": // const { options } = b
 			return useDeclares
 		case k == "function_type", k == "constructor_type", k == "call_signature", k == "method_signature":
 			return useRead // a name in a type
 		case k == "statement_block", k == "block":
-			return useOther
+			return o.changed(u)
 		}
 	}
-	return useOther
+	return o.changed(u)
 }
 
 // isName reports a plain name.
