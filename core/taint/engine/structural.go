@@ -102,6 +102,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	attachLocalRedirects(lang, units, content)
+	attachFixedCallers(lang, units, content)
 	return units
 }
 

@@ -219,6 +219,9 @@ type Unit struct {
 	// LocalRedirects are the lines on which every redirect stays on the site (see
 	// engine/redirect_csharp.go).
 	LocalRedirects map[int]bool
+	// FixedCallers: nobody else can call the function, and its queries hold only literals
+	// (see engine/local_function.go).
+	FixedCallers bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch
