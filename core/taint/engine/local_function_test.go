@@ -58,6 +58,7 @@ func TestLocalFunctionWithLiterals(t *testing.T) {
 		"more behind it":           {with(call, head, query+` cmd.CommandText += from;`), true},
 		"more in between":          {with(call, head, strings.Replace(query, "cmd.CommandText", "var sql", 1)+" sql += from; cmd.CommandText = sql;"), true},
 		"one more command":         {with(call, head, query+` cmd.CommandText = "SELECT a FROM " + from + table;`), true},
+		"another type left out":    {with(call, head, "TimeSpan d = new(DateTime.Now.Ticks); "+query), false},
 		"a type left out":          {with(call, head, query+` SqliteCommand d = new("SELECT 1 FROM " + from, c);`), true},
 		"a field in a branch":      {with(call, head, "if (from == \"\")\n {\n var sql = \"SELECT 1 FROM \" + table;\n cmd.CommandText = sql;\n }\n else\n {\n sql = from;\n cmd.CommandText = sql;\n }"), true},
 		"a field beside a block":   {with(call, head, "{\n var sql = \"SELECT 1 FROM \" + table;\n cmd.CommandText = sql;\n }\n cmd.CommandText = sql;"), true},

@@ -180,7 +180,15 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 		if l.nodes[made].Start >= l.nodes[body].End {
 			break
 		}
-		if typ := l.child(made, "type"); typ >= 0 && !commandTypes.MatchString(l.str(typ)) {
+		typ := l.child(made, "type")
+		for p, up := l.nodes[made].Parent, 0; typ < 0 && up < 3; p, up = l.nodes[p].Parent, up+1 {
+			if l.kind(p) == "variable_declaration" { // TimeSpan t = new(…)
+				typ = l.child(p, "type")
+			} else if l.kind(p) != "equals_value_clause" && l.kind(p) != "variable_declarator" {
+				break
+			}
+		}
+		if typ >= 0 && !commandTypes.MatchString(l.str(typ)) {
 			continue // new(…) may make a command
 		}
 		if args := l.child(made, "arguments"); args >= 0 && len(l.kids[args]) > 0 && !l.straight(l.kids[l.kids[args][0]][0], body, given) {
