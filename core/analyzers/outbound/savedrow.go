@@ -84,8 +84,8 @@ var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")[ \t]*(?:[;\r\n]
 var (
 	// oneColumn is a column of a row by its name or number.
 	oneColumn = regexp.MustCompile(`^\s*\[\s*(?:["']([^"'\n]*)["']|(\d+))\s*\]`)
-	// setsColumn is what follows a column that is given a value, plainly or not.
-	setsColumn = regexp.MustCompile(`^\s*(?:(=)(?:[^=>~]|$)|[-+*/%&|^.?<>@]{1,3}=|,[^=()\n]{0,200}=(?:[^=]|$))`)
+	// setTo is what follows a column that is given a value.
+	setTo = regexp.MustCompile(`^\s*=(?:[^=>~]|$)`)
 )
 
 // replaced reports that the program has given the column of a row a fixed text before:
@@ -106,18 +106,64 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 			fixed = false
 			continue
 		}
-		rest = rest[len(column[0]):]
-		set := setsColumn.FindStringSubmatchIndex(rest)
+		end := from + m[1] + len(column[0])
+		plain := setTo.MatchString(r.text[end:min(end+maxStatement, len(r.text))])
 		switch {
-		case set == nil:
+		case !plain && !r.setsLater(from+m[1]-len(name), end):
 		case column[1] != key[1] || column[2] != key[2]:
 			// By its number, a column with a name may be the same one.
-			fixed = fixed && (column[1] == "") == (key[1] == "") && set[2] >= 0
+			fixed = fixed && plain && (column[1] == "") == (key[1] == "")
 		default:
-			fixed = set[2] >= 0 && fixedText.MatchString(rest[set[3]:]) && (fixed || r.visible(from+m[0], at))
+			value := end + strings.IndexByte(r.text[end:], '=') + 1
+			fixed = plain && fixedText.MatchString(r.text[value:]) && (fixed || r.visible(from+m[0], at))
 		}
 	}
 	return fixed
+}
+
+// maxStatement is how much of a statement is read on either side of a column.
+const maxStatement = 400
+
+// setsLater reports whether the statement gives what stands from from to end a value in
+// another way than plainly: a += b, a, c = d, (a, c) = d. A statement that goes on beyond
+// its line, or is too long, may do so.
+func (r *rowReader) setsLater(from, end int) bool {
+	start := max(0, from-maxStatement)
+	before := r.code[start:from]
+	first := strings.LastIndexAny(before, "\n;") + 1
+	if first == 0 && start > 0 {
+		return true
+	}
+	depth := 0
+	step := func(b byte) {
+		switch b {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		}
+	}
+	for i := first; i < len(before); i++ {
+		step(before[i])
+	}
+	for i := end; i < len(r.code) && r.code[i] != '\n' && r.code[i] != ';'; i++ {
+		if i-end > maxStatement {
+			return true
+		}
+		step(r.code[i])
+		if r.code[i] != '=' || depth > 0 {
+			continue
+		}
+		if i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>') {
+			i++ // a == b, a => b
+			continue
+		}
+		if last := r.code[i-1]; last == '!' || last == '=' || (last == '<' || last == '>') && r.code[i-2] != last {
+			continue // a != b, a <= b, but not a <<= b
+		}
+		return true
+	}
+	return depth != 0
 }
 
 func isURLColumn(name string) bool {
