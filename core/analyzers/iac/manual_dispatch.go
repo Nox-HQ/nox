@@ -133,17 +133,14 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 const maxDispatchText = 4 << 20
 
 func (wf dispatchWorkflow) isTooLarge() bool {
-	inputs := 0
-	if wf.inputs != nil {
-		inputs = len(wf.inputs.Content)
-	}
 	known := map[*yaml.Node]int{}
+	inputs := textSize(wf.inputs, known)
 	total := 0
 	for _, j := range wf.jobs {
 		if j == nil {
 			continue
 		}
-		total += len(j.Content) + 8*inputs
+		total += len(j.Content) + inputs
 		for _, part := range []string{"runs-on", "strategy", "needs", "environment"} {
 			total += textSize(mappingValue(j, part), known)
 		}
@@ -411,14 +408,16 @@ func (wf dispatchWorkflow) jobsCanOpen() bool {
 var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON)\s*\(`)
 
 // isUnwrittenRunner reports whether a label can be a text that isn't written in the
-// file, or is put together so that it begins like self-hosted. The values of the job's
-// matrix are among the labels already.
+// file, or is put together of parts that can make self-hosted: self-${{ … }}. The values
+// of the job's matrix are among the labels already.
 func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
-	const selfHosted = "self-hosted"
-	before, _, open := strings.Cut(label, "${{")
-	before = strings.ToLower(strings.TrimSpace(before))
-	if open && before != "" && strings.HasPrefix(selfHosted, before) {
-		return true
+	if written := expressionRe.Split(label, -1); len(written) > 1 && strings.TrimSpace(strings.Join(written, "")) != "" {
+		for i := range written {
+			written[i] = regexp.QuoteMeta(strings.TrimSpace(written[i]))
+		}
+		if regexp.MustCompile("(?i)^" + strings.Join(written, ".*") + "$").MatchString("self-hosted") {
+			return true
+		}
 	}
 	return slices.ContainsFunc(expressions(label), func(e string) bool {
 		e = matrixRe.ReplaceAllString(readValueRe.ReplaceAllString(e, "("), "")

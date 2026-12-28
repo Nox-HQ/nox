@@ -59,6 +59,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"a runner named by the branch", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ github.ref_name }}\n    steps:\n      - run: x\n", true},
 		{"a runner from a variable", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ vars.RUNNER }}\n    steps:\n      - run: x\n", true},
 		{"a runner put together with a choice", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: self-${{ inputs.kind }}\n    steps:\n      - run: x\n", true},
+		{"a runner whose end is written", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n        p: [self]\n    runs-on: ${{ matrix.p }}-hosted\n    steps:\n      - run: x\n", true},
+		{"a runner whose end is another one", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n        p: [ubuntu]\n    runs-on: ${{ matrix.p }}-latest\n    steps:\n      - run: x\n", false},
 		{"a runner from the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"a runner put together with the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ubuntu-${{ matrix.v }}\n    steps:\n      - run: x\n", false},
 		{"a runner chosen by the branch", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ github.ref == 'refs/heads/main' && 'ubuntu-latest' || 'ubuntu-24.04' }}\n    steps:\n      - run: x\n", false},
@@ -337,6 +339,14 @@ func TestManyJobsThatShareTheirParts(t *testing.T) {
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("%s: took %v", c.name, took)
 		}
+	}
+	var options, users strings.Builder
+	for i := range 3000 {
+		fmt.Fprintf(&options, "          - ubuntu-%d\n", i)
+		fmt.Fprintf(&users, "  j%d:\n    runs-on: ${{ inputs.os }}\n", i)
+	}
+	if _, ok := readDispatchWorkflow([]byte("on:\n  workflow_dispatch:\n    inputs:\n      os:\n        type: choice\n        options:\n" + options.String() + "jobs:\n" + users.String())); ok {
+		t.Error("a choice of thousands for thousands of jobs was read")
 	}
 	// Given up, it stays reported.
 	big := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: &s\n" + list(1000)
