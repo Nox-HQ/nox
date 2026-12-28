@@ -77,7 +77,8 @@ func (e *goExec) muxChain(segs []seg) bool {
 		verbs      []string
 		handlers   goHandlers
 		haveTarget bool
-		readable   = true
+		method     *span // the first one that can't be read
+		handed     bool
 	)
 	for _, sg := range segs[start:] {
 		if !sg.call {
@@ -100,20 +101,28 @@ func (e *goExec) muxChain(segs []seg) bool {
 			}
 		case "Methods":
 			for _, a := range args {
+				handed = handed || e.handed(a)
 				v, ok := e.literal(a)
 				if _, verb := goVerbs[strings.ToUpper(v)]; !ok || !verb {
-					readable = false
+					if method == nil {
+						method = &a
+					}
 					continue
 				}
 				verbs = append(verbs, strings.ToUpper(v))
 			}
 		}
 	}
-	if path == nil || !haveTarget || !readable {
+	if path == nil || !haveTarget {
 		return true // a mux registration this reader cannot read: listed by no one, claimed by no one
 	}
 	pat, ok := e.literal(*path)
 	if !ok {
+		e.unread(*path, lineAt(e.file.lineStarts, segs[start].start))
+		return true
+	}
+	if method != nil {
+		e.unread(*method, lineAt(e.file.lineStarts, segs[start].start))
 		return true
 	}
 	if len(verbs) == 0 {
@@ -121,7 +130,7 @@ func (e *goExec) muxChain(segs []seg) bool {
 	}
 	line := lineAt(e.file.lineStarts, segs[start].start)
 	for _, v := range verbs {
-		e.record(rt, v, pat, line, segs[start].start, handlers)
+		e.record(rt, v, pat, line, segs[start].start, handlers, e.site != nil && (handed || e.handed(*path)))
 	}
 	return true
 }

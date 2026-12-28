@@ -243,6 +243,15 @@ type JSONReport struct {
 	// key existed cannot be told apart from one with no routes; consumers must
 	// treat the two as "not recorded".
 	Routes []Route `json:"routes,omitempty"`
+	// UnreadRoutes are the places where Go code registers a route whose path the reader
+	// does not know. Of each, only the file and the line are set.
+	UnreadRoutes []Place `json:"unread_routes,omitempty"`
+}
+
+// Place is a line of a file.
+type Place struct {
+	FilePath string `json:"file_path"`
+	Line     int    `json:"line"`
 }
 
 // Route is the serialised form of one route the authorization reader saw.
@@ -260,6 +269,10 @@ type Route struct {
 	// AuthnUnseen: the reader could not trace the route's router to where it
 	// is served, so an empty Authn says nothing either way.
 	AuthnUnseen bool `json:"authn_unseen,omitempty"`
+	// Handler is the type of a handler that is served without a router, which answers every
+	// path. Loopback: only this machine can reach it.
+	Handler  string `json:"handler,omitempty"`
+	Loopback bool   `json:"loopback,omitempty"`
 }
 
 // Lead is the serialised form of core.Lead: one thing a scan found worth
@@ -482,6 +495,8 @@ type JSONReporter struct {
 	Infrastructure *infra.Inventory
 	// Routes are the entry points the authorization reader found.
 	Routes []Route
+	// UnreadRoutes: see JSONReport.
+	UnreadRoutes []Place
 }
 
 // NewJSONReporter returns a JSONReporter configured with the given tool version
@@ -524,11 +539,12 @@ func (r *JSONReporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 			CompetenceProfiles: r.CompetenceProfiles,
 			StageAccounting:    r.StageAccounting,
 		},
-		Findings:    f,
-		Enrichments: r.Enrichments,
-		Leads:       r.Leads,
-		LeadChecks:  r.LeadChecks,
-		Routes:      r.Routes,
+		Findings:     f,
+		Enrichments:  r.Enrichments,
+		Leads:        r.Leads,
+		LeadChecks:   r.LeadChecks,
+		Routes:       r.Routes,
+		UnreadRoutes: r.UnreadRoutes,
 
 		Infrastructure: r.Infrastructure,
 	}

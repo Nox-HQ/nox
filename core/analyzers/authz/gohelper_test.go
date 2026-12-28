@@ -1,0 +1,189 @@
+package authz
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nox-hq/nox/internal/testenv"
+)
+
+// Routes registered through a table, as rollops does, and a handler that is served without
+// a router, as kiln does (#1255).
+func TestGoRoutesThroughAFunction(t *testing.T) {
+	const table = `package api
+
+import "net/http"
+
+type table struct {
+	mux *http.ServeMux
+}
+
+func (t *table) add(method, path string, h http.HandlerFunc) {
+	t.mux.HandleFunc(method+" "+path, h)
+}
+
+func (t *table) read(path string, h http.HandlerFunc) {
+	t.add("GET", path, h)
+}
+
+func freeze(w http.ResponseWriter, r *http.Request) {}
+
+func guarded(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+}
+`
+	routes := func(body string) string {
+		return "package api\n\nimport \"net/http\"\n\nfunc New(all []string) http.Handler {\n\troutes := &table{mux: http.NewServeMux()}\n" + body + "\treturn routes.mux\n}\n"
+	}
+	// Nobody calls table.read in most of them, so nothing says what line 14 registers.
+	for name, c := range map[string]struct {
+		files  map[string]string
+		want   []string // method, path, line and what is seen of authentication
+		unread []string
+	}{
+		"a table": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.add(\"POST\", \"/v1/freeze\", freeze)\n\troutes.add(\"GET\", \"/v1/open\", freeze)\n")},
+			[]string{"POST /v1/freeze api/routes.go:7", "GET /v1/open api/routes.go:8"}, []string{"api/table.go:14"}},
+		"by way of another": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.read(\"/v1/open\", freeze)\n")},
+			[]string{"GET /v1/open api/routes.go:7"}, nil},
+		"with a handler that checks": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.add(\"POST\", \"/v1/freeze\", guarded)\n")},
+			[]string{"POST /v1/freeze api/routes.go:7 authenticated"}, []string{"api/table.go:14"}},
+		"one path from outside": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.add(\"POST\", \"/v1/freeze\", freeze)\n\tfor _, p := range all {\n\t\troutes.add(\"GET\", p, freeze)\n\t}\n")},
+			[]string{"POST /v1/freeze api/routes.go:7"}, []string{"api/routes.go:9", "api/table.go:14"}},
+		"by way of another, unknown": {map[string]string{"api/table.go": table, "api/routes.go": routes("\troutes.read(all[0], freeze)\n")}, nil, []string{"api/routes.go:7"}},
+		"by way of two": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc (t *table) public(name string, h http.HandlerFunc) {\n\tt.read(\"/pub/\"+name, h)\n}\n\nfunc New() http.Handler {\n\troutes := &table{mux: http.NewServeMux()}\n\troutes.public(\"a\", freeze)\n\treturn routes.mux\n}\n"},
+			[]string{"GET /pub/a api/routes.go:11"}, nil},
+		"a method in small letters": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\n\nfunc handle(mux *http.ServeMux, method, path string) {\n\tmux.HandleFunc(strings.ToUpper(method)+\" \"+path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"post\", \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			[]string{"POST /a a/a.go:14"}, nil},
+		"a path that doubles": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n" + strings.Repeat("\tpath = path + path\n", 60) + "\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:71"}},
+		"more added to it": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n\tpath += \"/x\"\n\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:12"}},
+		"another handler": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc public(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\th = freeze\n\tmux.HandleFunc(path, h)\n}\n\nfunc New() http.Handler {\n\tmux := http.NewServeMux()\n\tpublic(mux, \"/a\", guarded)\n\treturn mux\n}\n"},
+			[]string{"ALL /a api/routes.go:12"}, []string{"api/table.go:14"}},
+		"gorilla, by way of another": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc handle(r *mux.Router, path string, h http.HandlerFunc) {\n\tr.Path(path).HandlerFunc(h)\n}\n\nfunc main() {\n\tr := mux.NewRouter()\n\thandle(r, \"/a\", nil)\n\tr.HandleFunc(at, nil).Methods(\"GET\")\n\thttp.ListenAndServe(\":80\", r)\n}\n"},
+			[]string{"ALL /a a/a.go:15"}, []string{"a/a.go:16"}},
+		"gorilla, an unknown method": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc handle(r *mux.Router, method string, h http.HandlerFunc) {\n\tr.HandleFunc(\"/a\", h).Methods(method)\n}\n\nfunc main() {\n\tr := mux.NewRouter()\n\thandle(r, \"PUT\", nil)\n\tr.HandleFunc(\"/b\", nil).Methods(verb)\n\thttp.ListenAndServe(\":80\", r)\n}\n"},
+			[]string{"PUT /a a/a.go:15"}, []string{"a/a.go:16"}},
+		"a group under a prefix": {map[string]string{"a/a.go": "package a\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc users(r *gin.Engine, prefix string) {\n\tg := r.Group(prefix)\n\tg.GET(\"/users\", nil)\n}\n\nfunc main() {\n\tr := gin.New()\n\tusers(r, \"/v1\")\n\tr.Run()\n}\n"},
+			[]string{"GET /v1/users a/a.go:7"}, nil},
+		"a router built under one": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc build(prefix string) http.Handler {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(prefix+\"/users\", nil)\n\treturn mux\n}\n\nfunc main() {\n\thttp.ListenAndServe(\":80\", build(\"/a\"))\n\thttp.ListenAndServe(\":81\", build(\"/b\"))\n}\n"},
+			[]string{"ALL /a/users a/a.go:12", "ALL /b/users a/a.go:13"}, nil},
+		"another handler, in second": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc public(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\t_, h = choose()\n\tmux.HandleFunc(path, h)\n}\n\nfunc New() http.Handler {\n\tmux := http.NewServeMux()\n\tpublic(mux, \"/a\", guarded)\n\treturn mux\n}\n"},
+			[]string{"ALL /a api/routes.go:12"}, []string{"api/table.go:14"}},
+		"two unknown paths": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, one)\n\thandle(mux, two)\n\thandle(mux, \"\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:11", "a/a.go:12"}},
+		"worked out from it": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, prefix string) {\n\tp := compute(prefix)\n\tmux.HandleFunc(p, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:7"}},
+		"a field of the name": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\ntype s struct{ h http.HandlerFunc }\n\nfunc (s *s) public(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\tmux.HandleFunc(path, s.h)\n}\n\nfunc New(x *s) http.Handler {\n\tmux := http.NewServeMux()\n\tx.public(mux, \"/a\", guarded)\n\treturn mux\n}\n"},
+			[]string{"ALL /a api/routes.go:13"}, []string{"api/table.go:14"}},
+		"never called": {map[string]string{"api/table.go": table}, nil, []string{"api/table.go:14"}},
+		"a path that is worked out": {goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(prefix+\"/a\", nil)\n\tmux.HandleFunc(\"/b\", nil)\n\thttp.ListenAndServe(\":80\", mux)\n"),
+			[]string{"ALL /b cmd/server/main.go:8"}, []string{"cmd/server/main.go:7"}},
+		"a function with the router": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\tpath = \"/v1\" + path\n\tmux.HandleFunc(\"GET \"+path, h)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\", nil)\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			[]string{"GET /v1/a a/a.go:12"}, nil},
+		"set anew in a branch": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\tif dev {\n\t\tpath = \"/dev\" + path\n\t}\n\tmux.HandleFunc(path, h)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\", nil)\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:14"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := scanFiles(t, c.files)
+			var got, unread []string
+			for _, r := range a.Routes() {
+				s := fmt.Sprintf("%s %s %s:%d", r.Method, r.Path, r.FilePath, r.Line)
+				if r.Authn != "" {
+					s += " authenticated"
+				}
+				got = append(got, s)
+			}
+			for _, r := range a.UnreadRoutes() {
+				s := fmt.Sprintf("%s:%d", r.FilePath, r.Line)
+				unread = append(unread, s)
+			}
+			slices.Sort(got)
+			slices.Sort(c.want)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("routes\n got %q\nwant %q", got, c.want)
+			}
+			if !slices.Equal(unread, c.unread) {
+				t.Errorf("unread\n got %q\nwant %q", unread, c.unread)
+			}
+		})
+	}
+}
+
+func TestGoHandlerWithoutARouter(t *testing.T) {
+	const receiver = "type receiver struct{ state string }\n\nfunc (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {}\n"
+	for name, c := range map[string]struct {
+		body           string
+		want, loopback bool
+	}{
+		"on a listener":          {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\trecv := &receiver{state: \"a\"}\n\thttp.Serve(ln, recv)\n", true, true},
+		"in a server":            {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\trecv := &receiver{state: \"a\"}\n\tsrv := &http.Server{Handler: recv}\n\tgo srv.Serve(ln)\n", true, true},
+		"at an address":          {"\thttp.ListenAndServe(\"localhost:80\", &receiver{})\n", true, true},
+		"for everyone":           {"\trecv := &receiver{}\n\thttp.ListenAndServe(\":80\", recv)\n", true, false},
+		"for everyone, listener": {"\tln, err := net.Listen(\"tcp\", addr)\n\trecv := &receiver{}\n\thttp.Serve(ln, recv)\n", true, false},
+		"a listener handed in":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\thttp.Serve(public, &receiver{})\n", true, false},
+		"a listener set again":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tln = public\n\thttp.Serve(ln, &receiver{})\n", true, false},
+		"one of two listeners":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tm, err := net.Listen(\"tcp\", \":80\")\n\trecv := &receiver{}\n\thttp.Serve(m, recv)\n", true, false},
+		"a listener for another": {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\trecv := &receiver{}\n\thttp.ListenAndServe(addr, recv)\n", true, false},
+		"a public listener, too": {"\tsrv := &http.Server{Addr: \"localhost:80\", Handler: &receiver{}}\n\tsrv.Serve(public)\n", true, false},
+		"a local server beside":  {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tdiagnostics.Serve(ln)\n\thttp.ListenAndServe(addr, &receiver{})\n", true, false},
+		"two servers":            {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\ta := &http.Server{Handler: other}\n\ta.Serve(ln)\n\tb := &http.Server{Handler: &receiver{}}\n\trun(b)\n", true, false},
+		"another one's listener": {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tdiagnostics.Serve(ln)\n\trun(&http.Server{Handler: &receiver{}})\n", true, false},
+		"handed on, too":         {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tsrv := &http.Server{Handler: &receiver{}}\n\tgo srv.Serve(ln)\n\trun(srv)\n", true, false},
+		"a listener in a block":  {"\tif x {\n\t\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\t\tuse(ln, err)\n\t}\n\thttp.Serve(ln, &receiver{})\n", true, false},
+		"returned":               {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\treturn http.Serve(ln, &receiver{})\n", true, true},
+		"returned, everyone":     {"\treturn http.ListenAndServe(\":80\", &receiver{})\n", true, false},
+		"replaced in second":     {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tother, ln = ln, public\n\thttp.Serve(ln, &receiver{})\n", true, false},
+		"not served":             {"\trecv := &receiver{}\n\tuse(recv)\n", false, false},
+		"a file server":          {"\thttp.ListenAndServe(\":80\", http.FileServer(http.Dir(\".\")))\n", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := scanFiles(t, goMain("package main\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\n"+receiver, c.body))
+			var found []Route
+			for _, r := range a.Routes() {
+				if r.Handler != "" {
+					found = append(found, r)
+				}
+			}
+			if len(found) > 0 != c.want || len(found) > 1 {
+				t.Fatalf("handlers %+v, want one: %v", found, c.want)
+			}
+			if c.want && (found[0].Handler != "receiver" || found[0].Loopback != c.loopback) {
+				t.Errorf("got %+v, want loopback %v", found[0], c.loopback)
+			}
+		})
+	}
+}
+
+func TestSetNames(t *testing.T) {
+	code := "a, b = b, a; c := 1\nif d != e { f += 1 }\nif g <= h || i == j { k <<= 2 }\nfor _, l := range m { n.o = 1 }\n"
+	if got := strings.Join(setNames(code), " "); got != "a b c f k for _ l" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// Many calls of a function with many routes give each route once.
+func TestManyCallsOfOneFunction(t *testing.T) {
+	testenv.Linear(t, 100, func(n int) func() {
+		files := map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc add(name string) {\n" + strings.Repeat("\thttp.HandleFunc(\"/a\", nil)\n", 50) + "}\n\nfunc main() {\n" + strings.Repeat("\tadd(\"x\")\n", n) + "\thttp.ListenAndServe(\":80\", nil)\n}\n"}
+		return func() {
+			if a, _ := scanFiles(t, files); len(a.Routes()) == 0 {
+				t.Error("no route")
+			}
+		}
+	})
+}
+
+// A public listener behind a local one makes the router public.
+func TestARouterOnTwoListeners(t *testing.T) {
+	a, _ := scanFiles(t, goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/a\", nil)\n\tgo http.ListenAndServe(\"127.0.0.1:80\", mux)\n\thttp.Serve(public, mux)\n"))
+	for _, r := range a.Routes() {
+		if r.Loopback {
+			t.Errorf("%+v: only on this machine", r)
+		}
+	}
+}
