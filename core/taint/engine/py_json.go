@@ -22,18 +22,14 @@ type pyShapes struct {
 	line  func(uint32) int
 	kinds map[string][]int32 // calls by kind
 	known map[string]bool    // what meant has said about a name
-	names map[string][]int32 // the uses of each name
-	plain map[string]bool    // what noShell has said about a name
 	// within is the function around each node, once function has been asked.
 	within []int32
 }
 
-// attachPyShapes records on each unit the lines that write such an answer, and the lists
-// that start a program (py_argv.go).
+// attachPyShapes records on each unit the lines that write such an answer.
 func attachPyShapes(units []taint.Unit, content []byte) {
 	text := string(content)
-	answers, lists := strings.Contains(text, "wfile.write"), strings.Contains(text, "subprocess") || writtenList.MatchString(text)
-	if !answers && !lists {
+	if !strings.Contains(text, "wfile.write") {
 		return
 	}
 	p := sharedTreeParser()
@@ -65,10 +61,7 @@ func attachPyShapes(units []taint.Unit, content []byte) {
 			names[s.str(int32(i))] = append(names[s.str(int32(i))], int32(i))
 		}
 	}
-	if lists {
-		s.attachArgv(units, at, names)
-	}
-	if !answers || !s.meant("json", names) {
+	if !s.meant("json", names) {
 		return
 	}
 	for i := range units {

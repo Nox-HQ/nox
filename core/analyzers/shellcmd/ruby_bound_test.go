@@ -21,7 +21,7 @@ func TestRubyBound(t *testing.T) {
 		"def a(x)\n  n = Integer(x)\n  begin\n    " + run + "  rescue E\n    n = 1\n    retry\n  end\nend\n": false,
 		"def a(x)\n  hs.each do |h|\n    n = Integer(h)\n    " + run + "  end\nend\n":                        false,
 		"def b(n)\n  log(n)\nend\n\ndef a(x)\n  n = Integer(x)\n  " + run + "end\n":                          false,
-		"def a(x)\n  n = Shellwords.escape(x)\n  " + run + "end\n":                                           false,
+		"def a(x)\n  n = Shellwords.escape(x)\n  " + run + "end\n":                                           true,
 		"def a(x)\n  n = Integer(x)\n  m = Integer(y)\n  system(\"kill #{n} #{m}\")\nend\n":                  false,
 
 		"def a(n)\n  " + run + "end\n":                                                                            true,
@@ -49,7 +49,7 @@ func TestRubyBound(t *testing.T) {
 		"def a(x)\n  m = n = Integer(x)\n  use(m)\n  " + run + "end\n":                                            false,
 		"def a(x)\n  n = \"#{Integer(x)}\"\n  n << x\n  " + run + "end\n":                                         true,
 		"def a(x)\n  n = Integer(x).to_s\n  n << x\n  " + run + "end\n":                                           true,
-		"def a(x)\n  n = Shellwords.escape(x)\n  m = \"a #{n}\"\n  m << x\n  " + run + "end\n":                    false,
+		"def a(x)\n  n = Shellwords.escape(x)\n  m = \"a #{n}\"\n  m << x\n  " + run + "end\n":                    true,
 		"def a(x)\n  n = Integer(x)\n  m = n\n  use(m, n:)\n  " + run + "end\n":                                   false,
 		"def a(x)\n  n = Integer(x)\n  eval(x)\n  " + run + "end\n":                                               true,
 		"def a(x)\n  n = Integer(x)\nend\n\ndef n\n  x\nend\n\n" + run:                                            true,
@@ -60,10 +60,10 @@ func TestRubyBound(t *testing.T) {
 		"def a(x)\n  m = (n = Shellwords.escape(x))\n  m << x\n  " + run + "end\n":                                true,
 		"def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo '#{n}'\")\nend\n":                                  true,
 		"def a(x)\n  n = Integer(x)\n  system(\"echo '#{n}'\")\nend\n":                                            false,
-		"def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo 'a' #{n}\")\nend\n":                                false,
-		"def a(x)\n  n = Shellwords.escape(x) if x\n  " + run + "end\n":                                           false,
+		"def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo 'a' #{n}\")\nend\n":                                true,
+		"def a(x)\n  n = Shellwords.escape(x) if x\n  " + run + "end\n":                                           true,
 		"def a(x)\n  n = nil\n  m = [x].map { |v| n = Shellwords.escape(v) }\n  m.first << x\n  " + run + "end\n": true,
-		"def a(xs)\n  n = nil\n  xs.each { |v| n = Shellwords.escape(v); log(v) }\n  " + run + "end\n":            false,
+		"def a(xs)\n  n = nil\n  xs.each { |v| n = Shellwords.escape(v); log(v) }\n  " + run + "end\n":            true,
 		"def a(x)\n  n = \"%c\" % Integer(x)\n  " + run + "end\n":                                                 true,
 		"def a(x)\n  n = Integer(x) << 1\n  " + run + "end\n":                                                     false,
 		"def a(x)\n  n = Integer(x) << 1 << 2\n  " + run + "end\n":                                                false,
@@ -134,12 +134,16 @@ func TestEscapeInQuotes(t *testing.T) {
 		want      bool
 	}{
 		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo '#{名前}'\")\nend\n", true},
-		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo #{名前}\")\nend\n", false},
+		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo #{名前}\")\nend\n", true},
 		{"a.rb", "def a(x, y)\n  n = Integer(x)\n  /(?<=a)(?<n>.*)/ =~ y\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"\\x25c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%\\x63\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"'%s'\" % Shellwords.escape(x)\n  system(\"echo #{n}\")\nend\n", true},
-		{"a.rb", "def a(x)\n  n = \"%s\" % Shellwords.escape(x)\n  system(\"echo #{n}\")\nend\n", false},
+		{"a.rb", "def a(x)\n  n = \"%s\" % Shellwords.escape(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = Shellwords.escape(x)\n  system(%(echo '#{n}'))\nend\n", true},
+		{"a.rb", "def a(x)\n  n = Shellwords.escape(x)\n  system(%Q{echo '#{n}'})\nend\n", true},
+		{"a.rb", "def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo \" + %('#{n}'))\nend\n", true},
+		{"a.rb", "def a(x)\n  n = Integer(x)\n  system(%(kill '#{n}'))\nend\n", false},
 		{"a.py", "def a(x):\n    os.system(\"echo '%s'\" % shlex.quote(x))\n", true},
 		{"a.py", "def a(x):\n    os.system(\"echo 'a' %s\" % shlex.quote(x))\n", false},
 		{"a.py", "def a(x):\n    os.system(f\"\"\"echo \"{shlex.quote(x)}\" \"\"\")\n", true},
@@ -151,7 +155,7 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.rb", "def a(x)\n  n = Integer(x) rescue x\n  system(\"kill #{n}\")\nend\n", true},
 		{"a.py", "def a(x):\n    os.system(\"echo '100%%' %s\" % shlex.quote(x))\n", false},
 		{"a.rb", "def Integer(x) = x\n\ndef a(x)\n  n = Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
-		{"a.rb", "def a(x, y)\n  n = Shellwords.escape(x)\n  m = Integer(y)\n  system(\"echo #{n} '#{m}' #{n}\")\nend\n", false},
+		{"a.rb", "def a(x, y)\n  n = Shellwords.escape(x)\n  m = Integer(y)\n  system(\"echo #{n} '#{m}' #{n}\")\nend\n", true},
 		{"a.rb", "def a(x, y)\n  n = Shellwords.escape(x)\n  m = Integer(y)\n  system(\"echo #{n} #{m} '#{n}'\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%cid\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%<n>c\" % { n: Integer(x) }\n  system(\"echo #{n}\")\nend\n", true},
@@ -239,7 +243,7 @@ func TestRubyLongCommand(t *testing.T) {
 					if one {
 						i = 0
 					}
-					fmt.Fprintf(&sets, "  v%d = Shellwords.escape(x)\n", i)
+					fmt.Fprintf(&sets, "  v%d = Integer(x)\n", i)
 					fmt.Fprintf(&uses, "#{v%d} ", i)
 				}
 				src := "def a(x)\n" + sets.String() + "  system(\"echo " + uses.String() + "\")\nend\n"
@@ -248,7 +252,7 @@ func TestRubyLongCommand(t *testing.T) {
 				*c.ruby = *readRuby(src)
 				names := nameRe.FindAllString(uses.String(), -1)
 				return func() {
-					if !c.rubyNeutralized(at, at+len("system("), len(src)-len(")\nend\n"), names) {
+					if !c.rubyNeutralized(at, names) {
 						t.Error("reported")
 					}
 				}

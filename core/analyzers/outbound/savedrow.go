@@ -67,8 +67,8 @@ func savedURL(e string, up above) bool {
 		}
 		if place := r.str(whole)[m[2]:m[3]]; place != "" {
 			n, err := strconv.Atoi(place)
-			if r.lang == lexctx.LangJava || r.lang == lexctx.LangKotlin {
-				n--
+			if re == columnRead && (r.lang == lexctx.LangJava || r.lang == lexctx.LangKotlin) {
+				n-- // JDBC counts from one
 			}
 			return err == nil && n >= 0 && n < len(cols) && isURLColumn(cols[n])
 		}
@@ -79,7 +79,7 @@ func savedURL(e string, up above) bool {
 }
 
 // fixedText is a text without a value in it and nothing else, up to the end of a line.
-var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"(?:[^"$#\n]|#[^{$@"\n])*")[ \t]*(?:[;\r\n]|$)`)
+var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"(?:[^"$#\n]|#+[^#{$@"\n])*")[ \t]*(?:[;\r\n]|$)`)
 
 var (
 	// oneColumn is a column of a row by its name or number.

@@ -108,7 +108,7 @@ func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 		return false
 	}
 	if c.lang == lexctx.LangRuby {
-		return c.rubyNeutralized(at, cmdAt, cmdEnd, names)
+		return c.rubyNeutralized(at, names)
 	}
 	for _, name := range names {
 		name, called := strings.CutSuffix(name, "(") // n() is no n
@@ -144,25 +144,19 @@ func (c *code) declaredNumber(at int, name string) bool {
 }
 
 // rubyNeutralized reports whether each of the names in a command only ever holds what a
-// conversion returned, and none that holds an escaped text stands in quotes.
-func (c *code) rubyNeutralized(at, cmdAt, cmdEnd int, names []string) bool {
-	escaped := map[string]bool{} // by name, each once
+// conversion to a number returned.
+func (c *code) rubyNeutralized(at int, names []string) bool {
+	seen := map[string]bool{}
 	for _, name := range names {
-		if _, seen := escaped[name]; seen {
+		if seen[name] {
 			continue
 		}
-		ok, text := c.alwaysConverted(at, name)
-		if !ok || strings.HasSuffix(name, "(") {
+		seen[name] = true
+		if strings.HasSuffix(name, "(") || !c.alwaysConverted(at, name) {
 			return false
 		}
-		escaped[name] = text
 	}
-	return !c.quoted(cmdAt, cmdEnd, c.places(cmdAt, cmdEnd, escaped))
-}
-
-// places are the places in the command where one of the names stands.
-func (c code) places(from, to int, names map[string]bool) [][]int {
-	return slices.DeleteFunc(nameRe.FindAllStringIndex(c.mask[from:to], -1), func(m []int) bool { return !names[c.mask[from+m[0]:from+m[1]]] })
+	return true
 }
 
 // goFormatRe: Go's call that fills in a text.

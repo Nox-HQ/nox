@@ -1223,8 +1223,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// Cross-file taint (ADR 0007): flows from a source in one file to a sink
 	// in another through calls the graph bound by the files' imports.
 	if opts.Scopes.RunsAnalyzer("taintflow") {
-		cross, argv := taintflowAnalyzer.ScanCrossFile(sourceUnits.Files(), sourceGraph)
-		_, supersede := taintflow.MergeCrossFile(allFindings, cross, argv)
+		_, supersede := taintflow.MergeCrossFile(allFindings, taintflowAnalyzer.ScanCrossFile(sourceUnits.Files(), sourceGraph))
 		recordWithheld(reasons, allFindings, "taint finding superseded by what another file shows", supersede)
 	}
 

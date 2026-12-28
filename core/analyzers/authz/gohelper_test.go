@@ -307,12 +307,12 @@ func TestServedAtAHandedAddress(t *testing.T) {
 		head, body string
 		want       []bool // for each, whether it is on this machine only
 	}{
-		"local":              {run("run"), "\trun(\"127.0.0.1:80\")\n", []bool{true}},
-		"public":             {run("run"), "\trun(\":80\")\n", []bool{false}},
-		"never called":       {run("run"), "", []bool{false}},
-		"others may call it": {run("Run"), "\tRun(\"127.0.0.1:80\")\n", []bool{false, true}},
+		// What the function serves for nobody in particular stays listed: others may call it.
+		"local":        {run("run"), "\trun(\"127.0.0.1:80\")\n", []bool{false, true}},
+		"public":       {run("run"), "\trun(\":80\")\n", []bool{false, false}},
+		"never called": {run("run"), "", []bool{false}},
 		"with two routers": {"func run(mux *http.ServeMux) {\n\tmux.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(\":80\", &server{})\n}\n\n",
-			"\ta, b := http.NewServeMux(), http.NewServeMux()\n\trun(a)\n\trun(b)\n", []bool{false}},
+			"\ta := http.NewServeMux()\n\tb := http.NewServeMux()\n\trun(a)\n\trun(b)\n", []bool{false}},
 	} {
 		a, _ := scanFiles(t, goMain(httpHead+server+c.head, c.body))
 		var got []bool

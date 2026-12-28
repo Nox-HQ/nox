@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/treesitter"
 	"github.com/nox-hq/nox/internal/testenv"
 )
 
@@ -178,4 +179,23 @@ func TestJSONAnswersOfOddFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Which function a node stands in takes no longer for one that stands deep in others.
+func TestFunctionOfDeepNodes(t *testing.T) {
+	testenv.Linear(t, 1000, func(n int) func() {
+		nodes := make([]treesitter.Node, n)
+		for i := range nodes {
+			nodes[i] = treesitter.Node{Kind: "assignment", Parent: int32(i) - 1}
+		}
+		nodes[1].Kind = "function_definition"
+		return func() {
+			s := pyShapes{nodes: nodes}
+			for i := range nodes {
+				if got := s.function(int32(i)); i > 1 && got != 1 || i <= 1 && got != 0 {
+					t.Fatalf("node %d stands in %d", i, got)
+				}
+			}
+		}
+	})
 }

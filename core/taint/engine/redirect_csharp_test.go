@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A redirect to a target that ASP.NET has checked stays on the site.
@@ -130,4 +131,12 @@ func TestCSharpManyRedirects(t *testing.T) {
 			t.Errorf("%d redirects: the first counts as checked: %v, the last: %v, want %v", n, first, last, all)
 		}
 	}
+}
+
+// A long chain of calls is not read again for each of them.
+func TestLongChainBesideARedirect(t *testing.T) {
+	testenv.Linear(t, 1000, func(n int) func() {
+		src := []byte("class A : Controller {\n  public IActionResult X(string d) {\n    var a = b" + strings.Repeat(".c()", n) + ";\n    return Redirect(d);\n  }\n}\n")
+		return func() { ExtractUnits("A.cs", lexctx.LangCSharp, src) }
+	})
 }

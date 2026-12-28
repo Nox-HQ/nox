@@ -17,16 +17,15 @@ import (
 
 // rubyFile is the syntax tree of one Ruby file.
 type rubyFile struct {
-	nodes   []treesitter.Node
-	kids    [][]int32
-	names   map[string][]int32
-	uses    map[rubyName][]int32
-	scope   []int32              // of each node
-	sets    map[rubyBlock]uint32 // where a block first sets a variable
-	known   map[rubyName]bool
-	escaped map[rubyName]bool // the variables that hold an escaped text at times
-	groups  map[string]bool   // the groups of patterns, which =~ binds
-	own     bool              // the file has a conversion of its own: def Integer(x)
+	nodes  []treesitter.Node
+	kids   [][]int32
+	names  map[string][]int32
+	uses   map[rubyName][]int32
+	scope  []int32              // of each node
+	sets   map[rubyBlock]uint32 // where a block first sets a variable
+	known  map[rubyName]bool
+	groups map[string]bool // the groups of patterns, which =~ binds
+	own    bool            // the file has a conversion of its own: def Integer(x)
 }
 
 // rubyBlock is a variable in a block, or outside every block of its scope.
@@ -42,7 +41,7 @@ type rubyName struct {
 }
 
 func readRuby(text string) *rubyFile {
-	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}, groups: map[string]bool{}}
+	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, groups: map[string]bool{}}
 	// It may be a method of another class, or stand in a comment. No name is trusted then.
 	f.own = rubyOwnRe.MatchString(text)
 	for _, m := range rubyGroupRe.FindAllStringSubmatch(text, -1) {
@@ -108,8 +107,8 @@ func words(all ...string) map[string]bool {
 }
 
 // alwaysConverted reports whether name, in the call at at, only ever holds what a
-// conversion returned, and whether one of them is an escape.
-func (c code) alwaysConverted(at int, name string) (ok, escaped bool) {
+// conversion returned.
+func (c code) alwaysConverted(at int, name string) bool {
 	if c.ruby.names == nil { // also after a parse that failed
 		*c.ruby = *readRuby(c.text)
 	}
@@ -118,17 +117,16 @@ func (c code) alwaysConverted(at int, name string) (ok, escaped bool) {
 	// The use in the call, or the last one before it, says which variable it is.
 	i, exact := slices.BinarySearchFunc(uses, at, func(u int32, at int) int { return cmp.Compare(int(f.nodes[u].Start), at) })
 	if !exact && i == len(uses) {
-		return false, false
+		return false
 	}
 	key := rubyName{f.scope[uses[i]], name}
 	// It has to be set before, in a block around the call: otherwise the name is a method.
 	for block := f.block(uses[i]); ; block = f.block(block) {
 		if from, set := f.sets[rubyBlock{block, key}]; set && int(from) < at {
-			ok = c.onlyConversions(key)
-			return ok, f.escaped[key]
+			return c.onlyConversions(key)
 		}
 		if block <= key.scope {
-			return false, false
+			return false
 		}
 	}
 }
@@ -146,7 +144,7 @@ func (c code) onlyConversions(key rubyName) bool {
 		ok = ok && len(f.uses[rubyName{key.scope, eval}]) == 0
 	}
 	ok = ok && !f.groups[key.name]
-	texts, escaped, changes := false, false, false
+	texts, changes := false, false
 	for _, u := range f.uses[key] {
 		if !ok {
 			break
@@ -158,7 +156,8 @@ func (c code) onlyConversions(key rubyName) bool {
 			names, converted := c.unconverted(int(value.Start), int(value.End))
 			ok = value.Kind == "nil" || value.Kind == "integer" || converted && len(names) == 0
 			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !f.isNumber(c.text, f.kids[p][len(f.kids[p])-1])
-			escaped = escaped || escapeRe.MatchString(c.mask[value.Start:value.End])
+			// What an escape is worth depends on the quotes around it in the command.
+			ok = ok && !escapeRe.MatchString(c.mask[value.Start:value.End])
 			changes = changes || !f.isStatement(p, key.scope) // m = (n = v)
 		case kind == "interpolation": // copied
 		case kind == "assignment", rubyReads[kind]:
@@ -174,7 +173,7 @@ func (c code) onlyConversions(key rubyName) bool {
 	}
 	// A number can't be changed, only replaced.
 	ok = ok && (!texts || !changes)
-	f.known[key], f.escaped[key] = ok, escaped
+	f.known[key] = ok
 	return ok
 }
 

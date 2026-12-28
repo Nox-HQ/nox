@@ -41,33 +41,3 @@ func TestScan_PathFromTheCommandLine(t *testing.T) {
 		})
 	}
 }
-
-// The list a program is started from can come from a function of another file (#1567).
-func TestScan_ArgvFromAnotherFile(t *testing.T) {
-	run := "import subprocess\nfrom flask import request\nfrom cmds import command\n\ndef handler():\n    v = request.args.get('v')\n    subprocess.run(command(v)"
-	for name, tc := range map[string]struct {
-		cmds, call string
-		want       int
-	}{
-		"a list":                    {"def command(v):\n    return ['tool', v]\n", ")\n", 0},
-		"a list, kept first":        {"def command(v):\n    return ['tool', v]\n", ")\n    c = command(v)\n    subprocess.run(c)\n", 0},
-		"a list, one line":          {"def command(v):\n    return ['tool', v]\n", "); subprocess.run(v)\n", 1},
-		"a text":                    {"def command(v):\n    return v\n", ")\n", 1},
-		"a list there, a text here": {"def command(v):\n    return ['tool', v]\n", ")\n\nimport cmds\n\ndef command(v):\n    return v\n", 1},
-		"a list held there":         {"def command(v):\n    c = ['tool', v]\n    return c\n", ")\n", 0},
-		"another module's":          {"def other(v):\n    return ['tool', v]\n\ndef command(v):\n    return ['tool', v]\n", ")\n    cmds.other(1)\n\nimport cmds\nfrom elsewhere import other\n\ndef more():\n    v = request.args.get('v')\n    subprocess.run(other(v))\n", 1},
-		"a list in a shell":         {"def command(v):\n    return ['tool', v]\n", ", shell=True)\n", 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := 0
-			for _, f := range taintFindings(t, writeCrossTree(t, map[string]string{"cmds.py": tc.cmds, "a.py": run + tc.call})) {
-				if f.RuleID == "TAINT-002" {
-					got++
-				}
-			}
-			if got != tc.want {
-				t.Errorf("%d findings, want %d", got, tc.want)
-			}
-		})
-	}
-}

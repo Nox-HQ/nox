@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"slices"
 	"sort"
 
 	"github.com/nox-hq/nox/core/taint"
@@ -41,17 +40,9 @@ const maxCrossFileRounds = 4
 // keeps it from colliding with any function name.
 func externalKey(rawCall string) string { return "\x00ext:" + rawCall }
 
-// ArgvCall is a call that starts a program from a list that a function of another file
-// returns, and that begins with the program's fixed name (py_shapes.go). The file alone
-// doesn't show that.
-type ArgvCall struct {
-	File, Sink string
-	Line       int
-}
-
 // AnalyzeCrossFile returns the flows whose path crosses a file, deterministic
 // and one per sink and rule. files may be in any order.
-func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) ([]taint.Flow, []ArgvCall) {
+func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) []taint.Flow {
 	files = append([]CrossFile(nil), files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	byPath := make(map[string]int, len(files))
@@ -122,7 +113,6 @@ func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) ([]taint.Flow, []
 	}
 
 	var flows []taint.Flow
-	var argv []ArgvCall
 	for i := range files {
 		if len(files[i].Units) == 0 || len(files[i].Callees) == 0 {
 			continue
@@ -141,12 +131,6 @@ func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) ([]taint.Flow, []
 		units := e.withPropertySanitizers(files[i].Units)
 		for u := range units {
 			res := e.forwardPass(lang(i), &units[u], nil, summaries)
-			for _, c := range res.argv {
-				// Another call of the same kind on that line can still be one.
-				if !slices.ContainsFunc(res.flows, func(f taint.Flow) bool { return f.SinkLine == c.Line && f.SinkCall == c.Sink }) {
-					argv = append(argv, c)
-				}
-			}
 			for _, f := range res.flows {
 				if crossesFile(&f, names) {
 					flows = append(flows, f)
@@ -155,12 +139,12 @@ func (e *StructuralEngine) AnalyzeCrossFile(files []CrossFile) ([]taint.Flow, []
 		}
 	}
 	sortFlows(flows)
-	return onePerSink(flows), argv
+	return onePerSink(flows)
 }
 
 // hasEffect reports whether a summary changes anything for a caller.
 func hasEffect(s *funcSummary) bool {
-	return s.returnsArgv || len(s.sinksArg) > 0 || len(s.returnsTaintedIf) > 0 || s.returnsSource != nil || len(s.returnsRaw) > 0 || len(s.sanitizesClass) > 0
+	return len(s.sinksArg) > 0 || len(s.returnsTaintedIf) > 0 || s.returnsSource != nil || len(s.returnsRaw) > 0 || len(s.sanitizesClass) > 0
 }
 
 // crossesFile reports whether a flow went through a summary of a function in

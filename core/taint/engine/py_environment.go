@@ -60,3 +60,8 @@ func handedByName(named map[string]string, sum *funcSummary, at int) bool {
 	_, ok := named[sum.params[at]]
 	return ok
 }
+
+// argvExec are the calls that take a program as a list.
+var argvExec = map[string]bool{
+	"subprocess.run": true, "subprocess.call": true, "subprocess.Popen": true, "subprocess.check_output": true, "subprocess.check_call": true,
+}

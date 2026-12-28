@@ -35,10 +35,20 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	methodDepth := -1
 	var declared csharpTypes
 	returned := func(ll logicalLine) (stmtDraft, bool) { return csharpReturned(ll), true }
+	// A function within a method ends where it does, and the method goes on behind it.
+	type around struct {
+		unit  *unitDraft
+		depth int
+	}
+	var outer []around
+	enter := func(u *unitDraft) {
+		outer = append(outer, around{cur, methodDepth})
+		cur, methodDepth = u, depth
+	}
 	leave := func() {
-		if methodDepth >= 0 && depth <= methodDepth {
-			cur = module
-			methodDepth = -1
+		for len(outer) > 0 && depth <= methodDepth {
+			cur, methodDepth = outer[len(outer)-1].unit, outer[len(outer)-1].depth
+			outer = outer[:len(outer)-1]
 		}
 	}
 
@@ -77,13 +87,12 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 					at := strings.Index(ll.code, member) + body
 					u.lines = append(u.lines, ll.code)
 					u.stmts = append(u.stmts, csharpRead(blankLine(ll, at), returned)...)
-					cur, methodDepth = u, depth // it may go on: => new Order {
+					enter(u) // it may go on: => new Order {
 					depth += braceDelta(trimmed)
 					leave()
 					continue
 				}
-				cur = u
-				methodDepth = depth
+				enter(u)
 				depth += braceDelta(trimmed)
 				continue
 			}

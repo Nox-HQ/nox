@@ -447,10 +447,10 @@ func stepName(fn string) string {
 // the call graph bound by the files' imports. files are the units the scan
 // extracted; g is the source call graph built from them. Each finding is at
 // the sink, with the call path as evidence. MergeCrossFile puts them beside
-// the per-file findings. argv are the calls that another file shows to be harmless.
-func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph) (cross []findings.Finding, argv []engine.ArgvCall) {
+// the per-file findings.
+func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph) []findings.Finding {
 	if g == nil || len(files) == 0 {
-		return nil, nil
+		return nil
 	}
 	in := make([]engine.CrossFile, 0, len(files))
 	for _, f := range files {
@@ -463,8 +463,8 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 		}
 		in = append(in, cf)
 	}
-	flows, argv := a.eng.AnalyzeCrossFile(in)
-	cross = make([]findings.Finding, 0, len(flows))
+	flows := a.eng.AnalyzeCrossFile(in)
+	cross := make([]findings.Finding, 0, len(flows))
 	for i := range flows {
 		if flows[i].Sink.OptIn && !a.optIn[flows[i].Sink.RuleID] {
 			continue
@@ -473,7 +473,7 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 		f.Metadata["cross_file"] = "true"
 		cross = append(cross, f)
 	}
-	return cross, argv
+	return cross
 }
 
 // MergeCrossFile adds cross-file findings to fs, the scan's findings, one per
@@ -483,7 +483,7 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 // many were added, and supersede, which removes the parameter findings they
 // replace; the caller runs it where a removal is recorded (the scan's
 // withheld ledger), never silently.
-func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding, argv []engine.ArgvCall) (added int, supersede func()) {
+func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added int, supersede func()) {
 	type at struct {
 		rule, file string
 		line       int
@@ -527,18 +527,11 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding, argv []en
 	for _, k := range replaced {
 		drop[k] = true
 	}
-	harmless := map[engine.ArgvCall]bool{}
-	for _, c := range argv {
-		harmless[c] = true
-	}
 	return added, func() {
-		if len(drop) == 0 && len(harmless) == 0 {
+		if len(drop) == 0 {
 			return
 		}
 		fs.RemoveWhere(func(f *findings.Finding) bool {
-			if harmless[engine.ArgvCall{File: f.Location.FilePath, Sink: f.Metadata["sink"], Line: f.Location.StartLine}] && f.Metadata["cross_file"] == "" {
-				return strings.HasPrefix(f.RuleID, "TAINT-")
-			}
 			return (f.Metadata["source_kind"] == string(engine.SourceParameter) || own(f)) &&
 				drop[at{f.RuleID, f.Location.FilePath, f.Location.StartLine}]
 		})

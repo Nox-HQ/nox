@@ -12,7 +12,7 @@ import (
 // function in the same statement.
 func TestHarmlessCallBehindAnother(t *testing.T) {
 	const (
-		python = "import subprocess, sys\nfrom flask import request\n\ndef cmd(v):\n    return ['tool', v]\n\ndef f(cursor):\n    v = request.args['v']\n    q = 'SELECT a FROM t WHERE b = ' + v\n    use(CALLS)\n"
+		python = "import subprocess, sys\nfrom flask import request\n\ndef f(cursor):\n    v = request.args['v']\n    q = 'SELECT a FROM t WHERE b = ' + v\n    use(CALLS)\n"
 		js     = "app.get('/a', async (req, res) => {\n  const q = 'SELECT a FROM t WHERE b = ' + req.query.v;\n  await Promise.all([CALLS]);\n});\n"
 		golang = "package main\n\nimport \"net/http\"\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tv := r.FormValue(\"v\")\n\tq := \"SELECT a FROM t WHERE b = \" + v\n\tuse(CALLS)\n}\n"
 		java   = "public class A {\n  public void a(HttpServletRequest request, Statement st) throws Exception {\n    String v = request.getParameter(\"v\");\n    String q = \"SELECT a FROM t WHERE b = \" + v;\n    use(CALLS);\n  }\n}\n"
@@ -26,7 +26,6 @@ func TestHarmlessCallBehindAnother(t *testing.T) {
 		file, src, reported, harmless string
 		rule                          string
 	}{
-		"python, a program":    {lexctx.LangPython, "a.py", python, "subprocess.run(v)", "subprocess.run(cmd(v))", "TAINT-002"},
 		"python, sql":          {lexctx.LangPython, "a.py", python, "cursor.execute(q)", "cursor.execute('SELECT 1')", "TAINT-001"},
 		"javascript, sql":      {lexctx.LangJavaScript, "a.js", js, "db.query(q)", "db.query('SELECT 1')", "TAINT-001"},
 		"go, sql":              {lexctx.LangGo, "a.go", golang, "db.Query(q)", "db.Query(\"SELECT 1\")", "TAINT-001"},

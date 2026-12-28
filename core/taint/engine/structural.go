@@ -96,7 +96,6 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			Params:   append([]string(nil), d.params...),
 			Guards:   guards,
 			Textless: d.clean,
-			Unset:    d.unset,
 		})
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
@@ -105,7 +104,6 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	attachLocalRedirects(lang, units, content)
 	attachFixedCallers(lang, units, content)
-	attachAddresses(lang, units, outerNames(lang, drafts), content)
 	if lang == lexctx.LangPython {
 		attachPyShapes(units, content)
 	}
@@ -151,8 +149,6 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
 		FixedHost:    d.fixedHost,
-		Address:      d.address,
-		Declares:     d.declares,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}
 	if len(d.sinkArgs) > 0 {
@@ -173,8 +169,6 @@ func toStatement(d *stmtDraft) taint.Statement {
 				PositionalVars:        copyPositional(a.positionalVars),
 				PositionalArgs:        append([]string(nil), a.positionalArgs...),
 				ArgTexts:              a.argTexts,
-				Addresses:             a.addresses,
-				NamedAddresses:        a.namedAddresses,
 				KeywordVars:           copyKeywordVars(a.keywordVars),
 				KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 				PromptRoles:           copyRoles(a.promptRoles),
@@ -303,7 +297,6 @@ type passResult struct {
 	// They are the refutations this engine performs and used to discard — see
 	// taint.Suppression.
 	suppressed []taint.Suppression
-	argv       []ArgvCall // calls made harmless by the list they start a program from
 	// returnsOthers: a return gives back more than own input (own_input.go).
 	returnsOthers bool
 	state         map[string]taintInfo
@@ -416,7 +409,6 @@ func (e *StructuralEngine) forwardPass(
 	var returnedClean []map[taint.VulnClass]bool
 	var chains []*sinkWay
 	var suppressed []taint.Suppression
-	var argv []ArgvCall
 	returnsOthers := false
 	var returned []string
 	var returnedAs []taintInfo
@@ -475,12 +467,6 @@ func (e *StructuralEngine) forwardPass(
 			}
 			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
 				continue // JSON, and sent as such
-			}
-			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(facts, st, info, summaries) {
-				info.FirstArgTainted, info.ShellProgram = false, false
-				if !info.ShellTrue && facts.startsPrograms(st.Line) == 1 { // a second one on the line may be another
-					argv = append(argv, ArgvCall{File: unit.FilePath, Sink: sink.Call, Line: st.Line})
-				}
 			}
 
 			// An HTTP client call is server-side request forgery when the URL
@@ -571,15 +557,6 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if op, isInline := inline[v]; onlyBesidePath(&sink, info, v) || isInline && optionBesidePath(&sink, info, op.slot) {
 					continue // the name offered for a download, its type
-				}
-				if sink.VulnClass == taint.VulnSSRF {
-					slots := valueSlots
-					if !slotted {
-						slots = nil
-					}
-					if inFixedAddress(unit, info, slots, sinkValueKeyword[sink.Call], v, inline) {
-						continue // it chooses a path or a query, not the server
-					}
 				}
 				ti, isTainted := tainted[v]
 				sourceVar := v
@@ -875,7 +852,7 @@ func (e *StructuralEngine) forwardPass(
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, chains: chains, suppressed: suppressed, argv: argv, returnsOthers: returnsOthers, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
+	return passResult{flows: flows, chains: chains, suppressed: suppressed, returnsOthers: returnsOthers, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -2596,7 +2573,7 @@ func withoutLabels(info taint.SinkArgInfo) [][]string {
 }
 
 // cacheNamed is a call on what is called a cache.
-var cacheNamed = regexp.MustCompile(`(?i)cache\w*\.\w+$`)
+var cacheNamed = regexp.MustCompile(`(?i)cache\.\w+$`)
 
 // jsonDeserialize is System.Text.Json's static call. It builds the type the code names and
 // no other, so what matters is the second argument, the type, and not the text.

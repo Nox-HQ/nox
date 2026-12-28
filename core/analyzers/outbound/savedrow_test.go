@@ -223,7 +223,7 @@ func TestAlways(t *testing.T) {
 
 // A text with a value in it isn't fixed, however the language writes that.
 func TestFixedText(t *testing.T) {
-	for text, want := range map[string]bool{` "https://a.example/"`: true, ` 'https://a.example/#{x}'`: true, ` "https://#{x}/"`: false, ` "https://#@x/"`: false, ` "https://$x/"`: false, ` "https://a.example/#top"`: true, ` "a" + b`: false} {
+	for text, want := range map[string]bool{` "https://a.example/"`: true, ` 'https://a.example/#{x}'`: true, ` "https://#{x}/"`: false, ` "https://#@x/"`: false, ` "https://##{x}/"`: false, ` "https://a.example/##top"`: true, ` "https://$x/"`: false, ` "https://a.example/#top"`: true, ` "a" + b`: false} {
 		if got := fixedText.MatchString(text); got != want {
 			t.Errorf("%s is fixed: %v, want %v", text, got, want)
 		}

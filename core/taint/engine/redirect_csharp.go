@@ -37,6 +37,10 @@ var (
 	isLocalURL      = regexp.MustCompile(`^(?:this\.|base\.)?Url\.IsLocalUrl$`)
 )
 
+// maxRedirectName is how long the name of a redirect is read. What is longer, such as a
+// chain of calls, counts as one that may lead elsewhere.
+const maxRedirectName = 200
+
 // attachLocalRedirects notes the lines on which every redirect stays on the site.
 func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) {
 	if lang != lexctx.LangCSharp || !strings.Contains(string(content), "Redirect") {
@@ -79,10 +83,12 @@ func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) 
 	}
 	local := map[int]bool{}
 	for _, call := range redirects {
-		if !csharpRedirect.MatchString(c.str(c.child(call, "function"))) {
+		name := c.child(call, "function")
+		long := name >= 0 && c.nodes[name].End-c.nodes[name].Start > maxRedirectName
+		if !long && !csharpRedirect.MatchString(c.str(name)) {
 			continue
 		}
-		ok := c.stays(call)
+		ok := !long && c.stays(call)
 		for _, l := range []int{line(c.nodes[call].Start), line(c.nodes[c.statement(call)].Start)} {
 			before, seen := local[l]
 			local[l] = ok && (before || !seen)

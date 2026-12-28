@@ -1,7 +1,6 @@
 package authz
 
 import (
-	"go/token"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,9 +38,6 @@ type goServed struct {
 	place      goPlace
 	loopback   bool
 	body       goBodyRef
-	// at is where the function writes it, and told that a call of the function did.
-	at   goPlace
-	told bool
 }
 
 var goRegisters = regexp.MustCompile(`\.\s*(?:Handle|HandleFunc|Handler|HandlerFunc|Method|MethodFunc|Methods|Add|Any|Match|Mount|Route|Group|Path|PathPrefix|(?i:get|post|put|delete|patch|head|options|trace|connect))\s*\(`)
@@ -391,8 +387,8 @@ func (e *goExec) bindHandler(local bool, handler span) {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 				line := lineAt(e.file.lineStarts, handler.start)
-				e.ix.served = append(e.ix.served, goServed{typ: typ, authn: authn, place: e.place(line), at: goPlace{e.file.path, line},
-					told: e.site != nil && e.fn != nil && !token.IsExported(e.fn.name), loopback: local, body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
+				e.ix.served = append(e.ix.served, goServed{typ: typ, authn: authn, place: e.place(line),
+					loopback: local, body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
 				return
 			}
 		}

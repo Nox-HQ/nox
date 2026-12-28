@@ -83,7 +83,7 @@ func TestAHelperChainAcrossFiles(t *testing.T) {
 					add(fmt.Sprintf("def s%d(p):\n    t = s%d(p)\n    return t\n", i, i+1), fmt.Sprintf("s%d", i+1))
 				}
 				add(fmt.Sprintf("def s%d(p):\n%s", tc.n, tc.end), "")
-				flows, _ := NewStructuralEngine(nil).AnalyzeCrossFile(files)
+				flows := NewStructuralEngine(nil).AnalyzeCrossFile(files)
 				if got := len(flows) > 0; got != tc.want {
 					t.Errorf("reported = %v, want %v", got, tc.want)
 				}

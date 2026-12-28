@@ -104,8 +104,6 @@ type funcSummary struct {
 	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
 	// an argument, the result is not clean of them.
 	returnsRaw map[taint.VulnClass]bool
-	// returnsArgv: see taint.Unit.ReturnsArgv.
-	returnsArgv bool
 	// returnsOthers: the result can hold more than own input and what it is passed.
 	returnsOthers bool
 }
@@ -520,7 +518,6 @@ func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named ma
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
 	sum.params = u.Params
-	sum.returnsArgv = u.ReturnsArgv
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values
@@ -697,7 +694,7 @@ func summaryEqual(a, b *funcSummary) bool {
 	if a.returnsSource != nil && a.returnsSource.src.Call != b.returnsSource.src.Call {
 		return false
 	}
-	if a.returnsSource != nil && a.returnsSource.own != b.returnsSource.own || a.returnsOthers != b.returnsOthers || a.returnsArgv != b.returnsArgv {
+	if a.returnsSource != nil && a.returnsSource.own != b.returnsSource.own || a.returnsOthers != b.returnsOthers {
 		return false
 	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {
@@ -726,7 +723,8 @@ func summaryEqual(a, b *funcSummary) bool {
 		}
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
-				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed || av[i].others != bv[i].others {
+				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed || av[i].others != bv[i].others ||
+				av[i].environment != bv[i].environment {
 				return false
 			}
 		}
