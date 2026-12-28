@@ -25,7 +25,7 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 			n := s.nodes[i]
 			p := s.kind(n.Parent)
 			called = called || p == "call" && n.Field == "function"
-			imported = imported || p == "dotted_name" || p == "aliased_import"
+			imported = imported || s.importedAs(i)
 			defined = defined || p == "function_definition"
 			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
 		}
@@ -56,6 +56,23 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 		// Calls are resolved by name: every function of it has to return such a list.
 		units[i].ReturnsArgv = returns[units[i].FuncName] && !other[units[i].FuncName]
 	}
+}
+
+// importedAs reports whether an import gives the name at i its meaning: as in import n,
+// import n.x, import x as n and from x import n, but not in import x.n or from n import x.
+func (s *pyShapes) importedAs(i int32) bool {
+	n := s.nodes[i]
+	if s.kind(n.Parent) != "dotted_name" {
+		return s.kind(n.Parent) == "aliased_import" && n.Field == "alias"
+	}
+	path := s.nodes[n.Parent]
+	switch s.kind(path.Parent) {
+	case "import_statement":
+		return n.Start == path.Start
+	case "import_from_statement":
+		return path.Field == "name"
+	}
+	return false
 }
 
 // in reports whether node i stands in outer.

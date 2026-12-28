@@ -498,7 +498,7 @@ func (e *goExec) listensHere(name string, at int) bool {
 }
 
 // localListeners are the listeners that the function opens at a loopback address in no
-// block of its own, and sets nowhere else, with the place of the last one.
+// block of its own, and sets nowhere else, with the place of the first one.
 func (e *goExec) localListeners() map[string]int {
 	code, from := e.file.code, e.fn.body.start
 	body := code[from:e.fn.body.end]
@@ -518,7 +518,9 @@ func (e *goExec) localListeners() map[string]int {
 		if args := splitArgs(code, open+1, end); len(args) == 2 && e.localAddr(args[1]) {
 			name := body[l[2]:l[3]]
 			left[name]--
-			out[name] = open
+			if _, seen := out[name]; !seen {
+				out[name] = open
+			}
 		}
 	}
 	for name := range out {
