@@ -144,7 +144,9 @@ var (
 // client. `Client` counts only in a file that imports JAX-RS. Kotlin writes the type behind
 // the name.
 var (
-	jvmClientTypes = map[string]string{"RestTemplate": "restTemplate", "Request.Builder": "Request.Builder", "Client": "client"}
+	jvmClientTypes = map[string]string{"RestTemplate": "restTemplate", "Request.Builder": "Request.Builder", "Client": "client",
+		"org.springframework.web.client.RestTemplate": "restTemplate", "okhttp3.Request.Builder": "Request.Builder",
+		"javax.ws.rs.client.Client": "client", "jakarta.ws.rs.client.Client": "client"}
 	// javaDecl and kotlinOther are any declaration, madeHere one whose type is what it is
 	// made of.
 	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^;(){}=]*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
@@ -178,8 +180,13 @@ func bindClients(kotlin bool, content []byte, out map[string]string) {
 			add(m[1], m[2])
 		}
 	} else {
-		for _, m := range javaDecl.FindAllSubmatch(content, -1) {
-			add(m[2], m[1])
+		for at := 0; ; {
+			m := javaDecl.FindSubmatchIndex(content[at:])
+			if m == nil {
+				break
+			}
+			add(content[at+m[4]:at+m[5]], content[at+m[2]:at+m[3]])
+			at += m[1] - 1 // its comma stands before the next one
 		}
 	}
 	for _, m := range madeHere.FindAllSubmatch(content, -1) {
