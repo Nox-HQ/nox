@@ -3,6 +3,7 @@ package authz
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,14 @@ func guarded(w http.ResponseWriter, r *http.Request) {
 			[]string{"GET /pub/a api/routes.go:11"}, nil},
 		"a method in small letters": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\n\nfunc handle(mux *http.ServeMux, method, path string) {\n\tmux.HandleFunc(strings.ToUpper(method)+\" \"+path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"post\", \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
 			[]string{"POST /a a/a.go:14"}, nil},
+		"a path that doubles": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n" + strings.Repeat("\tpath = path + path\n", 60) + "\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:71"}},
+		"more added to it": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc handle(mux *http.ServeMux, path string) {\n\tpath += \"/x\"\n\tmux.HandleFunc(path, nil)\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\thandle(mux, \"/a\")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"},
+			nil, []string{"a/a.go:12"}},
+		"another handler": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc public(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\th = freeze\n\tmux.HandleFunc(path, h)\n}\n\nfunc New() http.Handler {\n\tmux := http.NewServeMux()\n\tpublic(mux, \"/a\", guarded)\n\treturn mux\n}\n"},
+			[]string{"ALL /a api/routes.go:12"}, []string{"api/table.go:14"}},
+		"gorilla, by way of another": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc handle(r *mux.Router, path string, h http.HandlerFunc) {\n\tr.Path(path).HandlerFunc(h)\n}\n\nfunc main() {\n\tr := mux.NewRouter()\n\thandle(r, \"/a\", nil)\n\tr.HandleFunc(at, nil).Methods(\"GET\")\n\thttp.ListenAndServe(\":80\", r)\n}\n"},
+			[]string{"ALL /a a/a.go:15"}, []string{"a/a.go:16"}},
 		"never called": {map[string]string{"api/table.go": table}, nil, []string{"api/table.go:14"}},
 		"a path that is worked out": {goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(prefix+\"/a\", nil)\n\tmux.HandleFunc(\"/b\", nil)\n\thttp.ListenAndServe(\":80\", mux)\n"),
 			[]string{"ALL /b cmd/server/main.go:8"}, []string{"cmd/server/main.go:7"}},
@@ -100,6 +109,8 @@ func TestGoHandlerWithoutARouter(t *testing.T) {
 		"at an address":          {"\thttp.ListenAndServe(\"localhost:80\", &receiver{})\n", true, true},
 		"for everyone":           {"\trecv := &receiver{}\n\thttp.ListenAndServe(\":80\", recv)\n", true, false},
 		"for everyone, listener": {"\tln, err := net.Listen(\"tcp\", addr)\n\trecv := &receiver{}\n\thttp.Serve(ln, recv)\n", true, false},
+		"a listener handed in":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\thttp.Serve(public, &receiver{})\n", true, false},
+		"a listener set again":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tln = public\n\thttp.Serve(ln, &receiver{})\n", true, false},
 		"one of two listeners":   {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tm, err := net.Listen(\"tcp\", \":80\")\n\trecv := &receiver{}\n\thttp.Serve(m, recv)\n", true, false},
 		"a listener for another": {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\trecv := &receiver{}\n\thttp.ListenAndServe(addr, recv)\n", true, false},
 		"not served":             {"\trecv := &receiver{}\n\tuse(recv)\n", false, false},

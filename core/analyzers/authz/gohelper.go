@@ -40,9 +40,12 @@ type goServed struct {
 	body       goBodyRef
 }
 
-var goRegisters = regexp.MustCompile(`\.\s*(?:Handle|HandleFunc|Method|MethodFunc|Add|Any|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Get|Post|Put|Delete|Patch|Head|Options)\s*\(`)
+var goRegisters = regexp.MustCompile(`\.\s*(?:Handle|HandleFunc|Handler|HandlerFunc|Method|MethodFunc|Methods|Add|Any|Match|Mount|Route|Group|Path|PathPrefix|(?i:get|post|put|delete|patch|head|options|trace|connect))\s*\(`)
 
 var goCallee = regexp.MustCompile(`([A-Za-z_]\w*)\s*\(`)
+
+// maxText is how long a path may get: path = path + path doubles it.
+const maxText = 1024
 
 // maxForwards is how many calls are followed in one scan.
 const maxForwards = 50_000
@@ -208,7 +211,7 @@ func (e *goExec) text(s span) (string, bool) {
 			return "", false // nothing is joined
 		}
 		text, ok := e.text(span{from, i})
-		if !ok {
+		if !ok || len(out)+len(text) > maxText {
 			return "", false
 		}
 		out, from, parts = out+text, i+1, parts+1
@@ -229,6 +232,23 @@ func (e *goExec) setText(name string, rhs span) {
 	e.texts[name] = text
 }
 
+// goCompoundRe is path += "/x"; goSetsRe, any way to set a name.
+var (
+	goCompoundRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*(?:[-+*/%&|^]|<<|>>|&\^)=`)
+	goSetsRe     = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*(?:,[^=\n;]*)?(?:[-+*/%&|^]|<<|>>|:)?=(?:[^=]|$)`)
+)
+
+// setsParam reports whether the function sets one of its parameters anew.
+func (e *goExec) setsParam(name string) bool {
+	if e.fn.sets == nil {
+		e.fn.sets = map[string]bool{}
+		for _, m := range goSetsRe.FindAllStringSubmatch(e.fn.file.code[e.fn.body.start:e.fn.body.end], -1) {
+			e.fn.sets[m[1]] = true
+		}
+	}
+	return e.fn.sets[name]
+}
+
 // evidenceOf is handlerEvidence, which also looks at what the call hands over as the handler.
 func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 	authn, authz, _, ref = e.handlerEvidence(h)
@@ -236,7 +256,7 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 		return authn, authz, ref
 	}
 	for i, name := range e.fn.params {
-		if i >= len(e.site.args) || name == "" || isGoString(e.fn.types[i]) || !hasWord(e.file.code[h.start:h.end], name) {
+		if i >= len(e.site.args) || name == "" || isGoString(e.fn.types[i]) || e.setsParam(name) || !hasWord(e.file.code[h.start:h.end], name) {
 			continue
 		}
 		n, z, r := e.site.caller.evidenceOf(e.site.args[i])
@@ -250,12 +270,13 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 
 var (
 	goServeRe  = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
-	goServesOn = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(`)
-	goListens  = regexp.MustCompile(`\bnet\s*\.\s*Listen\s*\(`)
+	goServesOn = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
+	goListens  = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
-// bindHandler records a value with its own ServeHTTP that is served at addr.
-func (e *goExec) bindHandler(addr, handler span) {
+// bindHandler records a value with its own ServeHTTP that is served at addr, or on a
+// listener. A server that is written out counts as one that runs.
+func (e *goExec) bindHandler(addr, on, handler span) {
 	a, authn := trimSpan(e.file.code, handler), ""
 	for range 4 {
 		p, typ := e.valueType(a)
@@ -265,7 +286,7 @@ func (e *goExec) bindHandler(addr, handler span) {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 				e.ix.served = append(e.ix.served, goServed{typ: typ, authn: authn, place: e.place(lineAt(e.file.lineStarts, handler.start)),
-					loopback: e.onLoopback(addr), body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
+					loopback: e.onLoopback(addr, on), body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
 				return
 			}
 		}
@@ -304,32 +325,63 @@ func (e *goExec) valueType(a span) (in *goPkg, name string) {
 	return p, typ
 }
 
-// onLoopback reports whether a served address, or every listener the function opens for
-// it, is a loopback one.
-func (e *goExec) onLoopback(addr span) bool {
+// onLoopback reports whether a value is served on this machine only: at such an address, or
+// on listeners that the function opens there itself. on is the listener http.Serve gets; a
+// server's own Serve calls say it otherwise.
+func (e *goExec) onLoopback(addr, on span) bool {
 	if addr.end > addr.start {
 		if text, ok := e.literal(addr); ok {
 			return isLoopbackAddr(text)
 		}
 	}
-	code := e.file.code[e.fn.body.start:e.fn.body.end]
-	listens := goListens.FindAllStringIndex(code, -1)
-	if len(listens) == 0 || !goServesOn.MatchString(code) {
+	if e.fn == nil {
 		return false
 	}
-	for _, l := range listens {
+	code := e.file.code[e.fn.body.start:e.fn.body.end]
+	var names []string
+	if on.end > on.start {
+		names = append(names, e.file.code[on.start:on.end])
+	} else {
+		for _, m := range goServesOn.FindAllStringSubmatch(code, -1) {
+			names = append(names, m[1])
+		}
+	}
+	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !e.listensHere(strings.TrimSpace(name)) })
+}
+
+// listensHere reports a listener that the function opens at a loopback address, and sets
+// nowhere else.
+func (e *goExec) listensHere(name string) bool {
+	if !identOnly.MatchString(name) {
+		return false
+	}
+	code, sets, opens := e.file.code, 0, 0
+	for _, m := range goSetsRe.FindAllStringSubmatch(code[e.fn.body.start:e.fn.body.end], -1) {
+		if m[1] == name {
+			sets++
+		}
+	}
+	for _, l := range goListens.FindAllStringSubmatchIndex(code[e.fn.body.start:e.fn.body.end], -1) {
+		if code[e.fn.body.start+l[2]:e.fn.body.start+l[3]] != name {
+			continue
+		}
 		open := e.fn.body.start + l[1] - 1
-		end := matchClose(e.file.code, open)
+		end := matchClose(code, open)
 		if end < 0 {
 			return false
 		}
-		args := splitArgs(e.file.code, open+1, end)
+		args := splitArgs(code, open+1, end)
 		if len(args) != 2 {
 			return false
 		}
 		if text, ok := e.literal(args[1]); !ok || !isLoopbackAddr(text) {
 			return false
 		}
+		opens++
 	}
-	return true
+	return opens > 0 && opens == sets
 }
+
+var goName = regexp.MustCompile(`[A-Za-z_]\w*`)
+
+var identOnly = regexp.MustCompile(`^[A-Za-z_]\w*$`)

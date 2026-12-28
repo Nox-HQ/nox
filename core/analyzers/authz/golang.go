@@ -213,7 +213,8 @@ type goFunc struct {
 	// recv is a method's receiver type name and recvName the name it is
 	// bound to; results is the text of the result list.
 	recv, recvName, results string
-	takesPath               bool // see findForwarders
+	takesPath               bool            // see findForwarders
+	sets                    map[string]bool // see setsParam
 }
 
 type goPkg struct {
@@ -677,7 +678,13 @@ func (e *goExec) statement(s span) {
 		e.assign(name, trimSpan(code, span{s.start + m[5], s.end}), text[m[4]:m[5]] == "=")
 		return
 	}
+	if m := goCompoundRe.FindStringSubmatchIndex(text); m != nil {
+		delete(e.texts, text[m[2]:m[3]]) // path += "/x"
+	}
 	if m := goMultiAssignRe.FindStringSubmatchIndex(text); m != nil {
+		for _, name := range goName.FindAllString(text[:m[1]], -1) {
+			delete(e.texts, name)
+		}
 		// srv, err := daemon.New(...): the first result is the value a
 		// later srv.Handler() is called on (#1278).
 		e.holdFirstResult(text[m[2]:m[3]], trimSpan(code, span{s.start + m[1], s.end}), !strings.HasSuffix(text[:m[1]], ":="))
@@ -1172,7 +1179,7 @@ func (e *goExec) closure(rt *goRouter, lit span, prefix *span) {
 		child.prefix, child.opaque = p, child.opaque || !ok
 	}
 	names, _ := splitParams(code, span{lit.start + open + 1, pend}, false)
-	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
+	sub := &goExec{ix: e.ix, pkg: e.pkg, file: e.file, fn: e.fn, texts: e.texts, site: e.site, vars: map[string]*goRouter{}, wrapEvs: e.wrapEvs, useEvs: e.useEvs, callerUse: e.callerUse, opaque: e.opaque, depth: e.depth}
 	for k, v := range e.vars {
 		sub.vars[k] = v
 	}

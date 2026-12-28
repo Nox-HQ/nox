@@ -114,6 +114,7 @@ func (e *goExec) muxChain(segs []seg) bool {
 	}
 	pat, ok := e.literal(*path)
 	if !ok {
+		e.unread(*path, lineAt(e.file.lineStarts, segs[start].start))
 		return true
 	}
 	if len(verbs) == 0 {

@@ -66,7 +66,7 @@ func (e *goExec) bindListeners(s span) {
 		open := s.start + loc[1] - 1
 		if c := matchClose(code, open); c >= 0 {
 			if args := splitArgs(code, open+1, c); len(args) >= 2 && e.eval(args[1]) == nil {
-				e.bindHandler(span{}, args[1])
+				e.bindHandler(span{}, trimSpan(code, args[0]), args[1])
 			}
 		}
 	}
@@ -109,7 +109,7 @@ func (e *goExec) bindServerLiteral(open int) {
 func (e *goExec) bindServe(addr, handler span) {
 	r := e.eval(handler)
 	if r == nil {
-		e.bindHandler(addr, handler)
+		e.bindHandler(addr, span{}, handler)
 		return
 	}
 	if addr.end > addr.start {
