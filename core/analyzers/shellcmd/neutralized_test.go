@@ -474,9 +474,8 @@ func TestNeutralizedLoops(t *testing.T) {
 	}
 }
 
-// Where a block ends with a word, as in PHP's if: ... endif, only a conversion in the
-// command itself counts, and no value that was bound before. In Ruby, every binding of the
-// name has to be one (TestRubyBound).
+// Where a block ends with a word, as in Ruby and in PHP's if: ... endif, only a
+// conversion in the command itself counts, and no value that was bound before.
 func TestNeutralizedWordBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		path, src string
