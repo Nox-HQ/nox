@@ -130,6 +130,18 @@ func TestKotlinScopes(t *testing.T) {
 	if _, ok := shown.lookup("rest", false); !ok {
 		t.Error("the parameter hides the field in the init block")
 	}
+	below := "class A(private val rest: RestTemplate) {\nfun save(rest: MutableMap<String, String?>, url: String) =\nrest.put(url, null)\n}\n"
+	shown = aliasTable{names: map[string]string{}, sep: ".", line: 3}
+	shown.scopes = bindClients(true, []byte(below), shown.names)
+	if _, ok := shown.lookup("rest", false); ok {
+		t.Error("the parameter doesn't hide the field in its own function")
+	}
+	last := "fun post(rest: RestTemplate, url: String) =\nrun {\nrest.put(url, null)\n}\n"
+	shown = aliasTable{names: map[string]string{}, sep: ".", line: 3}
+	shown.scopes = bindClients(true, []byte(last), shown.names)
+	if _, ok := shown.lookup("rest", false); !ok {
+		t.Error("the client is lost in the last function of a file")
+	}
 	src := "class A(private val rest: Map<String, String>) {\nfun post(rest: RestTemplate, url: String) = run {\nrest.put(url, null)\n}\nfun size() = rest.size\n}\n"
 	names := aliasTable{names: map[string]string{}, sep: "."}
 	names.scopes = bindClients(true, []byte(src), names.names)

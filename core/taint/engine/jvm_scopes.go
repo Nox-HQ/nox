@@ -97,10 +97,17 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 					continue
 				}
 				// Where the expression ends takes more to tell. A client counts up to the
-				// next function, anything else only on this line, so that it hides none.
-				known[w.scope], scopes[w.scope].to = true, line(at)
+				// next function, anything else only on the line it begins on, so that it
+				// hides none.
+				known[w.scope] = true
 				if scopes[w.scope].kind != "" {
 					top.short = append(top.short, w.scope)
+				} else {
+					begin := at + 1
+					for begin < len(code)-1 && (code[begin] == ' ' || code[begin] == '\t' || code[begin] == '\r' || code[begin] == '\n') {
+						begin++
+					}
+					scopes[w.scope].to = line(min(begin, len(code)-1))
 				}
 			}
 			drop()

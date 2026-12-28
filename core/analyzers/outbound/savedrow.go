@@ -90,10 +90,11 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	}
 	b, _ := r.bound(name, at)
 	from := max(b.at, 0)
-	fixed := false // by the last one
+	fixed := false // whatever happened, the column holds a fixed text
 	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name+read)+`\s*=[^=]`).FindAllStringIndex(r.text[from:at], -1) {
 		if r.code[from+m[1]-2] == '=' {
-			fixed = r.visible(from+m[0], at) && fixedText.MatchString(r.text[from+m[1]-1:])
+			// One that may not happen leaves the column as fixed as it was.
+			fixed = fixedText.MatchString(r.text[from+m[1]-1:]) && (fixed || r.visible(from+m[0], at))
 		}
 	}
 	return fixed
