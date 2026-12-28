@@ -381,7 +381,8 @@ func dropGoTimes(content []byte, names map[int]map[string]bool) {
 				times = append(times, name)
 			}
 		}
-		for line := fset.Position(d.Pos()).Line; len(times) > 0 && line <= fset.Position(d.End()).Line; line++ {
+		last := fset.PositionFor(d.End(), false).Line
+		for line := fset.PositionFor(d.Pos(), false).Line; len(times) > 0 && line <= last; line++ {
 			for _, name := range times {
 				delete(names[line], name)
 			}

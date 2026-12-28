@@ -171,7 +171,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
-		if c.ownWriter && !strings.Contains(m, ".") {
+		if c.ownWriter[strings.Trim(m, " \t\r\n(")] || c.lang == lexctx.LangGo && !strings.Contains(m, ".") { // Go has no String
 			return m
 		}
 		if isIdent(m[0]) {
@@ -188,7 +188,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 
 // ownWriterRe: a file that has another function under the name of one that writes a number
 // out.
-var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(?:str|String|strval)\b|\b(?:str|String|strval)\s*=[^=]`)
+var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(str|String|strval)\b|\b(str|String|strval)\s*=[^=]`)
 
 // nameOrCallRe: a name, with the parenthesis behind it that calls it.
 var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)

@@ -45,6 +45,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		"go, a time, spaced":         {"a.go", "package a\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc z(n time. /* x */ Time) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprintf(\"x %v\", n)).Run()\n}\n", true},
 		"go, another fmt":            {"a.go", "package a\n\nimport \"example.org/fmt\"\n\nvar name = \"fmt\"\n\nfunc z(n int) {\n\t" + goRun + "\n}\n", true},
 		"go, an own String":          {"a.go", goFn("n int", `exec.Command("sh", "-c", "x "+String(n)).Run()`), true},
+		"js, an own str":             {"a.js", "const str = 'a';\nfunction z(n) {\n  child_process.exec('x ' + String(parseInt(n)));\n}\n", false},
 		"js, an own String":          {"a.js", "function String(a) { return names[a]; }\nfunction z(n) {\n  child_process.exec('x ' + String(parseInt(n)));\n}\n", true},
 		"two on a line":              {"A.java", "class A { void y(String n) { Runtime.getRuntime().exec(\"x \" + n); } void z(long n) { Runtime.getRuntime().exec(\"x \" + n); } }\n", true},
 		"go, a joined format":        {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("x " + "%c", n)).Run()`), true},

@@ -65,7 +65,7 @@ type code struct {
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
 	goFmt      bool                      // Go: fmt is the package, and nothing else has that name
-	ownWriter  bool                      // str, String or strval may be a function of the project
+	ownWriter  map[string]bool           // which of str, String and strval may be the project's own
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 	declared   map[int]map[string]bool   // engine.TextlessNames, once it is asked for
 }
@@ -73,7 +73,10 @@ type code struct {
 func newCode(lang lexctx.Lang, mask, text string) code {
 	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
 	c.goFmt = lang == lexctx.LangGo && importsFmt(text) && !goFmtRe.MatchString(mask)
-	c.ownWriter = lang == lexctx.LangGo || ownWriterRe.MatchString(mask) // Go has none of them
+	c.ownWriter = map[string]bool{}
+	for _, m := range ownWriterRe.FindAllStringSubmatch(mask, -1) {
+		c.ownWriter[m[1]+m[2]] = true
+	}
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
 }
