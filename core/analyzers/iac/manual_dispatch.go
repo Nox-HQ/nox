@@ -79,6 +79,7 @@ type dispatchWorkflow struct {
 	inputs      *yaml.Node // of a manual start
 	names       []string
 	jobs        map[string]*yaml.Node
+	selfHosted  bool // the file mentions such a runner somewhere
 }
 
 // readDispatchWorkflow parses content; ok is false when it is not one YAML
@@ -93,6 +94,7 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		permissions: mappingValue(docs[0], "permissions"),
 		env:         mappingValue(docs[0], "env"),
 		jobs:        map[string]*yaml.Node{},
+		selfHosted:  selfHostedRe.Match(content),
 	}
 	on := resolved(mappingValue(docs[0], "on"))
 	if on == nil || on.Kind != yaml.MappingNode && slices.Contains(scalars(on), "workflow_dispatch") {
@@ -311,6 +313,28 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	return ""
 }
 
+// jobValueRe is something of the jobs before: needs.pick.outputs.os, needs.*.outputs.
+var jobValueRe = regexp.MustCompile(`(?i)\bneeds(?:\.[\w*-]+|\[[^\]]*\])+`)
+
+// jobsCanOpen reports whether a job before can hand on a runner of one's own. What its
+// steps do nox can't read, so this asks the whole file: it mentions a self-hosted runner,
+// or takes a free text. Otherwise the job picks among GitHub's own, as one that works out
+// the systems to test on does.
+func (wf dispatchWorkflow) jobsCanOpen() bool {
+	if wf.selfHosted {
+		return true
+	}
+	if wf.inputs == nil || wf.inputs.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 1; i < len(wf.inputs.Content); i += 2 {
+		if isFreeText(resolved(wf.inputs.Content[i])) {
+			return true
+		}
+	}
+	return false
+}
+
 // readValueRe are the functions that hand on what they are given.
 var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON|format|join)\s*\(`)
 
@@ -325,7 +349,11 @@ func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
 		return true
 	}
 	return slices.ContainsFunc(expressions(label), func(e string) bool {
-		return wf.handsOnUnwritten(matrixRe.ReplaceAllString(readValueRe.ReplaceAllString(e, "("), ""))
+		e = matrixRe.ReplaceAllString(readValueRe.ReplaceAllString(e, "("), "")
+		if !wf.jobsCanOpen() {
+			e = jobValueRe.ReplaceAllString(e, "")
+		}
+		return wf.handsOnUnwritten(e)
 	})
 }
 
