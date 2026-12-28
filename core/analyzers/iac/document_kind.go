@@ -767,17 +767,16 @@ func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
 // lines are those of n, and of the parts of it that an alias takes from elsewhere.
 func (k *mergedKinds) lines(n *yaml.Node) [][2]int {
 	out := [][2]int{{n.Line, maxLine(n)}}
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		if n.Kind == yaml.AliasNode && n.Alias != nil && !k.lined[n.Alias] {
-			k.lined[n.Alias] = true
-			out = append(out, k.lines(n.Alias)...)
-		}
-		for _, c := range n.Content {
-			walk(c)
+	todo := []*yaml.Node{n}
+	for len(todo) > 0 {
+		n, todo = todo[len(todo)-1], todo[:len(todo)-1]
+		todo = append(todo, n.Content...)
+		if from := n.Alias; from != nil && !k.lined[from] {
+			k.lined[from] = true
+			out = append(out, [2]int{from.Line, maxLine(from)})
+			todo = append(todo, from)
 		}
 	}
-	walk(n)
 	return out
 }
 

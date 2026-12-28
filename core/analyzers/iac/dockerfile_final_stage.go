@@ -205,8 +205,13 @@ var (
 // quotedFields splits at blanks outside quotes.
 func quotedFields(s string) []string {
 	var quote rune
+	escaped := false
 	return strings.FieldsFunc(s, func(r rune) bool {
 		switch {
+		case escaped:
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped = true
 		case quote != 0:
 			if r == quote {
 				quote = 0

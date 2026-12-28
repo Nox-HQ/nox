@@ -3250,6 +3250,8 @@ IaC rules detect security misconfigurations in container definitions, cloud infr
 | IAC-017 | Medium | High | CWE-77 | Workflow uses deprecated set-output command |
 | IAC-018 | Low | Medium | CWE-755 | Workflow step suppresses failures with continue-on-error |
 
+IAC-013 is medium for a reusable workflow of the repository's own organisation, because only people the organisation already trusts can move that ref. nox takes the organisation from the git remote `origin` on github.com, and the finding says so. The remote is part of the scanned folder, like `.nox.yaml` and `nox:ignore`, so don't rely on this rating for a folder a stranger gives you. In GitHub Actions, the owner Actions reports counts where the two differ.
+
 #### Docker Compose (IAC-019 – IAC-021, IAC-049)
 
 | Rule | Severity | Confidence | CWE | Description |

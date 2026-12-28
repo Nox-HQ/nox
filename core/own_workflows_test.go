@@ -46,6 +46,7 @@ func TestAWorkflowOfTheSameOrganisationIsMedium(t *testing.T) {
 		}
 		return got
 	}
+	t.Setenv("GITHUB_ACTIONS", "") // the tests run there too
 	for remote, want := range map[string]findings.Severity{
 		"https://github.com/acme/app.git":         findings.SeverityMedium,
 		"git@github.com:acme/app.git":             findings.SeverityMedium,
@@ -60,13 +61,33 @@ func TestAWorkflowOfTheSameOrganisationIsMedium(t *testing.T) {
 			if own.Severity != want {
 				t.Errorf("the own workflow is %q, want %q", own.Severity, want)
 			}
-			if want == findings.SeverityMedium && (!strings.Contains(own.Message, "same organisation") || own.Metadata[findings.MetaRuleSeverity] != "high") {
+			if want == findings.SeverityMedium && (!strings.Contains(own.Message, "same organisation") || !strings.Contains(own.Message, "taken from the git remote origin") || own.Metadata[findings.MetaRuleSeverity] != "high") {
 				t.Errorf("the reason is missing: %q %v", own.Message, own.Metadata)
 			}
 			for _, k := range []string{"other", "action", "action in that folder"} {
 				if got[k].Severity != findings.SeverityHigh {
 					t.Errorf("%s is %q, want high", k, got[k].Severity)
 				}
+			}
+		})
+	}
+
+	// In GitHub Actions the owner it reports counts, not the one in the scanned folder.
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, c := range []struct {
+		reported, remote, source string
+		want                     findings.Severity
+	}{
+		{"acme", "https://github.com/acme/app.git", "the git remote origin", findings.SeverityMedium},
+		{"Acme", "https://github.com/fork/app.git", "GitHub Actions", findings.SeverityMedium},
+		{"victim", "https://github.com/acme/app.git", "", findings.SeverityHigh},
+		{"acme", "", "", findings.SeverityHigh},
+	} {
+		t.Run("Actions reports "+c.reported+", remote "+c.remote, func(t *testing.T) {
+			t.Setenv("GITHUB_REPOSITORY_OWNER", c.reported)
+			own := scan(t, c.remote)["own"]
+			if own.Severity != c.want || !strings.Contains(own.Message, c.source) || own.Metadata["owner_source"] != c.source {
+				t.Errorf("got %q from %q: %s", own.Severity, own.Metadata["owner_source"], own.Message)
 			}
 		})
 	}

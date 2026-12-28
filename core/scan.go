@@ -2019,7 +2019,8 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	}
 
 	// Before the overrides below, which are the project's own word.
-	rateOwnWorkflows(allFindings, repositoryOwner(target))
+	owner, ownerSource := repositoryOwner(target)
+	rateOwnWorkflows(allFindings, owner, ownerSource)
 
 	// conditional_severity overrides based on rule + path.
 	for _, cs := range cfg.Scan.ConditionalSeverity {

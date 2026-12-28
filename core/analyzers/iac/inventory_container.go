@@ -220,9 +220,9 @@ func (h *heredocLines) end(text string, after int) int {
 	return end
 }
 
-// escapeRe is the parser directive that sets what continues a line, among the comments
-// a Dockerfile begins with.
-var escapeRe = regexp.MustCompile("(?i)^(?:[ \\t]*#[ \\t]*\\w+[ \\t]*=[^\\n]*\\n)*[ \\t]*#[ \\t]*escape[ \\t]*=[ \\t]*([`\\\\])[ \\t\\r]*(?:\\n|$)")
+// escapeRe is the parser directive that sets what continues a line. Only the other two
+// directives may stand before it; after anything else it is a comment.
+var escapeRe = regexp.MustCompile("(?i)^(?:[ \\t]*#[ \\t]*(?:syntax|check)[ \\t]*=[^\\n]*\\n)*[ \\t]*#[ \\t]*escape[ \\t]*=[ \\t]*([`\\\\])[ \\t\\r]*(?:\\n|$)")
 
 // logicalLines joins backslash continuations and drops comments, blank lines
 // and the text of heredocs, keeping the line each statement starts on.
