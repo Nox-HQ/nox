@@ -62,7 +62,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		if trimmed == "" {
 			continue
 		}
-		ends = strings.Contains(trimmed, ";")
+		ends = ll.ended || strings.Contains(trimmed, ";")
 		before := depth
 		depthHere := before - (len(trimmed) - len(strings.TrimLeft(trimmed, "}")))
 		jb.enter(depthHere)
@@ -99,6 +99,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 				}
 				enter(u)
 				depth += braceDelta(trimmed)
+				if ends || strings.Contains(trimmed, "{") { // all of it on this line, or no body at all
+					leave()
+				}
 				continue
 			}
 		}

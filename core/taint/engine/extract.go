@@ -393,6 +393,8 @@ type logicalLine struct {
 	line int    // 1-based line number where this logical line starts
 	code string // code-only text of the logical line (literals blanked)
 	raw  string // original text (used to read variable names verbatim)
+	// ended: splitSemicolons took a semicolon off its end.
+	ended bool
 }
 
 // conditionGuard recognizes a branch header — `if (…)`, `} else if (…)`,
@@ -764,11 +766,13 @@ func splitSemicolons(lines []logicalLine) []logicalLine {
 	for _, ll := range lines {
 		depth := 0
 		start := 0
-		emit := func(end int) {
+		emit := func(end int, ended bool) {
 			codeSeg := ll.code[start:end]
 			rawSeg := ll.raw[start:end]
 			if strings.TrimSpace(codeSeg) != "" || strings.TrimSpace(rawSeg) != "" {
-				out = append(out, logicalLine{line: ll.line, code: codeSeg, raw: rawSeg})
+				out = append(out, logicalLine{line: ll.line, code: codeSeg, raw: rawSeg, ended: ended})
+			} else if ended && len(out) > 0 { // it stands on a line of its own
+				out[len(out)-1].ended = true
 			}
 		}
 		aligned := len(ll.code) == len(ll.raw)
@@ -780,13 +784,13 @@ func splitSemicolons(lines []logicalLine) []logicalLine {
 				depth--
 			case ';':
 				if depth == 0 && aligned {
-					emit(i)
+					emit(i, true)
 					start = i + 1
 				}
 			}
 		}
 		if aligned {
-			emit(len(ll.code))
+			emit(len(ll.code), false)
 		} else {
 			out = append(out, ll)
 		}

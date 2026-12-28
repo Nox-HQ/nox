@@ -372,8 +372,30 @@ var (
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
-// goHandsOn is a ServeHTTP that does nothing but call another one.
-var goHandsOn = regexp.MustCompile(`^\{?\s*[\w.]+\.ServeHTTP\(\s*\w+\s*,\s*\w+\s*\)\s*\}?$`)
+// goHandsOn is a ServeHTTP that does nothing but call that of a field.
+var goHandsOn = regexp.MustCompile(`^\{?\s*\w+\.(\w+)\.ServeHTTP\(\s*\w+\s*,\s*\w+\s*\)\s*\}?$`)
+
+// handsOnToRouter reports a ServeHTTP that only calls the one of a field, if every field of
+// that name in the package is a router.
+func (p *goPkg) handsOnToRouter(body string) bool {
+	m := goHandsOn.FindStringSubmatch(body)
+	if m == nil {
+		return false
+	}
+	routers := false
+	for _, f := range p.files {
+		for _, d := range regexp.MustCompile(`(?m)^[ \t]*(?:type\s+\w+\s+struct\s*\{[ \t]*)?`+m[1]+`[ \t]+([*\w.]+)`).FindAllStringSubmatch(f.code, -1) {
+			if !goRouterType.MatchString(d[1]) {
+				return false
+			}
+			routers = true
+		}
+	}
+	return routers
+}
+
+// goRouterType is a type whose routes are read.
+var goRouterType = regexp.MustCompile(`^(?:\*http\.ServeMux|chi\.Router|\*chi\.Mux|\*mux\.Router|\*gin\.Engine|\*echo\.Echo)$`)
 
 // maxServers is how many servers written out in one function are looked at.
 const maxServers = 64
@@ -390,7 +412,7 @@ func (e *goExec) bindHandler(local bool, handler span) {
 				kind, known := e.ix.serveds[ref]
 				if !known {
 					body := serve.file.sans[ref.from:ref.to]
-					kind = goServeKind{goHandsOn.MatchString(body), goInlineAuthRe.MatchString(body)}
+					kind = goServeKind{p.handsOnToRouter(body), goInlineAuthRe.MatchString(body)}
 					if e.ix.serveds == nil {
 						e.ix.serveds = map[goBodyRef]goServeKind{}
 					}
