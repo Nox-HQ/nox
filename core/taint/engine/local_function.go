@@ -164,12 +164,20 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 	}
 	for i, p := range params {
 		for _, use := range l.uses(l.name(l.child(p, "name")), body) {
+			l.left--
+			if l.left < 0 {
+				return false
+			}
 			if fixed[i] && !l.bound(use) && !l.straight(l.top(use), body, given) || !fixed[i] && !l.connects(use) {
 				return false
 			}
 		}
 	}
 	for _, use := range l.uses("CommandText", body) {
+		l.left--
+		if l.left < 0 {
+			return false
+		}
 		set := l.nodes[l.nodes[use].Parent].Parent
 		if l.kind(set) != "assignment_expression" || l.nodes[l.nodes[use].Parent].Field != "left" || !l.straight(l.child(set, "right"), body, given) {
 			return false
@@ -179,6 +187,10 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 	for _, made := range l.made[from:] {
 		if l.nodes[made].Start >= l.nodes[body].End {
 			break
+		}
+		l.left--
+		if l.left < 0 {
+			return false
 		}
 		typ := l.child(made, "type")
 		for p, up := l.nodes[made].Parent, 0; typ < 0 && up < 3; p, up = l.nodes[p].Parent, up+1 {

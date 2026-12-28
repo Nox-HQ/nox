@@ -68,8 +68,6 @@ type argSink struct {
 	// parsed: the sink is reached by an object the function parsed from
 	// the parameter's text (taint.Flow.WholeParsed).
 	parsed bool
-	// others: more than own input and the parameters reaches the sink (own_input.go).
-	others bool
 	// environment: see taint.Flow.EnvironmentOnly.
 	environment bool
 }
@@ -104,8 +102,6 @@ type funcSummary struct {
 	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
 	// an argument, the result is not clean of them.
 	returnsRaw map[taint.VulnClass]bool
-	// returnsOthers: the result can hold more than own input and what it is passed.
-	returnsOthers bool
 }
 
 // sinkWay is the way from a function to a sink through the calls between: a list in
@@ -232,37 +228,21 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		file, rule string
 		line       int
 	}
-	key := func(f *taint.Flow) at { return at{f.FilePath, f.Sink.RuleID, f.SinkLine} }
-	// Own input gives way to a value from outside at the same sink.
-	outside, own := map[at]bool{}, false
-	for i := range flows {
-		if flows[i].OwnInput {
-			own = true
-		} else {
-			outside[key(&flows[i])] = true
-		}
-	}
-	if own {
-		flows = slices.Clone(flows)
-		slices.SortStableFunc(flows, func(a, b taint.Flow) int { return rank(a.OwnInput) - rank(b.OwnInput) })
-	}
 	direct := map[at]bool{}
 	for i := range flows {
-		if k := key(&flows[i]); len(flows[i].Path) == 0 && (!flows[i].OwnInput || !outside[k]) {
-			direct[k] = true
+		if len(flows[i].Path) == 0 {
+			direct[at{flows[i].FilePath, flows[i].Sink.RuleID, flows[i].SinkLine}] = true
 		}
 	}
 	taken := map[at]int{}
 	out := flows[:0:0]
 	for i := range flows {
 		f := &flows[i]
-		k := key(f)
 		if len(f.Path) == 0 {
-			if !f.OwnInput || !outside[k] {
-				out = append(out, *f)
-			}
+			out = append(out, *f)
 			continue
 		}
+		k := at{f.FilePath, f.Sink.RuleID, f.SinkLine}
 		if direct[k] {
 			continue
 		}
@@ -277,17 +257,7 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		taken[k] = len(out)
 		out = append(out, *f)
 	}
-	if own {
-		sortFlows(out)
-	}
 	return out
-}
-
-func rank(last bool) int {
-	if last {
-		return 1
-	}
-	return 0
 }
 
 // hasPath reports whether f already carries path, as its own or another's.
@@ -538,12 +508,10 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				// the whole request object is decided at the call
 				// (interprocSinkFlows), so the summary keeps the sink.
 				whole: true,
-				own:   true, // the caller says what it is
 			},
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
 		pass = &res
-		sum.returnsOthers = sum.returnsOthers || res.returnsOthers
 
 		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
@@ -574,14 +542,13 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			if held[same] {
 				for i := range sum.sinksArg[idx] {
 					if as := &sum.sinksArg[idx][i]; as.file == f.FilePath && as.line == f.SinkLine && as.sink.RuleID == f.Sink.RuleID {
-						as.others = as.others || !f.OwnInput
 						as.environment = as.environment && f.EnvironmentOnly
 					}
 				}
 				continue
 			}
 			held[same] = true
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, others: !f.OwnInput, environment: f.EnvironmentOnly})
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, environment: f.EnvironmentOnly})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set
@@ -612,10 +579,6 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		if len(cleared) > 0 {
 			sum.sanitizesClass[idx] = cleared
 		}
-	}
-	if len(u.Params) == 0 {
-		res := e.forwardPass(lang, u, nil, summaries)
-		sum.returnsOthers = res.returnsOthers
 	}
 	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
 	for idx, cleared := range sum.sanitizesClass {
@@ -694,9 +657,6 @@ func summaryEqual(a, b *funcSummary) bool {
 	if a.returnsSource != nil && a.returnsSource.src.Call != b.returnsSource.src.Call {
 		return false
 	}
-	if a.returnsSource != nil && a.returnsSource.own != b.returnsSource.own || a.returnsOthers != b.returnsOthers {
-		return false
-	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {
 		return false
 	}
@@ -723,7 +683,7 @@ func summaryEqual(a, b *funcSummary) bool {
 		}
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
-				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed || av[i].others != bv[i].others ||
+				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed ||
 				av[i].environment != bv[i].environment {
 				return false
 			}

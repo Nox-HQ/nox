@@ -28,7 +28,7 @@ type nameScope struct {
 }
 
 // classHead is what stands before the braces of a class.
-var classHead = regexp.MustCompile(`\b(?:class|interface|enum|record|object)\b|\bnew\s+[\w.<>,\s]+\([^{}]*\)\s*$`)
+var classHead = regexp.MustCompile(`\b(?:class|interface|enum)\s+\w|\brecord\s+[A-Z]\w*\s*[(<]|\bobject\s*$|(?:^|[=(,{>]|\breturn)\s*object\s*:|\bobject\s+\w+\s*(?::|$)|\bnew\s+[\w.<>,\s]+\([^{}]*\)\s*$`)
 
 var (
 	functionWord = regexp.MustCompile(`\bfun\b`)

@@ -305,9 +305,6 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
-	// OwnInput records that nothing reached the sink but what the program was given on
-	// its own command line (or, in a summary, its parameter).
-	OwnInput bool
 	// EnvironmentOnly records that the value reaches a Python program start in env= and
 	// nowhere else (engine/py_environment.go).
 	EnvironmentOnly bool

@@ -1224,7 +1224,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// in another through calls the graph bound by the files' imports.
 	if opts.Scopes.RunsAnalyzer("taintflow") {
 		_, supersede := taintflow.MergeCrossFile(allFindings, taintflowAnalyzer.ScanCrossFile(sourceUnits.Files(), sourceGraph))
-		recordWithheld(reasons, allFindings, "taint finding superseded by what another file shows", supersede)
+		recordWithheld(reasons, allFindings, "parameter SQL finding superseded by a cross-file flow from a source", supersede)
 	}
 
 	if aiInventory == nil {

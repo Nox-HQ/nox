@@ -348,15 +348,9 @@ func (a *Analyzer) toFinding(flow *taint.Flow) findings.Finding {
 	if flow.SinkRole != "" {
 		meta["sink_role"] = flow.SinkRole
 	}
-	severity := severityForClass(sink.VulnClass)
-	if flow.OwnInput && flow.Source.Kind == taint.SourceArgv && sink.VulnClass == taint.VulnPathTraversal {
-		// A file named on the program's own command line: whoever starts it can open
-		// that file anyway. What is read from it is another matter.
-		severity = findings.SeverityInfo
-	}
 	return findings.Finding{
 		RuleID:     sink.RuleID,
-		Severity:   severity,
+		Severity:   severityForClass(sink.VulnClass),
 		Confidence: confidence,
 		Location: findings.Location{
 			FilePath:  flow.FilePath,
@@ -464,16 +458,16 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 		in = append(in, cf)
 	}
 	flows := a.eng.AnalyzeCrossFile(in)
-	cross := make([]findings.Finding, 0, len(flows))
+	out := make([]findings.Finding, 0, len(flows))
 	for i := range flows {
 		if flows[i].Sink.OptIn && !a.optIn[flows[i].Sink.RuleID] {
 			continue
 		}
 		f := a.toFinding(&flows[i])
 		f.Metadata["cross_file"] = "true"
-		cross = append(cross, f)
+		out = append(out, f)
 	}
-	return cross
+	return out
 }
 
 // MergeCrossFile adds cross-file findings to fs, the scan's findings, one per
@@ -489,15 +483,11 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 		line       int
 	}
 	existing := map[at]int{}
-	// weak findings give way to one whose value comes from outside.
-	weak := map[at]int{}
-	own := func(f *findings.Finding) bool {
-		return f.Metadata["source_kind"] == string(taint.SourceArgv) && f.Severity == findings.SeverityInfo
-	}
+	param := map[at]bool{}
 	for i, f := range fs.Findings() {
 		k := at{f.RuleID, f.Location.FilePath, f.Location.StartLine}
-		if f.Metadata["source_kind"] == string(engine.SourceParameter) || own(&f) {
-			weak[k] = i
+		if f.Metadata["source_kind"] == string(engine.SourceParameter) {
+			param[k] = true
 			continue
 		}
 		if _, ok := existing[k]; !ok {
@@ -512,14 +502,10 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 			addFlowPaths(fs, j, f)
 			continue
 		}
-		if j, ok := weak[k]; ok {
-			if own(&f) && own(&fs.Findings()[j]) {
-				addFlowPaths(fs, j, f)
-				continue
-			}
+		existing[k] = len(fs.Findings())
+		if param[k] {
 			replaced = append(replaced, k)
 		}
-		existing[k] = len(fs.Findings())
 		fs.Add(f)
 		added++
 	}
@@ -532,7 +518,7 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 			return
 		}
 		fs.RemoveWhere(func(f *findings.Finding) bool {
-			return (f.Metadata["source_kind"] == string(engine.SourceParameter) || own(f)) &&
+			return f.Metadata["source_kind"] == string(engine.SourceParameter) &&
 				drop[at{f.RuleID, f.Location.FilePath, f.Location.StartLine}]
 		})
 	}

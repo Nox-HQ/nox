@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -32,6 +33,9 @@ var muxIgnoredMatchers = setOf("Host", "Headers", "HeadersRegexp", "Queries", "S
 
 // muxStarters are the calls that begin a route on a router.
 var muxStarters = setOf("HandleFunc", "Handle", "Path", "Methods")
+
+// goMethodConst is a method by its name in net/http: http.MethodGet.
+var goMethodConst = regexp.MustCompile(`^\s*http\s*\.\s*Method([A-Z][a-z]+)\s*$`)
 
 // muxSubrouter evaluates `PathPrefix("/p")[.Methods(..)...].Subrouter()` starting at
 // idx, returning the subrouter and the index of the Subrouter link. A PathPrefix
@@ -103,6 +107,9 @@ func (e *goExec) muxChain(segs []seg) bool {
 			for _, a := range args {
 				handed = handed || e.handed(a)
 				v, ok := e.literal(a)
+				if m := goMethodConst.FindStringSubmatch(e.file.code[a.start:a.end]); m != nil {
+					v, ok = m[1], true
+				}
 				if _, verb := goVerbs[strings.ToUpper(v)]; !ok || !verb {
 					if method == nil {
 						method = &a

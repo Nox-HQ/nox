@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A call that is reported on its own is also reported before a harmless one of the same
@@ -54,4 +56,15 @@ func TestOneCallUnderItsOwnName(t *testing.T) {
 	if got := analyzeRuleIDs(t, "a.py", lexctx.LangPython, src); slices.Contains(got, "TAINT-001") {
 		t.Errorf("a fixed query is reported: %v\n%s", got, src)
 	}
+}
+
+// Many arguments for one parameter are put together once.
+func TestManyArgumentsForOneParameter(t *testing.T) {
+	testenv.Linear(t, 2000, func(n int) func() {
+		info := taint.SinkArgInfo{}
+		for range n {
+			info.PositionalArgs, info.PositionalVars = append(info.PositionalArgs, "s: v"), append(info.PositionalVars, []string{"v"})
+		}
+		return func() { byParameter("csharp", info, &funcSummary{params: []string{"s"}}) }
+	})
 }

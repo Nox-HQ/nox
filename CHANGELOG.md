@@ -45,8 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **AI-031 looks for tools that run commands, not for words that end in one** ([#1530](https://github.com/Nox-HQ/nox/issues/1530)). `"dryrun"` in a list named `siblingTools` was taken for `run`. A word counts by itself or as a part of a name (`run_command`, `runShell`), and a list of plain strings only in a file that has to do with a model (words such as agent, model, LLM or prompt) or holds a tool schema.
 - **AI-006 no longer reports programs without a model** ([#1574](https://github.com/Nox-HQ/nox/issues/1574)): the question a terminal program asks a person, and the answer of an HTTP request. The file has to show which of the two it is, and name no model, agent or provider. A prompt that is sent as `{"prompt": …}` stays reported.
 - **AI-006 and AI-007 find a prompt or key logged by a call over several lines** ([#1535](https://github.com/Nox-HQ/nox/issues/1535)). Only calls on one line were read. On the later lines the value itself has to stand: a word in the text, a token count, a length or an ID doesn't count. On 300 files of large LLM projects this finds 30 more places, mostly whole response bodies written to a log.
-- **Python: the counter of `enumerate` is a number, no user input** ([#1521](https://github.com/Nox-HQ/nox/issues/1521)). What it counts still is.
-- **TAINT-004 rates a file named on the program's own command line as info** ([#1565](https://github.com/Nox-HQ/nox/issues/1565)). It stays medium if a request or any other value from outside can reach the same place, or if the path is read from that file.
 
 ## [1.75.2] - 2026-12-27
 

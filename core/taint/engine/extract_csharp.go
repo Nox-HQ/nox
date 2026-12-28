@@ -75,7 +75,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 			if !isExpression {
 				header = member
 			}
-			if name, params, ok := csharpMethodHeader(header); ok {
+			// A short function within a method uses its variables: it is read as part of it.
+			if name, params, ok := csharpMethodHeader(header); ok && (!isExpression || cur == module) {
 				bound, slots := csharpRequestBound(header, declared.isAction(header, attrs))
 				if slices.Contains(attrs, "NonAction") {
 					bound = nil // no request gets here
@@ -89,7 +90,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 					u.stmts = append(u.stmts, csharpRead(blankLine(ll, at), returned)...)
 					enter(u) // it may go on: => new Order {
 					depth += braceDelta(trimmed)
-					leave()
+					if strings.TrimSpace(ll.code[at:]) != "" { // else it stands on the next line
+						leave()
+					}
 					continue
 				}
 				enter(u)

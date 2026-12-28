@@ -81,6 +81,7 @@ type csharpType struct {
 	depth      int
 	controller bool
 	opened     bool // its brace was there
+	head       string
 }
 
 // member takes the attributes off a line and returns the rest with all attributes of the
@@ -94,7 +95,8 @@ func (c *csharpTypes) member(line string, depth int) (attrs []string, rest strin
 	attrs, c.attrs = c.attrs, nil
 	if n := len(c.open); n > 0 && !c.open[n-1].opened && c.open[n-1].depth == depth { // class A
 		t := &c.open[n-1] //     : ControllerBase
-		t.controller = t.controller || csharpControllerBase.MatchString(":"+rest)
+		t.head += " " + rest
+		t.controller = t.controller || csharpControllerBase.MatchString(t.head)
 		t.opened = strings.ContainsAny(rest, "{;")
 		return attrs, rest
 	}
@@ -103,7 +105,7 @@ func (c *csharpTypes) member(line string, depth int) (attrs []string, rest strin
 	}
 	if m := csharpClass.FindStringSubmatch(rest); m != nil {
 		c.open = append(c.open, csharpType{depth, strings.HasSuffix(m[1], "Controller") ||
-			slices.Contains(attrs, "ApiController") || csharpControllerBase.MatchString(rest), strings.ContainsAny(rest, "{;")})
+			slices.Contains(attrs, "ApiController") || csharpControllerBase.MatchString(rest), strings.ContainsAny(rest, "{;"), rest})
 	}
 	return attrs, rest
 }

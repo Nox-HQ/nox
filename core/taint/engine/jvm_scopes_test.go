@@ -21,3 +21,17 @@ func TestManyWaitingParameters(t *testing.T) {
 		return func() { scopesOf(code, slices.Clone(declared)) }
 	})
 }
+
+// A parameter is no field because one of them is called object or record.
+func TestClassHead(t *testing.T) {
+	for head, want := range map[string]bool{
+		"class A ": true, "public record A(int b) ": true, "enum A ": true, "interface A<T> ": true, "companion object ": true,
+		"object A : B() ": true, "val a = object : B ": true, "a = new B<C>(d) ": true,
+		"void set(Map<String, String> rest, Object object) ": false, "if (record != null) ": false,
+		"if (object instanceof A) ": false, "if (a == B.class) ": false, "fun f(record: A) ": false, "for (Object object : list) ": false, "f(object : B() ": true,
+	} {
+		if got := classHead.MatchString(head); got != want {
+			t.Errorf("%q: %v, want %v", head, got, want)
+		}
+	}
+}

@@ -49,6 +49,7 @@ func savedURL(e string, up above) bool {
 	if identRe.MatchString(e) {
 		return r.unpacked(e, up.at)
 	}
+	e = strings.TrimSpace(string(lexctx.WithoutComments(up.forms.lang, []byte(e))))
 	at := strings.Index(r.text[up.at:], e)
 	if at < 0 {
 		return false
@@ -99,7 +100,11 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	b, _ := r.bound(name, at)
 	from := max(b.at, 0)
 	fixed := false
-	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name)+`\b`).FindAllStringIndex(r.code[from:at], -1) {
+	uses := regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name)+`\b`).FindAllStringIndex(r.code[from:at], maxRowUses+1)
+	if len(uses) > maxRowUses {
+		return false
+	}
+	for _, m := range uses {
 		rest := r.text[from+m[1]:]
 		column := oneColumn.FindStringSubmatch(rest)
 		if column == nil {
@@ -121,6 +126,9 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	return fixed
 }
 
+// maxRowUses is how many uses of a row are looked at for a fixed text.
+const maxRowUses = 64
+
 // always reports that a statement is under no condition written before it without a bracket
 // of its own: if a: b = c, if (a) b = c.
 func (r *rowReader) always(at int) bool {
@@ -129,7 +137,9 @@ func (r *rowReader) always(at int) bool {
 	switch r.lang {
 	case lexctx.LangPython: // on lines of their own, the indentation tells
 		return line
-	case lexctx.LangRuby, lexctx.LangGo:
+	case lexctx.LangRuby: // if … end has no brackets that tell
+		return false
+	case lexctx.LangGo:
 		return line || strings.HasSuffix(before, ";")
 	}
 	before = strings.TrimSpace(before)
@@ -356,7 +366,7 @@ func (r *rowReader) bound(name string, at int) (last binding, ok bool) {
 		sets + q + `(?:\s*:\s*[A-Z][\w.<>?]*)?\s*=()[^=>]`,
 		`\bfor\s*\(?\s*(?:(?:const|let|var|val|final)\s+)?(?:[\w.<>]+\s+)?` + q + `\s*(?:\bin\b|\bof\b|:)()`,
 		`(?:\(\s*(?:[\w.$]+\s*,\s*)?(?:[\w.]+\s+)?` + q + `\s*(?:,[^()]*)?\)|\b` + q + `(?:\s*,\s*\w+)?)()\s*(?:->|=>)`,
-		`[\[{]\s*` + q + `\s*[\]}]\s*=()[^=>]`,
+		`(?:^|[^\w$)\]])[\[{]\s*` + q + `\s*[\]}]\s*=()[^=>]`, // seen[url] = x sets seen
 		`\bas\s+` + q + `\b()\s*:`,
 	} {
 		all := regexp.MustCompile(pattern).FindAllStringSubmatchIndex(r.code[:at], -1)

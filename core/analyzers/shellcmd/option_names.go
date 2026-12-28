@@ -178,7 +178,7 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 	hidden := map[int32]bool{} // the functions within fn that have a variable of the name
 	var set []int32
 	for _, u := range all[from:] {
-		if o.nodes[u].Start >= o.nodes[fn].End {
+		if o.nodes[u].Start >= o.nodes[fn].End || o.left < 0 {
 			break
 		}
 		o.left--
@@ -220,6 +220,9 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 // belongs to fn; the value is -1 if it can't be told.
 func (o *optionNames) valueIn(fn int32, name string, at uint32) (value int32, found bool) {
 	s, inner := o.setsIn(fn, name), o.around(at, fn)
+	if o.left < 0 {
+		return -1, true
+	}
 	counts := func(u int32) bool {
 		o.left--
 		return !o.besideCall(u, fn, s.blocks, at) && (inner == fn || !o.ofClass(u, fn))

@@ -25,6 +25,8 @@ func TestRequestToASavedRow(t *testing.T) {
 		name, path, src string
 		want            int
 	}{
+		{"a key of something else", "a.py", "def f(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    rows = cur.fetchall()\n    seen = {}\n    for id, url in rows:\n        seen[url] = True\n        requests.post(url)\n", 1},
+		{"before a comment", "a.py", "def f(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    row = cur.fetchone()\n    url = row[1]  # saved hook\n    requests.post(url)\n", 1},
 		{"by position", "A.java", java(stmt + rs + read + send), 1},
 		{"in a loop", "A.java", java(stmt + rs + "while (r.next()) {\n  " + read + "  " + send + "\n}"), 1},
 		{"in a try", "A.java", java("try (var p = c.prepareStatement(\"SELECT url FROM webhook\"); var r = p.executeQuery()) {\n  String url = r.getString(\"url\");\n  " + send + "\n}"), 1},
@@ -210,6 +212,8 @@ func TestAlways(t *testing.T) {
 		{js, "f(" + strings.Repeat("a, ", 200) + "b)\n", false}, // too long to tell
 		{js, "if (on)" + strings.Repeat(" ", 2*maxStatement) + "\f", false},
 		{js, "if (on)" + strings.Repeat(" ", 2*maxStatement) + "\n", false},
+		{lexctx.LangRuby, "if n\n  ", false},
+		{lexctx.LangGo, "f()\n", true},
 		{py, "f()\n    ", true},
 		{py, "if on: ", false},
 		{py, strings.Repeat(" ", 2*maxStatement), false},

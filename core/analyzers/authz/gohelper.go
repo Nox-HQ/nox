@@ -372,6 +372,9 @@ var (
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
+// goHandsOn is a ServeHTTP that does nothing but call another one.
+var goHandsOn = regexp.MustCompile(`^\{?\s*[\w.]+\.ServeHTTP\(\s*\w+\s*,\s*\w+\s*\)\s*\}?$`)
+
 // maxServers is how many servers written out in one function are looked at.
 const maxServers = 64
 
@@ -383,7 +386,11 @@ func (e *goExec) bindHandler(local bool, handler span) {
 		p, typ := e.valueType(a)
 		if p != nil && typ != "" {
 			if serve := p.method(typ, "ServeHTTP"); serve != nil {
-				if body := serve.file.sans[serve.body.start:serve.body.end]; goInlineAuthRe.MatchString(body) {
+				body := serve.file.sans[serve.body.start:serve.body.end]
+				if goHandsOn.MatchString(body) {
+					return // it only has a router, whose routes are listed
+				}
+				if goInlineAuthRe.MatchString(body) {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 				line := lineAt(e.file.lineStarts, handler.start)
