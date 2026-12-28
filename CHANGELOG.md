@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A manual trigger is one finding, and only where it can do harm** ([#1528](https://github.com/Nox-HQ/nox/issues/1528)). IAC-155 now asks what each job behind `workflow_dispatch:` can do: write `contents`, `packages` or `id-token`, deploy, read a secret other than `GITHUB_TOKEN`, or run on a self-hosted runner. A job held back by an `environment:`, its own or that of a job it needs, doesn't count; an environment on some other job no longer hides it. Without `permissions:` the repository's setting decides, so that is still reported. The finding names the job. IAC-308 reported the same line and is retired: its waivers and baseline entries count for IAC-155. **nox names waivers that are no longer needed; please delete them.**
+- **APPCFG-003 lets a program read the key ID of a token before it checks the signature** ([#1551](https://github.com/Nox-HQ/nox/issues/1551)), in Go. That is how key rotation works. The claims, the token itself, and header fields with which the sender brings the key (`jwk`, `jku`, `x5c`, `x5u`) are still reported.
+- **HARDEN-001 no longer reports a Python context that only talks to this machine** ([#1519](https://github.com/Nox-HQ/nox/issues/1519)). Every use of the context has to stand in the function that makes it, in a call to an address in 127.0.0.0/8 or to ::1 that is written in the code. `localhost` is a name that is looked up, so it is still reported.
 
 ## [1.75.2] - 2026-12-27
 

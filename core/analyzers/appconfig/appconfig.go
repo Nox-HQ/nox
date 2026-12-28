@@ -67,6 +67,9 @@ type pattern struct {
 	// contains: a nimbus SignedJWT.parse is unverified only in a file that
 	// never calls verify.
 	unless *regexp.Regexp
+	// notWhen, when set, reads the file once and returns what says of a match, by
+	// its offset, that this use is the safe one.
+	notWhen func(content []byte) func(off int) bool
 }
 
 const nearWindow = 300
@@ -190,7 +193,7 @@ var builtin = []rule{
 			// nimbus parses without verifying; the signature is checked only by
 			// verify(verifier) or a JWTProcessor.
 			{langs: java, need: "SignedJWT|JWTParser|PlainJWT", re: regexp.MustCompile(`\b(?:SignedJWT|JWTParser|PlainJWT)\s*\.\s*parse\s*\(`), unless: regexp.MustCompile(`\.\s*verify\s*\(|JWTProcessor\b|\.\s*process\s*\(`)},
-			{langs: goL, need: "ParseUnverified", re: regexp.MustCompile(`\.\s*ParseUnverified\s*\(`)},
+			{langs: goL, need: "ParseUnverified", re: regexp.MustCompile(`\.\s*ParseUnverified\s*\(`), notWhen: readsOnlyKeyHeader},
 		},
 	},
 }
@@ -365,6 +368,7 @@ func rulePatternFindings(path string, lang lexctx.Lang, content []byte) (out []f
 			if !slices.Contains(p.langs, lang) || (p.fileOK != nil && !p.fileOK(path)) || !containsAny(content, p.need) || (p.unless != nil && p.unless.Match(content)) {
 				continue
 			}
+			var isSafe func(off int) bool // read once, when a match asks
 			for _, loc := range p.matches(content) {
 				if !p.groupsOK(content, loc) {
 					continue
@@ -378,6 +382,14 @@ func rulePatternFindings(path string, lang lexctx.Lang, content []byte) (out []f
 				}
 				if p.near != "" && !bytes.Contains(content[max(0, start-nearWindow):min(len(content), start+nearWindow)], []byte(p.near)) {
 					continue
+				}
+				if p.notWhen != nil {
+					if isSafe == nil {
+						isSafe = p.notWhen(content)
+					}
+					if isSafe(start) {
+						continue
+					}
 				}
 				line := lexctx.LineForOffset(content, start)
 				key := r.id + ":" + strconv.Itoa(line)
