@@ -386,6 +386,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	results = append(results, overLines...)
 	// Read once for a file, and only when a finding asks.
 	regions := sync.OnceValue(func() []lexctx.Region { return lexctx.Classify(lang, content) })
+	modelless := sync.OnceValue(func() noModel { return readNoModel(artifact.Path, content) })
 	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
 		// Each drop below records WHY before it drops, exactly as the
@@ -481,7 +482,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		}
 		// A terminal prompts a person, and every HTTP client has a response; see log_no_model.go.
 		if results[i].RuleID == "AI-006" {
-			if why := logsNoModel(artifact.Path, content, &results[i]); why != "" {
+			if why := logsNoModel(modelless(), content, &results[i]); why != "" {
 				a.refute(candidate, evidence.KindHeuristic, why)
 				continue
 			}

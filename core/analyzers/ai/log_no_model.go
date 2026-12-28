@@ -14,42 +14,48 @@ import (
 // is, and nothing in it or in its path has to do with a model.
 
 var (
-	personRe = regexp.MustCompile(`(?i)\b(?:stdin|isatty|getpass|readline|raw_input|inquirer|questionary|prompt_toolkit|terminal|tty)\b|interactive|\binput\(|\byes_?no\(`)
+	personRe = regexp.MustCompile(`(?i)\b(?:stdin|isatty|getpass|readline|raw_input|inquirer|questionary|prompt_toolkit|terminal|tty)\b|interactive|\binput\(`)
 	httpRe   = regexp.MustCompile(`\b(?:requests|httpx|aiohttp|urllib3?|axios|superagent|http\.Client|fetch)\b`)
+	// yesNoRe is a prompt that is a question to a person: yesno(prompt), and its text.
+	yesNoRe = regexp.MustCompile(`(?i)\byes_?no\(\s*prompt\b|\bprompt\s*=\s*\(?\s*["']`)
 	// sentRe is a prompt that is sent as such: {"prompt": text}.
 	sentRe = regexp.MustCompile(`(?i)["'](?:prompts?|completions?|messages)["']|/completions?\b`)
 )
 
+// noModel is what a file says about whose prompt and answer it logs.
+type noModel struct {
+	person bool // it asks a person at a terminal, and sends nothing
+	http   bool // it reads answers of HTTP requests, and has no prompt but yes/no questions
+}
+
+func readNoModel(path string, content []byte) (is noModel) {
+	code := userAgentRe.ReplaceAll(content, nil)
+	if modelWordRe.MatchString(path) || modelWordRe.Match(code) || sentRe.Match(code) {
+		return is
+	}
+	if httpRe.Match(code) {
+		is.http = !fileNamesAgent(path, yesNoRe.ReplaceAll(code, nil))
+	} else {
+		is.person = personRe.Match(code)
+	}
+	return is
+}
+
 // logsNoModel says why an AI-006 finding is about no model, or "".
-func logsNoModel(path string, content []byte, f *findings.Finding) string {
+func logsNoModel(is noModel, content []byte, f *findings.Finding) string {
 	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
 	if end < 0 || end > len(content) {
 		return ""
 	}
 	value := strings.ToLower(string(content[max(0, end-24):end]))
-	ends := func(words ...string) bool {
-		for _, w := range words {
-			if strings.Contains(value, w) {
-				return true
-			}
-		}
-		return false
-	}
-	code := userAgentRe.ReplaceAll(content, nil)
-	if modelWordRe.MatchString(path) || modelWordRe.Match(code) || sentRe.Match(code) {
-		return ""
-	}
-	asksPerson := personRe.Match(code)
 	switch {
-	case ends("system_message", "chat_response"):
-	case ends("response.text", "response.content"):
-		if httpRe.Match(code) && (asksPerson || !fileNamesAgent(path, content)) {
+	case strings.Contains(value, "system_message") || strings.Contains(value, "chat_response"):
+	case strings.Contains(value, "response.text") || strings.Contains(value, "response.content"):
+		if is.http {
 			return "the answer of an HTTP request in a file that has nothing to do with a model"
 		}
-	case ends("prompt", "completion"):
-		if asksPerson {
-			return "the prompt of a program that asks a person at a terminal, in a file that has nothing to do with a model"
-		}
+	case is.person:
+		return "the prompt of a program that asks a person at a terminal, in a file that has nothing to do with a model"
 	}
 	return ""
 }

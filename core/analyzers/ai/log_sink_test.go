@@ -11,6 +11,7 @@ import (
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 func reports(t *testing.T, rule, name, src string) bool {
@@ -132,6 +133,9 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nrequests.post(url, json={'prompt': prompt})\nlogger.debug('sent %s', prompt)", true},
 		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nresponse = requests.post(url, json={'prompt': prompt})\nprint(response.text)", true},
 		{"AI-006", "a.py", "import requests\nresponse = requests.post(url + '/v1/completions', json=body)\nprint(input('> '), response.text)", true},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nrequests.post(url, json=dict(prompt=prompt))\nlogger.debug('sent %s', prompt)", true},
+		{"AI-006", "a.py", "import requests\nprompt = 'Say hello'\nresponse = requests.post(url, json=dict(prompt=prompt))\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.js", "rl.question(prompt); // readline\nconst response = await fetch(url, { body: { prompt } });\nconsole.log(prompt)", true},
 		{"AI-006", "llm/a.py", "import requests\nlogger.debug('got %s', response.content)", true},
 		{"AI-006", "a.py", "import requests\nHEADERS = {'User-Agent': 'x'}\nlogger.debug('got %s', response.content)", false},
 		{"AI-006", "a.py", "answer = input(prompt)\nlogger.debug(\n    \"default %s for:\\n%s\",\n    default, prompt)", false},
@@ -250,4 +254,23 @@ func TestUnclosedLogCallsAreNotReadAgainAndAgain(t *testing.T) {
 	if work := stop()[workcount.Rescan]; err != nil || work > 2*int64(len(src)) {
 		t.Errorf("read %d bytes of a text of %d, %v", work, len(src), err)
 	}
+}
+
+// Many findings read their file once.
+func TestManyLoggedAnswersStayCheap(t *testing.T) {
+	testenv.Linear(t, 100, func(n int) func() {
+		path := filepath.Join(t.TempDir(), "a.py")
+		if err := os.WriteFile(path, []byte("import requests\n"+strings.Repeat("logger.debug('got %s', response.content)\n", n)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			found, _, err := NewAnalyzer().ScanArtifacts(t.Context(), []discovery.Artifact{{Path: "a.py", AbsPath: path}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(found.Findings()); got != 0 {
+				t.Errorf("%d findings, want none", got)
+			}
+		}
+	})
 }
