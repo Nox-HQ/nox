@@ -1,12 +1,17 @@
 package ai
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/internal/workcount"
+	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 func reports(t *testing.T, rule, name, src string) bool {
@@ -74,6 +79,74 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.go", "log.Println(\n\t\t/* a note */ fmt.Sprintf(\"prompt: %s\", prompt))", true},
 		{"AI-006", "a.go", "// a list,\n\ts := fmt.Sprintf(\"prompt: %s\", prompt)", false},
 		{"AI-006", "a.py", `print("prompt %d", text)`, true},
+
+		// A call over several lines (#1535).
+		{"AI-007", "a.py", "print(\n    openai_api_key,\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"prompt: %s\",\n    prompt,\n)", true},
+		{"AI-006", "a.py", "self.logger.debug(\n    \"sent\",\n    extra={\"text\": data[\"prompt\"]},\n)", true},
+		{"AI-006", "a.py", "print(\n    f\"prompt: {prompt}\"\n)", true},
+		{"AI-006", "a.go", "log.Printf(\n\t\t\"%s\",\n\t\tprompt,\n\t)", true},
+		{"AI-006", "a.js", "console.log(\n  'answer',\n  response.content,\n);", true},
+		{"AI-007", "a.js", "console.log(\n  openai_api_key,\n);", true},
+		{"AI-006", "a.py", "log.info(\n    \"no prompt given\",\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"no prompt for %s\",\n    user,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"used %d\",\n    usage.prompt_tokens,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(prompt),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[\"prompt\"]),\n)", false},
+		{"AI-006", "a.js", "console.log(\n  data[\"prompt\"].length\n)", false},
+		{"AI-006", "a.js", "console.log(\n  data[\"prompt\"]\n)", true},
+		{"AI-007", "a.py", "print(\n    openai_api_key is not None,\n)", false},
+		{"AI-007", "a.py", "print(\n    openai_api_key!=None\n)", false},
+		{"AI-007", "a.py", "print(\n    openai_api_key in allowed_keys,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"sent %s\",\n    prompt.format(user=user),\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[ \"prompt\"]),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data.get(\"prompt\")),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    x,  # the prompt\n    y,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    x,\n)\nsend(prompt)", false},
+		{"AI-006", "a.py", "catalog.create(\n    prompt,\n)", false},
+		{"AI-006", "a.go", "fmt.Fprintf(\n\t\t&b,\n\t\t\"%s\",\n\t\tprompt)", false},
+		{"AI-007", "a.py", "print(\n    \"set\" if openai_api_key else \"missing\",\n)", false},
+
+		{"AI-006", "a.py", "log.info(\n    \"%d in\",\n    prompt_tokens_used,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%d prompts\",\n    len(by_name[expert.name].prompts),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    PROMPT_CACHE_TTL_ENV,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    completion_kwargs.get(\"model\", \"\"),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    completion_kwargs.get(\"messages\"),\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"blocked: %s\",\n    prompt_feedback.get(\"blockReason\"),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s: %s\",\n    prompt_spec.prompt_id,\n    prompt_sync_error,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    f\"({prompt_template_config.template_format}) \"\n    \"given\"\n)", false},
+		{"AI-006", "a.py", "log.info(\n    f\"({prompt_template_config.template}) \"\n    \"given\"\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"body %s\",\n    response.text[:500],\n)", true},
+		{"AI-007", "a.py", "log.info(\n    \"%s\",\n    user_api_key_dict.user_id,\n    list(user_api_key_dict.models),\n)", false},
+		{"AI-007", "a.py", "log.debug(\n    \"Base: %s, Api Key:%s\", api_base, _api_key\n)\nopenai_api_key = 1", true},
+
+		// The prompt of a terminal is a question to a person, and not every answer is a model's.
+		{"AI-006", "a.py", "interactive = True\nlogger.debug('rejected \"%s\" when prompting for \"%s\"', raw, message)", false},
+		{"AI-006", "a.py", "logger.debug('rejected \"%s\" when prompting for \"%s\"', raw, message)", true},
+		{"AI-006", "a.py", "import requests\nlogger.debug('got %s', response.content)", false},
+		{"AI-006", "a.py", "import requests\nlogger.debug(\n    'got %s',\n    response.text)", false},
+		{"AI-006", "a.js", "const response = await fetch(url);\nconsole.log(response.text)", false},
+		{"AI-006", "a.py", "logger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nrequests.post(url, json={'prompt': p})\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nrequests.post(url, json={'model': m})\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nprompt = 'Share it?'\nif yesno(prompt):\n    logger.debug('got %s', response.content)", false},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nrequests.post(url, json={'prompt': prompt})\nlogger.debug('sent %s', prompt)", true},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nresponse = requests.post(url, json={'prompt': prompt})\nprint(response.text)", true},
+		{"AI-006", "a.py", "import requests\nresponse = requests.post(url + '/v1/completions', json=body)\nprint(input('> '), response.text)", true},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nrequests.post(url, json=dict(prompt=prompt))\nlogger.debug('sent %s', prompt)", true},
+		{"AI-006", "a.py", "import requests\nprompt = 'Say hello'\nresponse = requests.post(url, json=dict(prompt=prompt))\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.js", "rl.question(prompt); // readline\nconst response = await fetch(url, { body: { prompt } });\nconsole.log(prompt)", true},
+		{"AI-006", "a.py", "import requests\nresponse = requests.post(url, json=dict(prompt='Say hello'))\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nyesno(prompt)\nresponse = requests.post(url, json=dict(prompt='Say hello'))\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "def ask(prompt):\n    logger.debug('asked %s', prompt)\n    return yesno(prompt)", false},
+		{"AI-006", "a.py", "import requests\nanswer = input(prompt)\nlogger.debug('asked %s', prompt)", true},
+		{"AI-006", "llm/a.py", "import requests\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nHEADERS = {'User-Agent': 'x'}\nlogger.debug('got %s', response.content)", false},
+		{"AI-006", "a.py", "answer = input(prompt)\nlogger.debug(\n    \"default %s for:\\n%s\",\n    default, prompt)", false},
+		{"AI-006", "a.py", "def ask(prompt, force_interactive):\n    logger.debug(\n        \"asked %s\",\n        prompt)", false},
+		{"AI-006", "a.py", "from openai import OpenAI\nprompt = input('> ')\nlogger.debug(\n    \"asked %s\",\n    prompt)", true},
+		{"AI-006", "chatbot.py", "prompt = input('> ')\nlogger.debug(\n    \"asked %s\",\n    prompt)", true},
+		{"AI-007", "a.py", "key = input('> ')\nprint(\n    openai_api_key,\n)", true},
 
 		// A text put together in memory.
 		{"AI-006", "a.go", `fmt.Fprintf(&b, "prompt %s", c.Text)`, false},
@@ -152,4 +225,56 @@ func TestNoxReadmeIsNoAIFinding(t *testing.T) {
 			t.Errorf("%s reports nox's own README", rule)
 		}
 	}
+}
+
+// The finding stands where the call and its value stand, once.
+func TestALogCallOverLinesIsReportedOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.py")
+	src := "import x\n\nlog.info(\n    \"sent %s\",\n    prompt,\n)\nlog.info(\"prompt\", prompt,\n    prompt)\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := NewAnalyzer().ScanArtifacts(t.Context(), []discovery.Artifact{{Path: "a.py", AbsPath: path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range found.Findings() {
+		if f.RuleID == "AI-006" {
+			got = append(got, fmt.Sprintf("%d:%d-%d", f.Location.StartLine, f.Location.StartColumn, f.Location.EndLine))
+		}
+	}
+	slices.Sort(got)
+	if want := "[3:1-5 7:1-7]"; fmt.Sprint(got) != want {
+		t.Errorf("AI-006 at %v, want %s", got, want)
+	}
+}
+
+// Many calls that never close cost no more than the text is long.
+func TestUnclosedLogCallsAreNotReadAgainAndAgain(t *testing.T) {
+	src := []byte("prompt = 1\n" + strings.Repeat("print(\n", 150_000))
+	stop := workcount.Start()
+	_, err := NewAnalyzer().logCallsOverLines("a.py", lexctx.LangPython, src)
+	if work := stop()[workcount.Rescan]; err != nil || work > 2*int64(len(src)) {
+		t.Errorf("read %d bytes of a text of %d, %v", work, len(src), err)
+	}
+}
+
+// Many findings read their file once.
+func TestManyLoggedAnswersStayCheap(t *testing.T) {
+	testenv.Linear(t, 100, func(n int) func() {
+		path := filepath.Join(t.TempDir(), "a.py")
+		if err := os.WriteFile(path, []byte("import requests\n"+strings.Repeat("logger.debug('got %s', response.content)\n", n)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			found, _, err := NewAnalyzer().ScanArtifacts(t.Context(), []discovery.Artifact{{Path: "a.py", AbsPath: path}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(found.Findings()); got != 0 {
+				t.Errorf("%d findings, want none", got)
+			}
+		}
+	})
 }

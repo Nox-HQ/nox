@@ -2,14 +2,15 @@ package deps
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox-core/degrade"
-
 	"github.com/nox-hq/nox-core/vulnsource"
 	"github.com/nox-hq/nox/core/image"
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // The packages of alpine:3.25 that busybox and openssl are installed as.
@@ -26,17 +27,23 @@ D:busybox=1.38.0-r9
 P:ssl_client
 V:1.38.0-r9
 o:busybox
-D:so:libc.musl-x86_64.so.1
+D:so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3
+p:cmd:ssl_client=1.38.0-r9
+i:busybox=1.38.0-r9 libssl3
 
 P:musl
 V:1.2.6-r7
 o:musl
 `
 
+// named is alpineDatabase with a world file that names ssl_client.
+const named = alpineDatabase + "\nworld: ssl_client"
+
 func scanAlpine(t *testing.T, db, build string) scanResult {
 	t.Helper()
+	db, world, _ := strings.Cut(db, "\nworld: ")
 	cache := t.TempDir()
-	digest := seedImage(t, cache, map[string]string{"etc/os-release": "ID=alpine\nVERSION_ID=3.25.0\n", "lib/apk/db/installed": db})
+	digest := seedImage(t, cache, map[string]string{"etc/os-release": "ID=alpine\nVERSION_ID=3.25.0\n", "lib/apk/db/installed": db, "etc/apk/world": "alpine-baselayout\nbusybox\n" + world + "\n"})
 	record := func(id, fixed string) vulnsource.Record {
 		r := debianRecord(id, "busybox", fixed)
 		r.Affected[0].Package.Ecosystem = "Alpine:v3.25"
@@ -91,10 +98,42 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN apk add curl>log 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'":        second,
 		"RUN apk add --virtual=.deps 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'": second,
 
-		// ssl_client is built from busybox and stays where it is.
-		"RUN apk add --no-cache 'busybox>=1.38.0-r13'":                                                                         all,
-		"RUN apk upgrade --no-cache\nRUN apk add --no-cache 'busybox>=1.38.0-r13'":                                             all,
-		"RUN apk upgrade busybox && apk add 'busybox>=1.38.0-r13'":                                                             all,
+		// ssl_client is installed by itself with busybox, and moves with it (#1539).
+		"RUN apk add --no-cache 'busybox>=1.38.0-r13'":                             second,
+		"RUN apk add --no-cache git 'busybox>=1.38.0-r13'":                         second,
+		"RUN apk upgrade --no-cache\nRUN apk add --no-cache 'busybox>=1.38.0-r13'": second,
+		"RUN apk upgrade busybox && apk add 'busybox>=1.38.0-r13'":                 second,
+		"RUN apk upgrade || true; apk add 'busybox>=1.38.0-r13'":                   second,
+		"RUN apk upgrade --simulate && apk add 'busybox>=1.38.0-r13'":              second,
+		"RUN apk add --no-cache 'busybox>=1.38.0-r15'":                             "",
+
+		// Asked for by name it stays, as does busybox when only ssl_client moves.
+		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                                     all,
+		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":                                                                              all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client":                                                                     second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":                                                         all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client<1.38.0-r13'":                                                        all,
+		"RUN apk upgrade && apk add 'busybox>=1.38.0-r13'\nRUN apk add 'ssl_client=1.38.0-r9'":                                          all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"curl=$VERSION\"":                                                              second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add \"ssl_client=$VERSION\"":                                                        all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add curl=$VERSION":                                                                  all,
+		"RUN apk add 'busybox>=1.38.0-r13' && apk add ssl_client":                                                                       second,
+		"RUN apk add ssl_client && apk add 'busybox>=1.38.0-r13'":                                                                       all,
+		"RUN apk add 'busybox-binsh<2'\nRUN apk add 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13'":                                     second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                  second,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r15'":                                  all,
+		"RUN v=add; apk \"$v\" ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                           all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'busybox=1.38.0-r9'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": all,
+		"RUN apk add --simulate ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                          second,
+		"RUN apk add ssl_\\\nclient\nRUN apk add 'busybox>=1.38.0-r13'":                                                                 all,
+		"RUN apk add --root / ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                            all,
+		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                       all,
+		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                     all,
+		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'":                                                             all,
+		"RUN apk add $PKGS 'busybox>=1.38.0-r13'":                                                                                       all,
+		"RUN apk add 'ssl_client>=1.38.0-r13'":                                                                                          all,
+		"RUN apk add 'busybox>=1.38.0-r13' || true":                                                                                     all,
+
 		"RUN apk upgrade && apk add -X https://a.b/edge 'busybox>=1.38.0-r13'":                                                 all,
 		"RUN apk upgrade && apk add --repository=https://a.b/edge 'busybox>=1.38.0-r13'":                                       all,
 		"RUN apk upgrade && echo https://a.b/edge >> /etc/apk/repositories && apk add 'busybox>=1.38.0-r13'":                   all,
@@ -111,8 +150,6 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"WORKDIR /etc/apk\nCOPY x repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                              all,
 		"WORKDIR /etc/apk\nRUN echo https://a.b/edge >> repositories\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":        all,
 		"COPY x $DIR/\nRUN apk upgrade && apk add 'busybox>=1.38.0-r13'":                                                       all,
-		"RUN apk upgrade --simulate && apk add 'busybox>=1.38.0-r13'":                                                          all,
-		"RUN apk upgrade || true; apk add 'busybox>=1.38.0-r13'":                                                               all,
 
 		// A constraint that may not hold.
 		"RUN apk add 'busybox>=1.38.0-r13' 'ssl_client>=1.38.0-r13' || true":                         all,
@@ -146,9 +183,35 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 	}
 }
 
+// What the image was asked for by name, or another package needs, stays (#1539).
+func TestAnApkFloorLeavesWhatIsNamed(t *testing.T) {
+	const floor = "RUN apk add 'busybox>=1.38.0-r13'"
+	for name, db := range map[string]string{
+		"in the world file":        named,
+		"with a version":           alpineDatabase + "\nworld: ssl_client>1.0",
+		"another package needs it": alpineDatabase + "\nP:.deps\nV:0\nD:cmd:ssl_client\n",
+		"no install_if":            strings.Replace(alpineDatabase, "i:busybox=1.38.0-r9 libssl3\n", "", 1),
+		"install_if of another":    strings.Replace(alpineDatabase, "i:busybox=1.38.0-r9 libssl3\n", "i:musl\n", 1),
+	} {
+		if n := len(scanAlpine(t, db, floor).all); n != 3 {
+			t.Errorf("%s: %d findings, want the two of ssl_client and the later one of busybox", name, n)
+		}
+	}
+}
+
+// A version the image's own world file pins stays through an apk upgrade.
+func TestAnApkUpgradeLeavesWhatTheWorldFilePins(t *testing.T) {
+	const upgrade = "RUN apk upgrade && apk add 'busybox>=1.38.0-r13'"
+	for world, want := range map[string]int{"ssl_client=1.38.0-r9": 3, "cmd:ssl_client=1.38.0-r9": 3, "ssl_client": 1, "ssl_client>1.0": 1} {
+		if n := len(scanAlpine(t, alpineDatabase+"\nworld: "+world, upgrade).all); n != want {
+			t.Errorf("%s: %d findings, want %d", world, n, want)
+		}
+	}
+}
+
 // What stays behind is named, and what moved says where.
 func TestAnApkFloorSaysWhatItLeaves(t *testing.T) {
-	r := scanAlpine(t, alpineDatabase, "RUN apk add --no-cache 'busybox>=1.38.0-r13'")
+	r := scanAlpine(t, named, "RUN apk add --no-cache 'busybox>=1.38.0-r13'")
 	if !degradationMentions(r.deg, "busybox>=1.38.0-r13", "ssl_client 1.38.0-r9", "may stay as it is") {
 		t.Errorf("the package that stays behind is not named: %+v", r.deg.Items())
 	}
@@ -165,5 +228,24 @@ func TestAnApkFloorSaysWhatItLeaves(t *testing.T) {
 	}
 	if !degradationMentions(scanAlpine(t, alpineDatabase, "RUN apk add curl 'busybox>=1.38.0-r13'").deg, "without naming their versions") {
 		t.Error("curl has no version")
+	}
+}
+
+// Many packages of one source, each named and half of them with a floor, are read in one
+// pass: comparing each with each and with every name is millions of steps.
+func TestManyApkFloorsAreReadOnce(t *testing.T) {
+	const n = 3000
+	var db, add, world strings.Builder
+	for i := range n {
+		fmt.Fprintf(&db, "P:part%d\nV:1.0-r0\no:whole\ni:part%d=1.0-r0 musl\n\n", i, i-1)
+		fmt.Fprintf(&world, " other%d", i)
+		if i%2 == 0 {
+			fmt.Fprintf(&add, " 'part%d>=2.0-r0'", i)
+		}
+	}
+	stop := workcount.Start()
+	scanAlpine(t, db.String()+"\nworld:"+world.String(), "RUN apk add"+add.String())
+	if work := stop()[workcount.UseScan]; work == 0 || work > 10*n {
+		t.Errorf("%d names compared for %d packages", work, n)
 	}
 }

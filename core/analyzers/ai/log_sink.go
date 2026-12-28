@@ -59,14 +59,13 @@ const maxDeclarationScan = 1 << 16
 // print(os.environ["OPENAI_API_KEY"]) it is the key by which the value is read. Such a
 // match is kept. AI-007 uses this too; there, a value before the noun also counts, as in
 // print(key, "is the api_key").
-func logsOnlyConstantText(lang lexctx.Lang, content []byte, f *findings.Finding) bool {
+func logsOnlyConstantText(regions []lexctx.Region, content []byte, f *findings.Finding) bool {
 	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
 	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
 	if end <= start || end > len(content) {
 		return false
 	}
 
-	regions := lexctx.Classify(lang, content)
 	// The match ends on the last byte of the noun, so that byte's kind answers
 	// "is the noun an identifier or is it text".
 	if lexctx.KindAt(regions, end-1) == lexctx.KindCode {

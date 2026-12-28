@@ -82,6 +82,7 @@ type stageSteps struct {
 	// repository of their own. repositories is the first line that may change the
 	// stage's repositories, or 0: from there on, the change stays.
 	floors              []aptPin
+	apkNames            []askedPackage // what the stage's apk add names
 	upgraded, elsewhere []int
 	repositories        int
 	run                 int // the line of the RUN being read
@@ -281,6 +282,9 @@ type shellWord struct {
 	subst []string
 	// redirects: it holds a < or > outside quotes, which is the shell's.
 	redirects bool
+	// splits: it holds a variable or a substitution outside quotes, which the shell
+	// can make several words of.
+	splits bool
 }
 
 // shellCmd is one simple command of a RUN step.
@@ -1466,14 +1470,14 @@ type shellTok struct {
 func shellTokens(segs []shellSeg) []shellTok {
 	var toks []shellTok
 	var word strings.Builder
-	inWord, wordLine, redirects := false, 0, false
+	inWord, wordLine, redirects, splits := false, 0, false, false
 	var substs []string
 	endWord := func() {
 		if inWord {
-			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs, redirects: redirects}})
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs, redirects: redirects, splits: splits}})
 		}
 		word.Reset()
-		inWord, redirects = false, false
+		inWord, redirects, splits = false, false, false
 		substs = nil
 	}
 	add := func(c byte, line int) {
@@ -1525,6 +1529,7 @@ func shellTokens(segs []shellSeg) []shellTok {
 					word.WriteByte(c)
 				}
 			case opensSubst:
+				splits = true
 				j = substitution(text, j, s.line)
 			case c == '\'' || c == '"':
 				if !inWord {
@@ -1552,6 +1557,7 @@ func shellTokens(segs []shellSeg) []shellTok {
 				endWord()
 			default:
 				redirects = redirects || c == '<' || c == '>'
+				splits = splits || c == '$'
 				add(c, s.line)
 			}
 		}

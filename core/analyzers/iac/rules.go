@@ -527,12 +527,9 @@ func builtinBaseIaCRules() []rules.Rule {
 			// automatic minor/patch updates without adding meaningful supply-
 			// chain protection. See issue #63. Override via .nox.yml later.
 			//
-			// slsa-framework: its builders and generators MUST be called by
-			// tag; the builder verifies its own identity from the ref, so a
-			// SHA pin fails provenance generation (slsa-github-generator's
-			// README, slsa-framework/slsa-verifier#12). Reported before #1257
-			// only because a reusable workflow's path never matched.
-			extraMetadata: map[string]string{"publisher_allowlist": "actions,github,slsa-framework"},
+			// A SLSA builder has to be called by tag; reusable_workflow.go
+			// leaves out those workflows, called by a release tag.
+			extraMetadata: map[string]string{"publisher_allowlist": "actions,github"},
 		},
 		{
 			id: "IAC-014", severity: findings.SeverityHigh, confidence: findings.ConfidenceHigh,
@@ -2030,22 +2027,18 @@ func builtinBaseIaCRules() []rules.Rule {
 		},
 		{
 			id: "IAC-155", severity: findings.SeverityMedium, confidence: findings.ConfidenceMedium,
-			// An absence rule, because the description is one, and because the
-			// negative lookahead it used to spell it with is not RE2 syntax:
-			// the pattern never compiled and the rule never fired.
-			//
-			// The span is the file. A `workflow_dispatch:` trigger and the
-			// `environment:` that gates it are in different places — the
-			// trigger is under `on:`, the environment on a job — so the
-			// question is whether the workflow declares one anywhere.
-			absenceAnchor:   `(?im)^[ \t]*workflow_dispatch[ \t]*:`,
-			absenceProperty: `(?im)^[ \t]*environment[ \t]*:`,
-			absenceSpan:     "file",
-			description:     "GitHub Actions manual trigger without environment approval",
-			cwe:             "CWE-284", keywords: []string{"workflow_dispatch"},
+			// The pattern finds the trigger; whether a job behind it can do
+			// harm without an approval is decided from the parsed workflow
+			// (manual_dispatch.go).
+			pattern: `(?im)(?:^[ \t]*|[{,][ \t]*)["']?\bworkflow_dispatch["']?[ \t]*:`,
+			// IAC-308 reported the same line, whatever the workflow could do
+			// (#1528). Its waivers keep counting here.
+			retires:     []rules.RetiredRule{{ID: "IAC-308", Pattern: `(?i)workflow_dispatch:`}},
+			description: "GitHub Actions manual trigger without environment approval",
+			cwe:         "CWE-284", keywords: []string{"workflow_dispatch"},
 			filePatterns: []string{"*.yml", "*.yaml"},
 			tags:         []string{"iac", "github-actions", "ci-cd"},
-			remediation:  "Require environment approval for workflow_dispatch triggers that perform sensitive operations. Use GitHub environments with required reviewers for deployment gates.",
+			remediation:  "Put the job that publishes, deploys or reads secrets behind an environment with required reviewers, or give the workflow only the permissions it needs (e.g. permissions: contents: read). Check what a manual run passes in through inputs.",
 			references:   []string{"https://cwe.mitre.org/data/definitions/284.html"},
 		},
 		{

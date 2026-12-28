@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/rules/structural"
+	"gopkg.in/yaml.v3"
 )
 
 // A filename is a discovery hint. It is not evidence that a rule applies.
@@ -693,4 +697,145 @@ func dropRulesOutsideTheirDocumentKind(path string, in []findings.Finding, conte
 		drop(f, strings.Join(why, "; and "))
 	}
 	return kept
+}
+
+// autoscalerMetricRules read `type:` right under `metrics:` as the metric of a
+// HorizontalPodAutoscaler. An OpenAPI schema with a property named metrics is
+// spelled the same way (#1552).
+var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
+
+// autoscalerKind is what a file that does not parse, as a template does not, may hold an
+// autoscaler by: the word anywhere, or a kind that the template fills in.
+var autoscalerKind = rules.MustCompilePlanned(`(?m)HorizontalPodAutoscaler|^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[^\n]*\{\{`)
+
+// mergedKinds reads the kind of the mappings of a file: a mapping's own, or the first
+// one that what it merges (<<) has. Each mapping, and each list of mappings that is
+// merged, is read once, however many merge it.
+type mergedKinds struct {
+	known map[*yaml.Node]*yaml.Node
+	lined map[*yaml.Node]bool // parts written elsewhere, whose lines are listed
+	read  int                 // nodes read, for the test
+}
+
+func newMergedKinds() *mergedKinds {
+	return &mergedKinds{known: map[*yaml.Node]*yaml.Node{}, lined: map[*yaml.Node]bool{}}
+}
+
+func (k *mergedKinds) of(n *yaml.Node) *yaml.Node {
+	if n = unaliased(n); n == nil {
+		return nil
+	}
+	if kind, ok := k.known[n]; ok {
+		return kind
+	}
+	k.known[n] = nil // ends a circle
+	k.read++
+	var kind *yaml.Node
+	switch n.Kind {
+	case yaml.MappingNode:
+		if kind = mappingValue(n, "kind"); kind == nil {
+			kind = k.of(mappingValue(n, "<<"))
+		}
+	case yaml.SequenceNode:
+		for i := 0; i < len(n.Content) && kind == nil; i++ {
+			kind = k.of(n.Content[i])
+		}
+	}
+	k.known[n] = kind
+	return kind
+}
+
+func unaliased(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
+}
+
+// autoscalerLines returns the lines, first and last, of each mapping below n
+// whose kind is an autoscaler, or filled in by a template: a document, or one item of a
+// List.
+func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
+	if n.Kind == yaml.MappingNode {
+		kind := k.of(n)
+		if name := scalar(kind); name == "HorizontalPodAutoscaler" || name == "HorizontalPodAutoscalerList" || strings.Contains(name, "{{") || isTemplateValue(kind) {
+			return k.lines(n)
+		}
+	}
+	var out [][2]int
+	for _, c := range n.Content {
+		out = append(out, k.autoscalerLines(c)...)
+	}
+	return out
+}
+
+// isTemplateValue reports whether n is `{{ .Values.kind }}` without quotes, which YAML
+// reads as a mapping whose key is a mapping.
+func isTemplateValue(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.MappingNode && len(n.Content) > 0 && n.Content[0].Kind == yaml.MappingNode
+}
+
+// lines are those of n, and of the parts of it that an alias takes from elsewhere.
+func (k *mergedKinds) lines(n *yaml.Node) [][2]int {
+	out := [][2]int{{n.Line, maxLine(n)}}
+	todo := []*yaml.Node{n}
+	for len(todo) > 0 {
+		n, todo = todo[len(todo)-1], todo[:len(todo)-1]
+		todo = append(todo, n.Content...)
+		if from := n.Alias; from != nil && !k.lined[from] {
+			k.lined[from] = true
+			out = append(out, [2]int{from.Line, maxLine(from)})
+			todo = append(todo, from)
+		}
+	}
+	return out
+}
+
+// autoscalerSpans returns the lines of the autoscalers in content: all of it when
+// it does not parse and may hold one.
+func autoscalerSpans(content []byte) [][2]int {
+	docs, err := structural.Parse(content)
+	if err != nil {
+		if autoscalerKind.Match(content) {
+			return [][2]int{{1, bytes.Count(content, []byte("\n")) + 1}}
+		}
+		return nil
+	}
+	kinds := newMergedKinds()
+	var spans [][2]int
+	for _, doc := range docs {
+		spans = append(spans, kinds.autoscalerLines(doc)...)
+	}
+	return spans
+}
+
+// dropAutoscalerMetricsElsewhere drops their findings outside an autoscaler,
+// also one written into a text of the file, as a ConfigMap holds it.
+func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, autoscalerMetricRules...) {
+		return in
+	}
+	spans := autoscalerSpans(content)
+	for _, m := range extractEmbeddedManifests(content) {
+		for _, s := range autoscalerSpans(m.content) {
+			spans = append(spans, [2]int{s[0] + m.lineOffset - 1, s[1] + m.lineOffset - 1})
+		}
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	for i := 1; i < len(spans); i++ { // the last line of any that began before
+		spans[i][1] = max(spans[i][1], spans[i-1][1])
+	}
+	declares := func(line int) bool {
+		i := sort.Search(len(spans), func(i int) bool { return spans[i][0] > line })
+		return i > 0 && line <= spans[i-1][1]
+	}
+	out := in[:0]
+	for _, f := range in {
+		if slices.Contains(autoscalerMetricRules, f.RuleID) && !declares(f.Location.StartLine) {
+			drop(f, "the metrics key is not one of a HorizontalPodAutoscaler")
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }

@@ -31,5 +31,24 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": []
+  "entries": [
+    {
+      "rule": "AI-006",
+      "pr": 1572,
+      "classification": "refined-away",
+      "reason": "#1574: a program without a model logs no prompt of one. certbot 3 -> 0 was read: display/ops.py 302 and 315 log a question asked at a terminal, and _internal/eff.py 103 the answer of an HTTP request. The file has to show which of the two it is and name no model, agent or provider; a prompt that is sent as {\"prompt\": text} keeps the finding."
+    },
+    {
+      "rule": "IAC-155",
+      "pr": 1572,
+      "classification": "applicability-narrowed",
+      "reason": "A manual trigger is reported only when a job behind it can write to contents, packages or id-token, deploy, use a self-hosted runner or read a secret, without waiting for an environment named in the file. The six findings that went (chronos integration.yml, podinfo cve-scan.yml, certbot pr-test-suite.yml, rerun.yml and stale.yml, hackathon-starter build.yml) were read one by one: tests, scans, and jobs that write only checks, actions or issues."
+    },
+    {
+      "rule": "IAC-308",
+      "pr": 1572,
+      "classification": "duplicate-retired",
+      "reason": "It reported the workflow_dispatch line that IAC-155 reports. IAC-155 keeps the finding, and waivers and baselines for IAC-308 count for it."
+    }
+  ]
 }

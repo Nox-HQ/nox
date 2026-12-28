@@ -55,6 +55,7 @@ func publishedValueOf(value string) (string, bool) {
 // finding claims, never the matched span: a span that binds a name to a real
 // credential, on a line that also holds an example, is not an example.
 func classifyValue(content []byte, f *findings.Finding) {
+	classifyLocalDSN(content, f)
 	value, offset := findingClaimedValue(content, f)
 	if !standsAlone(content, offset, len(value)) {
 		return
