@@ -80,6 +80,16 @@ type dispatchWorkflow struct {
 	names       []string
 	jobs        map[string]*yaml.Node
 	selfHosted  bool // the file mentions such a runner somewhere
+	jobsOpen    bool // see jobsCanOpen
+	// Read once, however many jobs share them.
+	secretFree map[*yaml.Node]bool
+	runners    map[runnerKey]string
+}
+
+// runnerKey is what decides on which runner a job runs.
+type runnerKey struct {
+	labels string
+	matrix *yaml.Node
 }
 
 // readDispatchWorkflow parses content; ok is false when it is not one YAML
@@ -95,6 +105,8 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		env:         mappingValue(docs[0], "env"),
 		jobs:        map[string]*yaml.Node{},
 		selfHosted:  selfHostedRe.Match(content),
+		secretFree:  map[*yaml.Node]bool{},
+		runners:     map[runnerKey]string{},
 	}
 	on := resolved(mappingValue(docs[0], "on"))
 	if on == nil || on.Kind != yaml.MappingNode && slices.Contains(scalars(on), "workflow_dispatch") {
@@ -115,6 +127,7 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 		wf.names = append(wf.names, name)
 		wf.jobs[name] = resolved(jobs.Content[i+1])
 	}
+	wf.jobsOpen = wf.jobsCanOpen()
 	return wf, true
 }
 
@@ -122,7 +135,7 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 // and what it can do; "" when there is none.
 func (wf dispatchWorkflow) unapprovedHarm() (job, harm string) {
 	approved := map[string]bool{}
-	secretForAll := readsSecret(wf.env, map[*yaml.Node]bool{})
+	secretForAll := readsSecret(wf.env, wf.secretFree)
 	for _, name := range wf.names {
 		j := wf.jobs[name]
 		if wf.approved(name, approved) {
@@ -276,7 +289,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if why := permissionHarm(resolved(perms)); why != "" {
 		return why
 	}
-	if secretForAll || readsSecret(j, map[*yaml.Node]bool{}) || scalar(mappingValue(j, "secrets")) == "inherit" {
+	if secretForAll || readsSecret(j, wf.secretFree) || scalar(mappingValue(j, "secrets")) == "inherit" {
 		return "is handed a secret"
 	}
 	runsOn := resolved(mappingValue(j, "runs-on"))
@@ -284,6 +297,17 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
 		labels = append(scalars(mappingValue(runsOn, "labels")), scalars(mappingValue(runsOn, "group"))...)
 	}
+	key := runnerKey{strings.Join(labels, "\x00"), matrixOf(j)}
+	why, known := wf.runners[key]
+	if !known {
+		why = wf.runnerHarm(j, labels)
+		wf.runners[key] = why
+	}
+	return why
+}
+
+// runnerHarm says what is wrong with a runner of these labels, or "".
+func (wf dispatchWorkflow) runnerHarm(j *yaml.Node, labels []string) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
@@ -352,8 +376,9 @@ func (wf dispatchWorkflow) jobsCanOpen() bool {
 	return false
 }
 
-// readValueRe are the functions that hand on what they are given.
-var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON|format|join)\s*\(`)
+// readValueRe are the functions that hand on what they are given. One that puts a text
+// together, format or join, makes one that isn't written in the file.
+var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON)\s*\(`)
 
 // isUnwrittenRunner reports whether a label can be a text that isn't written in the
 // file, or is put together so that it begins like self-hosted. The values of the job's
@@ -367,16 +392,20 @@ func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
 	}
 	return slices.ContainsFunc(expressions(label), func(e string) bool {
 		e = matrixRe.ReplaceAllString(readValueRe.ReplaceAllString(e, "("), "")
-		if !wf.jobsCanOpen() {
+		if !wf.jobsOpen {
 			e = jobValueRe.ReplaceAllString(e, "")
 		}
 		return wf.handsOnUnwritten(e)
 	})
 }
 
+func matrixOf(j *yaml.Node) *yaml.Node {
+	return resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
+}
+
 // matrixValues are the texts that the matrix of j has for the names the labels can end in.
 func matrixValues(j *yaml.Node, labels []string) []string {
-	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
+	matrix := matrixOf(j)
 	if matrix == nil {
 		return nil
 	}
@@ -484,7 +513,8 @@ var (
 // GITHUB_TOKEN, whose rights the permissions decide. `secrets` by itself, as in
 // toJSON(secrets), is all of them.
 //
-// read holds the nodes already looked at: an anchor used many times is read once.
+// read holds the nodes already looked at, which named none: one that many jobs share is
+// read once.
 func readsSecret(n *yaml.Node, read map[*yaml.Node]bool) bool {
 	if n == nil || read[n] {
 		return false

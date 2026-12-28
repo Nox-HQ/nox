@@ -28,10 +28,12 @@ var (
 	pyContextNewRe = regexp.MustCompile(`^\s*=\s*((?:ssl\.)?(create_default_context|SSLContext|_create_unverified_context))\s*\(`)
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
-	pyInnerRe      = regexp.MustCompile(`\b(?:def|class|lambda)\b`)
-	pyHostSetRe    = regexp.MustCompile(`\.host\b|\bsetattr\b`)
-	pyCaseRe       = regexp.MustCompile(`(?m)^[ \t]*case\b`)
-	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
+	// pyInnerRe is code of its own inside a function, or a way to its variables without
+	// their names.
+	pyInnerRe   = regexp.MustCompile(`\b(?:def|class|lambda|locals|vars|globals|eval|exec|_getframe|currentframe)\b`)
+	pyHostSetRe = regexp.MustCompile(`\.host\b|\bsetattr\b`)
+	pyCaseRe    = regexp.MustCompile(`(?m)^[ \t]*case\b`)
+	pyDefRe     = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
 	// port, the port, and nothing more before the path. A port may be filled in
 	// from a value that is called one; any other text could hold `@` and a host.
@@ -53,7 +55,14 @@ type pyFile struct {
 	tunnel  bool // a connection may go through to another host
 	setHost bool // a host may be set on something
 	imports map[string]bool
-	reads   int // for the test
+	local   map[localKey]bool // the answer for each context
+	reads   int               // for the test
+}
+
+// localKey is a context by its name and the function that makes it.
+type localKey struct {
+	function int
+	name     string
 }
 
 func (f *pyFile) readOnce() {
@@ -63,6 +72,7 @@ func (f *pyFile) readOnce() {
 	f.read = true
 	f.reads++
 	f.imports = map[string]bool{}
+	f.local = map[localKey]bool{}
 	f.regions = lexctx.Classify(lexctx.LangPython, f.content)
 	f.tunnel = strings.Contains(f.code, "set_tunnel")
 	f.setHost = pyHostSetRe.MatchString(f.code)
@@ -85,17 +95,30 @@ func (f *pyFile) staysLocal(off int) bool {
 	if !ok || end-start > maxLocalFunction {
 		return false
 	}
-	fn := pyFunction{code: code, start: start, end: end, regions: regions, imports: f.imports}
+	key := localKey{start, m[1]}
+	answer, known := f.local[key]
+	if !known {
+		fn := pyFunction{code: code, start: start, end: end, regions: regions, imports: f.imports, urls: map[string]bool{}}
+		answer = f.onlyLocal(fn, m[1])
+		f.local[key] = answer
+	}
+	return answer
+}
+
+// onlyLocal reports whether fn makes the context called name and uses it for this machine
+// alone.
+func (f *pyFile) onlyLocal(fn pyFunction, name string) bool {
+	code, start, end := fn.code, fn.start, fn.end
 	if fn.hasInner() || f.tunnel || f.setHost && strings.Contains(code[start:end], "HTTPSConnection") { // the connection ends at another host
 		return false
 	}
 	made, calls := 0, 0
-	for _, at := range fn.uses(m[1]) {
-		after := code[at+len(m[1]) : end]
+	for _, at := range fn.uses(name) {
+		after := code[at+len(name) : end]
 		switch {
 		case fn.isParameter(at):
 			return false
-		case fn.makesContext(after) && fn.startsStatement(at) && fn.isOneCall(at+len(m[1])):
+		case fn.makesContext(after) && fn.startsStatement(at) && fn.isOneCall(at+len(name)):
 			made++
 		case pyAttrSetRe.MatchString(after) && fn.startsStatement(at) && fn.isOneTarget(at):
 		case pyContextArgRe.MatchString(code[start:at]) && fn.callsLoopback(at):
@@ -113,6 +136,7 @@ type pyFunction struct {
 	start, end int
 	regions    []lexctx.Region
 	imports    map[string]bool // what the file takes from a module, as far as asked
+	urls       map[string]bool // the names that hold an address of this machine, as far as asked
 }
 
 // uses returns where name stands as a word in the function's code. Text in a
@@ -149,8 +173,8 @@ func (fn pyFunction) startsStatement(at int) bool {
 	return strings.TrimSpace(line[strings.LastIndexByte(line, ';')+1:]) == ""
 }
 
-// hasInner reports whether a function, a class or a lambda stands inside fn. A
-// name can mean something else there.
+// hasInner reports whether a function, a class or a lambda stands inside fn, where a
+// name can mean something else, or one that reaches its variables by locals().
 func (fn pyFunction) hasInner() bool {
 	for _, m := range pyInnerRe.FindAllStringIndex(fn.code[fn.start:fn.end], -1) {
 		if at := fn.start + m[0]; strings.TrimSpace(fn.code[fn.start:at]) != "" && strings.TrimSpace(fn.code[fn.start:at]) != "async" &&
@@ -378,13 +402,23 @@ func (fn pyFunction) expressionEnd(from int, inBrackets bool) int {
 
 var pyNameRe = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 
-// isLoopbackURL reads an address written out, or a name the function sets once,
-// to such an address, before anything else can set it.
+// isLoopbackURL reads an address written out, or a name that holds one.
 func (fn pyFunction) isLoopbackURL(expr string) bool {
 	if !pyNameRe.MatchString(expr) {
 		m := pyLocalURLRe.FindStringSubmatch(expr)
 		return len(m) == 2 && isLoopback(strings.Trim(m[1], "[]"))
 	}
+	known, ok := fn.urls[expr]
+	if !ok {
+		known = fn.holdsLoopbackURL(expr)
+		fn.urls[expr] = known
+	}
+	return known
+}
+
+// holdsLoopbackURL reports whether fn sets that name once, to such an address, before
+// anything else can set it.
+func (fn pyFunction) holdsLoopbackURL(expr string) bool {
 	set := -1
 	for _, at := range fn.uses(expr) {
 		if fn.isParameter(at) {

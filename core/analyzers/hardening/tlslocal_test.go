@@ -3,6 +3,7 @@ package hardening
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // #1519: a connection to 127.0.0.1 never leaves the machine, so nobody on the
@@ -62,6 +63,7 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"a context of a function of its own", "def create_default_context():\n    return shared\n\n" + fn("()", "    ctx = create_default_context()\n    ctx.check_hostname = False\n    ctx.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
 		{"a host set together with the port", fn("(h)", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", context=ctx)\n    c.host, c.port = h, 443\n    c.request(\"GET\", \"/\")\n"), 2},
 		{"one constructor replaced, the other used first", fn("()", localCall("SSLContext(ssl.PROTOCOL_TLS_CLIENT)")) + "\n" + fn("()", localCall("create_default_context()")) + "\nssl.create_default_context = shared\n", 2},
+		{"handed out by locals()", fn("()", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n    return locals()[\"ctx\"]\n"), 2},
 		{"a setting shared with another context", fn("()", "    ctx = ssl.create_default_context()\n    ctx.verify_mode = remote.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
@@ -117,4 +119,26 @@ func TestAFileIsReadOnceForAllItsSettings(t *testing.T) {
 // localCall makes a context with that constructor and uses it for this machine only.
 func localCall(constructor string) string {
 	return "    ctx = ssl." + constructor + "\n    ctx.check_hostname = False\n    ctx.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"
+}
+
+// A function with as many settings and calls as fit is read once for them, not once for
+// each of them with all the others.
+func TestManySettingsOfOneContextAreReadOnce(t *testing.T) {
+	code := "import ssl\nfrom urllib.request import urlopen\n\ndef f():\n ctx = ssl.create_default_context()\n url = \"https://127.0.0.1\"\n" +
+		strings.Repeat(" ctx.check_hostname=False\n urlopen(url,context=ctx)\n", 300)
+	start := time.Now()
+	f := pyFile{content: []byte(code), code: code}
+	for at := 0; ; at++ {
+		i := strings.Index(code[at:], "ctx.check_hostname")
+		if i < 0 {
+			break
+		}
+		at += i
+		if !f.staysLocal(at) {
+			t.Fatalf("the setting at %d is not local", at)
+		}
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %v", took)
+	}
 }

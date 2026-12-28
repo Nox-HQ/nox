@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // #1528: a manual trigger is a finding where a job behind it can do harm
@@ -66,6 +67,7 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"systems that a job before works out", dispatch + readOnly + "jobs:\n  pick:\n    runs-on: ubuntu-latest\n    outputs:\n      os: ${{ steps.p.outputs.os }}\n    steps:\n      - id: p\n        run: echo\n  a:\n    needs: pick\n    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.pick.outputs.os) }}\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"systems that a job before takes from the branch", dispatch + readOnly + "jobs:\n  pick:\n    runs-on: ubuntu-latest\n    outputs:\n      os: ${{ github.ref_name }}\n    steps:\n      - id: p\n        run: echo\n  a:\n    needs: pick\n    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.pick.outputs.os) }}\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
 		{"the same with a free text", "on:\n  workflow_dispatch:\n    inputs:\n      os:\n        type: string\n" + readOnly + "jobs:\n  pick:\n    runs-on: ubuntu-latest\n    outputs:\n      os: ${{ steps.p.outputs.os }}\n    steps:\n      - id: p\n        run: echo\n  a:\n    needs: pick\n    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.pick.outputs.os) }}\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+		{"a runner put together by a function", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ format('self-{0}', 'hosted') }}\n    steps:\n      - run: x\n", true},
 		{"a list of runners", "on:\n  workflow_dispatch:\n    inputs:\n      kind:\n        type: choice\n        options: [hosted, small]\n" + readOnly + "jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        v: [22.04]\n    runs-on: ${{ fromJSON('[\"ubuntu-latest\"]') }}\n    steps:\n      - run: x\n", false},
 		{"an environment that is new for each run", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github.run_id }}\n", true},
 		{"an environment chosen by the branch", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}\n", false},
@@ -293,5 +295,31 @@ func TestSmallFilesAreReadOnce(t *testing.T) {
 		if job, harm := wf.unapprovedHarm(); harm != "" {
 			t.Errorf("%s: %s %s", name, job, harm)
 		}
+	}
+}
+
+// Jobs that share their parts, or a matrix, are not read again for each of them.
+func TestManyJobsAreReadOnce(t *testing.T) {
+	const n = 3000
+	var steps, systems, jobs strings.Builder
+	for i := range n {
+		fmt.Fprintf(&steps, "      - run: x%d\n", i)
+		fmt.Fprintf(&systems, "          - ubuntu-%d\n", i)
+		if i > 0 {
+			fmt.Fprintf(&jobs, "  j%d:\n    runs-on: ${{ matrix.os }}\n    strategy: *s\n    steps: *t\n    outputs:\n      o: x\n", i)
+		}
+	}
+	src := "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  j0:\n    runs-on: ${{ matrix.os }}\n    strategy: &s\n      matrix:\n        os:\n" +
+		systems.String() + "    steps: &t\n" + steps.String() + jobs.String()
+	start := time.Now()
+	wf, ok := readDispatchWorkflow([]byte(src))
+	if !ok {
+		t.Fatal("not read")
+	}
+	if job, why := wf.unapprovedHarm(); why != "" {
+		t.Errorf("%s %s", job, why)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
