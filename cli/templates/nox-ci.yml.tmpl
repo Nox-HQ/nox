@@ -36,7 +36,7 @@ on:
     branches: ['[[.Branch]]']
   schedule:
     - cron: '[[.Cron]]'
-  workflow_dispatch: # nox:ignore IAC-308,IAC-155 -- run on demand to test a policy; it can only report, or open a pull request that is reviewed
+  workflow_dispatch: # nox:ignore IAC-155 -- run on demand to test a policy; it can only report, or open a pull request that is reviewed
     inputs:
       policy:
         description: 'Override the .nox.yaml advisories policy for this run: report, prepare or remediate. Empty uses .nox.yaml.'

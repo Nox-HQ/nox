@@ -25,7 +25,7 @@ on:
     # Weekly. Registries drift: a name unregistered today can be claimed
     # tomorrow, so each entry is re-verified and re-stamped on this cadence.
     - cron: '17 6 * * 1'
-  workflow_dispatch: # nox:ignore IAC-308 -- manual re-publish is a deliberate maintainer control for this feed
+  workflow_dispatch: # manual re-publish is a deliberate maintainer control for this feed
     inputs:
       limit:
         description: 'Max candidates to check against registries'

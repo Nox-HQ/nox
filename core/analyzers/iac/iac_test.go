@@ -645,8 +645,11 @@ func TestAllIaCRules_Count(t *testing.T) {
 	//
 	// 481 -> 482: IAC-508 (a reusable workflow at a mutable ref inherits every
 	// secret, #1257).
-	if got := len(rules); got != 482 {
-		t.Errorf("expected 482 IaC rules, got %d", got)
+	//
+	// 482 -> 481: IAC-308 retired into IAC-155, which reports the same
+	// workflow_dispatch line (#1528).
+	if got := len(rules); got != 481 {
+		t.Errorf("expected 481 IaC rules, got %d", got)
 	}
 }
 

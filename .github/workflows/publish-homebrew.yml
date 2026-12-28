@@ -22,7 +22,7 @@ name: Publish Homebrew Cask
 # attestation that nothing would then regenerate. This workflow never touches
 # the release; it only reads its checksums.
 on:
-  workflow_dispatch: # nox:ignore IAC-308 -- republishing a cask for an existing release is the whole point
+  workflow_dispatch: # republishing a cask for an existing release is the whole point
     inputs:
       tag:
         description: "Release tag to publish the cask for (e.g. v1.20.0)."

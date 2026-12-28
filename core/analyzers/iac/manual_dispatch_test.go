@@ -1,0 +1,178 @@
+package iac
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// #1528: a manual trigger is a finding where a job behind it can do harm
+// without an approval, and it is one finding, not two.
+func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
+	const (
+		dispatch = "on:\n  workflow_dispatch:\n"
+		readOnly = "permissions:\n  contents: read\n"
+		steps    = "    runs-on: ubuntu-latest\n    steps:\n      - run: make\n"
+		job      = "jobs:\n  a:\n" + steps
+	)
+	tests := []struct {
+		name, workflow string
+		want           bool
+	}{
+		{"reads only", dispatch + readOnly + job, false},
+		{"writes issues", dispatch + "permissions:\n  contents: read\n  issues: write\n" + job, false},
+		{"no rights at all", dispatch + "permissions: {}\n" + job, false},
+		{"read-all", dispatch + "permissions: read-all\n" + job, false},
+		{"GITHUB_TOKEN is no further secret", dispatch + readOnly + job + "        env:\n          T: ${{ secrets.GITHUB_TOKEN }}\n", false},
+		{"a secret in a comment", dispatch + readOnly + job + "        # ${{ secrets.DEPLOY_KEY }}\n", false},
+		{"harmful job behind an environment", dispatch + "permissions:\n  contents: write\n" + job + "    environment: release\n", false},
+		{"harmful job waits for an approved one", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment:\n      name: release\n" + steps + "  a:\n    needs: [ask]\n    permissions: write-all\n" + steps, false},
+		{"harmful job does not run by hand", dispatch + "  push:\n" + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions: write-all\n" + steps, false},
+
+		{"an environment from a required input", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", false},
+		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", false},
+		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
+		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
+		{"the word in an input's description", "on:\n  workflow_dispatch:\n    inputs:\n      skip:\n        description: Skip self-hosted tests\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
+		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
+		{"an input named secrets", dispatch + readOnly + job + "        env:\n          K: ${{ inputs.secrets }}\n", false},
+		{"the word secrets in a text", dispatch + readOnly + job + "        env:\n          K: ${{ contains(github.ref, 'secrets') }}\n", false},
+
+		// Not read any further: reported.
+		{"switched off", dispatch + readOnly + "jobs:\n  a:\n    if: ${{ false }}\n    permissions: write-all\n" + steps, true},
+		{"two other events", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, true},
+		{"self-hosted is another value of the matrix", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+		{"an environment from the matrix", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", true},
+		{"waits for the approved job, by success()", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() && inputs.go\n    permissions: write-all\n" + steps, true},
+		{"an input chosen as the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"operators in a text", dispatch + readOnly +
+			"jobs:\n  a:\n    if: inputs.mode != 'a && false && b'\n    permissions: write-all\n" + steps, true},
+
+		{"contents: write", dispatch + "permissions:\n  contents: write\n" + job, true},
+		{"packages: write", dispatch + "permissions:\n  packages: write\n" + job, true},
+		{"id-token: write", dispatch + "permissions:\n  id-token: write\n" + job, true},
+		{"pages: write", dispatch + "permissions:\n  pages: write\n" + job, true},
+		{"write-all", dispatch + "permissions: write-all\n" + job, true},
+		{"no permissions at all", dispatch + job, true},
+		{"rights set on the job", dispatch + readOnly + job + "    permissions:\n      contents: write\n", true},
+		{"one harmless job and one that can do harm", dispatch + readOnly + job + "  b:\n    permissions:\n      packages: write\n" + steps, true},
+		{"a secret", dispatch + readOnly + job + "        env:\n          K: ${{ secrets.DEPLOY_KEY }}\n", true},
+		{"a secret for every job", dispatch + readOnly + "env:\n  K: ${{ secrets['DEPLOY_KEY'] }}\n" + job, true},
+		{"all secrets", dispatch + readOnly + job + "        env:\n          K: ${{ toJSON(secrets) }}\n", true},
+		{"secrets handed on", dispatch + readOnly + "jobs:\n  a:\n    uses: ./.github/workflows/b.yml\n    secrets: inherit\n", true},
+		{"a self-hosted runner", dispatch + readOnly + "jobs:\n  a:\n    runs-on: [self-hosted, linux]\n    steps:\n      - run: make deploy\n", true},
+		{"the environment is on another job", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    permissions: write-all\n" + steps, true},
+		{"runs although the approval was refused", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: always()\n    permissions: write-all\n" + steps, true},
+		{"the condition also lets a manual start in", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n    permissions: write-all\n" + steps, true},
+		{"the trigger in one line", "on: {push: {}, workflow_dispatch: {}}\npermissions: write-all\n" + job, true},
+		{"the trigger inside a mapping over several lines", "on: {\n  push: {}, workflow_dispatch: {}}\npermissions: write-all\n" + job, true},
+		{"an environment from an input that may be empty", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target }}\n", true},
+		{"a choice of nothing", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: ['', prod]\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", true},
+		{"an empty fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || '' }}\n", true},
+		{"a default can be cleared", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        default: prod\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", true},
+		{"one value of the matrix is empty", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        target: [prod, '']\n    environment: ${{ matrix.target }}\n", true},
+		{"one entry of the matrix has none", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        include:\n          - target: prod\n          - os: linux\n    environment: ${{ matrix.target }}\n", true},
+		{"a self-hosted runner from the matrix", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        runner: [ubuntu-latest, self-hosted]\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner by choice", dispatch + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.local && 'self-hosted' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner in a field", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        config:\n          - {runner: self-hosted}\n    runs-on: ${{ matrix.config.runner }}\n    steps:\n      - run: x\n", true},
+		{"a self-hosted runner from the matrix, in brackets", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        include:\n          - runner: self-hosted\n    runs-on: ${{ matrix['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"only one combination of the matrix has the environment", dispatch + "permissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        os: [linux, windows]\n        include:\n          - os: linux\n            target: prod\n    environment: ${{ matrix.target }}\n", true},
+		{"the event in capitals", dispatch + readOnly +
+			"jobs:\n  a:\n    if: github.event_name == 'WORKFLOW_DISPATCH'\n    permissions: write-all\n" + steps, true},
+		{"runs always, although the job it needs is left out", dispatch + readOnly +
+			"jobs:\n  build:\n    if: github.event_name == 'push'\n" + steps + "  a:\n    needs: build\n    if: always()\n    permissions: write-all\n" + steps, true},
+		{"success() is only one way", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() || inputs.force\n    permissions: write-all\n" + steps, true},
+		{"the trigger in quotes", "on:\n  \"workflow_dispatch\":\npermissions: write-all\n" + job, true},
+		{"the environment is empty for a manual start", dispatch + "permissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'push' && 'release' || '' }}\n", true},
+		{"runs when the approval was refused, by success()", dispatch + readOnly +
+			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: ${{ !success() }}\n    permissions: write-all\n" + steps, true},
+		{"a condition that is denied as a whole", dispatch + readOnly +
+			"jobs:\n  a:\n    if: ${{ !(inputs.dry && github.event_name == 'push') }}\n    permissions: write-all\n" + steps, true},
+		{"a secret behind braces in a text", dispatch + readOnly + job +
+			"        env:\n          K: ${{ format('{{\"t\":\"{0}\"}}', secrets.DEPLOY_KEY) }}\n", true},
+		{"an input named environment", "on:\n  workflow_dispatch:\n    inputs:\n      environment:\n        required: true\n" + job, true},
+		{"a file that does not parse", dispatch + job + "  b: [\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scanIDs(t, ".github/workflows/a.yml", tt.workflow)
+			n := strings.Count(strings.Join(got, " ")+" ", "IAC-155 ")
+			if want := map[bool]int{true: 1}[tt.want]; n != want {
+				t.Errorf("IAC-155 %d times, want %d", n, want)
+			}
+			if strings.Contains(strings.Join(got, " "), "IAC-308") {
+				t.Error("IAC-308 reports the trigger a second time")
+			}
+		})
+	}
+}
+
+// The finding names the job, and a waiver written against IAC-308 covers it.
+func TestAManualTriggerNamesItsJobAndKeepsOldWaivers(t *testing.T) {
+	got, err := NewAnalyzer().ScanFile("a.yml", []byte("on:\n  workflow_dispatch:\npermissions:\n  packages: write\njobs:\n  ship:\n    runs-on: x\n    steps: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got {
+		if f.RuleID != "IAC-155" {
+			continue
+		}
+		if f.Metadata["job"] != "ship" || f.Metadata["reason"] != "can write packages" {
+			t.Errorf("metadata %v should name the job and what it can do", f.Metadata)
+		}
+		if !f.MatchesRuleID("IAC-308") {
+			t.Error("a waiver for IAC-308 no longer covers the trigger")
+		}
+		return
+	}
+	t.Error("no IAC-155")
+}
+
+// A small file must not take long: shared dependencies and an anchor used at
+// every level are each read once.
+func TestSmallFilesAreReadOnce(t *testing.T) {
+	var needs, anchors strings.Builder
+	needs.WriteString("on:\n  workflow_dispatch:\npermissions: {}\njobs:\n  a0:\n    runs-on: x\n  b0:\n    runs-on: x\n")
+	anchors.WriteString("on:\n  workflow_dispatch:\npermissions: {}\nx0: &x0 [a]\n")
+	for i := 1; i < 60; i++ {
+		for _, j := range []string{"a", "b"} {
+			fmt.Fprintf(&needs, "  %s%d:\n    runs-on: x\n    needs: [a%d, b%d]\n", j, i, i-1, i-1)
+		}
+		fmt.Fprintf(&anchors, "x%d: &x%d [*x%d, *x%d]\n", i, i, i-1, i-1)
+	}
+	anchors.WriteString("jobs:\n  a:\n    runs-on: x\n    x: *x59\n")
+	for name, content := range map[string]string{"needs": needs.String(), "anchors": anchors.String()} {
+		wf, ok := readDispatchWorkflow([]byte(content))
+		if !ok {
+			t.Fatalf("%s: not read", name)
+		}
+		if job, harm := wf.unapprovedHarm(); harm != "" {
+			t.Errorf("%s: %s %s", name, job, harm)
+		}
+	}
+}
