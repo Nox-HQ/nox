@@ -251,6 +251,14 @@ func TestEscapeDirective(t *testing.T) {
 	if got := imageNames(t, "FROM redis:7\nONBUILD RUN <<END\nFROM alpine:3.19\nEND\n"); len(got) != 1 {
 		t.Errorf("images = %v, want redis only: ONBUILD RUN opens one", got)
 	}
+	if got := imageNames(t, "FROM redis:7\nONBUILD \\\n  RUN <<END\nFROM alpine:3.19\nEND\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only: RUN stands on the next line", got)
+	}
+	for _, run := range []string{"RUN echo 'fo\\\no <<#END more'", "RUN echo 'foo \\\n <<#END more'"} {
+		if got := imageNames(t, "FROM redis:7\n"+run+"\nFROM alpine:3.19\n#END\n"); len(got) != 2 {
+			t.Errorf("images = %v, want two: the << stands in quotes that began a line before", got)
+		}
+	}
 	// Two at the end are one written out, and the line ends there.
 	if got := imageNames(t, "FROM redis:7\nRUN echo \\\\\nFROM alpine:3.19\n"); len(got) != 2 || got[1] != "alpine" {
 		t.Errorf("images = %v, want redis and alpine", got)

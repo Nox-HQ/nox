@@ -2,6 +2,7 @@ package deps
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -185,21 +186,20 @@ func parserEscape(lines []string) string {
 // optional file descriptor), outside quotes, and names a delimiter
 // directly: <<EOF, <<-EOF, <<"EOF", <<'a.txt'. Not a here-string
 // (<<< "x"), not a shift inside a quoted script or $((1<<x)), not a bare <<.
-// Only RUN, COPY and ADD open one, also behind ONBUILD.
+// Only RUN, COPY and ADD open one, also behind ONBUILD. The instruction is read as a
+// whole, for a quote can go over its lines.
 func heredocDelimiters(ins dockerInstruction) []string {
-	opens := ins.keyword
-	if first := strings.Fields(ins.segs[0].text); opens == "ONBUILD" && len(first) > 0 {
-		opens = strings.ToUpper(first[0])
+	words := shellWords(ins.text)
+	if ins.keyword == "ONBUILD" && len(words) > 0 {
+		words = words[1:]
 	}
-	if opens != "RUN" && opens != "COPY" && opens != "ADD" {
+	if len(words) == 0 || !slices.Contains([]string{"RUN", "COPY", "ADD"}, strings.ToUpper(words[0])) {
 		return nil
 	}
 	var out []string
-	for _, s := range ins.segs {
-		for _, w := range shellWords(s.text) {
-			if d, ok := heredocWord(w); ok {
-				out = append(out, d)
-			}
+	for _, w := range words[1:] {
+		if d, ok := heredocWord(w); ok {
+			out = append(out, d)
 		}
 	}
 	return out
