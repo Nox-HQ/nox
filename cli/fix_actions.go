@@ -148,6 +148,9 @@ type actionResolver interface {
 // the latest release pinned by SHA (`@<sha> # <tag>`), and returns how many
 // were applied/skipped. Major-version jumps are skipped unless includeMajor.
 func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (applied, skipped, failed int) {
+	if resolved, err := realPath(root); err == nil {
+		root = resolved
+	}
 	pins := collectActionPins(root)
 	if len(pins) == 0 {
 		return 0, 0, 0
@@ -448,13 +451,17 @@ func openInside(root, path string) (dir *os.Root, name string, err error) {
 	return dir, name, err
 }
 
-// realPath is a path from the top without links.
+// realPath is a path from the top without links. They go first: behind a link, .. leads to
+// the directory above its target.
 func realPath(path string) (string, error) {
-	path, err := filepath.Abs(path)
+	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(path)
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path) // the working directory may be named by one
 }
 
 func applyRewrites(root, file string, rs []rewrite) error {

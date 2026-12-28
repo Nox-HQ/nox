@@ -106,3 +106,31 @@ func TestRunActionsFix_LinkInside(t *testing.T) {
 		t.Errorf("not changed:\n%s", got)
 	}
 }
+
+// Behind a link, .. leads to the directory above its target, not above the link.
+func TestRunActionsFix_LinkThenUp(t *testing.T) {
+	const pinned = "steps:\n  - uses: nox-hq/nox@v1.70.0\n"
+	work, other := t.TempDir(), t.TempDir()
+	wrong := writeWFPin(t, filepath.Join(work, "repo"), "ci.yml", pinned)
+	right := writeWFPin(t, filepath.Join(other, "repo"), "ci.yml", pinned)
+	if err := os.Mkdir(filepath.Join(other, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testlink.Symlink(t, filepath.Join(other, "sub"), filepath.Join(work, "link"))
+	root := strings.Join([]string{work, "link", "..", "repo"}, string(filepath.Separator))
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		t.Skip("the system goes up from the link itself")
+	}
+	resolved, err := realPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureStdout(t, func() {
+		runActionsFix(root, false, false, fakeResolver{"nox-hq/nox": {"v1.75.2", strings.Repeat("b", 40)}})
+	})
+	for file, want := range map[string]bool{wrong: resolved == filepath.Dir(filepath.Dir(filepath.Dir(wrong))), right: strings.HasSuffix(resolved, filepath.Join(filepath.Base(other), "repo"))} {
+		if got, _ := os.ReadFile(file); (string(got) != pinned) != want {
+			t.Errorf("%s changed: %v, want %v", file, string(got) != pinned, want)
+		}
+	}
+}
