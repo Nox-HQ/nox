@@ -89,3 +89,20 @@ func TestRunActionsFix_LinkedFiles(t *testing.T) {
 		t.Errorf("a file outside was changed:\n%s", got)
 	}
 }
+
+// A link inside the repository is followed, also from a relative path and to an absolute one.
+func TestRunActionsFix_LinkInside(t *testing.T) {
+	root := t.TempDir()
+	writeWFPin(t, root, "own.txt", "steps:\n  - uses: nox-hq/nox@v1.70.0\n")
+	own := filepath.Join(root, ".github", "workflows", "own.txt")
+	testlink.Symlink(t, own, filepath.Join(root, ".github", "workflows", "linked.yml"))
+	t.Chdir(root)
+	captureStdout(t, func() {
+		if applied, _, failed := runActionsFix(".", false, false, fakeResolver{"nox-hq/nox": {"v1.75.2", strings.Repeat("b", 40)}}); applied != 1 || failed != 0 {
+			t.Errorf("applied %d, failed %d; want the linked one", applied, failed)
+		}
+	})
+	if got, _ := os.ReadFile(own); !strings.Contains(string(got), "v1.75.2") {
+		t.Errorf("not changed:\n%s", got)
+	}
+}

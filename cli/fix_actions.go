@@ -290,7 +290,7 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 		return applied, skipped, failed
 	}
 	for file, rs := range perFile {
-		if err := applyRewrites(file, rs); err != nil {
+		if err := applyRewrites(root, file, rs); err != nil {
 			fmt.Fprintf(os.Stderr, "error: rewrite %s: %v\n", file, err)
 			failed += len(rs)
 			continue
@@ -393,10 +393,12 @@ var skipForActionFiles = map[string]bool{
 }
 
 func parsePins(root, path string) []actionPin {
-	if !insideRoot(root, path) {
+	dir, name, err := openInside(root, path)
+	if err != nil {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
 	if err != nil {
 		return nil
 	}
@@ -426,21 +428,42 @@ func parsePins(root, path string) []actionPin {
 	return out
 }
 
-// insideRoot reports whether a file belongs to the repository, also when a link leads to it.
-func insideRoot(root, path string) bool {
-	root, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
+// openInside opens the repository, and gives the name that a file has in it, also when a
+// link leads to it. A file outside is an error. What is read and written by that name stays
+// inside even if a link is put in its place meanwhile.
+func openInside(root, path string) (dir *os.Root, name string, err error) {
+	if root, err = realPath(root); err != nil {
+		return nil, "", err
 	}
-	if path, err = filepath.EvalSymlinks(path); err != nil {
-		return false
+	if path, err = realPath(path); err != nil {
+		return nil, "", err
 	}
-	rel, err := filepath.Rel(root, path)
-	return err == nil && filepath.IsLocal(rel)
+	if name, err = filepath.Rel(root, path); err != nil {
+		return nil, "", err
+	}
+	if !filepath.IsLocal(name) {
+		return nil, "", fmt.Errorf("%s is outside of the repository", path)
+	}
+	dir, err = os.OpenRoot(root)
+	return dir, name, err
 }
 
-func applyRewrites(file string, rs []rewrite) error {
-	data, err := os.ReadFile(file)
+// realPath is a path from the top without links.
+func realPath(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+func applyRewrites(root, file string, rs []rewrite) error {
+	dir, name, err := openInside(root, file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
 	if err != nil {
 		return err
 	}
@@ -456,7 +479,7 @@ func applyRewrites(file string, rs []rewrite) error {
 		}
 		lines[rw.lineNo] = rw.prefix + rw.newRest
 	}
-	return os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o644)
+	return dir.WriteFile(name, []byte(strings.Join(lines, "\n")), 0o644)
 }
 
 // --- version comparison ----------------------------------------------------
