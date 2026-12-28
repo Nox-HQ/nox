@@ -2,16 +2,6 @@ package taint
 
 import "sort"
 
-// LookupForm is one of the two forms of a statement that finds a record by a key.
-type LookupForm int
-
-// The forms: no lookup at all, without its key, and with it.
-const (
-	NoLookup LookupForm = iota
-	LookupWithoutKey
-	LookupWithKey
-)
-
 // Statement is the minimal, substrate-agnostic view of a single analyzable unit
 // of code the engine reasons over. The AST/structural substrate (built
 // separately) will produce a richer form; this shape is the contract the
@@ -27,9 +17,6 @@ type Statement struct {
 	Line int
 	// Assigns is the variable this statement writes, or "" if none.
 	Assigns string
-	// Lookup marks a statement that finds a record by a key, and is kept twice (C#):
-	// without the key, for a function nobody has read, and with it.
-	Lookup LookupForm
 	// Conditional marks a statement that may not run: it sits inside an if,
 	// loop or exception branch. Its assignment is a WEAK update -- the variable
 	// afterwards holds either its old value or the new one -- so reassigning a

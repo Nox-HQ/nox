@@ -263,7 +263,7 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 		case "postfix_unary_expression", "declaration_pattern", "tuple_expression":
 			sets = true
 		case "argument":
-			sets = strings.HasPrefix(c.str(p), "ref ") || strings.HasPrefix(c.str(p), "out ")
+			sets = handedToSet.MatchString(c.str(p))
 		}
 		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
 			isMember && whole && field != "name" && at < to {
@@ -272,6 +272,9 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 	}
 	return own
 }
+
+// handedToSet is an argument that the callee may set, also one given by name.
+var handedToSet = regexp.MustCompile(`^(?:\w+\s*:\s*)?(?:ref|out)\b`)
 
 // function is what i stands in: a method, a local function or a function value.
 func (c *checkedRedirects) function(i int32) int32 {

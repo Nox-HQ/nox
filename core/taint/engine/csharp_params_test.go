@@ -137,9 +137,9 @@ func TestCSharpSelection(t *testing.T) {
 		"asynchronous":       {"var f = await db.Files.SingleOrDefaultAsync(i => i.Name == d.Trim(), token);\n    return PhysicalFile(f.FullName, \"t\");", false},
 		"in the call":        {"return PhysicalFile(list.First(i => i.Name == d).FullName, \"t\");", false},
 		"typed lambda":       {"var f = list.Find((Item i) => i.Name.StartsWith(d));\n    return PhysicalFile(f.FullName, \"t\");", false},
-		"record by id":       {"var f = await store.GetFileById(d).ConfigureAwait(false);\n    return PhysicalFile(f.FullName, \"t\");", false},
-		"record by name":     {"var f = await store.FindByNameAsync(d);\n    return PhysicalFile(f.FullName, \"t\");", false},
-		"typed record":       {"var f = store.GetItemById<Item>(d);\n    return PhysicalFile(f.FullName, \"t\");", false},
+		"record by id":       {"var f = await store.GetFileById(d).ConfigureAwait(false);\n    return PhysicalFile(f.FullName, \"t\");", true}, // the name of a call proves nothing
+		"record by name":     {"var f = await store.FindByNameAsync(d);\n    return PhysicalFile(f.FullName, \"t\");", true},                   // the name of a call proves nothing
+		"typed record":       {"var f = store.GetItemById<Item>(d);\n    return PhysicalFile(f.FullName, \"t\");", true},                       // the name of a call proves nothing
 
 		"made of it":         {"var f = list.Select(i => i + d).First();\n    return PhysicalFile(f, \"t\");", true},
 		"or itself":          {"var f = list.FirstOrDefault(i => i == d) ?? d;\n    return PhysicalFile(f, \"t\");", true},
@@ -153,17 +153,6 @@ func TestCSharpSelection(t *testing.T) {
 		if got := csharpRule(t, src, "TAINT-004"); got != c.want {
 			t.Errorf("%s: reported %v, want %v", name, got, c.want)
 		}
-	}
-}
-
-// What a method of the file does with the key can be read.
-func TestCSharpOwnLookup(t *testing.T) {
-	src := "class AController : Controller\n{\n    public IActionResult X([FromQuery] string d)\n    {\n        var f = this.GetPathByName(d);\n        return PhysicalFile(f, \"t\");\n    }\n\n    private string GetPathByName(string name)\n    {\n        return Path.Combine(Root, name);\n    }\n}\n"
-	if !csharpRule(t, src, "TAINT-004") {
-		t.Error("not reported")
-	}
-	if csharpRule(t, strings.Replace(src, "private string GetPathByName(", "private string Other(", 1), "TAINT-004") {
-		t.Error("a record of another file: reported")
 	}
 }
 
@@ -243,7 +232,14 @@ func TestCSharpActionForms(t *testing.T) {
 		"a serializer handed in":   {"TAINT-005", "public IActionResult X(string d, [FromServices] LosFormatter JsonSerializer)\n    {\n        return Ok(JsonSerializer.Deserialize(d));\n    }", true},
 		"an own serializer":        {"TAINT-005", "private LosFormatter JsonSerializer { get; }\n    public IActionResult X(string d)\n    {\n        return Ok(JsonSerializer.Deserialize(d));\n    }", true},
 		"a lookup of its own":      {"TAINT-004", "private string GetPathByName(string name) => Path.Combine(Root, name);\n    public IActionResult X(string d)\n    {\n        return PhysicalFile(this.GetPathByName(d), \"t\");\n    }", true},
-		"a lookup":                 {"TAINT-004", "public IActionResult X(string d)\n    {\n        return PhysicalFile(store.GetPathByName(d), \"t\");\n    }", false},
+		"a lookup":                 {"TAINT-004", "public IActionResult X(string d)\n    {\n        return PhysicalFile(store.GetPathByName(d), \"t\");\n    }", true},
+		"a fallback in a lookup":   {"TAINT-004", "public IActionResult X(string d)\n    {\n        var f = store.GetPathById(1, defaultPath: d);\n        System.IO.File.ReadAllText(f);\n        return Ok();\n    }", true},
+		"a name like the label":    {"TAINT-004", "public IActionResult X(string path)\n    {\n        System.IO.File.WriteAllText(path: \"a.txt\", contents: path);\n        return Ok();\n    }", false},
+		"the label and its value":  {"TAINT-004", "public IActionResult X(string path)\n    {\n        System.IO.File.WriteAllText(path: path, contents: \"a\");\n        return Ok();\n    }", true},
+		"the call of an extension": {"TAINT-006", "public IActionResult X(string d)\n    {\n        var o = HttpClientJsonExtensions.GetFromJsonAsync<Order>(client, d);\n        return Ok();\n    }", true},
+		"only the text, by name":   {"TAINT-005", "public IActionResult X(string d)\n    {\n        var o = JsonSerializer.Deserialize<Order>(json: d);\n        return Ok();\n    }", false},
+		"a type behind a name":     {"TAINT-005", "public IActionResult X(string d)\n    {\n        var o = JsonSerializer.Deserialize(json: \"1\", Type.GetType(d));\n        return Ok();\n    }", true},
+		"the type is only named":   {"TAINT-005", "public IActionResult X(string d)\n    {\n        log(typeof(JsonSerializer), nameof(JsonSerializer));\n        var o = JsonSerializer.Deserialize<Order>(d);\n        return Ok();\n    }", false},
 		"a type in expression":     {"TAINT-006", "public Task<Order> X(string d) => client.GetFromJsonAsync<Order>(d);", true},
 	} {
 		src := "public class AController : BaseController\n{\n    " + c.member + "\n}\n"

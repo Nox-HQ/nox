@@ -140,7 +140,6 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Returns:      append([]string(nil), d.returns...),
 		IsReturn:     d.isReturn,
 		FieldBinding: d.fieldBinding,
-		Lookup:       d.lookup,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
@@ -403,10 +402,6 @@ func (e *StructuralEngine) forwardPass(
 
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
-		if otherForm(st, summaries) {
-			continue
-		}
-
 		applyFixedValues(unit, fixed, st.Line, tainted)
 
 		applyHostAllowlists(unit, hosts, st.Line, tainted)
@@ -461,7 +456,11 @@ func (e *StructuralEngine) forwardPass(
 			// callers. Decided on the taint state, like firstArgTaintFromState.
 			valueSlot, slotted := sinkValueSlot[sink.Call]
 			if lang == "csharp" && slotted {
+				if strings.HasPrefix(rawCall, "HttpClientJsonExtensions.") {
+					valueSlot++ // behind the client
+				}
 				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
+				info.PositionalVars = withoutLabels(info)
 			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
 			// on that argument alone. With every argument a keyword there is no
@@ -2430,10 +2429,27 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 			if csharpValues[class][m[1]] {
 				return i, true
 			}
-			named = named || i <= slot
+			named = named || i <= slot && (class != taint.VulnUnsafeDeserialization || m[1] != "json")
 		}
 	}
 	return slot, !named
+}
+
+// withoutLabels are the variables of each argument without its own name: in contents: path,
+// the variable is path.
+func withoutLabels(info taint.SinkArgInfo) [][]string {
+	out := slices.Clone(info.PositionalVars)
+	for i, arg := range info.PositionalArgs {
+		m := colonArgument.FindStringSubmatchIndex(arg)
+		if m == nil || i >= len(out) {
+			continue
+		}
+		label, value := arg[m[2]:m[3]], identRE.FindAllString(arg[m[3]:], -1)
+		if !slices.Contains(value, label) {
+			out[i] = slices.DeleteFunc(slices.Clone(out[i]), func(v string) bool { return v == label })
+		}
+	}
+	return out
 }
 
 // jsonDeserialize is System.Text.Json's static call. It builds the type the code names and

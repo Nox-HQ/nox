@@ -144,7 +144,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 
 	out := make([]unitDraft, 0, len(units))
 	types := readTypeNames(lines)
-	ownSerializer := slices.ContainsFunc(lines, func(ll logicalLine) bool { return declaresSerializer.MatchString(ll.code) })
+	ownSerializer := slices.ContainsFunc(lines, func(ll logicalLine) bool {
+		return declaresSerializer.MatchString(typeNamed.ReplaceAllString(ll.code, "0"))
+	})
 	for _, u := range units {
 		markTextless(langCSharp, u, types.holdsNoText)
 		// A number, a date or a GUID can carry no path, quote or command.
@@ -164,6 +166,9 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 
 // declaresSerializer is a member, variable, parameter or class that is called JsonSerializer, too.
 var declaresSerializer = regexp.MustCompile(`\bJsonSerializer\b\s*(?:[^.\s]|$)`)
+
+// typeNamed only names a type.
+var typeNamed = regexp.MustCompile(`\b(?:typeof|nameof)\s*\(\s*[\w.]+\s*\)`)
 
 // renameSerializer makes its calls those of a member: this.JsonSerializer may be anything.
 func renameSerializer(u *unitDraft) {
