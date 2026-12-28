@@ -3,7 +3,8 @@ package sqltext
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A call that runs a query binds what follows the SQL text (#1562).
@@ -142,12 +143,10 @@ func TestBoundValues(t *testing.T) {
 
 // A text full of places is read once.
 func TestManyPlaces(t *testing.T) {
-	stmt := `db.query("SELECT a FROM t WHERE b IN (` + strings.Repeat("?,", 200000) + `?)", x + "a");`
-	start := time.Now()
-	sqlArgument(stmt)
-	if took := time.Since(start); took > 2*time.Second {
-		t.Errorf("took %v", took)
-	}
+	testenv.Linear(t, 20000, func(n int) func() {
+		stmt := `db.query("SELECT a FROM t WHERE b IN (` + strings.Repeat("?,", n) + `?)", x + "a");`
+		return func() { sqlArgument(stmt) }
+	})
 }
 
 // Without its end, a call says nothing about what comes after the text.
