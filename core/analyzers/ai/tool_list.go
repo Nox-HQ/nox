@@ -28,9 +28,10 @@ var (
 	// half reads the parts of a camel-case name, whose capital begins the part.
 	shellWordRe = regexp.MustCompile(`(?:^|[^A-Za-z])(?i:exec(?:ut(?:e|or|ion))?|(?:power)?shell|bash|commands?|commandline|run)(?:[^a-z]|$)|` +
 		`[a-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
-	// agentWordRe is what a file says that hands tools to a model.
-	agentWordRe = regexp.MustCompile(`(?i)agent|langchain|langgraph|llama_?index|crewai|autogen|openai|anthropic|claude|gemini|bedrock|mistral|ollama|` +
-		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
+	// agentWordRe is what a file says that has to do with a model: general words, for no
+	// list of products is ever complete. One too many only keeps a finding.
+	agentWordRe = regexp.MustCompile(`(?i)agent|model|llm|gpt|llama|prompt|completion|assistant|chat|claude|gemini|openai|anthropic|mistral|bedrock|langchain|langgraph|crewai|autogen|` +
+		`semantic_kernel|dspy|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
 	// userAgentRe is the HTTP header, no agent.
 	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]?agent`)
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")

@@ -50,8 +50,14 @@ func classifyLocalDSN(content []byte, f *findings.Finding) {
 func isLocalPlaceholderDSN(url string) bool {
 	url, query, _ := strings.Cut(url, "?")
 	password, ok := urlPassword(url)
-	if plain, err := neturl.QueryUnescape(query); !ok || err != nil || elsewhereRe.MatchString(plain) {
+	params, err := neturl.ParseQuery(query)
+	if !ok || err != nil {
 		return false
+	}
+	for name := range params {
+		if elsewhereRe.MatchString(name) {
+			return false
+		}
 	}
 	_, rest, _ := strings.Cut(url, "://")
 	user, _, _ := strings.Cut(rest, ":")

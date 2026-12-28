@@ -22,6 +22,7 @@ func TestLocalPlaceholderDSN(t *testing.T) {
 		{"127.0.0.1", `[]string{"` + pg + `user:pw@127.0.0.1:5432/app"}`, findings.SeverityInfo},
 		{"another loopback address", pg + "user:pw@127.0.1.1/app", findings.SeverityInfo},
 		{"IPv6 loopback", pg + "user:pw@[::1]:5432/app", findings.SeverityInfo},
+		{"a harmless parameter", pg + "user:pw@localhost/app?application_name=service", findings.SeverityInfo},
 		{"password is the user", pg + "nox:nox@localhost/nox?sslmode=disable", findings.SeverityInfo},
 		{"container name", "DATABASE_URL=" + pg + "app:app@db:5432/app", findings.SeverityInfo},
 		{"in backticks", "Use `" + pg + "user:pw@localhost` here", findings.SeverityInfo},

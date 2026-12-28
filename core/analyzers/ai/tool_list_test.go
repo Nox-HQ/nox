@@ -19,6 +19,8 @@ func TestShellToolList(t *testing.T) {
 
 		{"handed to an agent", "a.py", "tools = [\"shell\", \"run_command\"]\nagent = Agent(tools=tools)\n", true},
 		{"runShell", "a.ts", "import { Agent } from 'x'\nconst tools = ['read', 'runShell']\n", true},
+		{"a model nox does not know by its maker", "a.py", "tools = [\"shell\"]\nclient.create(model=\"x-4o\", tools=tools)\n", true},
+		{"litellm", "a.py", "import litellm\ntools = [\"shell\"]\n", true},
 		{"a schema in single quotes", "a.py", "tools = [{'type': 'function', 'function': {'name': 'run_command', 'parameters': {}}}]\n", true},
 		{"run_command behind netrun", "a.py", "from crewai import Crew\ntools = [\"netrun\", \"run_command\"]\n", true},
 		{"on a later line", "a.py", "from crewai import Crew\ntools = [\"netrun\",\n  \"run_command\"]\n", true},
@@ -62,6 +64,9 @@ func TestTokenLimitInADocument(t *testing.T) {
 		{"a bracket in a text of a call in a sentence", "docs/api.md", "Use `client.create(prompt=\"Explain )\", max_tokens=1000000)` for that.\n", true},
 		{"the same between two backquotes", "docs/api.md", "Use ``client.create(prompt=\"Explain )\", max_tokens=1000000)`` for that.\n", true},
 		{"a call after a # between backquotes", "docs/api.md", "Not `a # b` but client.create(max_tokens=1000000).\n", true},
+		{"in an indented example", "docs/api.md", "Example:\n\n    client.create(prompt=\"Explain )\", max_tokens=1000000)\n", true},
+		{"after a comment with a bracket", "docs/api.md", fence + "py\nclient.create(prompt=x, other=y#note)\n    , max_tokens=1000000)\n" + fence + "\n", true},
+		{"after a call in the same example", "docs/setup.md", fence + "sh\nx=$(date)\nexport TOOL_MAX_TOKENS=500000\n" + fence + "\n", false},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
 		{"a call in code", "a.py", "client.create(max_tokens=1000000)\n", true},
 		{"a variable in code", "a.py", "MAX_TOKENS = 1000000\n", true},

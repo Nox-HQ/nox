@@ -382,9 +382,9 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	if err != nil {
 		return nil, fmt.Errorf("scanning artifact %s: %w", artifact.Path, err)
 	}
+	onOneLine := len(results) // the calls over lines behind them are known to be code
 	results = append(results, overLines...)
 	// Read once for a file, and only when a finding asks.
-	blocks := sync.OnceValue(func() docBlocks { return readBlocks(content) })
 	regions := sync.OnceValue(func() []lexctx.Region { return lexctx.Classify(lang, content) })
 	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
@@ -405,7 +405,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 			out.findings = append(out.findings, results[i])
 			continue
 		}
-		if suppressNonCode(lang, content, &results[i]) && !isToolMetadataMatch(artifact.Path, content, &results[i]) {
+		if i < onOneLine && suppressNonCode(lang, content, &results[i]) && !isToolMetadataMatch(artifact.Path, content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"the match lies outside code — in a comment, a string literal or an embedded blob")
 			continue
@@ -438,9 +438,9 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"the address is one entry of a literal collection of network addresses, the shape of a deny-list rather than a fetch target")
 			continue
 		}
-		// AI-017 is about a model call. In a document, a variable set by itself
-		// is a setting someone is told about; see doc_assignment.go.
-		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && !blocks().insideCall(content, &results[i]) {
+		// AI-017 is about a model call. A variable that a document sets is a
+		// setting someone is told about; see doc_assignment.go.
+		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && setsVariable(content, &results[i]) {
 			a.refute(candidate, evidence.KindHeuristic,
 				"the line of a document sets a variable and calls no model")
 			continue
@@ -469,7 +469,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		// (CWE-532). A call whose arguments are all constant text logs no
 		// value at all, so the word "prompt" in its message is a sentence,
 		// not a leak — see logsOnlyConstantText.
-		if (results[i].RuleID == "AI-006" || results[i].RuleID == "AI-007") && logsOnlyConstantText(lang, content, &results[i]) {
+		if (results[i].RuleID == "AI-006" || results[i].RuleID == "AI-007") && logsOnlyConstantText(regions(), content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"every argument to the logging call is constant text, so the call logs no value and there is no prompt to leak")
 			continue
