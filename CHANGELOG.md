@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **AI-006 and AI-007 find a prompt or key logged by a call over several lines** ([#1535](https://github.com/Nox-HQ/nox/issues/1535)). Only calls on one line were read. On the later lines the value itself has to stand: a word in the text, a token count, a length or an ID doesn't count. On 300 files of large LLM projects this finds 30 more places, mostly whole response bodies written to a log.
+
 ## [1.75.2] - 2026-12-27
 
 ### Fixed
