@@ -5,9 +5,9 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A value counts as converted if the method never gives its name another one (#1422).
@@ -109,14 +109,14 @@ func TestRubyBoundRandom(t *testing.T) {
 }
 
 func TestRubyBoundIsFast(t *testing.T) {
-	src := "def a(x)\n  n = Integer(x)\n" + strings.Repeat("  system(\"kill #{n}\")\n", 5000) + "end\n"
-	start := time.Now()
-	if got := ScanFile("a.rb", lexctx.LangRuby, []byte(src)); len(got) > 0 {
-		t.Error("reported")
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("took %v", took)
-	}
+	testenv.Linear(t, 1250, func(n int) func() {
+		src := []byte("def a(x)\n  n = Integer(x)\n" + strings.Repeat("  system(\"kill #{n}\")\n", n) + "end\n")
+		return func() {
+			if got := ScanFile("a.rb", lexctx.LangRuby, src); len(got) > 0 {
+				t.Error("reported")
+			}
+		}
+	})
 }
 
 // An escape protects nothing inside single quotes of the shell.
