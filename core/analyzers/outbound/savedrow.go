@@ -86,10 +86,6 @@ var (
 	oneColumn = regexp.MustCompile(`^\s*\[\s*(?:["']([^"'\n]*)["']|(\d+))\s*\]`)
 	// setTo is what follows a column that is given a value.
 	setTo = regexp.MustCompile(`^\s*=(?:[^=>~]|$)`)
-	// changedTo is what follows one that is changed, a comparison is not.
-	changedTo = regexp.MustCompile(`^\s*(?:[-+*/%&|^.?@]{1,2}|<<|>>>?)=(?:[^=]|$)`)
-	// pyCondition begins a line of Python that can go on with a statement behind its colon.
-	pyCondition = regexp.MustCompile(`^\s*(?:if|elif|while)\b`)
 )
 
 // replaced reports that the program has given the column of a row a fixed text before:
@@ -125,27 +121,23 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	return fixed
 }
 
-// manyAtOnce are the languages in which a, b = c, d sets both.
-var manyAtOnce = map[lexctx.Lang]bool{lexctx.LangPython: true, lexctx.LangRuby: true, lexctx.LangGo: true}
-
 // maxStatement is how much of a statement is read on either side of a column.
 const maxStatement = 400
 
-// setsLater reports whether the statement gives what stands from from to end a value in
-// another way than plainly: a += b, a, c = d, (a, c) = d. A statement that goes on beyond
-// its line, or is too long, may do so.
+// setsLater reports whether the statement may give what stands from from to end a value in
+// another way than plainly: a += b, a, c = d, (a, c) = d. Which name an assignment sets takes
+// more to tell, so any that follows counts, also in if a: b = c. Only a parameter's name in
+// Python and Kotlin, f(a, b = c), does not. A statement that goes on beyond its line, or is
+// too long, counts as well.
 func (r *rowReader) setsLater(from, end int) bool {
-	if changedTo.MatchString(r.code[end:min(end+maxStatement, len(r.code))]) {
-		return true
-	}
 	start := max(0, from-maxStatement)
 	before := r.code[start:from]
 	first := strings.LastIndexAny(before, "\n;") + 1
 	if first == 0 && start > 0 {
 		return true
 	}
-	condition := r.lang == lexctx.LangPython && pyCondition.MatchString(before[first:])
-	depth, commas := 0, false
+	named := r.lang == lexctx.LangPython || r.lang == lexctx.LangKotlin
+	depth := 0
 	step := func(b byte) {
 		switch b {
 		case '(', '[':
@@ -156,30 +148,23 @@ func (r *rowReader) setsLater(from, end int) bool {
 	}
 	for i := first; i < len(before); i++ {
 		step(before[i])
-		condition = condition && (before[i] != ':' || depth > 0) // behind it, it is over
 	}
-	own := depth // how many brackets the column stands in
 	for i := end; i < len(r.code) && r.code[i] != '\n' && r.code[i] != ';'; i++ {
 		if i-end > maxStatement {
 			return true
 		}
 		step(r.code[i])
-		switch {
-		case r.code[i] == ':' && depth == 0 && condition:
-			return false
-		case r.code[i] == ',':
-			commas = commas || depth <= own
-		case r.code[i] != '=' || depth > own:
-		case i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>'):
+		if r.code[i] != '=' {
+			continue
+		}
+		if i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>') {
 			i++ // a == b, a => b
-		case r.code[i-1] == '!' || r.code[i-1] == '=' || (r.code[i-1] == '<' || r.code[i-1] == '>') && r.code[i-2] != r.code[i-1]:
-			// a != b, a <= b, but not a <<= b
-		case depth < own:
-			// (a, b) = c sets what is in the brackets, if (a) b = c does not.
-			if left := strings.TrimRight(r.code[end:i], " \t\r"); left == "" || strings.HasSuffix(left, ")") || strings.HasSuffix(left, "]") {
-				return true
-			}
-		case !commas || own == 0 && manyAtOnce[r.lang]: // f(a, b = c) sets another one
+			continue
+		}
+		if last := r.code[i-1]; last == '!' || last == '=' || (last == '<' || last == '>') && r.code[i-2] != last {
+			continue // a != b, a <= b, but not a <<= b
+		}
+		if depth == 0 || !named || strings.IndexByte("+-*/%&|^<>@:", r.code[i-1]) >= 0 {
 			return true
 		}
 	}
