@@ -37,3 +37,16 @@ func TestEnvironmentByName(t *testing.T) {
 		})
 	}
 }
+
+// One flow is reported for a call: the command's, whatever the variables are called.
+func TestCommandBeforeEnvironment(t *testing.T) {
+	for _, names := range [][2]string{{"a", "z"}, {"z", "a"}} {
+		env, command := names[0], names[1]
+		src := "import os\nimport subprocess\nfrom flask import request\n\ndef f():\n    " + env + " = os.environ.copy()\n    " + command +
+			" = request.args[\"c\"]\n    subprocess.run(" + command + ", shell=True, env=" + env + ")\n"
+		flows := analyzeFile(t, lexctx.LangPython, src)
+		if len(flows) != 1 || flows[0].SourceVar != command {
+			t.Errorf("flows %+v, want one from %s\n%s", flows, command, src)
+		}
+	}
+}

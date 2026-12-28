@@ -387,3 +387,18 @@ func TestManyServers(t *testing.T) {
 		t.Errorf("routes %+v, want one", a.Routes())
 	}
 }
+
+// Many calls of a function with as many routes: what is there already isn't kept again.
+func TestManyCallsWithManyRoutes(t *testing.T) {
+	const n = 200
+	var routes strings.Builder
+	for i := range n {
+		fmt.Fprintf(&routes, "\thttp.HandleFunc(\"/r%d\", nil)\n", i)
+	}
+	src := "package a\n\nimport \"net/http\"\n\nfunc add(name string) {\n" + routes.String() + "}\n\nfunc main() {\n" + strings.Repeat("\tadd(\"x\")\n", n) + "\thttp.ListenAndServe(\":80\", nil)\n}\n"
+	ix := newGoIndex([]*goFile{newGoFile("a/a.go", []byte(src))})
+	ix.run()
+	if len(ix.recs) > 2*n {
+		t.Errorf("%d registrations kept for %d routes", len(ix.recs), n)
+	}
+}

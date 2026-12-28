@@ -234,6 +234,9 @@ func copyRoles(src map[string]string) map[string]string {
 //     renamed through an unrecognized wrapper is missed.
 type StructuralEngine struct {
 	cat *taint.Catalog
+	// bound are the names of catalog functions that the function at hand uses for a value of
+	// its own (see function_names.go).
+	bound map[string]bool
 }
 
 // NewStructuralEngine returns the engine backed by cat, or the embedded default
@@ -385,6 +388,7 @@ func (e *StructuralEngine) forwardPass(
 	seed map[string]taintInfo,
 	summaries map[string]*funcSummary,
 ) passResult {
+	e = e.within(lang, unit)
 	tainted := map[string]taintInfo{}
 	for k, v := range seed {
 		tainted[k] = cloneTaintInfo(v)
@@ -1479,7 +1483,7 @@ func (e *StructuralEngine) resolveSource(lang string, st *taint.Statement) (tain
 		}
 	}
 	for _, chain := range st.Chains {
-		if s, ok := e.sourceForChain(lang, chain); ok {
+		if s, ok := e.sourceRead(lang, chain); ok {
 			return s, true
 		}
 	}
@@ -1773,13 +1777,13 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 	}
 	// Attribute-source used directly (req.query, request.args).
 	for _, ch := range dottedChains(code) {
-		if s, ok := e.sourceForChain(lang, ch); ok {
+		if s, ok := e.sourceRead(lang, ch); ok {
 			return s, map[taint.VulnClass]bool{}, true
 		}
 	}
 	// Bare-identifier source (PHP superglobal read: _GET['c']).
 	for _, id := range freeIdentifiers(langPython, code) {
-		if s, ok := e.sourceForChain(lang, id); ok {
+		if s, ok := e.sourceRead(lang, id); ok {
 			return s, map[taint.VulnClass]bool{}, true
 		}
 	}
@@ -1845,12 +1849,12 @@ func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint
 	// Attribute-source and bare-identifier reads outside the calls: chains
 	// inside a call were already visited on the call's path, with its wrapping.
 	for _, ch := range dottedChains(rest) {
-		if s, ok := e.sourceForChain(lang, ch); ok {
+		if s, ok := e.sourceRead(lang, ch); ok {
 			visit(s, map[taint.VulnClass]bool{})
 		}
 	}
 	for _, id := range freeIdentifiers(langPython, rest) {
-		if s, ok := e.sourceForChain(lang, id); ok {
+		if s, ok := e.sourceRead(lang, id); ok {
 			visit(s, map[taint.VulnClass]bool{})
 		}
 	}

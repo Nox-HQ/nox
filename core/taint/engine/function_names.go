@@ -1,0 +1,45 @@
+package engine
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/taint"
+)
+
+// functionNames are the catalog's functions whose name programs also give to values, by
+// language, with the modules that hold the function. JavaScript's fetch isn't one: a
+// parameter called fetch is nearly always the function.
+var functionNames = map[string]map[string][]string{
+	"python": {"input": {"builtins", "__builtins__", "six.moves"}},
+}
+
+// within is the engine for one function: it knows which function names stand for a value there.
+func (e *StructuralEngine) within(lang string, u *taint.Unit) *StructuralEngine {
+	bound := map[string]bool{}
+	for name := range functionNames[lang] {
+		sets := func(st taint.Statement) bool { return st.Assigns == name }
+		if slices.Contains(u.Params, name) || slices.ContainsFunc(u.Stmts, sets) {
+			bound[name] = true
+		}
+	}
+	if len(bound) == 0 {
+		return e
+	}
+	return &StructuralEngine{cat: e.cat, bound: bound}
+}
+
+// sourceRead is sourceForChain for a name that is read, not called. A function's name is a
+// source then only where it means the function: map(input, …), but not a parameter called
+// input and not node.input.
+func (e *StructuralEngine) sourceRead(lang, chain string) (taint.Source, bool) {
+	s, ok := e.sourceForChain(lang, chain)
+	holders, function := functionNames[lang][s.Call]
+	if !ok || !function {
+		return s, ok
+	}
+	if chain == s.Call {
+		return s, !e.bound[s.Call]
+	}
+	return s, slices.Contains(holders, strings.TrimSuffix(chain, "."+s.Call))
+}
