@@ -28,7 +28,9 @@ var (
 	// setsWord follows a name that gets a value there.
 	setsWord = regexp.MustCompile(`^\s*(?::\s*[\w.<>\[\]?]+\s*)?[:+]?=(?:[^=>]|$)`)
 	// readBehind stands behind a name that is read.
-	readBehind = regexp.MustCompile(`^\s*(?:\+=?|%|\.\.|<>|[),;]|$|\n)`)
+	readBehind = regexp.MustCompile(`^\s*(?:\+=?|%|\.\.|<>|[),;]|$|\n|[!=]==?|(?:&&|\|\|)(?:[^=]|$)|\{|:\s*(?:\n|$))|^\s+(?:and|or|is|in|not|then)\b`)
+	// workedOn stands behind a value in brackets of its own: (url + path).
+	workedOn   = regexp.MustCompile(`^\s*(?:\+|%|\.\.|[!=]=)`)
 	memberCall = regexp.MustCompile(`^\s*\??\.\s*(?:searchParams\s*\.\s*)?\w+\s*(?:[(),;+]|$|\n)`)
 	// begins and opens tell a list of parameters from one of arguments.
 	beginsFunction = regexp.MustCompile(`\b(?:function|def|func|fun|fn|sub|lambda|catch|for|foreach)\b[^()\n]*$`)
@@ -36,7 +38,19 @@ var (
 )
 
 // readWord are the words before a name that is read.
-var readWord = map[string]bool{"return": true, "await": true, "yield": true}
+var readWord = map[string]bool{"return": true, "await": true, "yield": true, "if": true, "elif": true, "elsif": true, "while": true, "unless": true, "and": true, "or": true, "not": true}
+
+// conditionWord stands before brackets that only hold a condition, noCall before others that
+// are no call: `with f() as (a, b)`.
+var (
+	conditionWord = map[string]bool{"if": true, "elif": true, "elsif": true, "elseif": true, "while": true, "unless": true, "switch": true}
+	noCall        = map[string]bool{"as": true, "for": true, "async": true, "var": true, "let": true, "const": true, "val": true, "else": true, "in": true, "and": true, "or": true, "not": true}
+)
+
+// lastWord is the word that code ends in.
+func lastWord(code string) string {
+	return code[strings.LastIndexFunc(code, func(r rune) bool { return !isIdentRune(r) })+1:]
+}
 
 func isIdentRune(r rune) bool { return r < 128 && isIdentByte(byte(r)) }
 
@@ -132,12 +146,12 @@ func (w *wordUses) reads(before, behind string, at int) bool {
 		return false
 	}
 	switch end := last[len(last)-1]; {
-	case strings.IndexByte("(,+=.", end) >= 0:
+	case strings.IndexByte("(,+=.!", end) >= 0, strings.HasSuffix(last, "&&"), strings.HasSuffix(last, "||"):
 	case end == ':':
 		if label := strings.TrimRight(last[:len(last)-1], " \t"); !labels[w.lang] || label == "" || !isIdentByte(label[len(label)-1]) {
 			return false
 		}
-	case !isIdentByte(end) || len(last) == len(before) || !readWord[last[strings.LastIndexFunc(last, func(r rune) bool { return !isIdentRune(r) })+1:]]:
+	case !isIdentByte(end) || len(last) == len(before) || !readWord[lastWord(last)]:
 		return false
 	}
 	if !readBehind.MatchString(behind) && (!fixedTexts[w.lang] || !memberCall.MatchString(behind)) {
@@ -176,6 +190,15 @@ func (w *wordUses) isArgument(at int) bool {
 	open := w.open(at)
 	if open < 0 || w.code[open] != '(' || beginsFunction.MatchString(w.code[max(0, open-80):open]) {
 		return false
+	}
+	callee := strings.TrimRight(w.code[max(0, open-80):open], " \t")
+	word := lastWord(callee)
+	switch {
+	case conditionWord[word]:
+		return true
+	case noCall[word], callee == "", word == "" && strings.IndexByte(")]>!?", callee[len(callee)-1]) < 0:
+		// Brackets around an expression, or around names that get values.
+		return w.code[open+1:at] == "" && workedOn.MatchString(w.code[at+len(anyWord.FindString(w.code[at:])):])
 	}
 	end := matchParen(w.code[open:min(len(w.code), open+4000)], 0)
 	return end >= 0 && !opensFunction.MatchString(w.code[open+end+1:min(len(w.code), open+end+81)])
