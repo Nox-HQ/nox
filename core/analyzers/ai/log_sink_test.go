@@ -119,6 +119,13 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-007", "a.py", "log.info(\n    \"%s\",\n    user_api_key_dict.user_id,\n    list(user_api_key_dict.models),\n)", false},
 		{"AI-007", "a.py", "log.debug(\n    \"Base: %s, Api Key:%s\", api_base, _api_key\n)\nopenai_api_key = 1", true},
 
+		// The prompt of a terminal is a question to a person.
+		{"AI-006", "a.py", "answer = input(prompt)\nlogger.debug(\n    \"default %s for:\\n%s\",\n    default, prompt)", false},
+		{"AI-006", "a.py", "def ask(prompt, force_interactive):\n    logger.debug(\n        \"asked %s\",\n        prompt)", false},
+		{"AI-006", "a.py", "from openai import OpenAI\nprompt = input('> ')\nlogger.debug(\n    \"asked %s\",\n    prompt)", true},
+		{"AI-006", "chatbot.py", "prompt = input('> ')\nlogger.debug(\n    \"asked %s\",\n    prompt)", true},
+		{"AI-007", "a.py", "key = input('> ')\nprint(\n    openai_api_key,\n)", true},
+
 		// A text put together in memory.
 		{"AI-006", "a.go", `fmt.Fprintf(&b, "prompt %s", c.Text)`, false},
 		{"AI-006", "a.go", `fmt.Fprintln(buf, "prompt", c.Text)`, false},

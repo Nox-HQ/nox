@@ -30,12 +30,16 @@ var (
 		`[A-Za-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
 	// agentWordRe is what a file says that has to do with a model: general words, for no
 	// list of products is ever complete. One too many only keeps a finding.
-	agentWordRe = regexp.MustCompile(`(?i)agent|model|llm|gpt|llama|prompt|completion|assistant|chat|claude|gemini|openai|anthropic|mistral|bedrock|langchain|langgraph|crewai|autogen|` +
-		`semantic_kernel|dspy|mcp|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
+	agentWordRe = regexp.MustCompile(`(?i)prompt|completion|` + modelWords)
+	modelWordRe = regexp.MustCompile(`(?i)` + modelWords)
 	// userAgentRe is the HTTP header, no agent.
 	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]agent`)
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
 )
+
+// modelWords are those of agentWordRe that never mean a question to a person.
+const modelWords = `agent|model|llm|gpt|llama|assistant|chat|claude|gemini|openai|anthropic|mistral|bedrock|langchain|langgraph|crewai|autogen|` +
+	`semantic_kernel|dspy|mcp|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`
 
 // fileNamesAgent reports whether the file, or its path, names an agent, a model
 // or a tool schema.
