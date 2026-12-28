@@ -3,6 +3,7 @@ package engine
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nox-hq/nox/core/taint"
 )
@@ -723,7 +724,11 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		returns++
 		var found *taintInfo
 		if src, ok := e.resolveSource(lang, st); ok {
-			found = &taintInfo{src: src, srcLine: st.Line, cleared: map[taint.VulnClass]bool{}}
+			cleared := map[taint.VulnClass]bool{}
+			if e.onlyWrapped(lang, st.Returned) {
+				maps.Copy(cleared, e.bindingCleared(lang, st.Returned))
+			}
+			found = &taintInfo{src: src, srcLine: st.Line, cleared: cleared}
 		} else {
 			for _, rv := range sortedReads(st.Returns) {
 				if ti, ok := res.state[rv]; ok && ti.src.Kind != SourceParameter {
@@ -738,6 +743,9 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		}
 		if first == nil {
 			first = found
+		} else {
+			merged := weakMerge(*first, *found) // one return with the raw value is enough
+			first = &merged
 		}
 	}
 	if returns == 0 {
@@ -747,6 +755,40 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		first.srcFile = u.FilePath
 	}
 	return first
+}
+
+// onlyWrapped reports an expression that is one source with nothing but calls of one argument
+// around it: str(int(request.args["a"])). Whatever stands beside a source could be raw, so a
+// return with more in it counts as raw.
+func (e *StructuralEngine) onlyWrapped(lang, code string) bool {
+	for {
+		code = strings.TrimSpace(code)
+		at := 0
+		for at < len(code) && (isIdentPart(code[at]) || code[at] == '.') {
+			at++
+		}
+		switch {
+		case at == 0:
+			return false
+		case at == len(code):
+			return true
+		case code[at] == '[': // the key is a literal, blanked here
+			return strings.TrimSpace(code[at+1:]) == "]"
+		case code[at] != '(':
+			return false
+		}
+		args, end := balancedArgs(code, at)
+		if end != len(code) {
+			return false
+		}
+		if _, ok := e.sourceForChain(lang, code[:at]); ok {
+			return true
+		}
+		if len(splitTopLevelArgs(args)) != 1 {
+			return false
+		}
+		code = args
+	}
 }
 
 // mayReturnASource reports whether u has a return, and every return either

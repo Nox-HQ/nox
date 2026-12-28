@@ -452,7 +452,8 @@ func (e *StructuralEngine) forwardPass(
 			// into the sink's argument shape as a synthetic tainted operand, so the
 			// gating and class-precise sanitizer clearing below apply uniformly (a
 			// wrapped source like os.system(shlex.quote(source())) stays suppressed).
-			inline := e.inlineSourceOperands(lang, info, st.Line)
+			info = atItsPlace(lang, &sink, info)
+			inline := e.inlineSourceOperands(lang, info, st.Line, summaries)
 			if len(inline) > 0 {
 				info = withInlineOperands(info, inline)
 				hasInfo = true
@@ -848,14 +849,14 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 		if sum == nil || len(sum.sinksArg) == 0 || !call.known {
 			continue
 		}
-		flows, ways := e.argumentFlows(lang, unit, st, tainted, sum, call.args)
+		flows, ways := e.argumentFlows(lang, unit, st, tainted, summaries, sum, call.args)
 		out, chains = append(out, flows...), append(chains, ways...)
 	}
 	return out, chains
 }
 
 // argumentFlows are the flows through one call of a helper.
-func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, sum *funcSummary, call taint.SinkArgInfo) ([]taint.Flow, []*sinkWay) {
+func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary, sum *funcSummary, call taint.SinkArgInfo) ([]taint.Flow, []*sinkWay) {
 	var out []taint.Flow
 	var chains []*sinkWay
 	for _, info := range byParameter(lang, call, sum) {
@@ -864,7 +865,7 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 			if !has {
 				continue
 			}
-			for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line) {
+			for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line, summaries) {
 				// One flow per sink the parameter reaches: a helper that
 				// logs its argument and then runs it in a shell is two
 				// defects, and stopping at the first sink in the summary
@@ -1153,7 +1154,7 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 				if !sum.returnsTaintedIf[argIdx] {
 					continue
 				}
-				for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line) {
+				for _, op := range e.argOperands(lang, info, argIdx, tainted, st.Line, summaries) {
 					ti := cloneTaintInfo(op.ti)
 					for c, val := range sum.sanitizesClass[argIdx] {
 						ti.cleared[c] = val
@@ -1624,7 +1625,7 @@ func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) []taint.
 // handler that calls a helper with req.query.id / $_GET['c'] inline). The inline
 // source carries the sanitizer classes cleared by any sanitizer wrapping it at the
 // call site. Order is deterministic: extractor slot order, then the inline source.
-func (e *StructuralEngine) argOperands(lang string, info taint.SinkArgInfo, argIdx int, tainted map[string]taintInfo, srcLine int) []argOperand {
+func (e *StructuralEngine) argOperands(lang string, info taint.SinkArgInfo, argIdx int, tainted map[string]taintInfo, srcLine int, summaries map[string]*funcSummary) []argOperand {
 	var out []argOperand
 	if argIdx < len(info.PositionalVars) {
 		for _, v := range info.PositionalVars[argIdx] {
@@ -1634,8 +1635,8 @@ func (e *StructuralEngine) argOperands(lang string, info taint.SinkArgInfo, argI
 		}
 	}
 	if argIdx < len(info.PositionalArgs) {
-		if src, cleared, ok := e.scanInlineSource(lang, info.PositionalArgs[argIdx]); ok {
-			out = append(out, argOperand{ti: taintInfo{src: src, srcLine: srcLine, cleared: cleared}, sourceVar: ""})
+		if ti, ok := e.outsideIn(lang, info.PositionalArgs[argIdx], srcLine, summaries); ok {
+			out = append(out, argOperand{ti: ti, sourceVar: ""})
 		}
 	}
 	return out
@@ -1652,28 +1653,97 @@ func inlineOperandName(i int) string { return "\x00inline" + strconv.Itoa(i) }
 // classes cleared by any sanitizer wrapping the source at the call site (so a
 // wrapped source — os.system(shlex.quote(source())) — is correctly suppressed).
 // srcLine is the statement's line (source and sink coincide for an inline flow).
-func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgInfo, srcLine int) map[string]inlineOperand {
-	if len(info.PositionalArgs) == 0 {
-		return nil
-	}
+func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgInfo, srcLine int, summaries map[string]*funcSummary) map[string]inlineOperand {
 	var out map[string]inlineOperand
-	for slot, argText := range info.PositionalArgs {
-		src, cleared, ok := e.scanInlineSource(lang, argText)
-		if !ok {
-			continue
-		}
+	add := func(slot int, argText string, ti taintInfo) {
 		if out == nil {
 			out = map[string]inlineOperand{}
 		}
 		name := inlineOperandName(slot)
-		out[name] = inlineOperand{
-			name:   name,
-			slot:   slot,
-			vector: strings.HasPrefix(strings.TrimSpace(argText), "["),
-			info:   taintInfo{src: src, srcLine: srcLine, cleared: cleared, whole: isWholeExpr(lang, argText)},
+		out[name] = inlineOperand{name: name, slot: slot, vector: strings.HasPrefix(strings.TrimSpace(argText), "["), info: ti}
+	}
+	for slot, argText := range info.PositionalArgs {
+		if ti, ok := e.outsideIn(lang, argText, srcLine, summaries); ok {
+			add(slot, argText, ti)
+		}
+	}
+	if len(info.PositionalArgs) == 0 { // Go
+		for slot, argText := range info.ArgTexts {
+			if ti, ok := returnedInto(argText, summaries); ok {
+				add(slot, argText, ti)
+			}
 		}
 	}
 	return out
+}
+
+// outsideIn is the value from outside that stands in an argument itself: a source, or what a
+// function returns there.
+func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[string]*funcSummary) (taintInfo, bool) {
+	returned, found := returnedInto(code, summaries)
+	src, cleared, ok := e.scanInlineSource(lang, code)
+	if !ok {
+		return returned, found
+	}
+	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
+	if found {
+		ti = weakMerge(ti, returned)
+	}
+	return ti, true
+}
+
+// returnedInto is the value from outside that a function of the project returns right into
+// an argument: execute(query()), also as a part of a text (#1584).
+func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bool) {
+	if len(summaries) == 0 || !strings.Contains(code, "(") {
+		return taintInfo{}, false
+	}
+	var out taintInfo
+	found := false
+	for _, c := range topLevelCalls(code) {
+		var ti taintInfo
+		ok := false
+		if sum := resolveLocalCallee(c.callee, summaries); sum != nil {
+			if ok = sum.returnsSource != nil; ok {
+				ti = cloneTaintInfo(*sum.returnsSource)
+				ti.via = append([]string{sum.name}, ti.via...)
+			}
+		} else if handingOnCalls[c.callee[strings.LastIndex(c.callee, ".")+1:]] {
+			ti, ok = returnedInto(c.codeArgs, summaries)
+		}
+		if ok && found {
+			out = weakMerge(out, ti)
+		} else if ok {
+			out, found = ti, true
+		}
+	}
+	return out, found
+}
+
+// atItsPlace puts the value that matters to its place among the arguments, if a Python call
+// gives it by name: execute(operation=q) is execute(q).
+func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.SinkArgInfo {
+	slot := sinkValueSlot[sink.Call]
+	if lang != "python" || len(info.KeywordArgs) == 0 || len(info.PositionalArgs) != slot {
+		return info
+	}
+	for _, name := range sinkValueKeyword[sink.Call] {
+		value, given := info.KeywordArgs[name]
+		if !given {
+			continue
+		}
+		info.PositionalArgs = append(slices.Clone(info.PositionalArgs), value)
+		info.PositionalVars = append(slices.Clone(info.PositionalVars), info.KeywordVars[name])
+		info.ArgCount = slot + len(info.KeywordArgs) // what else has a name stands behind it
+		if slot == 0 {
+			info.FirstArgTainted = len(info.KeywordVars[name]) > 0
+		}
+		info.KeywordArgs, info.KeywordVars = maps.Clone(info.KeywordArgs), maps.Clone(info.KeywordVars)
+		delete(info.KeywordArgs, name)
+		delete(info.KeywordVars, name)
+		return info
+	}
+	return info
 }
 
 // withInlineOperands returns a copy of info augmented with the inline source
@@ -2615,6 +2685,7 @@ var sinkValueSlot = map[string]int{
 	"requests.delete": 0, "requests.head": 0, "requests.options": 0,
 	"requests.request": 1, "urllib.request.urlopen": 0, "urlopen": 0,
 	"httpx.get": 0, "httpx.post": 0, "httpx.put": 0, "httpx.delete": 0, "httpx.request": 1,
+	"httpx.patch": 0, "httpx.head": 0, "aiohttp.ClientSession.get": 0,
 	// JavaScript
 	"needle.get": 0, "needle.post": 0, "needle.put": 0, "needle.patch": 0, "needle.delete": 0, "needle.head": 0,
 	"fetch": 0, "axios.get": 0, "axios.post": 0, "axios.put": 0, "axios.patch": 0, "axios.delete": 0, "axios.head": 0,
@@ -2637,7 +2708,12 @@ var sinkValueKeyword = map[string][]string{
 	"httpx.delete": {"url"}, "httpx.head": {"url"}, "httpx.request": {"url"},
 	"urllib.request.urlopen": {"url"}, "urlopen": {"url"}, "aiohttp.ClientSession.get": {"url"},
 	"axios": {"url", "baseURL"}, "axios.request": {"url", "baseURL"},
+	// The text of a query: PEP 249, psycopg, Django, SQLAlchemy.
+	"cursor.execute": sqlTextNames, "cursor.executemany": sqlTextNames, "connection.execute": sqlTextNames,
+	"db.execute": sqlTextNames, "session.execute": sqlTextNames, "sqlalchemy.text": {"text"},
 }
+
+var sqlTextNames = []string{"operation", "query", "sql", "statement"}
 
 // besidePath are the named arguments of a call that sends a file which don't choose
 // the file: the name offered for the download, its type and how it is shown, in Flask's
