@@ -258,3 +258,11 @@ func TestOptionsInNestedFunctions(t *testing.T) {
 		return func() { ScanFile("a.js", lexctx.LangJavaScript, src) }
 	})
 }
+
+// Many settings in blocks within blocks take no longer than their length.
+func TestOptionsSetInNestedBlocks(t *testing.T) {
+	testenv.Linear(t, 2500, func(n int) func() {
+		src := []byte("// shell\nfunction f(options) {}\n" + strings.Repeat("{", n) + strings.Repeat("options = 1;", 8*n) + strings.Repeat("}", n) + "\nspawn(c, [], options);\n")
+		return func() { ScanFile("a.js", lexctx.LangJavaScript, src) }
+	})
+}

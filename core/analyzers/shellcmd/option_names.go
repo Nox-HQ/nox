@@ -206,6 +206,9 @@ func (o *optionNames) setsIn(fn int32, name string) *nameSets {
 		set = append(set, u)
 	}
 	for _, u := range set {
+		if o.left < 0 {
+			break
+		}
 		if o.isHidden(u, fn, hidden) {
 			continue
 		}
