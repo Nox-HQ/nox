@@ -42,6 +42,9 @@ func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
 		if n := countRule(t, "merged-list.yaml", strings.Replace(hpa(metric), "kind: HorizontalPodAutoscaler", "<<: [{x: 1}, {kind: HorizontalPodAutoscaler}]", 1), id); n != 1 {
 			t.Errorf("%s fired %d times on a kind merged from a list, want 1", id, n)
 		}
+		if n := countRule(t, "merged-twice.yaml", strings.Replace(hpa(metric), "kind: HorizontalPodAutoscaler", "<<: {<<: {kind: HorizontalPodAutoscaler}}", 1), id); n != 1 {
+			t.Errorf("%s fired %d times on a kind merged twice, want 1", id, n)
+		}
 		list := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec:\n      metrics:\n        - type: " + metric + "\n"
 		if n := countRule(t, "list.yaml", list, id); n != 1 {
 			t.Errorf("%s fired %d times on an autoscaler in a list, want 1", id, n)

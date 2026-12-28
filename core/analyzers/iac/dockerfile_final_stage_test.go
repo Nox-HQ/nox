@@ -42,6 +42,8 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 			"FROM base${DEBUG:+-debug}\nRUN true\n", 0},
 		{"a word for an ARG the build sets", "FROM alpine:3.19 AS base\n" + all + "FROM alpine:3.19 AS base-arch\nRUN true\n" +
 			"FROM base${TARGETARCH:+-arch}\nRUN true\n", 7},
+		{"a heredoc that ends in an unusual word", "FROM alpine:3.19 AS base\n" + all + "FROM base\nCOPY <<'END:FILE' /f\nFROM alpine:3.19\nEND:FILE\n", 0},
+		{"a comment inside a FROM", "FROM alpine:3.19 AS \\\n# the tools\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 0},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +
 			"FROM ${BASE:-base-$TARGETARCH}\nRUN true\n", 0},

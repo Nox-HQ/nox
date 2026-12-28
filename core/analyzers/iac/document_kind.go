@@ -710,26 +710,28 @@ var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind[
 // isAutoscaler reports whether n is a mapping of that kind, its own or one that a
 // merge key (<<) brings in.
 func isAutoscaler(n *yaml.Node) bool {
-	if n == nil || n.Kind != yaml.MappingNode {
-		return false
+	return scalar(kindOf(n, map[*yaml.Node]bool{})) == "HorizontalPodAutoscaler"
+}
+
+// kindOf is the kind of a mapping: its own, or the first one that what it merges has.
+func kindOf(n *yaml.Node, read map[*yaml.Node]bool) *yaml.Node {
+	if n = unaliased(n); n == nil || n.Kind != yaml.MappingNode || read[n] {
+		return nil
 	}
+	read[n] = true
 	if kind := mappingValue(n, "kind"); kind != nil {
-		return scalar(kind) == "HorizontalPodAutoscaler"
+		return kind
 	}
 	merged := unaliased(mappingValue(n, "<<"))
-	if merged == nil {
-		return false
+	if merged == nil || merged.Kind != yaml.SequenceNode {
+		return kindOf(merged, read)
 	}
-	from := []*yaml.Node{merged}
-	if merged.Kind == yaml.SequenceNode {
-		from = merged.Content
-	}
-	for _, m := range from { // the first that has a kind decides
-		if kind := mappingValue(unaliased(m), "kind"); kind != nil {
-			return scalar(kind) == "HorizontalPodAutoscaler"
+	for _, m := range merged.Content {
+		if kind := kindOf(m, read); kind != nil {
+			return kind
 		}
 	}
-	return false
+	return nil
 }
 
 func unaliased(n *yaml.Node) *yaml.Node {

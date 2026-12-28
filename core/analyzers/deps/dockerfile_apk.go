@@ -92,7 +92,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 	case "add":
 		named := len(specs) == 0
 		for _, s := range specs {
-			asked := askedPackage{name: askedName(s.text), run: st.run}
+			asked := askedPackage{name: askedName(s.text), seq: seq}
 			if s.splits {
 				asked.name = "" // more names can come out of it
 			}
@@ -161,7 +161,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
 			exactly := q.Name + "=" + q.Version
 			if unchanged && slices.Contains(steps.upgraded, run) || slices.Contains(p.Depends, exactly) ||
-				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, run) {
+				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, by[j].seq) {
 				by[i] = by[j]
 				break
 			}
@@ -194,11 +194,12 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 	return out
 }
 
-// askedPackage is a name an apk add gives, "" where nox can't read it, and its RUN.
-// held is a constraint that can keep or bring back an older version: =, ~ and <.
+// askedPackage is a name an apk add gives, "" where nox can't read it, and which
+// command of the stage that is. held is a constraint that can keep or bring back an
+// older version: =, ~ and <.
 type askedPackage struct {
 	name string
-	run  int
+	seq  int
 	held bool
 }
 
@@ -207,7 +208,7 @@ func (st stageSteps) holdsApk(name string) bool {
 	return slices.ContainsFunc(st.apkNames, func(p askedPackage) bool { return p.held && p.name == name })
 }
 
-// askedNames are the names packages are kept for, with the first RUN that gives them:
+// askedNames are the names packages are kept for, with the first command that gives them:
 // those an apk add of the stage names, and from the start those in the image's world
 // file and those another installed package depends on.
 type askedNames map[string]int
@@ -217,10 +218,10 @@ func askedFor(contents image.Contents, steps stageSteps) askedNames {
 	const fromTheStart = -1
 	for _, p := range steps.apkNames {
 		if p.held || p.name == "" {
-			p.run = fromTheStart
+			p.seq = fromTheStart
 		}
-		if run, ok := asked[p.name]; !ok || p.run < run {
-			asked[p.name] = p.run
+		if seq, ok := asked[p.name]; !ok || p.seq < seq {
+			asked[p.name] = p.seq
 		}
 	}
 	for _, spec := range contents.ApkWorld {
@@ -244,14 +245,14 @@ func askedName(spec string) string {
 	return apkName.FindString(name)
 }
 
-// onlyWith reports whether nothing but its install_if keeps p when that RUN is done:
+// onlyWith reports whether nothing but its install_if keeps p when that command is done:
 // alpine's ssl_client comes with busybox, and apk puts the matching one in its place
 // when busybox moves (#1539). Tried with apk on alpine 3.25: it moves, and stays behind
 // once it is in the world file. What asks for it later finds it moved.
-func (asked askedNames) onlyWith(p image.APKPackage, run int) bool {
+func (asked askedNames) onlyWith(p image.APKPackage, seq int) bool {
 	given := func(name string) bool {
 		first, ok := asked[bareName(name)]
-		return ok && first <= run
+		return ok && first <= seq
 	}
 	return !given("") && !given(p.Name) && !slices.ContainsFunc(p.Provides, given)
 }

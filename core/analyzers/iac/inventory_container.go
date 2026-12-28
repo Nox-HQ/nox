@@ -131,7 +131,7 @@ type logicalLine struct {
 
 // heredocRe matches the opening of a heredoc in a RUN, COPY or ADD, whose lines
 // are text and hold no instruction.
-var heredocRe = regexp.MustCompile(`^\d*<<(-?)(?:"(\w[\w.-]*)"|'(\w[\w.-]*)'|(\w[\w.-]*))`)
+var heredocRe = regexp.MustCompile(`^\d*<<(-?)(?:"([^"]+)"|'([^']+)'|([^\s"'<>|&;()]+))`)
 
 // heredocs is the words that close the heredocs an instruction opens, in order;
 // a tab in front of one means that tabs before it do not count. A `<<` inside
@@ -230,7 +230,7 @@ func logicalLines(src string) []logicalLine {
 	bodies := heredocLines{raw: raw}
 	for i := 0; i < len(raw); i++ {
 		trimmed := strings.TrimSpace(raw[i])
-		if buf.Len() == 0 && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
+		if strings.HasPrefix(trimmed, "#") || trimmed == "" && buf.Len() == 0 { // a comment doesn't end an instruction
 			continue
 		}
 		if buf.Len() == 0 {
