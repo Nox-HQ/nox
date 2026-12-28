@@ -125,6 +125,9 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	return fixed
 }
 
+// manyAtOnce are the languages in which a, b = c, d sets both.
+var manyAtOnce = map[lexctx.Lang]bool{lexctx.LangPython: true, lexctx.LangRuby: true, lexctx.LangGo: true}
+
 // maxStatement is how much of a statement is read on either side of a column.
 const maxStatement = 400
 
@@ -142,8 +145,7 @@ func (r *rowReader) setsLater(from, end int) bool {
 		return true
 	}
 	condition := r.lang == lexctx.LangPython && pyCondition.MatchString(before[first:])
-	named := r.lang == lexctx.LangPython || r.lang == lexctx.LangKotlin // f(a, b = c) sets nothing
-	depth := 0
+	depth, commas := 0, false
 	step := func(b byte) {
 		switch b {
 		case '(', '[':
@@ -154,26 +156,32 @@ func (r *rowReader) setsLater(from, end int) bool {
 	}
 	for i := first; i < len(before); i++ {
 		step(before[i])
+		condition = condition && (before[i] != ':' || depth > 0) // behind it, it is over
 	}
+	own := depth // how many brackets the column stands in
 	for i := end; i < len(r.code) && r.code[i] != '\n' && r.code[i] != ';'; i++ {
 		if i-end > maxStatement {
 			return true
 		}
 		step(r.code[i])
-		if r.code[i] == ':' && depth == 0 && condition {
+		switch {
+		case r.code[i] == ':' && depth == 0 && condition:
 			return false
-		}
-		if r.code[i] != '=' || depth > 0 && named {
-			continue
-		}
-		if i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>') {
+		case r.code[i] == ',':
+			commas = commas || depth <= own
+		case r.code[i] != '=' || depth > own:
+		case i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>'):
 			i++ // a == b, a => b
-			continue
+		case r.code[i-1] == '!' || r.code[i-1] == '=' || (r.code[i-1] == '<' || r.code[i-1] == '>') && r.code[i-2] != r.code[i-1]:
+			// a != b, a <= b, but not a <<= b
+		case depth < own:
+			// (a, b) = c sets what is in the brackets, if (a) b = c does not.
+			if left := strings.TrimRight(r.code[end:i], " \t\r"); left == "" || strings.HasSuffix(left, ")") || strings.HasSuffix(left, "]") {
+				return true
+			}
+		case !commas || own == 0 && manyAtOnce[r.lang]: // f(a, b = c) sets another one
+			return true
 		}
-		if last := r.code[i-1]; last == '!' || last == '=' || (last == '<' || last == '>') && r.code[i-2] != last {
-			continue // a != b, a <= b, but not a <<= b
-		}
-		return true
 	}
 	return depth != 0
 }

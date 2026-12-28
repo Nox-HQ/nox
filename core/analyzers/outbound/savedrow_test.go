@@ -159,6 +159,14 @@ func TestSetsLater(t *testing.T) {
 		{lexctx.LangJavaScript, "if (row[   ] >= b) {", false},
 		{lexctx.LangPython, "log(row[   ], b=c)", false},
 		{lexctx.LangPython, "row[   ] <<= c", true},
+		{lexctx.LangJavaScript, "log(row[   ], cached = c)", false},
+		{lexctx.LangJavaScript, "if (row[   ]) cached = c", false},
+		{lexctx.LangJavaScript, "const a = row[   ], b = c", false},
+		{lexctx.LangPython, "row[   ], b = c, d", true},
+		{lexctx.LangPython, "(row[   ], b) = c, d", true},
+		{lexctx.LangPython, "if n: row[   ]: str = c", true},
+		{lexctx.LangPython, "if row[   ]: n = c", false},
+		{lexctx.LangPython, "if a[1:2] == row[   ]: n = c", false},
 	} {
 		r := &rowReader{lang: tc.lang, text: tc.code, code: tc.code}
 		from := strings.Index(tc.code, "row")
