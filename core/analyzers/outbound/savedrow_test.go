@@ -60,6 +60,8 @@ func TestRequestToASavedRow(t *testing.T) {
 		{"joined by a setting's id", "A.java", java("var p = c.prepareStatement(\"SELECT id, w.url FROM webhook w JOIN delivery d ON d.config_id = w.id\");\n" + rs + read + send), 1},
 		{"joined to the settings", "A.java", java("var p = c.prepareStatement(\"SELECT id, w.url FROM webhook d JOIN x ON x.id = d.id LEFT JOIN settings w ON w.id = d.id\");\n" + rs + read + send), 0},
 		{"python, a comment behind it", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, url FROM hooks\")  # all\n    row = cur.fetchone()  # the latest\n    # sent\n    requests.post(row[1])\n", 1},
+		{"python, cast within a choice", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CASE WHEN 'true'::boolean THEN url ELSE NULL END AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row['url'])\n", 1},
+		{"python, cast again and again", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CAST(CAST('https://example.com/' AS TEXT) AS TEXT)::text::varchar(9) AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row['url'])\n", 0},
 		{"python, a fixed text cast", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CAST('https://example.com/' AS TEXT) AS url, 'https://example.com/'::varchar(9) AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[0])\n    requests.post(row[1])\n", 0},
 		{"python, a column cast", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CAST(url AS TEXT) AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[0])\n", 1},
 		{"a query added to", "A.java", java("String sql = \"SELECT id, url FROM \";\nsql += table;\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 0},

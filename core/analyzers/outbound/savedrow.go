@@ -420,8 +420,10 @@ func selected(sql string) ([]string, bool) {
 
 var (
 	// joinedOn is the condition of a join, which names columns.
-	joinedOn   = regexp.MustCompile(`(?is)\b(?:on\b.*?|using\s*\([^()]*\)\s*)(\bjoin\b|,|$)`)
-	sqlType    = regexp.MustCompile(`(?i)(?:\s+as\s+|::\s*)[a-z_][\w ]*(?:\([\d\s,]*\))?\s*(\)|$)`)
+	joinedOn = regexp.MustCompile(`(?is)\b(?:on\b.*?|using\s*\([^()]*\)\s*)(\bjoin\b|,|$)`)
+	// sqlType is one of SQL's own types. A name that is none may be a column.
+	sqlType = regexp.MustCompile(`(?i)(?:\s+as\s+|::\s*)(?:text|n?varchar2?|n?char|character(?:\s+varying)?|string|citext|int(?:eger|[248])?|bigint|smallint|numeric|decimal|` +
+		`real|float[48]?|double(?:\s+precision)?|bool(?:ean)?|date|time|timestamp(?:tz)?|jsonb?|uuid|bytea|xml|binary|signed|unsigned)\b(?:\s*\([\d\s,]*\))?(?:\[\])?`)
 	sqlLiteral = regexp.MustCompile(`'[^']*'`)
 	sqlWords   = regexp.MustCompile(`(?i)\s+as\s+\S+$|\b(?:null|true|false|case|when|then|else|end|and|or|not|is)\b|\w+\s*\(`)
 	sqlName    = regexp.MustCompile(`[A-Za-z_]`)
@@ -430,13 +432,7 @@ var (
 // fromColumn reports an item that reads a column. 'https://example.com/' AS url doesn't.
 func fromColumn(item string) bool {
 	item = sqlLiteral.ReplaceAllString(item, "")
-	for { // CAST(CAST('x' AS TEXT) AS TEXT) AS url: a type is no column either
-		less := sqlType.ReplaceAllString(item, "$1")
-		if less == item {
-			break
-		}
-		item = less
-	}
+	item = sqlType.ReplaceAllString(item, "") // a type is no column either
 	return sqlName.MatchString(sqlWords.ReplaceAllString(item, ""))
 }
 
