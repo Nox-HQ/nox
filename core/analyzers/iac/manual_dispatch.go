@@ -235,7 +235,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 			}
 		}
 	}
-	if slices.ContainsFunc(labels, selfHostedRe.MatchString) {
+	if slices.ContainsFunc(labels, func(l string) bool { return selfHostedRe.MatchString(comparedTextRe.ReplaceAllString(l, "")) }) {
 		return "runs on a self-hosted runner"
 	}
 	return ""
@@ -249,26 +249,29 @@ var (
 // memberRe is a member by its written name: .name or ['name'].
 const memberRe = `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
 
-// neededOutputs are the texts of the outputs of other jobs that labels read. What a step
-// does with what it is given nox can't read, so where a step makes the output, every text
-// its job is given counts.
+// neededOutputs are the texts of the outputs of other jobs that labels read, through as
+// many jobs as hand them on. What a step does with what it is given nox can't read, so
+// where a step makes the output, every text its job is given counts.
 func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 	var out []string
 	read := map[*yaml.Node]bool{} // each part once
-	for _, label := range labels {
-		for _, m := range neededOutputRe.FindAllStringSubmatch(label, -1) {
+	for todo := labels; len(todo) > 0; {
+		var found []string
+		for _, m := range neededOutputRe.FindAllStringSubmatch(todo[0], -1) {
 			if m[3] != "" { // one only compared is no label
 				continue
 			}
 			j := wf.jobs[m[1]]
 			made := texts(mappingValue(resolved(mappingValue(j, "outputs")), m[2]), read)
-			out = append(out, made...)
+			found = append(found, made...)
 			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
-				out = append(out, texts(mappingValue(j, "steps"), read)...)
-				out = append(out, texts(mappingValue(j, "env"), read)...)
-				out = append(out, texts(wf.env, read)...)
+				found = append(found, texts(mappingValue(j, "steps"), read)...)
+				found = append(found, texts(mappingValue(j, "env"), read)...)
+				found = append(found, texts(wf.env, read)...)
 			}
 		}
+		out = append(out, found...)
+		todo = append(todo[1:len(todo):len(todo)], found...)
 	}
 	return out
 }
@@ -477,6 +480,9 @@ func scalars(n *yaml.Node) []string {
 	}
 	return out
 }
+
+// comparedTextRe is a written text that something is compared with.
+var comparedTextRe = regexp.MustCompile(`(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)`)
 
 // selfHostedRe is the label by itself or as a word of an expression.
 var selfHostedRe = regexp.MustCompile(`(?i)(?:^|[^\w-])self-hosted(?:[^\w-]|$)`)

@@ -112,6 +112,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    env:\n      RUNNER: ${{ inputs.runner }}\n    steps:\n      - id: pick\n        run: echo runner=$RUNNER\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"an input handed on by two steps", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    steps:\n      - id: a\n        run: echo x=${{ inputs.runner }}\n      - id: pick\n        run: echo runner=${{ steps.a.outputs.x }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"an input handed on through two jobs", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ inputs.runner }}\n    steps:\n      - run: x\n  two:\n    needs: one\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ needs.one.outputs.r }}\n    steps:\n      - run: x\n  a:\n    needs: two\n    runs-on: ${{ needs.two.outputs.r }}\n    steps:\n      - run: x\n", true},
+		{"self-hosted is only compared with", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.mode == 'self-hosted' && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"self-hosted is one of the two", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.mode == 'own' && 'self-hosted' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
