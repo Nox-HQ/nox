@@ -40,6 +40,7 @@ func TestUnverifiedTokenReadForItsKeyID(t *testing.T) {
 		{"only whether there is a token", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\treturn err == nil && tok != nil"), true},
 		{"the header of another token of that name", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\tif err != nil {\n\t\ttok := other\n\t\t_ = tok.Header[\"kid\"]\n\t}\n\treturn tok != nil"), true},
 		{"a field that is only written", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\ttok.Header[\"kid\"] = \"default\"\n\treturn err == nil && tok != nil"), true},
+		{"a field that is only written, in brackets", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\t(tok.Header[\"kid\"]) = \"default\"\n\treturn err == nil && tok != nil"), true},
 		{"the whole header", fn(str, "PARSE\treturn keyFor(tok.Header)"), true},
 		{"does not parse", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n_ = tok.Header[\"kid\"]\n", true},
 	} {

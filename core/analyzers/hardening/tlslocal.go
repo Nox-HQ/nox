@@ -137,7 +137,11 @@ func (fn pyFunction) startsStatement(at int) bool {
 	if fn.openBracket(at) >= 0 {
 		return false
 	}
-	line := fn.code[strings.LastIndexByte(fn.code[:at], '\n')+1 : at]
+	start := strings.LastIndexByte(fn.code[:at], '\n') + 1
+	line := fn.code[start:at]
+	if strings.HasSuffix(strings.TrimRight(fn.code[:start], "\r\n"), "\\") {
+		return false // it goes on from the line before
+	}
 	return strings.TrimSpace(line[strings.LastIndexByte(line, ';')+1:]) == ""
 }
 

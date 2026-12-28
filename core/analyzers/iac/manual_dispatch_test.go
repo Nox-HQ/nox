@@ -31,8 +31,10 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"harmful job does not run by hand", dispatch + "  push:\n" + readOnly +
 			"jobs:\n  a:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions: write-all\n" + steps, false},
 
-		{"an environment from a required input", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\npermissions: write-all\n" + job +
+		{"an environment from a required input", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: environment\n        required: true\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
+		{"an environment that whoever starts it can name", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", true},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},

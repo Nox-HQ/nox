@@ -167,7 +167,7 @@ func waitsForNeeds(cond string) bool { return !statusFunctionRe.MatchString(cond
 // hasEnvironment: `environment: name`, or a mapping with a name. An expression can
 // end in an empty text, and then the job has none. It counts with text beside it,
 // when it falls back to a written name (`… || 'staging'`), when it begins with one
-// for a manual start, or when it is an input that is required or a choice between
+// for a manual start, or when it is a required input of type environment or a choice between
 // written names.
 func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	n := resolved(mappingValue(j, "environment"))
@@ -175,6 +175,9 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		n = mappingValue(n, "name")
 	}
 	name := scalar(n)
+	if wf.isFreelyNamed(name) {
+		return false
+	}
 	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
 		input := resolved(mappingValue(wf.inputs, m[1]))
 		return scalar(mappingValue(input, "required")) == "true" ||
@@ -185,6 +188,27 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	}
 	before, _, expression := strings.Cut(name, "${{")
 	return strings.TrimSpace(before) != "" || expression && !strings.HasSuffix(strings.TrimSpace(name), "}}")
+}
+
+// isFreelyNamed reports whether whoever starts the workflow can write any name into the
+// expression. GitHub makes an environment that doesn't exist, without a reviewer.
+func (wf dispatchWorkflow) isFreelyNamed(name string) bool {
+	names := handedOn(inputNameRe, []string{name})
+	if wf.inputs == nil || wf.inputs.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 1; i < len(wf.inputs.Content); i += 2 {
+		if (names[anyName] || names[strings.ToLower(wf.inputs.Content[i-1].Value)]) && isFreeText(resolved(wf.inputs.Content[i])) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFreeText: an input is a text of one's own unless it says otherwise.
+func isFreeText(input *yaml.Node) bool {
+	kind := scalar(mappingValue(input, "type"))
+	return mappingValue(input, "options") == nil && (kind == "" || kind == "string")
 }
 
 var (
@@ -227,7 +251,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 				}
 				input := resolved(inputs.Content[i])
 				options := mappingValue(input, "options")
-				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") {
+				if isFreeText(input) {
 					return "runs on a runner that whoever starts it can name"
 				}
 				labels = append(labels, texts(options, read)...)
@@ -263,7 +287,7 @@ func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 			}
 			j := wf.jobs[s[m[2]:m[3]]]
 			made := texts(mappingValue(resolved(mappingValue(j, "outputs")), s[m[4]:m[5]]), read)
-			todo = append(todo, made...)
+			todo = append(append(todo, made...), matrixValues(j, made)...)
 			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
 				todo = append(todo, texts(mappingValue(j, "steps"), read)...)
 				todo = append(todo, texts(mappingValue(j, "env"), read)...)

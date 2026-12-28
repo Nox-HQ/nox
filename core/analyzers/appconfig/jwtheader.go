@@ -127,7 +127,7 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 		switch v := n.(type) {
 		case *ast.AssignStmt:
 			for _, target := range v.Lhs {
-				written[target] = true
+				written[ast.Unparen(target)] = true
 			}
 			if v.Tok == token.DEFINE {
 				allow(v.Lhs[0])
