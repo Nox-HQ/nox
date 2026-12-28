@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"slices"
+	"sort"
 	"strconv"
 
 	"github.com/nox-hq/nox/core/source"
@@ -30,22 +31,17 @@ func readsOnlyKeyHeader(content []byte) func(off int) bool {
 		if file == nil {
 			return false
 		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			start, end := fset.Position(fn.Pos()).Offset, fset.Position(fn.End()).Offset
-			if off < start || off >= end {
-				continue
-			}
-			if end-start > maxHeaderFunction {
-				return false
-			}
-			name := unverifiedToken(fn.Body, fset, off)
-			return name != "" && !isResult(fn, name) && onlyHeaderFields(fn, name)
+		offset := func(p token.Pos) int { return fset.Position(p).Offset }
+		at := sort.Search(len(file.Decls), func(i int) bool { return offset(file.Decls[i].End()) > off })
+		if at == len(file.Decls) {
+			return false
 		}
-		return false
+		fn, ok := file.Decls[at].(*ast.FuncDecl)
+		if !ok || fn.Body == nil || off < offset(fn.Pos()) || offset(fn.End())-offset(fn.Pos()) > maxHeaderFunction {
+			return false
+		}
+		name := unverifiedToken(fn.Body, fset, off)
+		return name != "" && !isResult(fn, name) && onlyHeaderFields(fn, name)
 	}
 }
 
@@ -116,7 +112,7 @@ func isResult(fn *ast.FuncDecl, name string) (found bool) {
 	return found
 }
 
-// onlyHeaderFields reports whether fn uses name only where it is defined, for a
+// onlyHeaderFields reports whether fn defines name once, and uses it only there, for a
 // field of the header, at least once, and beside nil.
 func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 	allowed := map[*ast.Ident]bool{}
@@ -125,12 +121,15 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 			allowed[id] = true
 		}
 	}
-	ok, reads := true, false
+	ok, reads, defined := true, false, 0
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch v := n.(type) {
 		case *ast.AssignStmt:
 			if v.Tok == token.DEFINE {
 				allow(v.Lhs[0])
+				if id, isID := v.Lhs[0].(*ast.Ident); isID && id.Name == name {
+					defined++
+				}
 			}
 		case *ast.IndexExpr:
 			if sel, isSel := v.X.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Header" && isHarmlessField(v.Index) {
@@ -150,7 +149,7 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 		}
 		return ok
 	})
-	return ok && reads
+	return ok && reads && defined == 1
 }
 
 func isHarmlessField(e ast.Expr) bool {

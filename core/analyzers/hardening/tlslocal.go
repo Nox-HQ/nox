@@ -28,6 +28,7 @@ var (
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
 	pyInnerRe      = regexp.MustCompile(`\b(?:def|class|lambda)\b`)
+	pyCaseRe       = regexp.MustCompile(`(?m)^[ \t]*case\b`)
 	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
 	// port, the port, and nothing more before the path. A port may be filled in
@@ -68,7 +69,7 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 			return false
 		case pyContextNewRe.MatchString(after) && fn.startsStatement(at) && fn.isOneCall(at+len(m[1])):
 			made++
-		case pyAttrSetRe.MatchString(after) && fn.startsStatement(at):
+		case pyAttrSetRe.MatchString(after) && fn.startsStatement(at) && fn.isOneTarget(at):
 		case pyContextArgRe.MatchString(code[start:at]) && fn.callsLoopback(at):
 			calls++
 		default:
@@ -155,6 +156,13 @@ func (fn pyFunction) isOneCall(at int) bool {
 	at += strings.IndexByte(fn.code[at:], '=') + 1
 	end := at + len(strings.TrimRight(fn.code[at:fn.expressionEnd(at, false)], " \t\r"))
 	return end > at && fn.code[end-1] == ')' && fn.openBracket(end-1) == at+strings.IndexByte(fn.code[at:], '(')
+}
+
+// isOneTarget reports whether the assignment to the name at at sets nothing else:
+// `ctx.verify_mode = other.verify_mode = x` does.
+func (fn pyFunction) isOneTarget(at int) bool {
+	value := at + strings.IndexByte(fn.code[at:], '=') + 1
+	return !strings.Contains(fn.code[value:fn.expressionEnd(value, false)], "=")
 }
 
 // callsLoopback reports whether the call whose argument stands at `at` is
@@ -267,6 +275,9 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 		if !fn.isHandedOn(at, trimmed) {
 			return false
 		}
+	}
+	if pyCaseRe.MatchString(fn.code[fn.start:fn.end]) {
+		return false // a pattern sets the names in it
 	}
 	if regexp.MustCompile(`\bfor\b[^:\n]*\b` + expr + `\b[^:\n]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
 		return false // a loop sets it

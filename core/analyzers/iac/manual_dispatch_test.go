@@ -60,6 +60,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() && inputs.go\n    permissions: write-all\n" + steps, true},
 		{"an input that names the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        default: ubuntu-latest\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"an input that names the runner through the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        runner: ['${{ inputs.runner }}']\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: x\n", true},
+		{"an input that names the runner of one entry", "on:\n  workflow_dispatch:\n    inputs:\n      Runner:\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        include:\n          - os: ${{ inputs.runner }}\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"an input that names the runner, with a fallback", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs['runner'] || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
 		{"an input chosen as the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
