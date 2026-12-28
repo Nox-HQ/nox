@@ -119,7 +119,21 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-007", "a.py", "log.info(\n    \"%s\",\n    user_api_key_dict.user_id,\n    list(user_api_key_dict.models),\n)", false},
 		{"AI-007", "a.py", "log.debug(\n    \"Base: %s, Api Key:%s\", api_base, _api_key\n)\nopenai_api_key = 1", true},
 
-		// The prompt of a terminal is a question to a person.
+		// The prompt of a terminal is a question to a person, and not every answer is a model's.
+		{"AI-006", "a.py", "interactive = True\nlogger.debug('rejected \"%s\" when prompting for \"%s\"', raw, message)", false},
+		{"AI-006", "a.py", "logger.debug('rejected \"%s\" when prompting for \"%s\"', raw, message)", true},
+		{"AI-006", "a.py", "import requests\nlogger.debug('got %s', response.content)", false},
+		{"AI-006", "a.py", "import requests\nlogger.debug(\n    'got %s',\n    response.text)", false},
+		{"AI-006", "a.js", "const response = await fetch(url);\nconsole.log(response.text)", false},
+		{"AI-006", "a.py", "logger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nrequests.post(url, json={'prompt': p})\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nrequests.post(url, json={'model': m})\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nprompt = 'Share it?'\nif yesno(prompt):\n    logger.debug('got %s', response.content)", false},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nrequests.post(url, json={'prompt': prompt})\nlogger.debug('sent %s', prompt)", true},
+		{"AI-006", "a.py", "import requests\nprompt = input('> ')\nresponse = requests.post(url, json={'prompt': prompt})\nprint(response.text)", true},
+		{"AI-006", "a.py", "import requests\nresponse = requests.post(url + '/v1/completions', json=body)\nprint(input('> '), response.text)", true},
+		{"AI-006", "llm/a.py", "import requests\nlogger.debug('got %s', response.content)", true},
+		{"AI-006", "a.py", "import requests\nHEADERS = {'User-Agent': 'x'}\nlogger.debug('got %s', response.content)", false},
 		{"AI-006", "a.py", "answer = input(prompt)\nlogger.debug(\n    \"default %s for:\\n%s\",\n    default, prompt)", false},
 		{"AI-006", "a.py", "def ask(prompt, force_interactive):\n    logger.debug(\n        \"asked %s\",\n        prompt)", false},
 		{"AI-006", "a.py", "from openai import OpenAI\nprompt = input('> ')\nlogger.debug(\n    \"asked %s\",\n    prompt)", true},

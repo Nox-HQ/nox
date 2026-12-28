@@ -479,6 +479,13 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"the call puts a text together in memory and writes it nowhere")
 			continue
 		}
+		// A terminal prompts a person, and every HTTP client has a response; see log_no_model.go.
+		if results[i].RuleID == "AI-006" {
+			if why := logsNoModel(artifact.Path, content, &results[i]); why != "" {
+				a.refute(candidate, evidence.KindHeuristic, why)
+				continue
+			}
+		}
 		// AI-045 is about an agent, and AI-049 about code: a file that instructs an agent
 		// holds both, as the agent runs its code blocks. In any other document the words
 		// are a sentence (#1469).

@@ -57,9 +57,6 @@ var (
 
 const aboutWords = `count|tokens?|len|length|size|ids?|uuid|names?|version|hash|type|file|path|usage|models?|index|total|cost|used|format|error|exc|reason|status|env|ttl|seconds|limit|feedback`
 
-// personRe is a program that asks a person at a terminal: its prompt is no model's.
-var personRe = regexp.MustCompile(`(?i)\b(?:stdin|isatty|getpass|readline|raw_input|inquirer|questionary|prompt_toolkit|terminal|tty)\b|interactive|\binput\(`)
-
 func newLogCallEngine(all []*rules.Rule) *rules.Engine {
 	set := rules.NewRuleSet()
 	for _, r := range all {
@@ -87,11 +84,7 @@ func (a *Analyzer) logCallsOverLines(path string, lang lexctx.Lang, content []by
 	}
 	was, is := lineStarts(joined), lineStarts(content)
 	var out []findings.Finding
-	asksPerson := personRe.Match(content) && !modelWordRe.MatchString(path) && !modelWordRe.Match(userAgentRe.ReplaceAll(content, nil))
 	for _, f := range found {
-		if f.RuleID == "AI-006" && asksPerson {
-			continue // the prompt of a terminal
-		}
 		l := &f.Location
 		from, to := was[l.StartLine-1]+l.StartColumn-1, was[l.EndLine-1]+l.EndColumn-1
 		c := sort.Search(len(calls), func(i int) bool { return calls[i].close > from })

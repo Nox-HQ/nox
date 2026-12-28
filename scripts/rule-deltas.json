@@ -33,6 +33,12 @@
   },
   "entries": [
     {
+      "rule": "AI-006",
+      "pr": 1572,
+      "classification": "refined-away",
+      "reason": "#1574: a program without a model logs no prompt of one. certbot 3 -> 0 was read: display/ops.py 302 and 315 log a question asked at a terminal, and _internal/eff.py 103 the answer of an HTTP request. The file has to show which of the two it is and name no model, agent or provider; a prompt that is sent as {\"prompt\": text} keeps the finding."
+    },
+    {
       "rule": "IAC-155",
       "pr": 1572,
       "classification": "applicability-narrowed",
