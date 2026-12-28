@@ -28,6 +28,7 @@ var (
 	pyAttrSetRe    = regexp.MustCompile(`^\.(?:check_hostname|verify_mode|minimum_version|maximum_version|options)\s*\|?=[^=]`)
 	pyContextArgRe = regexp.MustCompile(`\bcontext\s*=\s*$`)
 	pyInnerRe      = regexp.MustCompile(`\b(?:def|class|lambda)\b`)
+	pyElsewhereRe  = regexp.MustCompile(`set_tunnel|\.host\s*=[^=]`)
 	pyCaseRe       = regexp.MustCompile(`(?m)^[ \t]*case\b`)
 	pyDefRe        = regexp.MustCompile(`^(?:async[ \t]+)?def[ \t]+\w+`)
 	// pyLocalURLRe is a string that is an https address: the text before the
@@ -58,7 +59,7 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 		return false
 	}
 	fn := pyFunction{code: code, start: start, end: end, regions: regions}
-	if fn.hasInner() || strings.Contains(code, "set_tunnel") { // a tunnel ends at another host
+	if fn.hasInner() || pyElsewhereRe.MatchString(code) { // the connection ends at another host
 		return false
 	}
 	made, calls := 0, 0

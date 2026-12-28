@@ -123,7 +123,7 @@ func (wf dispatchWorkflow) unapprovedHarm() (job, harm string) {
 	secretForAll := readsSecret(wf.env, map[*yaml.Node]bool{})
 	for _, name := range wf.names {
 		j := wf.jobs[name]
-		if skippedOnDispatch(scalar(mappingValue(j, "if"))) || wf.approved(name, approved) {
+		if wf.approved(name, approved) {
 			continue
 		}
 		if why := wf.harm(j, secretForAll); why != "" {
@@ -133,8 +133,8 @@ func (wf dispatchWorkflow) unapprovedHarm() (job, harm string) {
 	return "", ""
 }
 
-// approved reports whether the job starts only after an environment let it, its
-// own or that of a job it needs. A job whose if: calls a status function can run
+// approved reports whether a manual start alone doesn't run the job: an environment has
+// to let it, or its condition skips it, or either is so for a job it needs. A job whose if: calls a status function can run
 // also when the job it needs was refused.
 //
 // known holds the answers so far. A job whose answer is still being worked out
@@ -148,7 +148,7 @@ func (wf dispatchWorkflow) approved(name string, known map[string]bool) bool {
 	switch {
 	case j == nil:
 		return false
-	case wf.hasEnvironment(j):
+	case wf.hasEnvironment(j), skippedOnDispatch(scalar(mappingValue(j, "if"))):
 		known[name] = true
 	case waitsForNeeds(scalar(mappingValue(j, "if"))):
 		known[name] = slices.ContainsFunc(scalars(mappingValue(j, "needs")), func(need string) bool {
@@ -210,20 +210,23 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		return "is handed a secret"
 	}
 	runsOn := resolved(mappingValue(j, "runs-on"))
-	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
-		runsOn = mappingValue(runsOn, "labels")
-	}
 	labels := scalars(runsOn)
+	if runsOn != nil && runsOn.Kind == yaml.MappingNode {
+		labels = append(scalars(mappingValue(runsOn, "labels")), scalars(mappingValue(runsOn, "group"))...)
+	}
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
-		// Chosen by an expression: any place it can take the label from counts.
-		read := map[*yaml.Node]bool{}
-		names := handedOn(inputNameRe, append(slices.Clone(labels), matrixValues(j, labels)...))
-		labels = append(labels, texts(mappingValue(j, "strategy"), read)...)
+		// Chosen by an expression: what it can take the label from counts.
+		labels = append(labels, matrixValues(j, labels)...)
+		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
+			read := map[*yaml.Node]bool{}
 			for i := 1; i < len(inputs.Content); i += 2 {
+				if !names[anyName] && !names[strings.ToLower(inputs.Content[i-1].Value)] {
+					continue
+				}
 				input := resolved(inputs.Content[i])
 				options := mappingValue(input, "options")
-				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") && (names[anyName] || names[strings.ToLower(inputs.Content[i-1].Value)]) {
+				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") {
 					return "runs on a runner that whoever starts it can name"
 				}
 				labels = append(labels, texts(options, read)...)
@@ -286,7 +289,7 @@ var (
 const anyName = "["
 
 func referenceRe(context string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\])` +
+	return regexp.MustCompile(`(?i)\b` + context + `(?:'\s*\])?\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\])` +
 		`(?:\s*\.\s*[\w*-]+|\s*\[[^\]]*\])*\s*(==|!=|<|>|&&)?`)
 }
 

@@ -121,10 +121,14 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 			allowed[id] = true
 		}
 	}
+	written := map[ast.Expr]bool{}
 	ok, reads, defined := true, false, 0
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch v := n.(type) {
 		case *ast.AssignStmt:
+			for _, target := range v.Lhs {
+				written[target] = true
+			}
 			if v.Tok == token.DEFINE {
 				allow(v.Lhs[0])
 				if id, isID := v.Lhs[0].(*ast.Ident); isID && id.Name == name {
@@ -132,6 +136,9 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 				}
 			}
 		case *ast.IndexExpr:
+			if written[v] {
+				break
+			}
 			if sel, isSel := v.X.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Header" && isHarmlessField(v.Index) {
 				allow(sel.X)
 				if id, isID := sel.X.(*ast.Ident); isID && id.Name == name {

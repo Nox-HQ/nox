@@ -53,7 +53,9 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"two other events", dispatch + readOnly +
 			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, true},
 		{"self-hosted is another value of the matrix", dispatch + readOnly +
-			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
+		{"self-hosted is one value of the matrix", dispatch + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
 		{"an environment from the matrix", dispatch + "permissions: write-all\n" + job +
 			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", true},
 		{"waits for the approved job, by success()", dispatch + readOnly +
@@ -78,6 +80,16 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    runs-on: ${{ contains(inputs.mode, 'large') && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"an input after a condition", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs.mode != '' && inputs.mode || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
+		{"an input of the event, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ github.event['inputs']['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"an input that names the group", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: {group: '${{ inputs.runner }}'}\n    steps:\n      - run: x\n", true},
+		{"a choice that has nothing to do with the runner", "on:\n  workflow_dispatch:\n    inputs:\n      where:\n        type: choice\n        options: [cloud, self-hosted]\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
+		{"a job that needs one a manual start skips", "on:\n  push:\n  workflow_dispatch:\n" + readOnly +
+			"jobs:\n  prepare:\n    if: github.event_name == 'push'\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n  publish:\n    needs: prepare\n    permissions: {contents: write}\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n", false},
+		{"a job that runs although the one it needs is skipped", "on:\n  push:\n  workflow_dispatch:\n" + readOnly +
+			"jobs:\n  prepare:\n    if: github.event_name == 'push'\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n  publish:\n    if: always()\n    needs: prepare\n    permissions: {contents: write}\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
