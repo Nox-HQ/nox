@@ -274,36 +274,46 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 	return out
 }
 
-// An input, or a value of the matrix, that an expression can end in the text of. One that
-// is only compared (inputs.size == 'large' && …) chooses and is no value itself.
+// References to an input or to a value of the matrix, with what follows them.
 var (
-	inputNameRe = handedOnRe("inputs")
-	matrixRe    = handedOnRe("matrix")
+	inputNameRe = referenceRe("inputs")
+	matrixRe    = referenceRe("matrix")
+	// testsRe ends in a function that only tests its arguments.
+	testsRe = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*$`)
 )
-
-func handedOnRe(context string) *regexp.Regexp {
-	const (
-		written  = `(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
-		computed = `(\[)\s*[^'\s\]][^\]]*\]`
-	)
-	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:` + written + `|` + computed + `)(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)`)
-}
 
 // anyName stands for a name that an expression works out: matrix[vars.KEY].
 const anyName = "["
 
-// handedOn are the names that re finds in the expressions of texts, in lower case.
+func referenceRe(context string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\])` +
+		`(?:\s*\.\s*[\w*-]+|\s*\[[^\]]*\])*\s*(==|!=|<|>|&&)?`)
+}
+
+// handedOn are the names that re finds in the expressions of texts, in lower case, where
+// the expression can end in their text. One that is only compared or tested
+// (inputs.size == 'large' && …) chooses and is no value itself.
 func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
 	names := map[string]bool{}
 	for _, s := range texts {
 		for _, e := range expressions(s) {
-			for _, m := range re.FindAllStringSubmatch(e, -1) {
-				names[strings.ToLower(m[1])+m[2]] = true
+			for _, m := range re.FindAllStringSubmatchIndex(e, -1) {
+				before := e[max(0, m[0]-maxTest):m[0]]
+				switch {
+				case m[6] >= 0 || testsRe.MatchString(before):
+				case m[4] >= 0:
+					names[anyName] = true
+				default:
+					names[strings.ToLower(e[m[2]:m[3]])] = true
+				}
 			}
 		}
 	}
 	return names
 }
+
+// maxTest bounds the text read back for such a function.
+const maxTest = 256
 
 func permissionHarm(perms *yaml.Node) string {
 	const byDefault = "sets no permissions, so the repository's default decides"

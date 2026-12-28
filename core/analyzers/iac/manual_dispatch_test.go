@@ -72,6 +72,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    runs-on: ${{ inputs[vars.KEY] == 'large' && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"an input whose name is worked out", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs[vars.KEY] || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
+		{"a property behind a name that is worked out", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        big: [{runner: '${{ inputs.runner }}'}]\n    runs-on: ${{ matrix[vars.KEY]['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"an input that is only looked into", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ contains(inputs.mode, 'large') && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"an input after a condition", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.mode != '' && inputs.mode || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
