@@ -321,8 +321,10 @@ type goConstants struct {
 	inBody map[ast.Node]*goVariables
 	// importsFmt: `import "fmt"`, by its own name.
 	importsFmt bool
-	vars       varTypes
-	imports    goNames // the packages, by the names they go by here
+	// importsStrings: the same for `import "strings"`.
+	importsStrings bool
+	vars           varTypes
+	imports        goNames // the packages, by the names they go by here
 }
 
 // newGoConstants reads a file. others are the package's other files; nil when the file
@@ -346,6 +348,7 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 			}
 		}
 		c.importsFmt = c.importsFmt || i.Name == nil && i.Path.Value == `"fmt"`
+		c.importsStrings = c.importsStrings || i.Name == nil && i.Path.Value == `"strings"`
 	}
 	c.pkg.addFile(f)
 	c.vars = varTypesOf(f)
@@ -387,7 +390,7 @@ func (c *goConstants) ofFixed(call *ast.CallExpr, fn ast.Node) bool {
 		return false
 	}
 	pkg, ok := s.X.(*ast.Ident)
-	return ok && pkg.Name == "strings" && c.imports["strings"] && !c.declares("strings", fn)
+	return ok && pkg.Name == "strings" && c.importsStrings && !c.declares("strings", fn)
 }
 
 // goTexts collects the joined names of a file.
