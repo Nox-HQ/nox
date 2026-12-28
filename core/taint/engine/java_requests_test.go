@@ -84,7 +84,8 @@ func TestRequestAddressFromAnotherFile(t *testing.T) {
 				{Path: "Poster" + ext, Units: ExtractUnits("Poster"+ext, lang, []byte(to))},
 			}
 			var got []string
-			for _, f := range NewStructuralEngine(nil).AnalyzeCrossFile(files) {
+			flows, _ := NewStructuralEngine(nil).AnalyzeCrossFile(files)
+			for _, f := range flows {
 				if f.Sink.RuleID == "TAINT-006" {
 					got = append(got, fmt.Sprintf("%s:%d %s", f.FilePath, f.SinkLine, f.Sink.Call))
 				}

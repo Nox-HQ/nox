@@ -74,6 +74,7 @@ func TestArgvLists(t *testing.T) {
 		"a shell out of a path":           {"import os\n", "o = os.path.split('/bin/sh')[1]\n    c = ['tool', o, v]\n    subprocess.run(c)", true},
 		"joined lines":                    {"", "w = ', '.join(v.split('\\r\\n'))\n    c = ['tool', w]\n    subprocess.run(c)", false},
 		"a shell spelled out in a value":  {"", "o = '\\x73h'\n    c = ['tool', o, v]\n    subprocess.run(c)", true},
+		"a shell a module gives back":     {"import helpers\n", "o = helpers.get('/bin/sh')\n    c = ['tool', o, v]\n    subprocess.run(c)", true},
 		"an option of a type":             {"", "o = str.strip('--to-command')\n    c = ['tar', 'xf', 'a.tar', o, v]\n    subprocess.run(c)", true},
 		"two sources of a list":           {"def cmd(v):\n    return ['tool', v]\n\ndef text(v):\n    return v\n", "c = cmd(v)\n    if v:\n        c = text(v)\n    subprocess.run(c)", true},
 		"a second call on the line":       {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v)); subprocess.run(v)", true},

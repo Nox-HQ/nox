@@ -175,7 +175,8 @@ func (s *pyShapes) setTo(i int32) int32 {
 var separates = regexp.MustCompile(`^(?:\\[nrt]|[^\w\\])*$`)
 
 // onlyAsks reports a text in value that something is looked up by, args["cmd"] or
-// args.get("cmd"), but not the default in args.get("x", "sh").
+// args.get("cmd"), but not the default in args.get("x", "sh"), nor what a function of a
+// module is given.
 func (s *pyShapes) onlyAsks(i, value int32) bool {
 	for ; i != value; i = s.nodes[i].Parent {
 		p := s.nodes[i].Parent
@@ -183,7 +184,9 @@ func (s *pyShapes) onlyAsks(i, value int32) bool {
 			return true
 		}
 		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kids[p][0] == i && s.kind(s.child(call, "function")) == "attribute" {
-			if method := s.str(s.child(s.child(call, "function"), "attribute")); method == "get" || method == "getlist" {
+			f := s.child(call, "function")
+			of, method := s.child(f, "object"), s.str(s.child(f, "attribute"))
+			if (method == "get" || method == "getlist") && (s.kind(of) != "identifier" || !slices.ContainsFunc(s.names[s.str(of)], s.importedAs)) {
 				return true
 			}
 		}

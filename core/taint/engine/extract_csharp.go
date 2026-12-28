@@ -187,12 +187,12 @@ func renameSerializer(u *unitDraft) {
 	}
 }
 
-// csharpStatement recognizes one statement under the branch model: dropped in
-// an arm that cannot run, conditional in one that may not.
 // csharpUsing is a declaration that is cleaned up at the end of its block:
 // `using var cmd = new SqlCommand(q, c);`. Beside that, it is one like any other.
 var csharpUsing = regexp.MustCompile(`^\s*((?:await\s+)?using\s)\s*(?:[\w.]+(?:<[^=;()]*>)?\??)\s+\w+\s*=[^=>]`)
 
+// csharpStatement recognizes one statement under the branch model: dropped in
+// an arm that cannot run, conditional in one that may not.
 func csharpStatement(cur *unitDraft, jb *javaBranches, ll logicalLine, arm branchState) {
 	state := combineStates(jb.state(), arm)
 	if sw := jb.innermostSwitch(); sw != nil {
