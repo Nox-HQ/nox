@@ -17,6 +17,7 @@ const (
 	requestBoundQuery  = "RequestBoundQuery"
 	requestBoundHeader = "RequestBoundHeader"
 	requestBoundBody   = "RequestBoundBody"
+	requestBoundNumber = "RequestBoundNumber" // of C#
 )
 
 // requestBindingAnnotations maps an annotation's simple name to the sentinel

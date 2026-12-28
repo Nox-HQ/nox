@@ -49,6 +49,11 @@
       "pr": 1572,
       "classification": "duplicate-retired",
       "reason": "It reported the workflow_dispatch line that IAC-155 reports. IAC-155 keeps the finding, and waivers and baselines for IAC-308 count for it."
+    },
+    {
+      "rule": "TAINT-006",
+      "classification": "refined-away",
+      "reason": "#1526: a value cannot choose the server when the host is written out in the code before it. hackathon-starter 8 -> 4 was read: passport.js 663, api.js 97 and 121 and contact.js 15 each send to a fixed host and put the value behind it, in the path or the query. An address whose host holds a value keeps the finding."
     }
   ]
 }

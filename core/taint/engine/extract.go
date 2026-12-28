@@ -44,7 +44,10 @@ type unitDraft struct {
 	// headerLine is the line the function's header starts on.
 	headerLine int
 	clean      map[string]bool // see taint.Unit.Textless
-	stmts      []stmtDraft
+	unset      []string        // see taint.Unit.Unset
+	// Go: the names a function declares with a value, and those it sets.
+	declares, sets map[string]bool
+	stmts          []stmtDraft
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
 	guards []stmtDraft
@@ -78,6 +81,8 @@ type stmtDraft struct {
 	value  string // the statement's expression: what a return returns
 	// fixedHost: see taint.Statement.FixedHost.
 	fixedHost bool
+	address   string // see taint.Statement.Address
+	declares  bool   // see taint.Statement.Declares
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`
@@ -129,6 +134,9 @@ type sinkArgDraft struct {
 	// variable and is otherwise invisible to variable propagation.
 	positionalArgs []string
 	argTexts       []string // see taint.SinkArgInfo.ArgTexts
+	// addresses, namedAddresses: see taint.SinkArgInfo.Addresses.
+	addresses      []string
+	namedAddresses map[string]string
 	// keywordArgs maps a keyword argument's name to the code-view text of its
 	// value (`url="…"` -> blanks), and keywordVars to the variables in it. See
 	// taint.SinkArgInfo.KeywordVars.

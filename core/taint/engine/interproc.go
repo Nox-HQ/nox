@@ -310,7 +310,7 @@ func (e *StructuralEngine) paramSQLFlows(lang string, units []taint.Unit, summar
 	var out []taint.Flow
 	for i := range units {
 		u := &units[i]
-		if u.FuncName == "" || len(u.Params) == 0 {
+		if u.FuncName == "" || len(u.Params) == 0 || u.FixedCallers {
 			continue
 		}
 		for _, param := range u.Params {

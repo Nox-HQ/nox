@@ -1,6 +1,9 @@
 package engine
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // argInfo analyzes a call's raw argument text into the argument-shape evidence
 // the engine needs for the catalog's per-sink notes: positional argument count,
@@ -15,6 +18,7 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	rawParts := splitTopLevelArgs(c.rawArgs)
 	codeParts := splitTopLevelArgs(c.codeArgs)
 	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs}
+	info.addresses, info.namedAddresses = argumentStarts(lang, c.codeArgs, c.rawArgs)
 
 	for _, p := range rawParts {
 		if isShellTrue(lang, p) {
@@ -103,6 +107,10 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 			}
 		}
 	}
+	if (lang == langJava || lang == langKotlin) && len(rawParts) > 0 && hostTemplate.MatchString(rawParts[0]) {
+		// get("https://{host}/", x): one of the values behind it names the host.
+		info.firstArgTainted = info.firstArgTainted || len(info.taintedArgVars) > 0
+	}
 	sortStrings(info.taintedArgVars)
 	// Role-awareness for LLM prompt sinks: if this call is chat-message-shaped
 	// (a messages=[{role,content}] list or a system= parameter), map each argument
@@ -112,6 +120,9 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	info.promptRoles, info.promptStaticSystem = detectPromptRoles(lang, c.rawArgs, c.codeArgs)
 	return info
 }
+
+// hostTemplate is an address with a value to fill in before its path.
+var hostTemplate = regexp.MustCompile(`^\s*"\w+://[^/?#"]*\{`)
 
 // firstArgViews returns the first top-level argument of a call in both its
 // code view and its raw text, cut at the same offset. It needs the two views
