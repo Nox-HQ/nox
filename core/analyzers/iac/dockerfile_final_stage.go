@@ -177,8 +177,8 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 		i := sort.SearchInts(of, before)
 		return i - 1, i > 0
 	}
-	name, known := expandArgs(base, args)
-	if known {
+	name := expandArgs(base, args)
+	if !strings.Contains(name, unknown) {
 		of := named[strings.ToLower(name)]
 		if i, ok := latest(of); ok {
 			return of[i : i+1], false
@@ -196,11 +196,8 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 }
 
 var (
-	dockerArgRe = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
-	// dockerVarRe: $NAME, ${NAME}, and a word for a variable that is unset
-	// (${NAME:-word}) or set (${NAME:+word}). ${NAME…} with another operator
-	// matches with the last group.
-	dockerVarRe = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:?[-+])([^{}]*))?([^{}]*)\})`)
+	dockerArgRe  = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
+	dockerNameRe = regexp.MustCompile(`^[A-Za-z_]\w*`)
 )
 
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
@@ -217,59 +214,108 @@ func globalArgs(lines []logicalLine, firstFrom int) map[string]string {
 		}
 		for _, f := range strings.Fields(m[1]) {
 			if name, value, ok := strings.Cut(f, "="); ok {
-				args[name], _ = expandArgs(strings.Trim(value, `"'`), args)
+				args[name] = expandArgs(strings.Trim(value, `"'`), args)
 			}
 		}
 	}
 	return args
 }
 
-const maxArgText = 1024
+const (
+	// maxArgText bounds what is read of a name, and what it grows to: ARGs can each
+	// hold the one before twice.
+	maxArgText = 1024
+	// unknown stands in an expanded text for what only the build knows.
+	unknown = "\x00"
+)
 
-// expandArgs puts the defaults into s. known is false when a variable without
-// one is left; it stays in s as it was written.
-//
-// A name is short. Text that grows beyond maxArgText, as ARGs can make it that
-// each hold the one before twice, is no name, and stays unknown.
-func expandArgs(s string, args map[string]string) (out string, known bool) {
-	known = true
-	size := len(s)
-	out = dockerVarRe.ReplaceAllStringFunc(s, func(v string) string {
-		m := dockerVarRe.FindStringSubmatch(v)
-		value, set := args[m[1]+m[2]]
-		word := m[4]
-		full := value != "" || set && !strings.HasPrefix(m[3], ":") // with a colon, empty is unset
-		switch {
-		case m[5] != "": // an operator nox does not read
-			set = false
-		case strings.HasSuffix(m[3], "+") && full, strings.HasSuffix(m[3], "-") && !full:
-			text, ok := expandArgs(word, args) // shorter than s, so this ends
-			if !ok && size+len(text) <= maxArgText {
-				size += len(text)
-				known = false
-				return text // what is written around the unknown stays
+// expandArgs puts the defaults into s, as the build does when it is given no other
+// value: $NAME, ${NAME}, and a word for a variable that is unset (${NAME:-word}) or
+// set (${NAME:+word}), which can hold variables itself. A variable without a default,
+// and an operator nox does not read, become unknown.
+func expandArgs(s string, args map[string]string) string {
+	if len(s) > maxArgText {
+		return unknown
+	}
+	var out strings.Builder
+	for i := 0; i < len(s) && out.Len() <= maxArgText; {
+		if s[i] != '$' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		i++
+		if i < len(s) && s[i] == '{' {
+			end := closingBrace(s, i)
+			if end < 0 {
+				return out.String() + unknown
 			}
-			value, set = text, ok
+			out.WriteString(expandBraces(s[i+1:end], args))
+			i = end + 1
+			continue
 		}
-		if set && size+len(value) <= maxArgText {
-			size += len(value)
-			return value // with a $ left, it stays unknown
-		}
-		known = false
-		return v
-	})
-	return out, known && !strings.Contains(out, "$")
+		name := dockerNameRe.FindString(s[i:])
+		out.WriteString(argValue(name, args))
+		i += len(name)
+	}
+	if out.Len() > maxArgText {
+		return unknown
+	}
+	return out.String()
 }
 
-// namePattern matches the stage names s can stand for, a variable being any text.
-func namePattern(s string) *regexp.Regexp {
-	s = strings.ToValidUTF8(s, "")
-	var b strings.Builder
-	last := 0
-	for _, loc := range dockerVarRe.FindAllStringIndex(s, -1) {
-		b.WriteString(regexp.QuoteMeta(s[last:loc[0]]) + ".*")
-		last = loc[1]
+// expandBraces is the value of ${inner}.
+func expandBraces(inner string, args map[string]string) string {
+	name := dockerNameRe.FindString(inner)
+	op := inner[len(name):]
+	word, colon := strings.CutPrefix(op, ":")
+	value, set := args[name]
+	set = set && (value != "" || !colon) // with a colon, empty is unset
+	switch {
+	case name == "" || op != "" && word == "":
+		return unknown
+	case op == "":
+		return argValue(name, args)
+	case word[0] == '-' && set:
+		return value
+	case word[0] == '-', word[0] == '+' && set:
+		return expandArgs(word[1:], args)
+	case word[0] == '+':
+		return ""
 	}
-	b.WriteString(regexp.QuoteMeta(s[last:]))
-	return regexp.MustCompile("(?i)^" + b.String() + "$")
+	return unknown
+}
+
+func argValue(name string, args map[string]string) string {
+	if value, ok := args[name]; ok {
+		return value
+	}
+	return unknown
+}
+
+// closingBrace is where the brace at open is closed, or -1.
+func closingBrace(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// namePattern matches the stage names an expanded text can stand for, what is unknown
+// being any text.
+func namePattern(s string) *regexp.Regexp {
+	parts := strings.Split(strings.ToValidUTF8(s, ""), unknown)
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	return regexp.MustCompile("(?i)^" + strings.Join(parts, ".*") + "$")
 }

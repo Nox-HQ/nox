@@ -716,11 +716,27 @@ func isAutoscaler(n *yaml.Node) bool {
 	if kind := mappingValue(n, "kind"); kind != nil {
 		return scalar(kind) == "HorizontalPodAutoscaler"
 	}
-	merged := mappingValue(n, "<<")
-	if merged != nil && merged.Kind == yaml.AliasNode {
-		merged = merged.Alias
+	merged := unaliased(mappingValue(n, "<<"))
+	if merged == nil {
+		return false
 	}
-	return merged != nil && merged.Kind == yaml.MappingNode && scalar(mappingValue(merged, "kind")) == "HorizontalPodAutoscaler"
+	from := []*yaml.Node{merged}
+	if merged.Kind == yaml.SequenceNode {
+		from = merged.Content
+	}
+	for _, m := range from { // the first that has a kind decides
+		if kind := mappingValue(unaliased(m), "kind"); kind != nil {
+			return scalar(kind) == "HorizontalPodAutoscaler"
+		}
+	}
+	return false
+}
+
+func unaliased(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
 }
 
 // autoscalerLines returns the lines, first and last, of each mapping below n

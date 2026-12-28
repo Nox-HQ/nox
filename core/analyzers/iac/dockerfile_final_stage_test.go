@@ -36,6 +36,11 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"built on a stage that sets nothing", "FROM alpine:3.19 AS base\nRUN true\nFROM base\nRUN true\n", 3},
 		{"the base stage is the default of an ARG", "ARG FLAVOUR=full\nFROM alpine:3.19 AS full\n" + all +
 			"FROM alpine:3.19 AS slim\nFROM ${FLAVOUR}\nRUN true\n", 0},
+		{"a default inside a default", "ARG FALLBACK=full\nFROM alpine:3.19 AS full\n" + all +
+			"FROM alpine:3.19 AS slim\nRUN true\nFROM ${BASE:-${FALLBACK}}\nRUN true\n", 0},
+		{"a word for an ARG that is not set", "FROM alpine:3.19 AS base\n" + all + "FROM alpine:3.19 AS base-debug\nRUN true\n" +
+			"FROM base${DEBUG:+-debug}\nRUN true\n", 0},
+		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 0},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +
 			"FROM ${BASE:-base-$TARGETARCH}\nRUN true\n", 0},
 		{"a word that names an ARG", "ARG FALLBACK=full\nFROM alpine:3.19 AS full\n" + all +

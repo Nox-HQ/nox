@@ -92,7 +92,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 	case "add":
 		named := len(specs) == 0
 		for _, s := range specs {
-			st.apkNames = append(st.apkNames, askedName(s.text))
+			st.apkNames = append(st.apkNames, askedPackage{askedName(s.text), st.run})
 			m := apkSpec.FindStringSubmatch(s.text)
 			if m == nil || s.redirects {
 				named = true
@@ -156,7 +156,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
 			exactly := q.Name + "=" + q.Version
 			if unchanged && slices.Contains(steps.upgraded, run) || slices.Contains(p.Depends, exactly) ||
-				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p) {
+				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, run) {
 				by[i] = by[j]
 				break
 			}
@@ -189,21 +189,31 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 	return out
 }
 
-// askedNames are the names packages are kept for: those in the image's world file, those
-// an apk add of the stage gives, and those another installed package depends on.
-type askedNames map[string]bool
+// askedPackage is a name an apk add gives, "" where nox can't read it, and its RUN.
+type askedPackage struct {
+	name string
+	run  int
+}
+
+// askedNames are the names packages are kept for, with the first RUN that gives them:
+// those an apk add of the stage names, and from the start those in the image's world
+// file and those another installed package depends on.
+type askedNames map[string]int
 
 func askedFor(contents image.Contents, steps stageSteps) askedNames {
 	asked := askedNames{}
-	for _, spec := range contents.ApkWorld {
-		asked[askedName(spec)] = true
+	for _, p := range steps.apkNames {
+		if run, ok := asked[p.name]; !ok || p.run < run {
+			asked[p.name] = p.run
+		}
 	}
-	for _, name := range steps.apkNames {
-		asked[name] = true
+	const fromTheStart = -1
+	for _, spec := range contents.ApkWorld {
+		asked[askedName(spec)] = fromTheStart
 	}
 	for _, p := range contents.Apks {
 		for _, d := range p.Depends {
-			asked[bareName(d)] = true
+			asked[bareName(d)] = fromTheStart
 		}
 	}
 	return asked
@@ -218,11 +228,16 @@ func askedName(spec string) string {
 	return apkName.FindString(spec)
 }
 
-// onlyWith reports whether nothing but its install_if keeps p: alpine's ssl_client comes
-// with busybox, and apk puts the matching one in its place when busybox moves (#1539).
-// Tried with apk on alpine 3.25: it moves, and stays behind once it is in the world file.
-func (asked askedNames) onlyWith(p image.APKPackage) bool {
-	return !asked[""] && !asked[p.Name] && !slices.ContainsFunc(p.Provides, func(s string) bool { return asked[bareName(s)] })
+// onlyWith reports whether nothing but its install_if keeps p when that RUN is done:
+// alpine's ssl_client comes with busybox, and apk puts the matching one in its place
+// when busybox moves (#1539). Tried with apk on alpine 3.25: it moves, and stays behind
+// once it is in the world file. What asks for it later finds it moved.
+func (asked askedNames) onlyWith(p image.APKPackage, run int) bool {
+	given := func(name string) bool {
+		first, ok := asked[bareName(name)]
+		return ok && first <= run
+	}
+	return !given("") && !given(p.Name) && !slices.ContainsFunc(p.Provides, given)
 }
 
 // bareName is a dependency or a provided name without its version.

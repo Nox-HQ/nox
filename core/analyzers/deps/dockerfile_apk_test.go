@@ -109,6 +109,7 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		// Asked for by name it stays, as does busybox when only ssl_client moves.
 		"RUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                 all,
 		"RUN apk add cmd:ssl_client 'busybox>=1.38.0-r13'":                          all,
+		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add ssl_client":                 second,
 		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":   all,
 		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'": all,
 		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'":         all,

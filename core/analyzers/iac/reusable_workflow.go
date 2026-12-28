@@ -95,9 +95,9 @@ func withMeta(m map[string]string, key, value string) map[string]string {
 // repositories, are like anybody else's (#1281).
 var slsaBuilderRe = regexp.MustCompile(`(?i)^slsa-framework/slsa-github-generator/\.github/workflows/(?:builder|generator)_[\w-]+\.ya?ml@v\d+\.\d+\.\d+(?:-[\w.]+)?$`)
 
-// reusableRefRe is a line that calls another repository's workflow: a file, as the
-// `uses:` of a job, on a line of its own or in a mapping on one line. The `uses:` of a step is an action, wherever it lies.
-var reusableRefRe = regexp.MustCompile(`(?i)^(?:[^#"']*[{,])?[ \t]*["']?uses["']?[ \t]*:[ \t]*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/]+\.ya?ml@[^\s"'#]+)`)
+// reusableRefRe is a call of another repository's workflow, read from its `uses:`: a
+// file, as a job calls it. The `uses:` of a step is an action, wherever it lies.
+var reusableRefRe = regexp.MustCompile(`(?i)^uses:[ \t]*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/,{}\[\]]+\.ya?ml@[^\s"'#,{}\[\]]+)`)
 
 // refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
 // names the called workflow on the others, for the scan to compare its owner with
@@ -109,8 +109,9 @@ func refineReusableCalls(in []findings.Finding, content []byte, drop refuteFunc)
 	lines := strings.Split(string(content), "\n")
 	out := in[:0]
 	for _, f := range in {
-		if n := f.Location.StartLine; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) {
-			if m := reusableRefRe.FindStringSubmatch(lines[n-1]); len(m) == 2 {
+		// The finding begins at its own `uses:`; a line can hold several.
+		if n, col := f.Location.StartLine, f.Location.StartColumn; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) && col >= 1 && col <= len(lines[n-1]) {
+			if m := reusableRefRe.FindStringSubmatch(lines[n-1][col-1:]); len(m) == 2 {
 				if slsaBuilderRe.MatchString(m[1]) {
 					drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
 					continue
