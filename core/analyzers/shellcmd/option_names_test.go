@@ -23,6 +23,8 @@ func TestOptionsInAVariable(t *testing.T) {
 	}{
 		"js":                          {"a.js", on + call, true},
 		"spread":                      {"a.js", on + "spawn('ls ' + x, [], { ...options });\n", true},
+		"behind a comment":            {"a.js", on + "spawn('ls ' + x, [], /* config */ options);\n", true},
+		"spread, with a comment":      {"a.js", on + "spawn('ls ' + x, [], { ... /* ours */ options });\n", true},
 		"spread, then off":            {"a.js", on + "spawn('ls ' + x, [], { ...options, shell: false });\n", false},
 		"on, then a spread off":       {"a.js", "const options = { shell: false };\nspawn('ls ' + x, [], { shell: true, ...options });\n", true}, // as before: only a yes counts
 		"off, then a spread of it":    {"a.js", "const options = { cwd: d };\nspawn('ls ' + x, [], { shell: false, ...options });\n", true},      // as before: only a yes counts

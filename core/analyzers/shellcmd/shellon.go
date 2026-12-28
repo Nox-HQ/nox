@@ -32,6 +32,9 @@ type options struct {
 // named reports whether the options kept under a name switch the shell on. Only a yes
 // counts: what else might have changed them is too much to know for a no.
 func (o options) named(name string) bool {
+	if o.lang != lexctx.LangPython && strings.Contains(name, "/") {
+		name = string(lexctx.WithoutComments(lexctx.LangJavaScript, []byte(name)))
+	}
 	name = strings.TrimSpace(name)
 	if o.held == nil || !isName(name) {
 		return false

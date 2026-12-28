@@ -25,14 +25,21 @@ const (
 )
 
 var (
-	// numberRe and escapeRe: a call that coerces a value to a number, or escapes
-	// it for the shell, by its whole name. It ends at the opening parenthesis.
-	numberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:parseInt|parseFloat|Number|int|float|Integer|Float|intval|floatval|` +
-		`(?:Number|Integer|Long|Double)\.(?:parseInt|parseFloat|parseLong|parseDouble|valueOf)|UUID\.fromString|` +
-		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
+	// numberCalls and escapeRe: a call that coerces a value to a number, or escapes
+	// it for the shell, by its whole name. It ends at the opening parenthesis. A number's
+	// is one of the language: in another, Number(s) is a function of the project.
+	numberCalls = map[lexctx.Lang]*regexp.Regexp{
+		lexctx.LangJavaScript: numberCall(`(?:Number\.)?parse(?:Int|Float)|Number`),
+		lexctx.LangPython:     numberCall(`int|float`),
+		lexctx.LangRuby:       numberCall(`Integer|Float`),
+		lexctx.LangPHP:        numberCall(`intval|floatval`),
+		lexctx.LangGo:         numberCall(`int|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat)`),
+		lexctx.LangJava:       numberCall(javaNumbers),
+		lexctx.LangKotlin:     numberCall(javaNumbers),
+		lexctx.LangCSharp:     numberCall(`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+`),
+	}
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
-	numberCSharpRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+)\s*\(`)
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
 	// Elsewhere the bare name says nothing about a shell.
 	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
@@ -82,6 +89,12 @@ var (
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
 
+const javaNumbers = `(?:Integer|Long|Double)\.(?:parseInt|parseLong|parseDouble|valueOf)|UUID\.fromString`
+
+func numberCall(names string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:` + names + `)\s*\(`)
+}
+
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
 func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
@@ -96,7 +109,7 @@ func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 		name, called := strings.CutSuffix(name, "(") // n() is no n
 		if c.lang == lexctx.LangRuby {
 			ok, escaped := c.alwaysConverted(at, name)
-			if called || !ok || escaped && c.quoted(cmdAt, cmdEnd, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`)) {
+			if called || !ok || escaped && c.quoted(cmdAt, cmdEnd, c.places(cmdAt, cmdEnd, name)) {
 				return false
 			}
 			continue
@@ -114,7 +127,27 @@ func (c *code) declaredNumber(at int, name string) bool {
 	if c.declared == nil {
 		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
 	}
-	return c.declared[1+strings.Count(c.text[:at], "\n")][name]
+	if len(c.declared) == 0 {
+		return false
+	}
+	if c.lines == nil {
+		c.lines = []int{0}
+		for i := range len(c.text) {
+			if c.text[i] == '\n' {
+				c.lines = append(c.lines, i+1)
+			}
+		}
+	}
+	line, exact := slices.BinarySearch(c.lines, at)
+	if exact {
+		line++
+	}
+	return c.declared[line][name]
+}
+
+// places are the places in the command where name stands.
+func (c code) places(from, to int, name string) [][]int {
+	return slices.DeleteFunc(nameRe.FindAllStringIndex(c.mask[from:to], -1), func(m []int) bool { return c.mask[from+m[0]:from+m[1]] != name })
 }
 
 // goFormatRe: Go's call that fills in a text.
@@ -154,8 +187,28 @@ func (c *code) writesNumbers(at int) bool {
 // encodedQuote is a quote or a backtick by its number: \x22, \u0027, \140.
 var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})(?:22|27|60)|u\{0*(?:22|27|60)\}|0?4[27]|140)`)
 
-// characterRe is a place in a format that makes a character of a number.
-var characterRe = regexp.MustCompile(`(?:^|[^%])(?:%%)*%[-+0# ]*\d*c\b`)
+// characterRe is a place in a format that makes a character of a number: %c, %-5c, %1$c,
+// %<n>c, %(n)c.
+var characterRe = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*c`)
+
+// makesCharacter reports whether a text in the expression from from to to is a format that
+// makes a character of a number. Only the operator fills one in: a call stays as a name.
+func (c code) makesCharacter(from, to int) bool {
+	if !strings.Contains(c.mask[from:to], "%") {
+		return false
+	}
+	for i := from; i < to; i++ {
+		if c.text[i] != '%' || c.mask[i] == '%' {
+			continue
+		}
+		if i+1 < to && c.text[i+1] == '%' {
+			i++
+		} else if characterRe.MatchString(c.text[i:to]) {
+			return true
+		}
+	}
+	return false
+}
 
 // shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
 var shiftRe = regexp.MustCompile(`(?:<<\s*\d+\s*)+(?:[;)}\],\n]|$)`)
@@ -166,11 +219,10 @@ var (
 	goFmtRe    = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
-// quoted reports whether something that re finds in the command stands in quotes of the
+// quoted reports whether one of the places found in the command stands in quotes of the
 // shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
 // quotes around the value are plain text, so $(…) in it runs.
-func (c code) quoted(from, to int, re *regexp.Regexp) bool {
-	found := re.FindAllStringIndex(c.mask[from:to], -1)
+func (c code) quoted(from, to int, found [][]int) bool {
 	if len(found) == 0 {
 		return false
 	}
@@ -228,7 +280,7 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
-	if c.quoted(from, to, escapeRe) || c.shellQuote && c.quoted(from, to, escapePyRe) {
+	if c.quoted(from, to, escapeRe.FindAllStringIndex(expr, -1)) || c.shellQuote && c.quoted(from, to, escapePyRe.FindAllStringIndex(expr, -1)) {
 		return nil, false
 	}
 	if c.goFmt {
@@ -239,17 +291,16 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 			}
 		}
 	}
-	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
+	if c.makesCharacter(from, to) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
 		return nil, false // "%c" % n and "" << n make a character of a number
 	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
-	number := numberRe
-	if c.lang == lexctx.LangCSharp {
-		number = numberCSharpRe // Number(s) is a method of the project
-	}
-	rest, numbers, ok := takeOut(number, rest)
-	if !ok {
-		return nil, false
+	numbers := false
+	if re := numberCalls[c.lang]; re != nil {
+		var ok bool
+		if rest, numbers, ok = takeOut(re, rest); !ok {
+			return nil, false
+		}
 	}
 	rest, escapes, ok := takeOut(escapeRe, rest)
 	if c.lang == lexctx.LangCSharp {

@@ -25,6 +25,7 @@ type rubyFile struct {
 	sets    map[rubyBlock]uint32 // where a block first sets a variable
 	known   map[rubyName]bool
 	escaped map[rubyName]bool // the variables that hold an escaped text at times
+	groups  map[string]bool   // the groups of patterns, which =~ binds
 }
 
 // rubyBlock is a variable in a block, or outside every block of its scope.
@@ -40,7 +41,10 @@ type rubyName struct {
 }
 
 func readRuby(text string) *rubyFile {
-	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}}
+	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}, groups: map[string]bool{}}
+	for _, m := range rubyGroupRe.FindAllStringSubmatch(text, -1) {
+		f.groups[m[1]] = true
+	}
 	tree := engine.RubyTree([]byte(text))
 	if tree == nil {
 		return f
@@ -138,8 +142,7 @@ func (c code) onlyConversions(key rubyName) bool {
 	for _, eval := range rubyEvals {
 		ok = ok && len(f.uses[rubyName{key.scope, eval}]) == 0
 	}
-	// =~ binds the groups of a pattern.
-	ok = ok && !strings.Contains(c.text, "(?<"+key.name+">") && !strings.Contains(c.text, "(?'"+key.name+"'")
+	ok = ok && !f.groups[key.name]
 	texts, escaped, changes := false, false, false
 	for _, u := range f.uses[key] {
 		if !ok {
@@ -151,7 +154,7 @@ func (c code) onlyConversions(key rubyName) bool {
 			value := &f.nodes[f.kids[p][len(f.kids[p])-1]]
 			names, converted := c.unconverted(int(value.Start), int(value.End))
 			ok = value.Kind == "nil" || value.Kind == "integer" || converted && len(names) == 0
-			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !rubyNumber.MatchString(c.mask[value.Start:value.End])
+			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !f.isNumber(c.text, f.kids[p][len(f.kids[p])-1])
 			escaped = escaped || escapeRe.MatchString(c.mask[value.Start:value.End])
 			changes = changes || !f.isStatement(p, key.scope) // m = (n = v)
 		case kind == "interpolation": // copied
@@ -190,8 +193,24 @@ func (f *rubyFile) isStatement(i, scope int32) bool {
 	return true
 }
 
-// rubyNumber is a conversion that returns a number, and nothing done with it.
-var rubyNumber = regexp.MustCompile(`^(?:Integer|Float)\((?:[^()]|\([^()]*\))*\)$|\.to_[if](?:\(\))?$`)
+var rubyGroupRe = regexp.MustCompile(`\(\?[<']([^>'\s]+)[>']`)
+
+// isNumber reports whether i is a conversion that returns a number, and nothing done with it.
+func (f *rubyFile) isNumber(text string, i int32) bool {
+	receiver, method := false, ""
+	if f.nodes[i].Kind != "call" {
+		return false
+	}
+	for _, k := range f.kids[i] {
+		switch f.nodes[k].Field {
+		case "receiver":
+			receiver = true
+		case "method":
+			method = text[f.nodes[k].Start:f.nodes[k].End]
+		}
+	}
+	return receiver && (method == "to_i" || method == "to_f") || !receiver && (method == "Integer" || method == "Float")
+}
 
 // block is the innermost block around i, or the scope.
 func (f *rubyFile) block(i int32) int32 {

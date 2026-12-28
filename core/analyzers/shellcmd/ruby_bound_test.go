@@ -133,6 +133,15 @@ func TestEscapeInQuotes(t *testing.T) {
 		path, src string
 		want      bool
 	}{
+		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo '#{名前}'\")\nend\n", true},
+		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo #{名前}\")\nend\n", false},
+		{"a.rb", "def a(x)\n  n = \"%cid\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"%<n>c\" % { n: Integer(x) }\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = \"%-3c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x, y)\n  n = \"%d\" % x.to_i\n  n << y\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x)\n  n = x.to_i\n  use(n)\n  system(\"echo #{n}\")\nend\n", false},
+		{"a.rb", "def a(x)\n  n = Integer(x)\n  use(n)\n  system(\"echo #{n}\")\nend\n", false},
+		{"a.rb", "def a(x)\n  n = \"%d\" % x.to_i\n  use(n)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  system(\"echo '#{Shellwords.escape(x)}'\")\nend\n", true},
 		{"a.py", "def a(x):\n    os.system(f\"echo '{shlex.quote(x)}'\")\n", true},
 		{"a.py", "def a(x):\n    os.system(f\"echo {shlex.quote(x)}\")\n", false},
@@ -167,5 +176,31 @@ func TestEscapeInQuotes(t *testing.T) {
 		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))) > 0; got != c.want {
 			t.Errorf("reported = %v, want %v\n%s", got, c.want, c.src)
 		}
+	}
+}
+
+// Neither the calls nor the variables of a file make it slow to read.
+func TestManyCommands(t *testing.T) {
+	for name, line := range map[string]string{"a.py": "os.system(cmd + str(n))\n", "a.rb": "v%d = Integer(x)\nsystem(\"echo #{v%[1]d}\")\n", "A.java": "    Runtime.getRuntime().exec(\"x \" + n);\n"} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 700, func(n int) func() {
+				var b strings.Builder
+				if name == "A.java" {
+					b.WriteString("class A {\n  void z(long n) {\n")
+				}
+				for i := range n {
+					if strings.Contains(line, "%d") {
+						fmt.Fprintf(&b, line, i)
+					} else {
+						b.WriteString(line)
+					}
+				}
+				if name == "A.java" {
+					b.WriteString("  }\n}\n")
+				}
+				src := []byte(b.String())
+				return func() { ScanFile(name, lexctx.LangFromPath(name), src) }
+			})
+		})
 	}
 }
