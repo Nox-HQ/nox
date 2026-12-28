@@ -246,14 +246,17 @@ func logicalLines(src string) []logicalLine {
 		if strings.HasPrefix(trimmed, "#") || trimmed == "" && buf.Len() == 0 { // a comment doesn't end an instruction
 			continue
 		}
+		leading := ""
 		if buf.Len() == 0 {
 			start = i + 1
+		} else if raw[i] != "" && (raw[i][0] == ' ' || raw[i][0] == '\t') {
+			leading = " " // what stood before the text keeps the words apart
 		}
 		if strings.HasSuffix(trimmed, escape) {
-			buf.WriteString(strings.TrimSuffix(trimmed, escape) + " ")
+			buf.WriteString(strings.TrimSuffix(leading+trimmed, escape)) // joined as the build does
 			continue
 		}
-		buf.WriteString(trimmed)
+		buf.WriteString(leading + trimmed)
 		out = append(out, logicalLine{text: buf.String(), line: start, end: i + 1})
 		i = bodies.end(buf.String(), i)
 		buf.Reset()

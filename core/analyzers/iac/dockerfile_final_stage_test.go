@@ -48,6 +48,7 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a backslash that escapes nothing", "# escape=`\nARG BASE=full\nARG DIR=C:\\ BASE=slim\nFROM alpine:3.19 AS full\n" + all + "FROM alpine:3.19 AS slim\nRUN true\nFROM ${BASE}\nRUN true\n", 10},
 		{"an escape directive after a plain comment", "# owner=team\n# escape=`\nFROM alpine:3.19 AS \\\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"another character that continues a line", "# escape=`\nFROM alpine:3.19 AS `\nbase\n" + all + "FROM base\nRUN true\n", 0},
+		{"a stage name over two lines", "FROM alpine:3.19 AS builder\n" + all + "FROM build\\\ner\nRUN true\n", 0},
 		{"a comment inside a FROM", "FROM alpine:3.19 AS \\\n# the tools\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 0},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +

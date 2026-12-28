@@ -153,15 +153,16 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 	}
 	for i, p := range apks {
-		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" || steps.holdsApk(p.Name) {
+		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" {
 			continue
 		}
 		for _, j := range named[p.Origin] {
 			q, run := apks[j], by[j].run
 			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
 			exactly := q.Name + "=" + q.Version
-			if unchanged && slices.Contains(steps.upgraded, run) || slices.Contains(p.Depends, exactly) ||
-				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, by[j].seq) {
+			free := unchanged && !steps.holdsApk(p.Name)
+			if slices.Contains(p.Depends, exactly) || free && slices.Contains(steps.upgraded, run) ||
+				free && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, by[j].seq) {
 				by[i] = by[j]
 				break
 			}

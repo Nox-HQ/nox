@@ -110,7 +110,12 @@ func calledWorkflow(line string, at int, open bool) string {
 	case value == "":
 		return ""
 	case value[0] == '"' || value[0] == '\'':
-		value, _, _ = strings.Cut(value[1:], value[:1])
+		quote := value[:1]
+		var rest string
+		value, rest, _ = strings.Cut(value[1:], quote)
+		if strings.HasPrefix(rest, quote) {
+			return "" // a quote inside the value; no release tag has one
+		}
 	default:
 		ends := " \t"
 		if strings.ContainsAny(line[:at], "{[") {
