@@ -175,6 +175,9 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		n = mappingValue(n, "name")
 	}
 	name := scalar(n)
+	if namedFirstRe.MatchString(name) {
+		return true
+	}
 	if wf.isFreelyNamed(name) {
 		return false
 	}
@@ -213,8 +216,9 @@ func isFreeText(input *yaml.Node) bool {
 
 var (
 	inputRe = regexp.MustCompile(`^\$\{\{\s*(?:github\.event\.)?inputs\.([\w-]+)\s*\}\}$`)
-	namedRe = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$|` +
-		`^\$\{\{\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*'[^']+'\s*(?:\|\||\}\})`)
+	namedRe = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$`)
+	// namedFirstRe is the written name a manual start gets, whatever follows for others.
+	namedFirstRe = regexp.MustCompile(`^\$\{\{\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*'[^']+'\s*(?:\|\||\}\})`)
 )
 
 func allNamed(texts []string) bool {

@@ -35,6 +35,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment that whoever starts it can name", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", true},
+		{"a written environment for a manual start, an input for others", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\npermissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || inputs.target }}\n", false},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
