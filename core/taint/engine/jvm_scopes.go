@@ -93,8 +93,14 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 		case '=':
 			top := &blocks[len(blocks)-1]
 			for _, w := range parameters {
-				if w.depth == depth {
-					known[w.scope], top.short = true, append(top.short, w.scope)
+				if w.depth != depth {
+					continue
+				}
+				// Where the expression ends takes more to tell. A client counts up to the
+				// next function, anything else only on this line, so that it hides none.
+				known[w.scope], scopes[w.scope].to = true, line(at)
+				if scopes[w.scope].kind != "" {
+					top.short = append(top.short, w.scope)
 				}
 			}
 			drop()

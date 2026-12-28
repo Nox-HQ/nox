@@ -90,12 +90,13 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	}
 	b, _ := r.bound(name, at)
 	from := max(b.at, 0)
+	fixed := false // by the last one
 	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name+read)+`\s*=[^=]`).FindAllStringIndex(r.text[from:at], -1) {
-		if r.code[from+m[1]-2] == '=' && r.visible(from+m[0], at) && fixedText.MatchString(r.text[from+m[1]-1:]) {
-			return true
+		if r.code[from+m[1]-2] == '=' {
+			fixed = r.visible(from+m[0], at) && fixedText.MatchString(r.text[from+m[1]-1:])
 		}
 	}
-	return false
+	return fixed
 }
 
 func isURLColumn(name string) bool {

@@ -124,6 +124,12 @@ func TestKotlinScopes(t *testing.T) {
 			t.Errorf("%s: rest is %q", name, kind)
 		}
 	}
+	short := "class A(private val rest: RestTemplate) {\nfun size(rest: Map<String, String>) = rest.size\ninit {\nrest.put(url, null)\n}\n}\n"
+	shown := aliasTable{names: map[string]string{}, sep: ".", line: 4}
+	shown.scopes = bindClients(true, []byte(short), shown.names)
+	if _, ok := shown.lookup("rest", false); !ok {
+		t.Error("the parameter hides the field in the init block")
+	}
 	src := "class A(private val rest: Map<String, String>) {\nfun post(rest: RestTemplate, url: String) = run {\nrest.put(url, null)\n}\nfun size() = rest.size\n}\n"
 	names := aliasTable{names: map[string]string{}, sep: "."}
 	names.scopes = bindClients(true, []byte(src), names.names)
