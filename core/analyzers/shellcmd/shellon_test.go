@@ -3,9 +3,9 @@ package shellcmd
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // The ways to switch the shell on (#1423).
@@ -57,17 +57,19 @@ func TestShellSwitchedOn(t *testing.T) {
 	}
 }
 
+// The options are looked for only in a file that says "shell" somewhere.
 func TestShellOptionsAreFoundInLinearTime(t *testing.T) {
-	for name, unit := range map[string]string{
-		"a.py": "subprocess.run('ls ' + x, **opts)\n",
-		"a.js": "spawn('ls ' + x, [], options)\n",
-		"b.py": "opts = {\nsubprocess.run('ls ' + x, **opts)\n",
-		"b.js": "const options = {\nspawn('ls ' + x, [], options)\n",
+	for name, c := range map[string]struct{ first, unit string }{
+		"a.py": {"opts = {'shell': True}\n", "subprocess.run('ls ' + x, **opts)\n"},
+		"a.js": {"const options = { shell: true };\n", "spawn('ls ' + x, [], options)\n"},
+		"b.py": {"opts = {'shell': True}\n", "opts = {\nsubprocess.run('ls ' + x, **opts)\n"},
+		"b.js": {"const options = { shell: true };\n", "const options = {\nspawn('ls ' + x, [], options)\n"},
 	} {
-		start := time.Now()
-		ScanFile(name, lexctx.LangFromPath(name), []byte(strings.Repeat(unit, 4000)))
-		if took := time.Since(start); took > 8*time.Second {
-			t.Errorf("%s: %v", name, took)
-		}
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 100, func(n int) func() {
+				content := []byte(c.first + strings.Repeat(c.unit, n))
+				return func() { ScanFile(name, lexctx.LangFromPath(name), content) }
+			})
+		})
 	}
 }

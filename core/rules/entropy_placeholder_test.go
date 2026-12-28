@@ -4,7 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A key beside a placeholder is a key; the placeholder and words beside it are not (#1527).
@@ -59,16 +60,15 @@ func TestEntropyBesidePlaceholder(t *testing.T) {
 
 func TestEntropyBesidePlaceholderIsLinear(t *testing.T) {
 	rule := &Rule{ID: "T", Metadata: map[string]string{"entropy_threshold": "5.0", "candidate_kinds": "assignment,quoted"}}
-	start := time.Now()
-	(&EntropyMatcher{}).Match([]byte(strings.Repeat("=${", 1_000_000)), rule)
-	if took := time.Since(start); took > 8*time.Second {
-		t.Errorf("one long line: %v", took)
+	match := func(text string) func() {
+		return func() { (&EntropyMatcher{}).Match([]byte(text), rule) }
 	}
+	testenv.Linear(t, 50_000, func(n int) func() { return match(strings.Repeat("=${", n)) }) // one long line
 	for name, unit := range map[string]string{"open": "${", "pairs": "{a}", "nested": "{{a}}", "closed": "}", "set": "=${", "set, closed": "=${a}"} {
-		start := time.Now()
-		(&EntropyMatcher{}).Match([]byte(strings.Repeat(`key="`+strings.Repeat(unit, 2000/len(unit))+`" `, 400)), rule)
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%s: %v", name, took)
-		}
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 500, func(n int) func() { // the length of a value
+				return match(strings.Repeat(`key="`+strings.Repeat(unit, n/len(unit))+`" `, 40))
+			})
+		})
 	}
 }

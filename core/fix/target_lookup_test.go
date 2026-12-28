@@ -128,11 +128,8 @@ func TestPlanContextBoundsTheWaitAndMarksUnverified(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	start := time.Now()
+	// The checker answers after an hour: a plan that waits for it never gets here.
 	plan := PlanUpgradesContext(ctx, items, Options{Checker: c})
-	if el := time.Since(start); el > 5*time.Second {
-		t.Fatalf("plan waited %s past its deadline", el)
-	}
 	if len(plan.Actions) != 1 || !plan.Actions[0].Unverified || plan.Actions[0].To != "0.33.0" {
 		t.Fatalf("an unanswered target is the findings' own fix, marked Unverified: %+v", plan.Actions)
 	}
