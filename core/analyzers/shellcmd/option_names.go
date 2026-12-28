@@ -1,0 +1,385 @@
+package shellcmd
+
+import (
+	"cmp"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint/engine"
+	"github.com/nox-hq/nox/core/treesitter"
+)
+
+// Options that a file keeps in a variable (#1554):
+//
+//	const options = { shell: true };
+//	spawn('ls ' + x, [], options);
+//
+// Which value a name has at a call is read from the syntax tree. It counts only where it
+// is plain: an object or a dict written out, in the last assignment before the call, in a
+// block around the call. Anything else says nothing about the shell, as before.
+
+// maxLookups bounds the names looked at for one file.
+const maxLookups = 200000
+
+type optionNames struct {
+	text  string
+	nodes []treesitter.Node
+	kids  [][]int32
+	names map[string][]int32 // in the order of the file
+	left  int
+}
+
+// newOptionNames reads a file; its lookups find nothing when it does not parse.
+func newOptionNames(path string, lang lexctx.Lang, text string) *optionNames {
+	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}}
+	if !strings.Contains(text, "shell") {
+		return o // no options say anything about it
+	}
+	tree := engine.SyntaxTree(path, lang, []byte(text))
+	if tree == nil {
+		return o
+	}
+	o.nodes, o.kids = tree.Nodes, make([][]int32, len(tree.Nodes))
+	for i := range o.nodes {
+		n := &o.nodes[i]
+		if i > 0 && n.Named && !n.Extra {
+			o.kids[n.Parent] = append(o.kids[n.Parent], int32(i))
+		}
+		switch n.Kind {
+		case "identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern":
+			name := text[n.Start:n.End]
+			o.names[name] = append(o.names[name], int32(i))
+		}
+	}
+	return o
+}
+
+func (o *optionNames) kind(i int32) string {
+	if i < 0 {
+		return ""
+	}
+	return o.nodes[i].Kind
+}
+
+func (o *optionNames) parent(i int32) int32 {
+	if i <= 0 {
+		return -1
+	}
+	return o.nodes[i].Parent
+}
+
+func (o *optionNames) child(i int32, field string) int32 {
+	for _, k := range o.kids[i] {
+		if o.nodes[k].Field == field {
+			return k
+		}
+	}
+	return -1
+}
+
+func (o *optionNames) holds(i int32, at uint32) bool {
+	return o.nodes[i].Start <= at && at < o.nodes[i].End
+}
+
+var functions = map[string]bool{
+	"function_declaration": true, "function_expression": true, "generator_function": true, "generator_function_declaration": true,
+	"arrow_function": true, "method_definition": true, "function_definition": true, "lambda": true,
+}
+
+func (o *optionNames) sets(i int32) bool {
+	k := o.kind(i)
+	return k == "variable_declarator" || k == "assignment" || k == "assignment_expression"
+}
+
+// function is the function that i belongs to, 0 for none. Its own name does not.
+func (o *optionNames) function(i int32) int32 {
+	field := o.nodes[i].Field
+	for p := o.parent(i); p > 0; p = o.parent(p) {
+		if functions[o.kind(p)] && field != "name" {
+			return p
+		}
+		field = o.nodes[p].Field
+	}
+	return 0
+}
+
+// lookup returns the text of the object or dict that name holds at an offset, and where
+// it is set.
+func (o *optionNames) lookup(name string, at int) (object string, start int, ok bool) {
+	all := o.names[name]
+	if len(all) == 0 {
+		return "", 0, false
+	}
+	offset := uint32(at)
+	for fn := o.around(offset, 0); ; fn = o.function(fn) {
+		value, found := o.valueIn(fn, all, offset)
+		if found {
+			if value < 0 {
+				return "", 0, false
+			}
+			set := value
+			for !o.sets(set) {
+				set = o.parent(set)
+			}
+			return o.text[o.nodes[value].Start:o.nodes[value].End], int(o.nodes[set].Start), true
+		}
+		if fn == 0 {
+			return "", 0, false
+		}
+	}
+}
+
+// valueIn is the value a name gets in fn, for the call at at. found says that the name
+// belongs to fn; the value is -1 if it can't be told.
+func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, found bool) {
+	from, _ := slices.BinarySearch(all, fn)
+	hidden := map[int32]bool{} // the functions within fn that have a variable of the name
+	others := map[int32]bool{} // the blocks beside the call that have one
+	var set []int32            // what else than reads there is
+	for _, u := range all[from:] {
+		if o.nodes[u].Start >= o.nodes[fn].End {
+			break
+		}
+		o.left--
+		if o.left < 0 {
+			return -1, true
+		}
+		switch o.use(u) {
+		case useRead:
+			continue
+		case useDeclares:
+			if f := o.function(u); f != fn {
+				hidden[f] = true
+				continue
+			}
+			if b := o.block(u); o.kind(o.parent(o.parent(u))) == "lexical_declaration" && !o.holds(b, at) {
+				others[b] = true
+				continue
+			}
+		}
+		set = append(set, u)
+	}
+	value = -1
+	inner := o.around(at, fn)
+	for _, u := range set {
+		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || inner != fn && o.ofClass(u, fn) {
+			continue
+		}
+		// What was set last before the call counts, if it always runs.
+		before := o.nodes[u].Start < at
+		switch {
+		case o.function(u) != fn: // whenever that function is called
+			return -1, true
+		case !o.holds(o.block(u), at):
+			if before {
+				value = -1
+			}
+		case before:
+			value = o.object(u)
+		}
+		if !before && fn != inner {
+			return -1, true // it may be set again before the function runs
+		}
+		found = true
+	}
+	return value, found
+}
+
+// around is the innermost function at an offset, looked for from fn.
+func (o *optionNames) around(at uint32, fn int32) int32 {
+	for i := fn; ; {
+		kids := o.kids[i]
+		k, exact := slices.BinarySearchFunc(kids, at, func(k int32, at uint32) int { return cmp.Compare(o.nodes[k].Start, at) })
+		if !exact {
+			k--
+		}
+		if k < 0 || !o.holds(kids[k], at) {
+			return fn
+		}
+		next := kids[k]
+		if functions[o.kind(next)] {
+			fn = next
+		}
+		i = next
+	}
+}
+
+func (o *optionNames) isHidden(u, fn int32, hidden map[int32]bool) bool {
+	if len(hidden) == 0 {
+		return false
+	}
+	for f := o.function(u); f > fn; f = o.function(f) {
+		if hidden[f] {
+			return true
+		}
+	}
+	return false
+}
+
+// within reports whether i stands in one of the blocks, looked for up to fn.
+func (o *optionNames) within(i, fn int32, blocks map[int32]bool) bool {
+	for p := o.parent(i); p > fn && len(blocks) > 0; p = o.parent(p) {
+		if blocks[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// ofClass reports a name set in the body of a class in fn, which its methods do not see.
+func (o *optionNames) ofClass(u, fn int32) bool {
+	for p := o.parent(u); p > fn; p = o.parent(p) {
+		if o.kind(p) == "class_definition" {
+			return true
+		}
+	}
+	return false
+}
+
+// block is what holds the statement of an assignment.
+func (o *optionNames) block(u int32) int32 {
+	for p := o.parent(u); p > 0; p = o.parent(p) {
+		switch o.kind(p) {
+		case "lexical_declaration", "variable_declaration", "expression_statement":
+			return o.parent(p)
+		}
+	}
+	return 0
+}
+
+// object is the object or dict that u is plainly set to, -1 for anything else.
+func (o *optionNames) object(u int32) int32 {
+	p := o.parent(u)
+	value := int32(-1)
+	switch o.kind(p) {
+	case "variable_declarator":
+		value = o.child(p, "value")
+	case "assignment", "assignment_expression":
+		if o.nodes[u].Field == "left" && o.kind(o.parent(p)) == "expression_statement" {
+			value = o.child(p, "right")
+		}
+	}
+	for k := o.kind(value); k == "as_expression" || k == "satisfies_expression"; k = o.kind(value) {
+		value = o.kids[value][0]
+	}
+	switch o.kind(value) {
+	case "object", "dictionary":
+		return value
+	case "call":
+		if f := o.child(value, "function"); o.kind(f) == "identifier" && o.text[o.nodes[f].Start:o.nodes[f].End] == "dict" {
+			return value
+		}
+	}
+	return -1
+}
+
+// readsOptions are functions that leave the options they get as they are. Any other one,
+// such as Object.assign, may change them.
+var readsOptions = regexp.MustCompile(`^console\.\w+$|^print$|(?:^|\.)(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|run|call|check_call|check_output|Popen)$`)
+
+type use int
+
+const (
+	useOther    use = iota // it may be changed, or can't be told
+	useRead                // it is only read, or another thing of that name
+	useDeclares            // a variable of the function it stands in
+)
+
+// use says what a name is there for.
+func (o *optionNames) use(u int32) use {
+	n := &o.nodes[u]
+	p := o.parent(u)
+	switch o.kind(p) {
+	case "arguments", "argument_list":
+		if f := o.child(o.parent(p), "function"); f >= 0 && readsOptions.MatchString(o.text[o.nodes[f].Start:o.nodes[f].End]) {
+			return useRead
+		}
+	case "spread_element", "dictionary_splat", "return_statement", "ternary_expression",
+		"conditional_expression", "binary_expression", "boolean_operator", "comparison_operator", "if_statement", "pair", "array", "list", "object",
+		"tuple", "call", "call_expression", "template_substitution", "interpolation", "await_expression", "await", "list_comprehension", "not_operator":
+		return useRead
+	case "arrow_function", "lambda":
+		return useDeclares // or its body, which sets nothing
+	case "parenthesized_expression":
+		return useRead
+	case "member_expression", "attribute", "subscript_expression", "subscript":
+		if n.Field == "attribute" || n.Field == "index" || n.Field == "subscript" {
+			return useRead
+		}
+		switch g := o.parent(p); o.kind(g) {
+		case "arguments", "argument_list", "variable_declarator", "return_statement", "binary_expression", "pair", "if_statement":
+			return useRead
+		}
+	case "keyword_argument":
+		return useRead // its name, or a value that is handed over
+	case "variable_declarator":
+		if n.Field == "name" {
+			return useDeclares
+		}
+		return useRead
+	case "assignment":
+		if n.Field == "right" {
+			return useRead
+		}
+		return o.pythonSets(u)
+	case "assignment_expression":
+		if n.Field == "right" {
+			return useRead
+		}
+	case "default_parameter", "typed_default_parameter", "assignment_pattern", "object_assignment_pattern":
+		if n.Field == "value" || n.Field == "right" {
+			return useRead
+		}
+		return o.parameter(u)
+	case "function_declaration", "function_definition", "class_definition", "class_declaration", "function_expression":
+		return useDeclares
+	case "type_annotation", "type", "generic_type", "type_arguments", "union_type", "array_type":
+		return useRead
+	default:
+		return o.parameter(u)
+	}
+	return useOther
+}
+
+// pythonSets: an assignment makes a variable of the function, unless it says otherwise.
+func (o *optionNames) pythonSets(u int32) use {
+	fn := o.function(u)
+	for _, other := range o.names[o.text[o.nodes[u].Start:o.nodes[u].End]] {
+		o.left--
+		if o.left < 0 {
+			return useOther
+		}
+		if k := o.kind(o.parent(other)); (k == "global_statement" || k == "nonlocal_statement") && o.function(other) == fn {
+			return useOther
+		}
+	}
+	return useDeclares
+}
+
+// parameter reports a name in a parameter list, in whatever pattern.
+func (o *optionNames) parameter(u int32) use {
+	for i := u; i > 0; i = o.parent(i) {
+		p := o.parent(i)
+		switch k := o.kind(p); {
+		case functions[k]:
+			if f := o.nodes[i].Field; f == "parameters" || f == "parameter" {
+				return useDeclares
+			}
+			return useOther
+		case k == "function_type", k == "constructor_type", k == "call_signature", k == "method_signature":
+			return useRead // a name in a type
+		case k == "statement_block", k == "block":
+			return useOther
+		}
+	}
+	return useOther
+}
+
+// isName reports a plain name.
+func isName(s string) bool {
+	return s != "" && (s[0] < '0' || s[0] > '9') && strings.IndexFunc(s, func(r rune) bool {
+		return r != '$' && (r > 127 || !isIdent(byte(r)))
+	}) < 0
+}

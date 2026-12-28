@@ -9,8 +9,8 @@ import (
 )
 
 // Whether the options of a call switch the shell on: shell=True, { shell: true }, or the
-// same in a dict or an object that is written in the call (#1423). Options that stand
-// elsewhere, such as in a variable (#1554), switch nothing on as far as this can tell.
+// same in a dict or an object that is written in the call (#1423) or kept in a variable
+// (option_names.go).
 
 var (
 	pyShellArg   = regexp.MustCompile(`^shell\s*=[^=]`)
@@ -19,7 +19,34 @@ var (
 )
 
 // options reads the options of a call.
-type options struct{ lang lexctx.Lang }
+type options struct {
+	lang lexctx.Lang
+	// at is where the call stands, and where the object does that is read. held gives the
+	// object or dict a name holds there.
+	at   int
+	held func(name string, at int) (object string, start int, ok bool)
+}
+
+// named reports whether the options kept under a name switch the shell on. Only a yes
+// counts: what else might have changed them is too much to know for a no.
+func (o options) named(name string) bool {
+	name = strings.TrimSpace(name)
+	if o.held == nil || !isName(name) {
+		return false
+	}
+	object, start, ok := o.held(name, o.at)
+	if !ok {
+		return false
+	}
+	o.at = start // what it spreads was set above it
+	on := false
+	if o.lang == lexctx.LangPython {
+		on, _ = o.pyDict(object)
+	} else {
+		on, _ = o.jsObject(object)
+	}
+	return on
+}
 
 // on reports whether any of the arguments behind the command switches the shell on.
 func (o options) on(args []string) bool {
@@ -29,6 +56,9 @@ func (o options) on(args []string) bool {
 	}
 	for _, a := range args {
 		if on, _ := o.jsObject(a); on {
+			return true
+		}
+		if o.named(a) {
 			return true
 		}
 	}
@@ -50,7 +80,12 @@ func (o options) pyArgs(args []string) (on, set bool) {
 			}
 			on, set = !pyShellOff[value], true
 		case strings.HasPrefix(code, "**"):
-			if dictOn, dictSet := o.pyDict(strings.TrimSpace(a[start+2:])); dictSet {
+			dict := strings.TrimSpace(a[start+2:])
+			dictOn, dictSet := o.pyDict(dict)
+			if o.named(dict) {
+				dictOn, dictSet = true, true
+			}
+			if dictSet {
 				on, set = dictOn, true
 			}
 		}
@@ -71,6 +106,10 @@ func (o options) pyDict(dict string) (on, set bool) {
 	for _, e := range entries {
 		if m := pyShellEntry.FindStringSubmatch(strings.TrimSpace(e)); m != nil {
 			on, set = !pyShellOff[strings.TrimSpace(m[1])], true
+		} else if spread, ok := strings.CutPrefix(strings.TrimSpace(e), "**"); ok {
+			if o.named(spread) {
+				on, set = true, true
+			}
 		}
 	}
 	return on, set
@@ -98,6 +137,9 @@ func (o options) jsObject(object string) (on, set bool) {
 		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
 			on, set = !jsShellOff[m[1]], true
 		} else if strings.HasPrefix(entry, "...") {
+			if o.named(entry[len("..."):]) {
+				set = true
+			}
 			on = on || set
 		}
 	}
