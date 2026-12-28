@@ -320,6 +320,9 @@ func expandBraces(inner string, args map[string]string) string {
 		}
 		return unknown
 	}
+	if colon && value != "" && strings.Trim(value, unknown) == "" {
+		return unknown // it can be empty
+	}
 	set = set && (value != "" || !colon) // with a colon, empty is unset
 	switch {
 	case name == "" || op != "" && word == "":

@@ -52,6 +52,8 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a base only the build names", "ARG BASE\nFROM alpine:3.19 AS builder\n" + all + "FROM ${BASE}\nRUN true\n", 6},
 		{"a blank line inside a FROM", "FROM alpine:3.19 AS \\\n\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"an ending that need not be given", "ARG SUFFIX\nFROM alpine:3.19 AS alpine-tools\n" + all + "FROM alpine${SUFFIX}\nRUN true\n", 6},
+		{"a word for an ARG that takes another one", "ARG SUFFIX\nARG FLAVOUR=$SUFFIX\nFROM alpine:3.19 AS base\nRUN true\nFROM alpine:3.19 AS base-debug\n" + all +
+			"FROM base${FLAVOUR:+-debug}\nRUN true\n", 9},
 		{"a comment inside a FROM", "FROM alpine:3.19 AS \\\n# the tools\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 5},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +
