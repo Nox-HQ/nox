@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
@@ -52,11 +53,11 @@ func attachFixedCallers(lang lexctx.Lang, units []taint.Unit, content []byte) {
 		switch n.Kind {
 		case "identifier":
 			name := l.name(int32(i))
-			if strings.Contains(name, "\\") {
-				return // written with an escape
+			if strings.ContainsFunc(name, func(r rune) bool { return r == '\\' || r > unicode.MaxASCII }) {
+				return // the same name can be written in several ways
 			}
 			l.names[name] = append(l.names[name], int32(i))
-		case "object_creation_expression":
+		case "object_creation_expression", "implicit_object_creation_expression":
 			l.made = append(l.made, int32(i))
 		case "local_function_statement", "method_declaration":
 			declared = append(declared, int32(i))
@@ -179,8 +180,8 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 		if l.nodes[made].Start >= l.nodes[body].End {
 			break
 		}
-		if !commandTypes.MatchString(l.str(l.child(made, "type"))) {
-			continue
+		if typ := l.child(made, "type"); typ >= 0 && !commandTypes.MatchString(l.str(typ)) {
+			continue // new(…) may make a command
 		}
 		if args := l.child(made, "arguments"); args >= 0 && len(l.kids[args]) > 0 && !l.straight(l.kids[l.kids[args][0]][0], body, given) {
 			return false
@@ -247,7 +248,17 @@ func (l *localFunctions) straight(i, body int32, given map[string]bool) bool {
 		ok = l.kind(p) == "variable_declarator" && len(l.kids[p]) == 2 && l.textAt(l.kids[p][1], given) && l.becomes(l.kids[p][1], body)
 		l.vars[name] = ok
 	}
-	return ok
+	return ok && l.sees(i, l.uses(name, body)[0])
+}
+
+// sees reports whether i stands in the block that declares a variable. Outside it, the name
+// is a field.
+func (l *localFunctions) sees(i, declared int32) bool {
+	p := l.nodes[declared].Parent
+	for p > 0 && l.kind(p) != "block" {
+		p = l.nodes[p].Parent
+	}
+	return l.nodes[p].Start <= l.nodes[i].Start && l.nodes[i].Start < l.nodes[p].End
 }
 
 // textAt is text, worked out once.
