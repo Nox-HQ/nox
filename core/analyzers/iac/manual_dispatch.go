@@ -180,17 +180,8 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		return true
 	}
 	found := expressions(name)
-	for _, e := range found {
-		rest := testRe.ReplaceAllString(comparisonRe.ReplaceAllString(e, ""), "")
-		rest = inputValueRe.ReplaceAllStringFunc(rest, func(ref string) string {
-			if wf.isGiven(inputValueRe.FindStringSubmatch(ref)[1]) {
-				return ""
-			}
-			return ref
-		})
-		if wordRe.MatchString(textRe.ReplaceAllString(rest, "")) {
-			return false
-		}
+	if slices.ContainsFunc(found, wf.handsOnUnwritten) {
+		return false
 	}
 	if strings.TrimSpace(expressionRe.ReplaceAllString(name, "")) != "" {
 		return true
@@ -201,6 +192,20 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	last := strings.TrimSpace(found[0][strings.LastIndex(found[0], "||")+1:])
 	last = strings.TrimSpace(strings.TrimPrefix(last, "|"))
 	return writtenRe.MatchString(last) || inputValueRe.FindString(last) == last && last != ""
+}
+
+// handsOnUnwritten reports whether expression e can end in a text that isn't written in
+// the file: a free input, a variable, something of the run or of another job. What it
+// only compares or tests doesn't count, and neither does an input with given values.
+func (wf dispatchWorkflow) handsOnUnwritten(e string) bool {
+	rest := testRe.ReplaceAllString(comparisonRe.ReplaceAllString(e, ""), "")
+	rest = inputValueRe.ReplaceAllStringFunc(rest, func(ref string) string {
+		if wf.isGiven(inputValueRe.FindStringSubmatch(ref)[1]) {
+			return ""
+		}
+		return ref
+	})
+	return wordRe.MatchString(textRe.ReplaceAllString(rest, ""))
 }
 
 // isGiven reports whether the input always has a value, and one of those written in the
@@ -225,10 +230,13 @@ func (wf dispatchWorkflow) isGiven(name string) bool {
 	return false
 }
 
+// valueText is a value by its name: github.ref, matrix['os'], inputs[vars.KEY].
+const valueText = `(?:[\w.-]|\[[^\]]*\])+`
+
 var (
 	// comparisonRe is a value compared with a written text, or one that only decides whether
 	// what follows it counts (inputs.production && …); testRe is a function that only tests.
-	comparisonRe = regexp.MustCompile(`[\w.-]+\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*[\w.-]+|[\w.-]+\s*&&`)
+	comparisonRe = regexp.MustCompile(valueText + `\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*` + valueText + `|` + valueText + `\s*&&`)
 	testRe       = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*\)`)
 	inputValueRe = regexp.MustCompile(`(?i)\b(?:github\.event\.)?inputs\.([\w-]+)`)
 	wordRe       = regexp.MustCompile(`\w`)
@@ -273,9 +281,6 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
-		if slices.ContainsFunc(labels, readsAnotherJob) {
-			return "runs on a runner that another job chooses"
-		}
 		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			read := map[*yaml.Node]bool{}
@@ -296,16 +301,27 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return selfHostedRe.MatchString(withoutCompared(l)) }) {
 		return "runs on a self-hosted runner"
 	}
+	if slices.ContainsFunc(labels, wf.isUnwrittenRunner) {
+		return "runs on a runner that the workflow leaves open"
+	}
 	return ""
 }
 
-var needsRe = regexp.MustCompile(`(?i)\bneeds\b`)
+// readValueRe are the functions that hand on what they are given.
+var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON|format|join)\s*\(`)
 
-// readsAnotherJob reports whether an expression in label hands on something of the jobs
-// before, in whatever way it is written. One compared with a written text only chooses.
-func readsAnotherJob(label string) bool {
+// isUnwrittenRunner reports whether a label can be a text that isn't written in the
+// file, or is put together so that it begins like self-hosted. The values of the job's
+// matrix are among the labels already.
+func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
+	const selfHosted = "self-hosted"
+	before, _, open := strings.Cut(label, "${{")
+	before = strings.ToLower(strings.TrimSpace(before))
+	if open && before != "" && strings.HasPrefix(selfHosted, before) {
+		return true
+	}
 	return slices.ContainsFunc(expressions(label), func(e string) bool {
-		return needsRe.MatchString(withoutTexts(comparisonRe.ReplaceAllString(e, "")))
+		return wf.handsOnUnwritten(matrixRe.ReplaceAllString(readValueRe.ReplaceAllString(e, "("), ""))
 	})
 }
 

@@ -10,11 +10,11 @@ import (
 	"github.com/nox-hq/nox/core/source"
 )
 
-// namesKey are the header fields that name a key the reader already has, and the
-// two that say what the token is. Any other field is the sender's word: jwk, jku,
-// x5c and x5u bring the key itself or say where to fetch it, alg chooses how it is
-// checked, and a field of one's own can hold anything.
-var namesKey = []string{"kid", "x5t", "x5t#S256", "typ", "cty"}
+// namesKey are the header fields that name a key the reader already has. Any other field
+// is the sender's word: jwk, jku, x5c and x5u bring the key itself or say where to fetch
+// it, alg chooses how it is checked, typ says what the token is, and a field of one's own
+// can hold anything.
+var namesKey = []string{"kid", "x5t", "x5t#S256"}
 
 // readsOnlyKeyHeader reports whether the ParseUnverified call at off is there
 // to read a field of the token's header, such as the key ID that chooses the

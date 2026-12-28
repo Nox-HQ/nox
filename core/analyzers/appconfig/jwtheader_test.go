@@ -34,6 +34,7 @@ func TestUnverifiedTokenReadForItsKeyID(t *testing.T) {
 		{"the parts are kept", fn(str, "tok, parts, err := p.ParseUnverified(token, jwt.MapClaims{})\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn parts[1]"), true},
 		{"the sender says where the key is", fn(str, "PARSE\treturn fetch(tok.Header[\"jku\"].(string))"), true},
 		{"a field that grants something", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\t_ = err\n\treturn tok.Header[\"admin\"].(bool)"), true},
+		{"what the token is", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\treturn err == nil && tok.Header[\"typ\"] == \"JWT\""), true},
 		{"how it is checked", fn(str, "PARSE\treturn tok.Header[\"alg\"].(string)"), true},
 		{"new of claims that are kept", fn(str, "claims := jwt.MapClaims{}\n\ttok, _, err := p.ParseUnverified(token, new(claims))\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn claims[\"sub\"].(string)"), true},
 		{"another one in its receiver", fn(str, "tok, _, err := choose(p.ParseUnverified(token, claims)).ParseUnverified(other, jwt.MapClaims{})\n\t_ = err\n\treturn tok.Header[\"kid\"].(string)"), true},
