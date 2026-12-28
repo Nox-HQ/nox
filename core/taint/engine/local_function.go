@@ -22,6 +22,7 @@ type localFunctions struct {
 	nodes []treesitter.Node
 	kids  [][]int32
 	names map[string][]int32 // the identifiers of each name, in the order of the file
+	made  []int32            // what is made with new, in that order
 	tops  map[int32]int32
 	texts map[int32]bool
 	left  int             // how many calls more are looked at
@@ -55,6 +56,8 @@ func attachFixedCallers(lang lexctx.Lang, units []taint.Unit, content []byte) {
 				return // written with an escape
 			}
 			l.names[name] = append(l.names[name], int32(i))
+		case "object_creation_expression":
+			l.made = append(l.made, int32(i))
 		case "local_function_statement", "method_declaration":
 			declared = append(declared, int32(i))
 		}
@@ -171,6 +174,18 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 			return false
 		}
 	}
+	from, _ := slices.BinarySearch(l.made, body)
+	for _, made := range l.made[from:] {
+		if l.nodes[made].Start >= l.nodes[body].End {
+			break
+		}
+		if !commandTypes.MatchString(l.str(l.child(made, "type"))) {
+			continue
+		}
+		if args := l.child(made, "arguments"); args >= 0 && len(l.kids[args]) > 0 && !l.straight(l.kids[l.kids[args][0]][0], body, given) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -251,6 +266,10 @@ func (l *localFunctions) becomes(i, body int32) bool {
 	if l.kind(p) != "variable_declarator" {
 		return l.command(i)
 	}
+	// Any other type may make another text of it.
+	if typ := l.child(l.nodes[p].Parent, "type"); l.str(typ) != "string" && l.str(typ) != "var" {
+		return false
+	}
 	name := l.child(p, "name")
 	if name < 0 {
 		return false
@@ -293,7 +312,7 @@ func (l *localFunctions) created(i int32, n int) bool {
 // connects reports the use of a connection: c.CreateCommand(), new SqlCommand(text, c).
 func (l *localFunctions) connects(i int32) bool {
 	p := l.nodes[i].Parent
-	return l.kind(p) == "member_access_expression" && l.nodes[i].Field == "expression" && l.str(l.child(p, "name")) == "CreateCommand" || l.created(i, 1)
+	return l.kind(p) == "member_access_expression" && l.nodes[i].Field == "expression" && l.str(l.child(p, "name")) == "CreateCommand" && l.nodes[p].Field == "function" || l.created(i, 1)
 }
 
 // bound reports a value that is bound: AddWithValue("@n", v).
