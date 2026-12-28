@@ -1,12 +1,16 @@
 package ai
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox-hq/nox/core/discovery"
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 func reports(t *testing.T, rule, name, src string) bool {
@@ -74,6 +78,44 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.go", "log.Println(\n\t\t/* a note */ fmt.Sprintf(\"prompt: %s\", prompt))", true},
 		{"AI-006", "a.go", "// a list,\n\ts := fmt.Sprintf(\"prompt: %s\", prompt)", false},
 		{"AI-006", "a.py", `print("prompt %d", text)`, true},
+
+		// A call over several lines (#1535).
+		{"AI-007", "a.py", "print(\n    openai_api_key,\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"prompt: %s\",\n    prompt,\n)", true},
+		{"AI-006", "a.py", "self.logger.debug(\n    \"sent\",\n    extra={\"text\": data[\"prompt\"]},\n)", true},
+		{"AI-006", "a.py", "print(\n    f\"prompt: {prompt}\"\n)", true},
+		{"AI-006", "a.go", "log.Printf(\n\t\t\"%s\",\n\t\tprompt,\n\t)", true},
+		{"AI-006", "a.js", "console.log(\n  'answer',\n  response.content,\n);", true},
+		{"AI-007", "a.js", "console.log(\n  openai_api_key,\n);", true},
+		{"AI-006", "a.py", "log.info(\n    \"no prompt given\",\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"no prompt for %s\",\n    user,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"used %d\",\n    usage.prompt_tokens,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(prompt),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[\"prompt\"]),\n)", false},
+		{"AI-006", "a.js", "console.log(\n  data[\"prompt\"].length\n)", false},
+		{"AI-006", "a.js", "console.log(\n  data[\"prompt\"]\n)", true},
+		{"AI-007", "a.py", "print(\n    openai_api_key is not None,\n)", false},
+		{"AI-007", "a.py", "print(\n    openai_api_key!=None\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[ \"prompt\"]),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data.get(\"prompt\")),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    x,  # the prompt\n    y,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    x,\n)\nsend(prompt)", false},
+		{"AI-006", "a.py", "catalog.create(\n    prompt,\n)", false},
+		{"AI-006", "a.go", "fmt.Fprintf(\n\t\t&b,\n\t\t\"%s\",\n\t\tprompt)", false},
+		{"AI-007", "a.py", "print(\n    \"set\" if openai_api_key else \"missing\",\n)", false},
+
+		{"AI-006", "a.py", "log.info(\n    \"%d in\",\n    prompt_tokens_used,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%d prompts\",\n    len(by_name[expert.name].prompts),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    PROMPT_CACHE_TTL_ENV,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    completion_kwargs.get(\"model\", \"\"),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s\",\n    completion_kwargs.get(\"messages\"),\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"blocked: %s\",\n    prompt_feedback.get(\"blockReason\"),\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"%s: %s\",\n    prompt_spec.prompt_id,\n    prompt_sync_error,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    f\"({prompt_template_config.template_format}) \"\n    \"given\"\n)", false},
+		{"AI-006", "a.py", "log.info(\n    f\"({prompt_template_config.template}) \"\n    \"given\"\n)", true},
+		{"AI-006", "a.py", "log.info(\n    \"body %s\",\n    response.text[:500],\n)", true},
+		{"AI-007", "a.py", "log.info(\n    \"%s\",\n    user_api_key_dict.user_id,\n    list(user_api_key_dict.models),\n)", false},
+		{"AI-007", "a.py", "log.debug(\n    \"Base: %s, Api Key:%s\", api_base, _api_key\n)\nopenai_api_key = 1", true},
 
 		// A text put together in memory.
 		{"AI-006", "a.go", `fmt.Fprintf(&b, "prompt %s", c.Text)`, false},
@@ -151,5 +193,40 @@ func TestNoxReadmeIsNoAIFinding(t *testing.T) {
 		if reports(t, rule, "README.md", string(src)) {
 			t.Errorf("%s reports nox's own README", rule)
 		}
+	}
+}
+
+// The finding stands where the call and its value stand, once.
+func TestALogCallOverLinesIsReportedOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.py")
+	src := "import x\n\nlog.info(\n    \"sent %s\",\n    prompt,\n)\nlog.info(\"prompt\", prompt,\n    prompt)\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := NewAnalyzer().ScanArtifacts(t.Context(), []discovery.Artifact{{Path: "a.py", AbsPath: path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range found.Findings() {
+		if f.RuleID == "AI-006" {
+			got = append(got, fmt.Sprintf("%d:%d-%d", f.Location.StartLine, f.Location.StartColumn, f.Location.EndLine))
+		}
+	}
+	slices.Sort(got)
+	if want := "[3:1-5 7:1-7]"; fmt.Sprint(got) != want {
+		t.Errorf("AI-006 at %v, want %s", got, want)
+	}
+}
+
+// Many calls that never close cost no more than the text is long.
+func TestUnclosedLogCallsAreNotReadAgainAndAgain(t *testing.T) {
+	src := []byte("prompt = 1\n" + strings.Repeat("print(\n", 150_000))
+	start := time.Now()
+	if _, err := NewAnalyzer().logCallsOverLines("a.py", lexctx.LangPython, src); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("took %s", d)
 	}
 }

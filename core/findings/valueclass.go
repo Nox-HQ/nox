@@ -18,4 +18,7 @@ const (
 	// ValueClassTestMode is a credential for a vendor's test environment. It
 	// is a real secret that reaches sandbox data only.
 	ValueClassTestMode = "test_mode"
+	// ValueClassLocalPlaceholder is a database address with a placeholder for
+	// the password and a host only this machine or its network knows.
+	ValueClassLocalPlaceholder = "local_placeholder"
 )
