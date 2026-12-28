@@ -2,7 +2,6 @@ package sqltext
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -14,6 +13,10 @@ var runner = regexp.MustCompile(`(?:\.|->|::)\s*(?:execute|executemany|executeQu
 	`havingRaw|selectRaw)\s*(?:<[^<>()\n]*>)?\s*$`)
 
 var (
+	// onlyLooks is what may stand around a query's result and not run it: a function that
+	// counts or lists rows, a keyword, or nothing. Any other call may run what it gets.
+	onlyLooks = regexp.MustCompile(`(?:^|[^\w.$>:\])\s])\s*$|^\s*$|(?:^|[^\w.$>:])(?:list|len|tuple|set|next|iter|sorted|enumerate|bool|any|count|expect|` +
+		`if|elif|elsif|while|for|foreach|switch|return|await|yield|in|and|or|not)\s*$|(?:^|[^\w.$])Promise\.all\s*$`)
 	// placeholder is where a text takes a bound value: ?, $1, :name, @name, %s, %(name)s.
 	placeholder = regexp.MustCompile(`\?|\$\d+|(?:^|[^:\w]):[A-Za-z_]\w*|@[A-Za-z_]\w*|%s|%\([A-Za-z_]\w*`)
 	callee      = regexp.MustCompile(`(\w+)\s*(?:<[^<>()\n]*>)?\s*\(`)
@@ -129,6 +132,7 @@ func sqlArgument(stmt string) string {
 	}
 	var open []bool // for each open bracket, whether it is of a call that runs the text
 	var opened []int
+	taken := 0     // how many of them, from the first on, only look at what they are given
 	plain := false // whether the text itself is the first argument of that call
 	places, named := 0, map[string]bool{}
 	text := -1 // how many brackets the text stands in
@@ -164,14 +168,19 @@ func sqlArgument(stmt string) string {
 			return stmt // perhaps a comment, or a regular expression
 		case '(', '[', '{':
 			opened = append(opened[:len(open)], i)
-			runs := c == '(' && i < loc[0] && runner.MatchString(stmt[max(0, i-60):i])
-			if runs && slices.Contains(open, true) {
-				return stmt // conn.execute(b.query("…", n)): what the inner one makes is run
+			before := stmt[max(0, i-60):i]
+			runs := c == '(' && i < loc[0] && runner.MatchString(before)
+			if runs && taken < len(open) && !ownStatement(stmt, opened[len(open)-1], before) {
+				return stmt // conn.run(b.query("…", n)): what the inner one makes may be run
+			}
+			if taken == len(open) && (c != '(' || onlyLooks.MatchString(before)) {
+				taken++
 			}
 			open = append(open, runs)
 		case ')', ']', '}':
 			if len(open) > 0 {
 				open = open[:len(open)-1]
+				taken = min(taken, len(open))
 			}
 		case ',':
 			if len(open) == 0 || !open[len(open)-1] || text < 0 {
@@ -188,6 +197,17 @@ func sqlArgument(stmt string) string {
 		}
 	}
 	return stmt
+}
+
+var (
+	bodyStarts      = regexp.MustCompile(`(?:=>|\))\s*$`)
+	statementStarts = regexp.MustCompile(`[;{}]\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?[\w$.]+$`)
+)
+
+// ownStatement reports a query that is a statement of a function's body, not what the
+// function returns: use(() => { db.query(…); }). at is the bracket it stands in.
+func ownStatement(stmt string, at int, before string) bool {
+	return stmt[at] == '{' && bodyStarts.MatchString(stmt[max(0, at-20):at]) && statementStarts.MatchString(before)
 }
 
 // endsArgument: `[a, b][0]` is one of the values, and may be a query.
