@@ -48,6 +48,7 @@ func TestLocalFunctionWithLiterals(t *testing.T) {
 		"of a type of its own":     {with(call, strings.Replace(head, "string table", "Table table", 1), query), true},
 		"set by a constructor":     {with(call, head, "var r = new ReadCommand(out table); "+query), true},
 		"a command of the project": {with(call, head, "var r = new ShopCommand(\"SELECT 1 FROM \" + table); "+query), true},
+		"may be null":              {with(call, strings.Replace(head, "string table", "string? table", 1), query), false},
 		"given another":            {with(call, head, "table = from; "+query), true},
 		"more in it":               {with(call, head, strings.Replace(query, "{column}", "{column}{from}", 1)), true},
 		"in a format":              {with(call, head, strings.Replace(query, "{column}", "{column:from}", 1)), true},

@@ -174,7 +174,7 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 	return true
 }
 
-var literalTypes = map[string]bool{"string": true, "int": true, "long": true}
+var literalTypes = map[string]bool{"string": true, "string?": true, "int": true, "long": true}
 
 var literalKinds = map[string]bool{
 	"string_literal": true, "verbatim_string_literal": true, "raw_string_literal": true, "integer_literal": true,
@@ -279,7 +279,7 @@ func (l *localFunctions) operator(i int32) string {
 }
 
 // commandTypes run their first argument. A command of the project may do anything with it.
-var commandTypes = regexp.MustCompile(`^(?:\w+\.)*(?:Sql|Sqlite|SQLite|MySql|Npgsql|Oracle|OleDb|Odbc|Firebird|Fb)Command$`)
+var commandTypes = regexp.MustCompile(`^(?:global::)?(?:\w+\.)*(?:Sql|Sqlite|SQLite|MySql|Npgsql|Oracle|OleDb|Odbc|Firebird|Fb)Command$`)
 
 // created reports the n-th argument of a command that is made.
 func (l *localFunctions) created(i int32, n int) bool {
