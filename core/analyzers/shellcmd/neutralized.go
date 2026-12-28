@@ -173,7 +173,8 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 	}
 	var literal byte // the sign that closes the text of the program
 	var q quoting
-	for i := from; i < to && len(found) > 0; i++ {
+	unclear := false
+	for i := from; i < to; i++ {
 		b, end := c.text[i], i
 		switch {
 		case literal == 0:
@@ -181,8 +182,14 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 				literal = b
 			}
 		case b == '\\' && i+1 < to:
-			if next := c.text[i+1]; next == '\'' || next == '"' || next == '\\' || next == '`' {
+			// What a backslash leaves of the next sign depends on the kind of text, and then
+			// on the shell. Only a quote of the program's text and a line end are plain.
+			switch next := c.text[i+1]; next {
+			case '\'', '"':
 				q.read(next, 0)
+			case 'n', 'r', 't', '\n':
+			default:
+				unclear = true
 			}
 			end++
 		case b == '{' && c.mask[i] == '{': // a value filled in
@@ -202,7 +209,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 		}
 		i = end
 	}
-	return false
+	return unclear && q.some
 }
 
 // wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran

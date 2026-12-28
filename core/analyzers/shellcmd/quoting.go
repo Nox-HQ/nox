@@ -2,9 +2,9 @@ package shellcmd
 
 // quoting follows the quotes of the shell through a command, one byte after the other.
 type quoting struct {
-	in      byte // the quote that is open, 0 for none
-	escaped bool // the next byte is one of the text
-	outer   []outerQuote
+	in    byte // the quote that is open, 0 for none
+	some  bool // there was one
+	outer []outerQuote
 }
 
 // outerQuote is what stands around a command in $(…), which has quotes of its own, or in
@@ -18,12 +18,9 @@ type outerQuote struct {
 // read takes the next byte, and the one behind it.
 func (q *quoting) read(b, next byte) {
 	top := len(q.outer) - 1
+	q.some = q.some || b == '\'' || b == '"' || b == '`'
 	switch {
-	case q.escaped:
-		q.escaped = false
 	case q.in == '\'' && b != '\'': // all of it is text
-	case b == '\\':
-		q.escaped = true
 	case b == '`' && q.in == '`':
 		q.in, q.outer = q.outer[top].in, q.outer[:top]
 	case q.in == '`':
