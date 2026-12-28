@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,7 +20,16 @@ type rubyFile struct {
 	nodes []treesitter.Node
 	kids  [][]int32
 	names map[string][]int32
+	uses  map[rubyName][]int32
+	scope []int32              // of each node
+	sets  map[rubyBlock]uint32 // where a block first sets a variable
 	known map[rubyName]bool
+}
+
+// rubyBlock is a variable in a block, or outside every block of its scope.
+type rubyBlock struct {
+	block int32
+	name  rubyName
 }
 
 // rubyName is a variable of a method, class or file.
@@ -29,22 +39,36 @@ type rubyName struct {
 }
 
 func readRuby(text string) *rubyFile {
-	f := &rubyFile{names: map[string][]int32{}, known: map[rubyName]bool{}}
+	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}}
 	tree := engine.RubyTree([]byte(text))
 	if tree == nil {
 		return f
 	}
-	f.nodes, f.kids = tree.Nodes, make([][]int32, len(tree.Nodes))
+	f.nodes, f.kids, f.scope = tree.Nodes, make([][]int32, len(tree.Nodes)), make([]int32, len(tree.Nodes))
 	for i := range f.nodes {
 		n := &f.nodes[i]
-		if i > 0 && n.Named && !n.Extra {
-			f.kids[n.Parent] = append(f.kids[n.Parent], int32(i))
+		if i > 0 {
+			f.scope[i] = f.scope[n.Parent]
+			if rubyScopes[f.nodes[n.Parent].Kind] {
+				f.scope[i] = n.Parent
+			}
+			if n.Named && !n.Extra {
+				f.kids[n.Parent] = append(f.kids[n.Parent], int32(i))
+			}
 		}
 		// call(n:) hands over the variable n, and in {n:} binds it.
 		short := n.Kind == "hash_key_symbol" && (tree.Nodes[n.Parent].Kind == "pair" || tree.Nodes[n.Parent].Kind == "keyword_pattern") && !strings.Contains(text[n.End:tree.Nodes[n.Parent].End], " ")
 		if n.Kind == "identifier" || short {
 			name := text[n.Start:n.End]
 			f.names[name] = append(f.names[name], int32(i))
+			key := rubyName{f.scope[i], name}
+			f.uses[key] = append(f.uses[key], int32(i))
+			if f.nodes[n.Parent].Kind == "assignment" && n.Field == "left" {
+				in := rubyBlock{f.block(int32(i)), key}
+				if _, seen := f.sets[in]; !seen {
+					f.sets[in] = n.Start
+				}
+			}
 		}
 	}
 	return f
@@ -73,7 +97,7 @@ func words(all ...string) map[string]bool {
 // alwaysConverted reports whether name, in the call at at, only ever holds what a
 // conversion returned.
 func (c code) alwaysConverted(at int, name string) bool {
-	if c.ruby.nodes == nil {
+	if c.ruby.names == nil { // also after a parse that failed
 		*c.ruby = *readRuby(c.text)
 	}
 	f := c.ruby
@@ -83,38 +107,36 @@ func (c code) alwaysConverted(at int, name string) bool {
 	if !exact && i == len(uses) {
 		return false
 	}
-	scope := f.within(uses[i], rubyScopes)
-	bound := false // where it is not, the name is a method
-	for _, u := range uses {
-		if int(f.nodes[u].Start) >= at {
-			break
+	key := rubyName{f.scope[uses[i]], name}
+	// It has to be set before, in a block around the call: otherwise the name is a method.
+	for block := f.block(uses[i]); ; block = f.block(block) {
+		if from, ok := f.sets[rubyBlock{block, key}]; ok && int(from) < at {
+			return c.onlyConversions(key)
 		}
-		p := f.nodes[u].Parent
-		if f.within(u, rubyScopes) == scope && f.nodes[p].Kind == "assignment" && f.nodes[u].Field == "left" {
-			block := f.within(u, rubyBlocks)
-			bound = bound || block <= scope || f.holds(block, at)
+		if block <= key.scope {
+			return false
 		}
 	}
-	return bound && c.onlyConversions(scope, name)
 }
 
 // onlyConversions reports whether every binding of the name in a scope is a conversion, and
 // every other use only reads it.
-func (c code) onlyConversions(scope int32, name string) bool {
-	f, key := c.ruby, rubyName{scope, name}
+func (c code) onlyConversions(key rubyName) bool {
+	f := c.ruby
 	ok, seen := f.known[key]
 	if seen {
 		return ok
 	}
 	ok = true
 	for _, eval := range rubyEvals {
-		ok = ok && !slices.ContainsFunc(f.names[eval], func(u int32) bool { return f.within(u, rubyScopes) == scope })
+		ok = ok && len(f.uses[rubyName{key.scope, eval}]) == 0
 	}
-	ok = ok && !strings.Contains(c.text, "(?<"+name+">") // =~ binds the groups of a pattern
+	// =~ binds the groups of a pattern.
+	ok = ok && !strings.Contains(c.text, "(?<"+key.name+">") && !strings.Contains(c.text, "(?'"+key.name+"'")
 	texts, changes := false, false
-	for _, u := range f.names[name] {
-		if !ok || f.within(u, rubyScopes) != scope {
-			continue
+	for _, u := range f.uses[key] {
+		if !ok {
+			break
 		}
 		p := f.nodes[u].Parent
 		switch kind := f.nodes[p].Kind; {
@@ -122,7 +144,8 @@ func (c code) onlyConversions(scope int32, name string) bool {
 			value := &f.nodes[f.kids[p][len(f.kids[p])-1]]
 			names, converted := c.unconverted(int(value.Start), int(value.End))
 			ok = value.Kind == "nil" || value.Kind == "integer" || converted && len(names) == 0
-			texts = texts || escapeRe.MatchString(" "+c.mask[value.Start:value.End])
+			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !rubyNumber.MatchString(c.mask[value.Start:value.End])
+			changes = changes || f.nodes[f.nodes[p].Parent].Kind == "assignment" // m = n = v
 		case kind == "interpolation": // copied
 		case kind == "assignment", rubyReads[kind]:
 			changes = true // a text may be changed under another name
@@ -141,16 +164,15 @@ func (c code) onlyConversions(scope int32, name string) bool {
 	return ok
 }
 
-// within is the innermost node of these kinds around i, 0 for none: the file.
-func (f *rubyFile) within(i int32, kinds map[string]bool) int32 {
-	for p := f.nodes[i].Parent; p > 0; p = f.nodes[p].Parent {
-		if kinds[f.nodes[p].Kind] {
+// rubyNumber is a conversion that returns a number, and nothing done with it.
+var rubyNumber = regexp.MustCompile(`^(?:Integer|Float)\((?:[^()]|\([^()]*\))*\)$|\.to_[if](?:\(\))?$`)
+
+// block is the innermost block around i, or the scope.
+func (f *rubyFile) block(i int32) int32 {
+	for p := f.nodes[i].Parent; p > f.scope[i]; p = f.nodes[p].Parent {
+		if rubyBlocks[f.nodes[p].Kind] {
 			return p
 		}
 	}
-	return 0
-}
-
-func (f *rubyFile) holds(i int32, at int) bool {
-	return int(f.nodes[i].Start) <= at && at < int(f.nodes[i].End)
+	return f.scope[i]
 }
