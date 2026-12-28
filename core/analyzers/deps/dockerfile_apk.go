@@ -25,6 +25,8 @@ var (
 	// apkSpec is a package with a constraint. Unquoted, >= is a redirection of the
 	// shell, and apk sees the bare name.
 	apkSpec = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._+-]*?)(>=|=|>|~=|=~|~)([0-9][A-Za-z0-9._-]*)$`)
+	// apkName is the name a package is asked for by, whatever follows it.
+	apkName = regexp.MustCompile(`^[A-Za-z0-9.][A-Za-z0-9._+:-]*`)
 	// Options that change nothing about which version is installed, or that apk fails.
 	apkOptions = map[string]bool{
 		"--no-cache": true, "-U": true, "--update-cache": true, "--update": true, "-u": true, "--upgrade": true,
@@ -90,6 +92,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 	case "add":
 		named := len(specs) == 0
 		for _, s := range specs {
+			st.apkNames = append(st.apkNames, askedName(s.text))
 			m := apkSpec.FindStringSubmatch(s.text)
 			if m == nil || s.redirects {
 				named = true
@@ -113,9 +116,10 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 // constraints accept, and returns the source packages that moved, by (name, version).
 //
 // Advisories name the source package, and that is as old as its oldest installed binary:
-// ssl_client is built from busybox and does not follow it. A binary moves with another
-// one when it depends on its exact version, or when the same RUN upgrades everything:
-// what the repository then has of one, it has of all built with it.
+// ssl_client is built from busybox and need not follow it. A binary moves with another
+// one when it depends on its exact version, when it is there only because that version is
+// (apk's install_if, see onlyWith), or when the same RUN upgrades everything: what the
+// repository then has of one, it has of all built with it.
 func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents, steps stageSteps) map[[2]string]appliedPin {
 	out := map[[2]string]appliedPin{}
 	last := map[string]aptPin{}
@@ -136,6 +140,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			by[i] = &pin
 		}
 	}
+	asked := askedFor(*contents, steps)
 	named := map[string][]int{} // by source, those with a floor of their own
 	for i, p := range apks {
 		if by[i] != nil {
@@ -148,9 +153,10 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 		for _, j := range named[p.Origin] {
 			q, run := apks[j], by[j].run
-			together := slices.Contains(steps.upgraded, run) && !slices.Contains(steps.elsewhere, run) &&
-				(steps.repositories == 0 || steps.repositories > run)
-			if together || slices.Contains(p.Depends, q.Name+"="+q.Version) {
+			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
+			exactly := q.Name + "=" + q.Version
+			if unchanged && slices.Contains(steps.upgraded, run) || slices.Contains(p.Depends, exactly) ||
+				unchanged && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p) {
 				by[i] = by[j]
 				break
 			}
@@ -181,4 +187,49 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 	}
 	*contents = contents.WithApks(apks)
 	return out
+}
+
+// askedNames are the names packages are kept for: those in the image's world file, those
+// an apk add of the stage gives, and those another installed package depends on.
+type askedNames map[string]bool
+
+func askedFor(contents image.Contents, steps stageSteps) askedNames {
+	asked := askedNames{}
+	for _, spec := range contents.ApkWorld {
+		asked[askedName(spec)] = true
+	}
+	for _, name := range steps.apkNames {
+		asked[name] = true
+	}
+	for _, p := range contents.Apks {
+		for _, d := range p.Depends {
+			asked[bareName(d)] = true
+		}
+	}
+	return asked
+}
+
+// askedName is the package a constraint is about, or "" where nox can't read it: the
+// shell puts something into the name, or it is a file.
+func askedName(spec string) string {
+	if strings.ContainsAny(spec, "$`*?[{/") || strings.HasSuffix(strings.TrimRight(spec, `"'`), ".apk") {
+		return ""
+	}
+	return apkName.FindString(spec)
+}
+
+// onlyWith reports whether nothing but its install_if keeps p: alpine's ssl_client comes
+// with busybox, and apk puts the matching one in its place when busybox moves (#1539).
+// Tried with apk on alpine 3.25: it moves, and stays behind once it is in the world file.
+func (asked askedNames) onlyWith(p image.APKPackage) bool {
+	return !asked[""] && !asked[p.Name] && !slices.ContainsFunc(p.Provides, func(s string) bool { return asked[bareName(s)] })
+}
+
+// bareName is a dependency or a provided name without its version.
+func bareName(s string) string {
+	name, _, _ := strings.Cut(s, "=")
+	name, _, _ = strings.Cut(name, ">")
+	name, _, _ = strings.Cut(name, "<")
+	name, _, _ = strings.Cut(name, "~")
+	return name
 }

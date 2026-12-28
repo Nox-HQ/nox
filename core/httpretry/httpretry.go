@@ -1,6 +1,6 @@
-// Package httpretry fetches a file from a plugin registry and asks again when
-// the network or the server failed for a moment. An answer that says something
-// about the file (404, 403) is final.
+// Package httpretry asks a server again when the network or the server failed
+// for a moment. An answer that says something about what was asked for (404, 403)
+// is final. The plugin registry (Get) and the reader of base images (Do) use it.
 package httpretry
 
 import (
@@ -46,16 +46,25 @@ func counted(n int) string {
 // with 200. use has to start afresh each time. Its own errors are final: only
 // the connection failing under it leads to another attempt.
 func Get(ctx context.Context, client *http.Client, url string, use func(io.Reader) error) error {
+	return Do(ctx, func() (time.Duration, bool, error) { return get(ctx, client, url, use) })
+}
+
+// Do calls try until it succeeds, or until its failure is final: again is whether
+// it may be gone the next time, wait what the server asked for. No attempt starts
+// that the context's deadline leaves no time for. The error says how often it was
+// tried.
+func Do(ctx context.Context, try func() (wait time.Duration, again bool, err error)) error {
 	start := time.Now()
 	pause := firstPause
 	for n := 1; ; n++ {
-		wait, again, err := get(ctx, client, url, use)
+		wait, again, err := try()
 		if err == nil {
 			return nil
 		}
 		wait = max(wait, pause)
 		pause *= 3
-		if !again || n == attempts || time.Since(start)+wait > maxElapsed {
+		deadline, limited := ctx.Deadline()
+		if !again || n == attempts || wait > maxElapsed-time.Since(start) || limited && time.Until(deadline) <= wait {
 			return withAttempts(err, n)
 		}
 		select {
@@ -87,27 +96,28 @@ func get(ctx context.Context, client *http.Client, url string, use func(io.Reade
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, dropped(err), err
+		return 0, Dropped(err), err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return retryAfter(resp), momentary(resp.StatusCode), &StatusError{Code: resp.StatusCode}
+		return RetryAfter(resp), momentary(resp.StatusCode), &StatusError{Code: resp.StatusCode}
 	}
-	body := &watched{r: resp.Body}
+	body := &Watched{R: resp.Body}
 	err = use(body)
-	return 0, body.failed, err
+	return 0, body.Failed, err
 }
 
-// watched notes whether reading failed, to tell a broken connection from an error
+// Watched notes whether reading failed, to tell a broken connection from an error
 // of the reader's own.
-type watched struct {
-	r      io.Reader
-	failed bool
+type Watched struct {
+	R      io.Reader
+	Failed bool
 }
 
-func (w *watched) Read(p []byte) (int, error) {
-	n, err := w.r.Read(p)
-	w.failed = w.failed || (err != nil && !errors.Is(err, io.EOF))
+// Read implements io.Reader.
+func (w *Watched) Read(p []byte) (int, error) {
+	n, err := w.R.Read(p)
+	w.Failed = w.Failed || (err != nil && !errors.Is(err, io.EOF))
 	return n, err
 }
 
@@ -119,9 +129,9 @@ func momentary(code int) bool {
 	return false
 }
 
-// dropped reports a timeout or a connection that broke before the answer. A
+// Dropped reports a timeout or a connection that broke before the answer. A
 // refused certificate, an unknown host or a refused connection is neither.
-func dropped(err error) bool {
+func Dropped(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
@@ -132,8 +142,8 @@ func dropped(err error) bool {
 	return ok && (op.Op == "read" || op.Op == "write")
 }
 
-// retryAfter reads the header, given in seconds or as a date.
-func retryAfter(resp *http.Response) time.Duration {
+// RetryAfter reads the header, given in seconds or as a date.
+func RetryAfter(resp *http.Response) time.Duration {
 	h := resp.Header.Get("Retry-After")
 	if s, err := strconv.Atoi(h); err == nil {
 		return min(time.Duration(s), 24*60*60) * time.Second
