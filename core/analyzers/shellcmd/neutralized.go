@@ -181,7 +181,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 				literal = b
 			}
 		case b == '\\' && i+1 < to:
-			if next := c.text[i+1]; next == '\'' || next == '"' {
+			if next := c.text[i+1]; next == '\'' || next == '"' || next == '\\' || next == '`' {
 				q.read(next, 0)
 			}
 			end++

@@ -149,7 +149,9 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.py", "def a(x):\n    os.system(f'echo \"$(cat (a) {shlex.quote(x)}) b\"')\n", false},
 		{"a.py", "def a(x):\n    os.system(f'echo \"$(date) {shlex.quote(x)}\"')\n", true},
 		{"a.py", "def a(x):\n    os.system(f'echo \"`date` {shlex.quote(x)}\"')\n", true},
-		{"a.py", "def a(x):\n    os.system(f'echo \"`cat {shlex.quote(x)}`\"')\n", false},
+		{"a.py", "def a(x):\n    os.system(f'echo \"`cat {shlex.quote(x)}`\"')\n", true},
+		{"a.py", "def a(x):\n    os.system(f'echo \"\\\\$(text {shlex.quote(x)})\"')\n", true},
+		{"a.py", "def a(x):\n    os.system(f'echo `date` {shlex.quote(x)}')\n", false},
 		{"a.py", "def a(x):\n    os.system(f'kill $(cat {shlex.quote(x)})')\n", false},
 		{"a.php", "<?php\nfunction a($x) {\n  exec(\"echo '\" . escapeshellarg($x) . \"'\");\n}\n", true},
 	} {
