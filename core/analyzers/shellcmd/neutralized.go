@@ -38,6 +38,8 @@ var (
 		lexctx.LangKotlin:     numberCall(javaNumbers),
 		lexctx.LangCSharp:     numberCall(`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+`),
 	}
+	// escapeRe goes by the name, in "echo " + shellEscape(x) as in fmt.Sprintf("echo %s", shellEscape(x)):
+	// a function of the project with one of these names is trusted, even if it escapes nothing.
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.

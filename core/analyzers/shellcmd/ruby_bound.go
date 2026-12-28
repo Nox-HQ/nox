@@ -43,6 +43,7 @@ type rubyName struct {
 
 func readRuby(text string) *rubyFile {
 	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}, groups: map[string]bool{}}
+	// It may be a method of another class, or stand in a comment. No name is trusted then.
 	f.own = rubyOwnRe.MatchString(text)
 	for _, m := range rubyGroupRe.FindAllStringSubmatch(text, -1) {
 		f.groups[m[1]] = true
