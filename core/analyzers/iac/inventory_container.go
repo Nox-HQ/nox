@@ -243,7 +243,7 @@ func logicalLines(src string) []logicalLine {
 	escape := escapeOf(src)
 	for i := 0; i < len(raw); i++ {
 		trimmed := strings.TrimSpace(raw[i])
-		if strings.HasPrefix(trimmed, "#") || trimmed == "" && buf.Len() == 0 { // a comment doesn't end an instruction
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") { // neither ends an instruction
 			continue
 		}
 		leading := ""

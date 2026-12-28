@@ -136,7 +136,8 @@ const (
 // `FROM ${BASE}` is read with the default of the file's own ARG. Without one,
 // as in `FROM base-${TARGETARCH}`, the build decides which stage it is, and
 // every earlier stage whose name fits makes an image of its own. A stage that
-// lacks an instruction is then found also when the others have it.
+// lacks an instruction is then found also when the others have it. Where nothing of the
+// name is written, it can be an image from elsewhere as well.
 func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 	named := map[string][]int{} // the stages of each name, in order
 	for i, s := range stages {
@@ -154,6 +155,9 @@ func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 		bases, guessed := earlierStages(named, last, stages[last].base, args)
 		if guessed {
 			guesses++
+		}
+		if len(bases) > 0 && expandArgs(stages[last].base, args) == unknown {
+			done = append(done, slices.Clone(chain)) // the build can name an image too
 		}
 		switch {
 		case len(bases) == 0 || len(done)+len(open)+len(bases) > maxImages || guesses > maxGuesses:

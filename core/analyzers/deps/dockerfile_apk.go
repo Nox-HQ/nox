@@ -141,7 +141,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		if !ok || pin.version == "" {
 			continue
 		}
-		if vex.Newer("alpine", pin.version, p.Version) || pin.op == "=" && pin.version != p.Version {
+		if pin.moves(p) {
 			by[i] = &pin
 		}
 	}
@@ -162,7 +162,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			exactly := q.Name + "=" + q.Version
 			free := unchanged && !steps.holdsApk(p.Name)
 			if slices.Contains(p.Depends, exactly) || free && slices.Contains(steps.upgraded, run) ||
-				free && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, by[j].seq) {
+				free && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, steps.movedAt(q)) {
 				by[i] = by[j]
 				break
 			}
@@ -202,6 +202,23 @@ type askedPackage struct {
 	name string
 	seq  int
 	held bool
+}
+
+// moves reports whether the constraint puts another version in the place of p.
+func (pin aptPin) moves(p image.APKPackage) bool {
+	return vex.Newer("alpine", pin.version, p.Version) || pin.op == "=" && pin.version != p.Version
+}
+
+// movedAt is the first command that asks for another version of p than the image has.
+// The same constraint again changes nothing.
+func (st stageSteps) movedAt(p image.APKPackage) int {
+	first := -1
+	for _, f := range st.floors {
+		if f.binary == p.Name && f.version != "" && (first < 0 || f.seq < first) && f.moves(p) {
+			first = f.seq
+		}
+	}
+	return first
 }
 
 // holdsApk reports whether an apk add can keep that package at an older version.
