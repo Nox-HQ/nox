@@ -151,6 +151,9 @@ func (c *code) writesNumbers(at int) bool {
 	return true
 }
 
+// encodedQuote is a quote or a backtick by its number: \x22, \u0027, \140.
+var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6}|u\{0*)(?:22|27|60)|0?4[27]|140)`)
+
 // characterRe is a place in a format that makes a character of a number.
 var characterRe = regexp.MustCompile(`(?:^|[^%])(?:%%)*%[-+0# ]*\d*c\b`)
 
@@ -190,7 +193,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			case 'n', 'r', 't', '\n':
 			default:
 				unclear = true
-				q.some = q.some || next == '`'
+				q.some = q.some || next == '`' || encodedQuote.MatchString(c.text[i:min(i+11, to)])
 			}
 			end++
 		case b == '{' && c.mask[i] == '{': // a value filled in
