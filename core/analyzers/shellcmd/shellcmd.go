@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -200,6 +201,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	src := newCode(lang, masked, text)
 	decls := declared{text: text, mask: mask}
 	seen := map[int]bool{}
+	names := sync.OnceValue(func() *optionNames { return newOptionNames(path, lang, text) })
+	known := map[int]bool{}
+	held := func(name string, at int) (string, int, bool) { return names().lookup(name, at) }
 	var out []findings.Finding
 	for _, sp := range specs {
 		for _, m := range sp.re.FindAllIndex(mask, -1) {
@@ -215,7 +219,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang}) {
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang, m[0], held, known}) {
 				continue
 			}
 			cmdAt := open + 1
