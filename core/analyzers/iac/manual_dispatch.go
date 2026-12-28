@@ -316,13 +316,30 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 // jobValueRe is something of the jobs before: needs.pick.outputs.os, needs.*.outputs.
 var jobValueRe = regexp.MustCompile(`(?i)\bneeds(?:\.[\w*-]+|\[[^\]]*\])+`)
 
+// stepValueRe is something that a step of the same job makes.
+var stepValueRe = regexp.MustCompile(`(?i)\bsteps(?:\.[\w*-]+|\[[^\]]*\])+`)
+
 // jobsCanOpen reports whether a job before can hand on a runner of one's own. What its
 // steps do nox can't read, so this asks the whole file: it mentions a self-hosted runner,
-// or takes a free text. Otherwise the job picks among GitHub's own, as one that works out
-// the systems to test on does.
+// takes a free text, or has a job whose outputs name something that isn't written in the
+// file. Otherwise the job picks among GitHub's own, as one that works out the systems to
+// test on does.
 func (wf dispatchWorkflow) jobsCanOpen() bool {
 	if wf.selfHosted {
 		return true
+	}
+	read := map[*yaml.Node]bool{}
+	for _, j := range wf.jobs {
+		for _, output := range texts(mappingValue(j, "outputs"), read) {
+			if slices.ContainsFunc(expressions(output), func(e string) bool {
+				for _, known := range []*regexp.Regexp{stepValueRe, jobValueRe, matrixRe} {
+					e = known.ReplaceAllString(e, "")
+				}
+				return wf.handsOnUnwritten(readValueRe.ReplaceAllString(e, "("))
+			}) {
+				return true
+			}
+		}
 	}
 	if wf.inputs == nil || wf.inputs.Kind != yaml.MappingNode {
 		return false
