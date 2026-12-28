@@ -81,8 +81,7 @@ type stmtDraft struct {
 	// fixedHost: see taint.Statement.FixedHost.
 	fixedHost bool
 	address   string // see taint.Statement.Address
-	alsoSets  []string
-	declares  bool // see taint.Statement.Declares
+	declares  bool   // see taint.Statement.Declares
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`

@@ -59,7 +59,9 @@ var (
 	label      = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*:(?:\s|$)`)
 	// joined is all that may stand behind the start, outside brackets: more text and values
 	// joined to it, or the values that fill it in.
-	joined = regexp.MustCompile(`^(?:(?:[+%]|\.\.|\.\s*[$(])[^,;]*|\.\s*|\.format\s*\([^()]*\))$`)
+	joined = regexp.MustCompile(`^(?:(?:[+%]|\.\.|\.\s*[$(])[^,;]*|\.\s*)$`)
+	// pyFormat fills in the text before it. In Java, "a".format(b) is b.
+	pyFormat = regexp.MustCompile(`^\.format\s*\([^()]*\)`)
 )
 
 // addressStart says what a text expression begins with. code is raw with its literals
@@ -111,6 +113,9 @@ func startWithin(lang langKind, code, raw string, calls int) string {
 	}
 	rest := strings.TrimSpace(outsideBrackets(code[end:]))
 	rest = strings.ReplaceAll(strings.ReplaceAll(rest, "<>", "+"), "->", ".")
+	if lang == langPython {
+		rest = strings.TrimSpace(pyFormat.ReplaceAllString(rest, ""))
+	}
 	if rest != "" && !joined.MatchString(rest) || chooses.MatchString(rest) {
 		return ""
 	}
@@ -252,25 +257,17 @@ func outerNames(lang lexctx.Lang, units []unitDraft) map[string]bool {
 	return outer
 }
 
-// loopOver is a loop over the values of a collection that declares no variable for them.
-var loopOver = regexp.MustCompile(`\bfor\s*(?:await\s*)?\(\s*(\w+)\s+(?:of|in)\s`)
-
-// noteLoop notes a variable that such a loop sets.
-func noteLoop(u *unitDraft, code string) {
-	if m := loopOver.FindStringSubmatch(code); m != nil {
-		u.unset = append(u.unset, m[1])
-	}
-}
-
 // undeclared are the languages in which the first assignment makes a variable, or none can
 // be empty.
 var undeclared = map[lexctx.Lang]bool{lexctx.LangPython: true, lexctx.LangRuby: true, lexctx.LangPHP: true, lexctx.LangElixir: true, lexctx.LangRust: true}
 
 // attachAddresses records the variables of each unit that only ever hold an address with
 // a fixed host. Most extractors don't say whether an assignment always runs, so every one
-// of them has to give such text. Where a variable is declared, it has to be here: one of
-// the file or of an object may be empty.
-func attachAddresses(lang lexctx.Lang, units []taint.Unit, outer map[string]bool) {
+// of them has to give such text, and everywhere else in the function the name is only read
+// (see wordUses). Where a variable is declared, it has to be here: one of the file or of an
+// object may be empty.
+func attachAddresses(lang lexctx.Lang, units []taint.Unit, outer map[string]bool, content []byte) {
+	var words *wordUses
 	for i := range units {
 		u := &units[i]
 		// waits counts what has to be known about a name first; -1 is a no.
@@ -279,11 +276,6 @@ func attachAddresses(lang lexctx.Lang, units []taint.Unit, outer map[string]bool
 		declared := map[string]bool{}
 		for _, p := range append(slices.Clone(u.Params), u.Unset...) {
 			waits[p] = -1
-		}
-		for j := range u.Stmts {
-			for _, name := range u.Stmts[j].AlsoSets {
-				waits[name] = -1
-			}
 		}
 		for j := range u.Stmts {
 			st := &u.Stmts[j]
@@ -304,6 +296,24 @@ func attachAddresses(lang lexctx.Lang, units []taint.Unit, outer map[string]bool
 				waits[name]++
 				grounded[name] = true
 				usedBy[st.Address] = append(usedBy[st.Address], name)
+			}
+		}
+		sets := map[string]int{}
+		for j := range u.Stmts {
+			if name := u.Stmts[j].Assigns; waits[name] >= 0 && grounded[name] {
+				sets[name]++
+			}
+		}
+		if len(sets) > 0 && words == nil {
+			words = readWords(lang, units, content)
+		}
+		from, to := 0, 0
+		if len(sets) > 0 {
+			from, to = words.lines(u)
+		}
+		for name, n := range sets {
+			if !words.onlyRead(from, to, name, n) {
+				waits[name] = -1
 			}
 		}
 		var ready []string

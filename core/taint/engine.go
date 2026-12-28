@@ -72,8 +72,6 @@ type Statement struct {
 	// Address is what the text assigned here begins with, as the address of a request:
 	// a fixed host, or a variable (see engine/address.go).
 	Address string
-	// AlsoSets are names the statement sets beside Assigns: `other, base = base, ""`.
-	AlsoSets []string
 	// Declares says that the statement declares the variable it assigns.
 	Declares bool
 	// Beside are the variables whose own text goes into the assigned value, outside

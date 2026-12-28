@@ -64,7 +64,6 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 			continue
 		}
 		sawCode = true
-		noteLoop(stack[len(stack)-1].unit, ll.code)
 
 		params, name, isHeader := jsFunctionHeader(trimmed)
 

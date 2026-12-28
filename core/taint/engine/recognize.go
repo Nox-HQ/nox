@@ -135,14 +135,6 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	if st.assigns == "" && len(st.calls) == 0 && len(st.reads) == 0 {
 		return stmtDraft{}, false
 	}
-	if eq := strings.IndexByte(code, '='); eq > 0 && strings.ContainsAny(code[:eq], ",[{") {
-		st.alsoSets = identRE.FindAllString(code[:eq], -1)
-	}
-	if lang == langCSharp {
-		for _, m := range handsOver.FindAllStringSubmatch(code, -1) {
-			st.alsoSets = append(st.alsoSets, m[1])
-		}
-	}
 	st.value = exprCode
 	if st.assigns != "" {
 		st.expr = exprCode
@@ -167,7 +159,6 @@ var (
 	// declaresRe: a type or a word like let stands before the variable.
 	declaresRe = regexp.MustCompile(`[\w>\]?]\s+$`)
 	elseRe     = regexp.MustCompile(`^\W*(?:else|do)\s+\w+\s*=`)
-	handsOver  = regexp.MustCompile(`\b(?:ref|out)\s+(\w+)\s*[,)]`)
 )
 
 // splitAssignment splits an assignment into (lhs var, rhs expr). It recognizes a

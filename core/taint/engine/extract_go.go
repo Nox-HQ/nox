@@ -217,11 +217,6 @@ func (ex *goExtractor) walkStmt(u *unitDraft, s ast.Stmt) {
 	case *ast.IfStmt:
 		ex.walkIf(u, st)
 	case *ast.ForStmt:
-		if post, ok := st.Post.(*ast.AssignStmt); ok {
-			for _, e := range post.Lhs {
-				u.unset = append(u.unset, lhsAssignedName(e)) // for the next round
-			}
-		}
 		if st.Init != nil {
 			ex.walkStmt(u, st.Init)
 		}
@@ -232,11 +227,6 @@ func (ex *goExtractor) walkStmt(u *unitDraft, s ast.Stmt) {
 		}
 	case *ast.RangeStmt:
 		ex.cond++
-		for _, e := range []ast.Expr{st.Key, st.Value} {
-			if e != nil {
-				u.unset = append(u.unset, lhsAssignedName(e)) // anything the collection holds
-			}
-		}
 		// The element variable holds the ranged collection's values, so
 		// `for _, c := range r.Cookies()` binds c from the source. The key of a
 		// slice is an index and carries nothing, so only the value is bound.
@@ -338,9 +328,6 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 
 	if len(lhs) == 1 && len(rhs) == 1 {
 		st.address = goAddressStart(rhs[0])
-	}
-	for _, t := range lhs[1:] {
-		st.alsoSets = append(st.alsoSets, lhsAssignedName(t))
 	}
 
 	ex.collectExprs(&st, rhs)

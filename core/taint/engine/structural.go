@@ -102,7 +102,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
-	attachAddresses(lang, units, outerNames(lang, drafts))
+	attachAddresses(lang, units, outerNames(lang, drafts), content)
 	return units
 }
 
@@ -146,7 +146,6 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Text:         d.text,
 		FixedHost:    d.fixedHost,
 		Address:      d.address,
-		AlsoSets:     d.alsoSets,
 		Declares:     d.declares,
 		SQLVars:      append([]string(nil), d.sqlVars...),
 	}

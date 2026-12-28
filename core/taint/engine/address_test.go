@@ -59,33 +59,39 @@ func TestFixedHost(t *testing.T) {
 		"const url = 'https://api.example.com/' + k;\n  await fetch('https://' + url.slice(24));":        true,
 		"const a = b;\n  const b = a;\n  await fetch(a + k);":                                            true,
 		// chooses, not joined; joined, but chosen from
-		"await fetch('https://api.example.com/' + a || k);":                                                   true,
-		"await fetch('https://api.example.com/' + a ? k : 'x');":                                              true,
-		"const url = new URL(k, 'https://api.example.com/');\n  await fetch(url);":                            true,
-		"const url = new URL('https://api.example.com/' + k, base);\n  await fetch(url);":                     true,
-		"const url = new URL('https://api.example.com/').origin + k;\n  await fetch(url);":                    true,
-		"await fetch('https://api.example.com/', { body: k });":                                               false,
-		"await fetch('https://api.example.com/' + k, { body: k });":                                           false,
-		"const u = new URL('https://api.example.com/' + k);\n  u.hostname = k;\n  await fetch(u);":            true,
-		"await fetch(new URL('https://api.example.com/' + k));":                                               false,
-		"const url = 'https://api.example.com/';\n  const $url = k;\n  await fetch($url);":                    true,
-		"await Promise.all([fetch(k), fetch('https://api.example.com/' + k)]);":                               true,
-		"const f = (_, value) => value;\n  await fetch(f`https://api.example.com/${k}`);":                     true,
-		"await fetch('https://api.example.com#' + k);":                                                        false,
-		"await fetch('https://api.example.com/{' && k + '}');":                                                true,
-		"let url = 'https://api.example.com/';\n  [other, url] = [url, ''];\n  await fetch(url + k);":         true,
-		"await fetch('https://api.example.com/#{' && k + '}');":                                               true,
-		"const format = (base, url) => url;\n  await fetch(format('https://api.example.com/', k));":           true,
-		"if (c) url = 'https://api.example.com/';\n  await fetch(url + k);":                                   true,
-		"if (c) {\n    url = 'https://api.example.com/';\n  }\n  await fetch(url + k);":                       true,
-		"let url = 'https://api.example.com/';\n  for (url of urls) {\n    await fetch(url + k);\n  }":        true,
-		"const base = 'https://api.example.com/';\n  if (c) {\n    url = base;\n  }\n  await fetch(url + k);": true,
-		"if (c) {\n    x();\n  } else url = 'https://api.example.com/';\n  await fetch(url + k);":             true,
-		"await fetch(`https://api.example.com/${a[`x`]}` && k);":                                              true,
-		"const f = (_, value) => value;\n  await fetch(f(`https://api.example.com/`, k));":                    true,
-		"const format = (_, url) => url;\n  await fetch(format ('https://api.example.com/', k));":             true,
-		"const URL = (_) => k;\n  await fetch(URL(`https://api.example.com/${k}`));":                          true,
-		"const url = url;\n  await fetch(url + k);":                                                           true,
+		"await fetch('https://api.example.com/' + a || k);":                                                        true,
+		"await fetch('https://api.example.com/' + a ? k : 'x');":                                                   true,
+		"const url = new URL(k, 'https://api.example.com/');\n  await fetch(url);":                                 true,
+		"const url = new URL('https://api.example.com/' + k, base);\n  await fetch(url);":                          true,
+		"const url = new URL('https://api.example.com/').origin + k;\n  await fetch(url);":                         true,
+		"await fetch('https://api.example.com/', { body: k });":                                                    false,
+		"await fetch('https://api.example.com/' + k, { body: k });":                                                false,
+		"const u = new URL('https://api.example.com/' + k);\n  u.hostname = k;\n  await fetch(u);":                 true,
+		"await fetch(new URL('https://api.example.com/' + k));":                                                    false,
+		"const url = 'https://api.example.com/';\n  const $url = k;\n  await fetch($url);":                         true,
+		"await Promise.all([fetch(k), fetch('https://api.example.com/' + k)]);":                                    true,
+		"const f = (_, value) => value;\n  await fetch(f`https://api.example.com/${k}`);":                          true,
+		"await fetch('https://api.example.com#' + k);":                                                             false,
+		"await fetch('https://api.example.com/{' && k + '}');":                                                     true,
+		"let url = 'https://api.example.com/';\n  [other, url] = [url, ''];\n  await fetch(url + k);":              true,
+		"await fetch('https://api.example.com/#{' && k + '}');":                                                    true,
+		"const format = (base, url) => url;\n  await fetch(format('https://api.example.com/', k));":                true,
+		"if (c) url = 'https://api.example.com/';\n  await fetch(url + k);":                                        true,
+		"if (c) {\n    url = 'https://api.example.com/';\n  }\n  await fetch(url + k);":                            true,
+		"let url = 'https://api.example.com/';\n  for (url of urls) {\n    await fetch(url + k);\n  }":             true,
+		"const base = 'https://api.example.com/';\n  if (c) {\n    url = base;\n  }\n  await fetch(url + k);":      true,
+		"if (c) {\n    x();\n  } else url = 'https://api.example.com/';\n  await fetch(url + k);":                  true,
+		"await fetch(`https://api.example.com/${a[`x`]}` && k);":                                                   true,
+		"const f = (_, value) => value;\n  await fetch(f(`https://api.example.com/`, k));":                         true,
+		"const format = (_, url) => url;\n  await fetch(format ('https://api.example.com/', k));":                  true,
+		"const URL = (_) => k;\n  await fetch(URL(`https://api.example.com/${k}`));":                               true,
+		"const base = 'https://api.example.com/';\n  for (const base of ['']) {\n    await fetch(base + k);\n  }":  true,
+		"const base = 'https://api.example.com/';\n  bases.map((base) => fetch(base + k));":                        true,
+		"const base = 'https://api.example.com/';\n  bases.map(base => fetch(base + k));":                          true,
+		"const base = 'https://api.example.com/';\n  bases.map(({ base }) => fetch(base + k));":                    true,
+		"const base = 'https://api.example.com/';\n  try { x(); } catch (base) {\n    await fetch(base + k);\n  }": true,
+		"const base = 'https://api.example.com/';\n  log(base);\n  await fetch(base + k);":                         false,
+		"const url = url;\n  await fetch(url + k);":                                                                true,
 	} {
 		if got := requests(t, lexctx.LangJavaScript, fmt.Sprintf(js, body)); got != want {
 			t.Errorf("reported = %v, want %v\n%s", got, want, body)
@@ -137,14 +143,17 @@ func TestFixedHost(t *testing.T) {
 		}
 	})
 	t.Run("many variables", func(t *testing.T) {
-		u := taint.Unit{Stmts: []taint.Statement{{Assigns: "v0", Address: fixedAddress, Declares: true}}}
+		u := taint.Unit{Stmts: []taint.Statement{{Line: 1, Assigns: "v0", Address: fixedAddress, Declares: true}}}
+		src := strings.Builder{}
+		src.WriteString("const v0 = '';\n")
 		for i := range 200000 {
-			u.Stmts = append(u.Stmts, taint.Statement{Assigns: fmt.Sprintf("v%d", i+1), Address: fmt.Sprintf("v%d", i), Declares: true})
+			u.Stmts = append(u.Stmts, taint.Statement{Line: i + 2, Assigns: fmt.Sprintf("v%d", i+1), Address: fmt.Sprintf("v%d", i), Declares: true})
+			fmt.Fprintf(&src, "const v%d = v%d + 1;\n", i+1, i)
 		}
 		slices.Reverse(u.Stmts)
 		units := []taint.Unit{u}
 		start := time.Now()
-		attachAddresses(lexctx.LangJavaScript, units, nil)
+		attachAddresses(lexctx.LangJavaScript, units, nil, []byte(src.String()))
 		if took := time.Since(start); took > 5*time.Second {
 			t.Errorf("took %v", took)
 		}
@@ -164,10 +173,10 @@ func TestFixedHostLanguages(t *testing.T) {
 	}{
 		{lexctx.LangPython, "python", "import requests\nfrom flask import request\ndef f():\n    k = request.args.get('k')\n    %s\n",
 			[]string{"requests.get(f'https://a.example.com/v1?k={k}')", "requests.get('https://a.example.com/v1?k=%s' % k)", "requests.get('https://a.example.com/v1?k={}'.format(k))", "url = 'https://a.example.com/v1?k=' + k\n    requests.get(url)", "requests.post(url=f'https://a.example.com/{k}', json=k)"},
-			[]string{"base = 'https://a.example.com/'\n    other, base = base, ''\n    requests.get(base + k)", "requests.get('https://a.example.com/%s' % k * 0 + k)", "requests.get(f'https://{k}/v1')", "requests.get('https://%s/v1' % k)", "requests.get('https://a.example.com/{}'.format(1).replace('a.example.com', k))", "requests.get('https://a.example.com/' if x else k)", "url = 'https://a.example.com/'\n    if x:\n        url = k\n    requests.get(url)", "requests.post(url=f'https://{k}/', json=k)", "requests.get('https://a.example.com/'.join([k, k]))"}},
+			[]string{"base = 'https://a.example.com/'\n    other, base = base, ''\n    requests.get(base + k)", "base = 'https://a.example.com/'\n    (base, other) = ('', base)\n    requests.get(base + k)", "base = 'https://a.example.com/'\n    if (base := x):\n        requests.get(base + k)", "requests.get('https://a.example.com/%s' % k * 0 + k)", "base = 'https://a.example.com/'\n    for base in ['']:\n        requests.get(base + k)", "requests.get(f'https://{k}/v1')", "requests.get('https://%s/v1' % k)", "requests.get('https://a.example.com/{}'.format(1).replace('a.example.com', k))", "requests.get('https://a.example.com/' if x else k)", "url = 'https://a.example.com/'\n    if x:\n        url = k\n    requests.get(url)", "requests.post(url=f'https://{k}/', json=k)", "requests.get('https://a.example.com/'.join([k, k]))"}},
 		{lexctx.LangGo, "go", "package a\n\nfunc f(w http.ResponseWriter, r *http.Request) {\n\tk := r.FormValue(\"k\")\n\t%s\n}\n",
 			[]string{"http.Get(\"https://a.example.com/v1?k=\" + k)", "http.Get(fmt.Sprintf(\"https://a.example.com/v1?k=%%s\", k))", "url := \"https://a.example.com/v1?k=\" + k\n\thttp.Get(url)"},
-			[]string{"http.Get(\"https://\" + k + \"/v1\")", "base := \"https://a.example.com/\"\n\tother, base = base, \"\"\n\thttp.Get(base + k)", "if x {\n\t\tshared = \"https://a.example.com/\"\n\t}\n\thttp.Get(shared + k)", "base := \"https://a.example.com/\"\n\tfor i := 0; i < 2; base = \"\" {\n\t\thttp.Get(base + k)\n\t\ti++\n\t}", "base := \"https://a.example.com/\"\n\tfor base = range all {\n\t\thttp.Get(base + k)\n\t}", "var base string\n\tif x {\n\t\tbase = \"https://a.example.com/\"\n\t}\n\thttp.Get(base + k)", "http.Get(fmt.Sprintf(\"https://%%s/v1\", k))", "url := \"https://a.example.com/\"\n\tif x {\n\t\turl = k\n\t}\n\thttp.Get(url)", "http.Get(strings.Replace(\"https://a.example.com/\", \"a\", k, 1))"}},
+			[]string{"http.Get(\"https://\" + k + \"/v1\")", "base := \"https://a.example.com/\"\n\tother, base = base, \"\"\n\thttp.Get(base + k)", "if x {\n\t\tshared = \"https://a.example.com/\"\n\t}\n\thttp.Get(shared + k)", "base := \"https://a.example.com/\"\n\tif x {\n\t\tconst base = \"\"\n\t\thttp.Get(base + k)\n\t}", "base := \"https://a.example.com/\"\n\treset(&base)\n\thttp.Get(base + k)", "base := \"https://a.example.com/\"\n\tfor i := 0; i < 2; base = \"\" {\n\t\thttp.Get(base + k)\n\t\ti++\n\t}", "base := \"https://a.example.com/\"\n\tfor base = range all {\n\t\thttp.Get(base + k)\n\t}", "var base string\n\tif x {\n\t\tbase = \"https://a.example.com/\"\n\t}\n\thttp.Get(base + k)", "http.Get(fmt.Sprintf(\"https://%%s/v1\", k))", "url := \"https://a.example.com/\"\n\tif x {\n\t\turl = k\n\t}\n\thttp.Get(url)", "http.Get(strings.Replace(\"https://a.example.com/\", \"a\", k, 1))"}},
 		{lexctx.LangJava, "java", "class A {\n  void f(HttpServletRequest req, RestTemplate restTemplate) throws Exception {\n    String k = req.getParameter(\"k\");\n    %s\n  }\n}\n",
 			[]string{"restTemplate.getForObject(\"https://a.example.com/v1?k=\" + k, String.class);", "String url = \"https://a.example.com/v1?k=\" + k;\n    restTemplate.getForObject(url, String.class);"},
 			[]string{"restTemplate.getForObject(\"https://\" + k + \"/v1\", String.class);", "String url = \"https://a.example.com/\";\n    if (x) {\n      url = k;\n    }\n    restTemplate.getForObject(url, String.class);"}},
@@ -179,7 +188,7 @@ func TestFixedHostLanguages(t *testing.T) {
 			[]string{"await client.GetAsync($\"https://{k}/v1\");", "var url = string.Format(arg0: \"https://a.example.com/\", format: k);\n    await client.GetAsync(url);", "var url = \"https://a.example.com/\";\n    pick(ref url);\n    await client.GetAsync(url + k);", "if (x) url = \"https://a.example.com/\";\n    await client.GetAsync(url + k);", "var url = x ? \"https://a.example.com/\" : k;\n    await client.GetAsync(url);"}},
 		{lexctx.LangJava, "java wrapped", "class A {\n  void f(HttpServletRequest req) throws Exception {\n    String k = req.getParameter(\"k\");\n    %s\n  }\n}\n",
 			[]string{"URL url = new URL(\"https://a.example.com/v1?k=\" + k);\n    url.openStream();", "HttpRequest.newBuilder(URI.create(\"https://a.example.com/v1?k=\" + k));", "String u = String.format(\"https://a.example.com/v1?k=%%s\", k);\n    HttpRequest.newBuilder(URI.create(u));"},
-			[]string{"URL url = new URL(\"https://\" + k + \"/v1\");\n    url.openStream();", "URL url = new URL(base, \"https://a.example.com/\" + k);\n    URL v = new URL(k);\n    v.openStream();", "HttpRequest.newBuilder(URI.create(\"https://a.example.com/\").resolve(k));", "String u = String.format(k, \"https://a.example.com/\");\n    HttpRequest.newBuilder(URI.create(u));", "String u = String.format(\"https://%%s/v1\", k);\n    HttpRequest.newBuilder(URI.create(u));"}},
+			[]string{"HttpRequest.newBuilder(URI.create(\"https://a.example.com/\".format(k)));", "URL url = new URL(\"https://\" + k + \"/v1\");\n    url.openStream();", "URL url = new URL(base, \"https://a.example.com/\" + k);\n    URL v = new URL(k);\n    v.openStream();", "HttpRequest.newBuilder(URI.create(\"https://a.example.com/\").resolve(k));", "String u = String.format(k, \"https://a.example.com/\");\n    HttpRequest.newBuilder(URI.create(u));", "String u = String.format(\"https://%%s/v1\", k);\n    HttpRequest.newBuilder(URI.create(u));"}},
 		{lexctx.LangKotlin, "kotlin", "fun f(req: HttpServletRequest) {\n  val k = req.getParameter(\"k\")\n  %s\n}\n",
 			[]string{"val url = URL(\"https://a.example.com/v1?k=$k\")\n  url.openStream()", "val s = \"https://a.example.com/v1?k=\" + k\n  val url = URL(s)\n  url.openStream()"},
 			[]string{"val url = URL(\"https://$k/v1\")\n  url.openStream()", "val s = if (x) \"https://a.example.com/\" else k\n  val url = URL(s)\n  url.openStream()"}},
@@ -222,6 +231,25 @@ func TestFixedHostBehindElse(t *testing.T) {
 	for before, want := range map[string]bool{"else": true, "String": false} {
 		if got := requests(t, lexctx.LangJava, fmt.Sprintf(src, before)); got != want {
 			t.Errorf("%s: %v, want %v", before, got, want)
+		}
+	}
+}
+
+// In PHP and C++ a call may set the variable it is handed.
+func TestNamesHandedByReference(t *testing.T) {
+	for _, tc := range []struct {
+		lang lexctx.Lang
+		src  string
+		want bool
+	}{
+		{lexctx.LangPHP, "<?php $base = 'a'; f($base);", true},
+		{lexctx.LangPHP, "<?php function f(&$x) {} $base = 'a'; f($base);", false},
+		{lexctx.LangPHP, "<?php $base = 'a'; foreach ($all as $base) { f($base); }", false},
+		{lexctx.LangCPP, "base = 1; f(base);", false},
+		{lexctx.LangGo, "base := 1\nf(base)\n", true},
+	} {
+		if got := readWords(tc.lang, nil, []byte(tc.src)).onlyRead(0, len(tc.src), "base", 1); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.src, got, tc.want)
 		}
 	}
 }
