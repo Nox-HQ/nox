@@ -76,6 +76,8 @@ func TestGoVariableOfFixedText(t *testing.T) {
 		"a transaction":              {"", "tx, err := db.Begin()\nmore := ``\ntx.Query(`SELECT id FROM orders `+more, shop)\n", false},
 		"opened here":                {"", "conn, err := sql.Open(`x`, dsn)\nmore := ``\nconn.Query(`SELECT id FROM orders `+more, shop)\n", false},
 		"a field":                    {"type s struct{ base *sql.DB }", "var x s\nmore := ``\nx.base.Query(`SELECT id FROM orders `+more, shop)\n", false},
+		"another db in a loop":       {"", "more := ``\nfor _, db := range wrappers {\n" + query + "}\n", true},
+		"around a call":              {"", "const cols = `id`\ndb.Query(strings.TrimSpace(`SELECT id FROM orders WHERE id = `+cols) + shop)\n", true},
 		"another db, too":            {"func g(db wrapper) {}", "more := ``\n" + query, true},
 		"another db in a function":   {"", "_ = func(db wrapper) {}\nmore := ``\n" + query, true},
 		"what a call returns":        {"", "more := ``\nopen().Query(`SELECT id FROM orders `+more, shop)\n", true},

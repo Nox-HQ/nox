@@ -70,10 +70,11 @@ func (n goNames) addDecl(d *ast.GenDecl) {
 
 // addFile adds the names a file declares at package level.
 func (n goNames) addFile(f *ast.File) {
+	packages := databasePackages(f)
 	for _, d := range f.Decls {
 		if d, ok := d.(*ast.GenDecl); ok {
 			n.addDecl(d)
-			n.addDatabases(f, d)
+			n.addDatabases(packages, d)
 		}
 	}
 }
@@ -89,8 +90,8 @@ var (
 	partOfDatabase  = regexp.MustCompile(`^(?:Begin|BeginTx|Beginx|BeginTxx|MustBegin|Conn|Connx|Acquire|Unsafe)$`)
 )
 
-// addDatabases notes which names within node are databases. f is their file.
-func (n goNames) addDatabases(f *ast.File, node ast.Node) {
+// databasePackages are the names a file has for packages whose types are databases.
+func databasePackages(f *ast.File) map[string]bool {
 	packages := map[string]bool{}
 	for _, i := range f.Imports {
 		if p := strings.Trim(i.Path.Value, "\"`"); databasePackage.MatchString(p) {
@@ -101,6 +102,11 @@ func (n goNames) addDatabases(f *ast.File, node ast.Node) {
 			packages[name] = true
 		}
 	}
+	return packages
+}
+
+// addDatabases notes which names within node are databases. packages are those of its file.
+func (n goNames) addDatabases(packages map[string]bool, node ast.Node) {
 	of := func(e ast.Expr) (pkg, name string) {
 		if s, ok := e.(*ast.SelectorExpr); ok {
 			return lastName(s.X), s.Sel.Name
@@ -123,6 +129,12 @@ func (n goNames) addDatabases(f *ast.File, node ast.Node) {
 		case *ast.ValueSpec:
 			for _, id := range node.Names {
 				n.add(database(id.Name), node.Type != nil && typed(node.Type))
+			}
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{node.Key, node.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					n.add(database(id.Name), false)
+				}
 			}
 		case *ast.AssignStmt:
 			for i, lhs := range node.Lhs {
@@ -226,7 +238,7 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 		c.importsFmt = c.importsFmt || i.Name == nil && i.Path.Value == `"fmt"`
 	}
 	c.pkg.addFile(f)
-	c.pkg.addDatabases(f, f)
+	c.pkg.addDatabases(databasePackages(f), f)
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)
 	}
@@ -264,9 +276,8 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 	case *ast.BinaryExpr, *ast.CallExpr:
 		if call, ok := n.(*ast.CallExpr); ok && !joins(call) {
 			if t.whole != nil {
-				t.in = "?" // more is added to what it returns
+				return t // more is added to what it returns: the text around it counts
 			}
-			t.whole = nil
 			ast.Walk(t, call.Fun)
 			name := "?" // also for a call inside another one: that gets the text in the end
 			if fun, ok := call.Fun.(*ast.SelectorExpr); ok && t.in == "" && t.c.pkg[database(lastName(fun.X))] {
