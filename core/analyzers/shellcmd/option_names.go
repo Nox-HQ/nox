@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -25,16 +26,17 @@ import (
 const maxLookups = 200000
 
 type optionNames struct {
-	text  string
-	nodes []treesitter.Node
-	kids  [][]int32
-	names map[string][]int32 // in the order of the file
-	left  int
+	text   string
+	nodes  []treesitter.Node
+	kids   [][]int32
+	names  map[string][]int32 // in the order of the file
+	left   int
+	python bool
 }
 
 // newOptionNames reads a file; its lookups find nothing when it does not parse.
 func newOptionNames(path string, lang lexctx.Lang, text string) *optionNames {
-	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}}
+	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}, python: lang == lexctx.LangPython}
 	if !strings.Contains(text, "shell") {
 		return o // no options say anything about it
 	}
@@ -124,7 +126,10 @@ func (o *optionNames) lookup(name string, at int) (object string, start int, ok 
 			for !o.sets(set) {
 				set = o.parent(set)
 			}
-			return o.text[o.nodes[value].Start:o.nodes[value].End], int(o.nodes[set].Start), true
+			if value == set { // only this entry is set
+				return o.entry(o.child(value, "right")), int(o.nodes[set].Start), true
+			}
+			return o.str(value), int(o.nodes[set].Start), true
 		}
 		if fn == 0 {
 			return "", 0, false
@@ -238,10 +243,14 @@ func (o *optionNames) block(u int32) int32 {
 	for p := o.parent(u); p > 0; p = o.parent(p) {
 		switch o.kind(p) {
 		case "lexical_declaration", "variable_declaration", "expression_statement":
-			if p = o.parent(p); o.kind(p) == "export_statement" {
-				p = o.parent(p)
+			switch above := o.parent(p); o.kind(above) {
+			case "export_statement":
+				return o.parent(above)
+			case "if_statement": // without braces it is alone in its branch
+				return p
+			default:
+				return above
 			}
-			return p
 		}
 	}
 	return 0
@@ -259,6 +268,9 @@ func (o *optionNames) object(u int32) int32 {
 			value = o.child(p, "right")
 		}
 	}
+	if g := o.parent(p); o.setsEntry(p, "shell") && o.kind(o.parent(g)) == "expression_statement" {
+		return g
+	}
 	for k := o.kind(value); k == "as_expression" || k == "satisfies_expression"; k = o.kind(value) {
 		value = o.kids[value][0]
 	}
@@ -271,6 +283,50 @@ func (o *optionNames) object(u int32) int32 {
 		}
 	}
 	return -1
+}
+
+func (o *optionNames) str(i int32) string {
+	if i < 0 {
+		return ""
+	}
+	return o.text[o.nodes[i].Start:o.nodes[i].End]
+}
+
+// entry is an object or dict with this value for the shell, and nothing else.
+func (o *optionNames) entry(value int32) string {
+	if o.python {
+		return "{'shell': " + o.str(value) + "}"
+	}
+	return "{ shell: " + o.str(value) + " }"
+}
+
+// plainKey is a key that is written out.
+var plainKey = regexp.MustCompile("^(?:\"[\\w-]*\"|'[\\w-]*')$")
+
+// setsEntry reports that i is options.key, or options["key"], and gets a value.
+func (o *optionNames) setsEntry(i int32, key string) bool {
+	name, ok := o.entrySet(i)
+	return ok && name == key
+}
+
+// entrySet is the key that i, options.key or options["key"], gives a value.
+func (o *optionNames) entrySet(i int32) (key string, ok bool) {
+	g := o.parent(i)
+	if k := o.kind(g); k != "assignment" && k != "assignment_expression" || o.nodes[i].Field != "left" {
+		return "", false
+	}
+	switch o.kind(i) {
+	case "member_expression":
+		return o.str(o.child(i, "property")), true
+	case "subscript_expression":
+		key = o.str(o.child(i, "index"))
+	case "subscript":
+		key = o.str(o.child(i, "subscript"))
+	}
+	if !plainKey.MatchString(key) {
+		return "", false
+	}
+	return key[1 : len(key)-1], true
 }
 
 type use int
@@ -297,6 +353,9 @@ func (o *optionNames) use(u int32) use {
 	case "member_expression", "attribute", "subscript_expression", "subscript":
 		if n.Field == "attribute" || n.Field == "index" || n.Field == "subscript" {
 			return useRead
+		}
+		if key, ok := o.entrySet(p); ok && key != "shell" {
+			return useRead // another option
 		}
 		switch g := o.parent(p); o.kind(g) {
 		case "arguments", "argument_list", "variable_declarator", "return_statement", "binary_expression", "pair", "if_statement":

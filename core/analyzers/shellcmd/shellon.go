@@ -110,6 +110,9 @@ func (o options) pyDict(dict string) (on, set bool) {
 	}
 	entries := splitTop(lexctx.MaskNonCode(lexctx.LangPython, []byte(dict)), dict, open+1, len(dict)-1)
 	if dict[open] == '(' {
+		if strings.TrimSpace(dict[:open]) != "dict" {
+			o.held = nil // what another call makes of them is not known
+		}
 		return o.pyArgs(entries)
 	}
 	for _, e := range entries {
