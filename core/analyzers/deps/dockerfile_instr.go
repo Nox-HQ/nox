@@ -65,11 +65,12 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 		}
 		keyword := strings.Fields(trimmed)[0]
 		ins := dockerInstruction{keyword: strings.ToUpper(keyword), line: i + 1}
-		first := strings.TrimSpace(trimmed[len(keyword):])
-		first, cont := cutContinuation(first, esc)
-		ins.segs = append(ins.segs, shellSeg{line: i + 1, text: first})
+		first, cont := cutContinuation(strings.TrimSpace(trimmed[len(keyword):]), esc)
 		whole, _ := cutContinuation(trimmed, esc)
-		parts := []string{whole}
+		text, segs := joinedLines{}, joinedLines{}
+		text.add(whole, i+1)
+		segs.add(first, i+1)
+		last := first
 		for cont && i+1 < len(lines) {
 			i++
 			next := strings.TrimSpace(lines[i])
@@ -78,17 +79,25 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 			}
 			var t string
 			t, cont = cutContinuation(next, esc)
-			before := &ins.segs[len(ins.segs)-1]
-			if goesOnAsWord(before.text, lines[i]) { // Docker puts nothing in between
-				before.text += t
-				parts[len(parts)-1] += t
-				continue
+			if goesOnAsWord(last, lines[i]) { // Docker puts nothing in between
+				word := t
+				if blank := strings.IndexAny(t, " \t"); blank >= 0 {
+					word = t[:blank]
+				}
+				segs.extend(word)
+				text.extend(word)
+				t = t[len(word):]
+				if t == "" {
+					continue
+				}
 			}
-			ins.segs = append(ins.segs, shellSeg{line: i + 1, text: t})
-			parts = append(parts, t)
+			last = t
+			segs.add(t, i+1)
+			text.add(t, i+1)
 		}
-		ins.text = strings.Join(parts, " ")
-		for _, hd := range heredocDelimiters(ins.segs) {
+		ins.segs = segs.done()
+		ins.text = strings.TrimSuffix(joinSegs(text.done()), " ")
+		for _, hd := range heredocDelimiters(ins) {
 			end := -1
 			for k := i + 1; k < len(lines); k++ {
 				if strings.TrimSpace(lines[k]) == hd {
@@ -119,6 +128,30 @@ func cutContinuation(line, esc string) (string, bool) {
 		return line, false
 	}
 	return strings.CutSuffix(line, esc)
+}
+
+// joinedLines are the lines of one instruction, each put together once from the pieces of
+// a word that goes over several.
+type joinedLines struct {
+	segs   []shellSeg
+	pieces [][]string
+}
+
+func (j *joinedLines) add(text string, line int) {
+	j.segs = append(j.segs, shellSeg{line: line})
+	j.pieces = append(j.pieces, []string{text})
+}
+
+func (j *joinedLines) extend(word string) {
+	last := len(j.pieces) - 1
+	j.pieces[last] = append(j.pieces[last], word)
+}
+
+func (j *joinedLines) done() []shellSeg {
+	for i := range j.segs {
+		j.segs[i].text = strings.Join(j.pieces[i], "")
+	}
+	return j.segs
 }
 
 // goesOnAsWord reports whether no blank stands between a line that is continued and the
@@ -152,9 +185,17 @@ func parserEscape(lines []string) string {
 // optional file descriptor), outside quotes, and names a delimiter
 // directly: <<EOF, <<-EOF, <<"EOF", <<'a.txt'. Not a here-string
 // (<<< "x"), not a shift inside a quoted script or $((1<<x)), not a bare <<.
-func heredocDelimiters(segs []shellSeg) []string {
+// Only RUN, COPY and ADD open one, also behind ONBUILD.
+func heredocDelimiters(ins dockerInstruction) []string {
+	opens := ins.keyword
+	if first := strings.Fields(ins.segs[0].text); opens == "ONBUILD" && len(first) > 0 {
+		opens = strings.ToUpper(first[0])
+	}
+	if opens != "RUN" && opens != "COPY" && opens != "ADD" {
+		return nil
+	}
 	var out []string
-	for _, s := range segs {
+	for _, s := range ins.segs {
 		for _, w := range shellWords(s.text) {
 			if d, ok := heredocWord(w); ok {
 				out = append(out, d)

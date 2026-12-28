@@ -147,7 +147,11 @@ func heredocs(text string) []string {
 		return nil
 	}
 	args := text[at+1:]
-	switch strings.ToUpper(text[:at]) {
+	word := text[:at]
+	if strings.EqualFold(word, "ONBUILD") { // the instruction stands behind it
+		word, args, _ = strings.Cut(strings.TrimSpace(args), " ")
+	}
+	switch strings.ToUpper(word) {
 	case "RUN", "COPY", "ADD":
 	default:
 		return nil

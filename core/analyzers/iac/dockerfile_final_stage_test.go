@@ -80,6 +80,7 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a word for an ARG that is set", "ARG BASE=full\nFROM alpine:3.19 AS full\n" + all + "FROM alpine:3.19 AS slim\nFROM ${BASE:+slim}\nRUN true\n", 7},
 		{"a name that is no text", "FROM alpine:3.19 AS a\n" + all + "FROM $BASE\xff\nRUN true\n", 0},
 		{"a heredoc whose word is partly in quotes", "FROM alpine:3.19 AS base\n" + all + "FROM base\nCOPY <<'END'FILE /f\nFROM alpine:3.19\nENDFILE\n", 0},
+		{"a heredoc behind ONBUILD", "FROM alpine:3.19 AS base\n" + all + "FROM base\nONBUILD RUN <<EOF\nFROM alpine:3.19\nEOF\n", 0},
 		{"a tab before a heredoc", "FROM alpine:3.19\nCOPY\t<<EOF /file\n" + all + "EOF\n", 1},
 		{"a heredoc in quotes is text", "FROM alpine:3.19 AS build\n" + all + "RUN echo 'example <<EOF'\nFROM scratch\nCOPY <<EOF /file\nx\nEOF\n", 6},
 		{"a comment is no instruction", "FROM alpine:3.19\n# USER 1000\n# HEALTHCHECK CMD true\n# LABEL maintainer=team\n", 1},
