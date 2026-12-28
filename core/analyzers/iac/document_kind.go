@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
@@ -705,7 +706,7 @@ var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
 
 // autoscalerKind is the kind where the file does not parse, as a template does
 // not.
-var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler\b`)
+var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler(?:List)?\b`)
 
 // mergedKinds reads the kind of the mappings of a file: a mapping's own, or the first
 // one that what it merges (<<) has. Each mapping, and each list of mappings that is
@@ -754,8 +755,11 @@ func unaliased(n *yaml.Node) *yaml.Node {
 // autoscalerLines returns the lines, first and last, of each mapping below n
 // whose kind is an autoscaler: a document, or one item of a List.
 func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
-	if n.Kind == yaml.MappingNode && scalar(k.of(n)) == "HorizontalPodAutoscaler" {
-		return k.lines(n)
+	if n.Kind == yaml.MappingNode {
+		switch scalar(k.of(n)) {
+		case "HorizontalPodAutoscaler", "HorizontalPodAutoscalerList":
+			return k.lines(n)
+		}
 	}
 	var out [][2]int
 	for _, c := range n.Content {
@@ -810,8 +814,13 @@ func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop 
 			spans = append(spans, [2]int{s[0] + m.lineOffset - 1, s[1] + m.lineOffset - 1})
 		}
 	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	for i := 1; i < len(spans); i++ { // the last line of any that began before
+		spans[i][1] = max(spans[i][1], spans[i-1][1])
+	}
 	declares := func(line int) bool {
-		return slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= line && line <= s[1] })
+		i := sort.Search(len(spans), func(i int) bool { return spans[i][0] > line })
+		return i > 0 && line <= spans[i-1][1]
 	}
 	out := in[:0]
 	for _, f := range in {

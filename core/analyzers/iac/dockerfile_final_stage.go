@@ -93,8 +93,8 @@ func finalImageTexts(content []byte) [][]byte {
 	}
 	final := len(stages) - 1
 	var texts [][]byte
-	args := globalArgs(lines, stages[0].line, escapeOf(string(content)))
-	for _, chain := range finalStageChains(args, stages) {
+	args, ungiven := globalArgs(lines, stages[0].line, escapeOf(string(content)))
+	for _, chain := range finalStageChains(args, ungiven, stages) {
 		in := make([]bool, len(stages))
 		for _, i := range chain {
 			in[i] = true
@@ -137,8 +137,9 @@ const (
 // as in `FROM base-${TARGETARCH}`, the build decides which stage it is, and
 // every earlier stage whose name fits makes an image of its own. A stage that
 // lacks an instruction is then found also when the others have it. Where nothing of the
-// name is written, it can be an image from elsewhere as well.
-func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
+// name is written, or what is written names no stage, it can be an image from elsewhere
+// as well.
+func finalStageChains(args, ungiven map[string]string, stages []*dockerStage) [][]int {
 	named := map[string][]int{} // the stages of each name, in order
 	for i, s := range stages {
 		if s.alias != "" {
@@ -157,7 +158,9 @@ func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 			guesses++
 		}
 		images := len(bases)
-		elsewhere := expandArgs(stages[last].base, args) == unknown // the build can name an image too
+		// The build can name an image too, or be given nothing: FROM alpine${SUFFIX}.
+		plain := strings.ToLower(expandArgs(stages[last].base, ungiven))
+		elsewhere := guessed && (expandArgs(stages[last].base, args) == unknown || imageNameRe.MatchString(plain) && len(named[plain]) == 0)
 		if elsewhere {
 			images++
 		}
@@ -206,6 +209,7 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 
 var (
 	dockerArgRe  = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
+	imageNameRe  = regexp.MustCompile(`^\w(?:[\w./:@-]*\w)?$`)
 	dockerNameRe = regexp.MustCompile(`^[A-Za-z_]\w*`)
 	// platformArgRe are the ARGs the build itself sets. A VARIANT can be empty.
 	platformArgRe = regexp.MustCompile(`^(?:BUILD|TARGET)(?:PLATFORM|OS|ARCH|VARIANT)$`)
@@ -235,9 +239,10 @@ func quotedFields(s, escape string) []string {
 }
 
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
-// ones a FROM can use.
-func globalArgs(lines []logicalLine, firstFrom int, escape string) map[string]string {
-	args := map[string]string{}
+// ones a FROM can use, and the values when the build is given none: an ARG without a
+// default is empty then.
+func globalArgs(lines []logicalLine, firstFrom int, escape string) (args, ungiven map[string]string) {
+	args, ungiven = map[string]string{}, map[string]string{}
 	for _, l := range lines {
 		if l.line >= firstFrom {
 			break
@@ -247,12 +252,17 @@ func globalArgs(lines []logicalLine, firstFrom int, escape string) map[string]st
 			continue
 		}
 		for _, f := range quotedFields(m[1], escape) {
-			if name, value, ok := strings.Cut(f, "="); ok {
-				args[name] = expandArgs(strings.Trim(value, `"'`), args)
+			name, value, ok := strings.Cut(f, "=")
+			if ok {
+				value = strings.Trim(value, `"'`)
+				args[name] = expandArgs(value, args)
+				ungiven[name] = expandArgs(value, ungiven)
+			} else if !platformArgRe.MatchString(name) {
+				ungiven[name] = ""
 			}
 		}
 	}
-	return args
+	return args, ungiven
 }
 
 const (

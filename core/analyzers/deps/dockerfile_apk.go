@@ -114,6 +114,10 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 		if named {
 			blind()
 		}
+	default:
+		if words[0].splits || askedName(sub) == "" { // it may be an add
+			st.apkNames = append(st.apkNames, askedPackage{seq: seq})
+		}
 	}
 }
 
