@@ -69,6 +69,17 @@ func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
 		if n := countRule(t, "templates/hpa.yaml", "{{- if .Values.hpa }}\n"+hpa(metric)+"{{- end }}\n", id); n != 1 {
 			t.Errorf("%s fired %d times in a template, want 1", id, n)
 		}
+		for _, kind := range []string{`{{ "HorizontalPodAutoscaler" | quote }}`, `{{ .Values.kind }}`, `"{{ .Values.kind }}"`} {
+			for _, around := range [][2]string{{"", ""}, {"{{- if .Values.hpa }}\n", "{{- end }}\n"}} {
+				file := around[0] + strings.Replace(hpa(metric), "HorizontalPodAutoscaler", kind, 1) + around[1]
+				if n := countRule(t, "templates/hpa.yaml", file, id); n != 1 {
+					t.Errorf("%s fired %d times on the kind %s, want 1", id, n, kind)
+				}
+			}
+		}
+		if n := countRule(t, "templates/schema.yaml", "{{- if .Values.x }}\n"+other+"{{- end }}\n", id); n != 0 {
+			t.Errorf("%s fired %d times on a schema in a template", id, n)
+		}
 		held := "kind: ConfigMap\napiVersion: v1\ndata:\n  hpa.yaml: |\n    " + strings.ReplaceAll(strings.TrimSpace(hpa(metric)), "\n", "\n    ") + "\n"
 		if n := countRule(t, "configmap.yaml", held, id); n != 1 {
 			t.Errorf("%s fired %d times on an autoscaler in a ConfigMap, want 1", id, n)

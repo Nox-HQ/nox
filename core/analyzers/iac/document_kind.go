@@ -704,9 +704,9 @@ func dropRulesOutsideTheirDocumentKind(path string, in []findings.Finding, conte
 // spelled the same way (#1552).
 var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
 
-// autoscalerKind is the kind where the file does not parse, as a template does
-// not.
-var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler(?:List)?\b`)
+// autoscalerKind is what a file that does not parse, as a template does not, may hold an
+// autoscaler by: the word anywhere, or a kind that the template fills in.
+var autoscalerKind = rules.MustCompilePlanned(`(?m)HorizontalPodAutoscaler|^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[^\n]*\{\{`)
 
 // mergedKinds reads the kind of the mappings of a file: a mapping's own, or the first
 // one that what it merges (<<) has. Each mapping, and each list of mappings that is
@@ -753,11 +753,12 @@ func unaliased(n *yaml.Node) *yaml.Node {
 }
 
 // autoscalerLines returns the lines, first and last, of each mapping below n
-// whose kind is an autoscaler: a document, or one item of a List.
+// whose kind is an autoscaler, or filled in by a template: a document, or one item of a
+// List.
 func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
 	if n.Kind == yaml.MappingNode {
-		switch scalar(k.of(n)) {
-		case "HorizontalPodAutoscaler", "HorizontalPodAutoscalerList":
+		kind := scalar(k.of(n))
+		if kind == "HorizontalPodAutoscaler" || kind == "HorizontalPodAutoscalerList" || strings.Contains(kind, "{{") {
 			return k.lines(n)
 		}
 	}
@@ -785,7 +786,7 @@ func (k *mergedKinds) lines(n *yaml.Node) [][2]int {
 }
 
 // autoscalerSpans returns the lines of the autoscalers in content: all of it when
-// it does not parse and names one.
+// it does not parse and may hold one.
 func autoscalerSpans(content []byte) [][2]int {
 	docs, err := structural.Parse(content)
 	if err != nil {
