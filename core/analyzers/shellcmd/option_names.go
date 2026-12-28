@@ -195,10 +195,15 @@ func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, fo
 		if before && o.holds(o.block(u), at) && (fn != inner || !o.holds(o.parent(u), at)) {
 			value = o.object(u)
 		}
+		switch {
+		case before || o.uses[u] == useDeclares:
+			found = true
+		case fn == inner, o.function(u) == inner:
+			continue // options.shell = false behind the call: the name may belong to a function around it
+		}
 		if !before && fn != inner {
 			return -1, true // it may be set again before the function runs
 		}
-		found = true
 	}
 	return value, found
 }
@@ -348,7 +353,7 @@ func (o *optionNames) entrySet(i int32) (key string, ok bool) {
 // onlyReads are what a name or options.key may stand in, and is only read there.
 var onlyReads = wordSet("arguments argument_list spread_element dictionary_splat return_statement ternary_expression conditional_expression " +
 	"binary_expression boolean_operator comparison_operator if_statement pair array list object tuple call call_expression template_substitution " +
-	"interpolation await_expression await list_comprehension not_operator")
+	"interpolation await_expression await list_comprehension not_operator unary_expression")
 
 type use int
 
@@ -386,6 +391,10 @@ func (o *optionNames) use(u int32) use {
 			}
 		case "call", "call_expression":
 			if o.nodes[p].Field != "function" {
+				return useRead
+			}
+		case "unary_expression":
+			if !strings.HasPrefix(o.str(g), "delete") {
 				return useRead
 			}
 		case "variable_declarator", "member_expression", "attribute", "subscript_expression", "subscript", "parenthesized_expression", "keyword_argument", "expression_statement":

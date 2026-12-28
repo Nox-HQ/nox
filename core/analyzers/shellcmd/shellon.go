@@ -77,6 +77,7 @@ func (o options) on(args []string) bool {
 // pyArgs reads keyword arguments; the last one that says something about the shell counts.
 func (o options) pyArgs(args []string) (on, set bool) {
 	for _, a := range args {
+		a = string(lexctx.WithoutComments(lexctx.LangPython, []byte(a)))
 		mask := lexctx.MaskNonCode(lexctx.LangPython, []byte(a))
 		start := len(mask) - len(bytes.TrimLeft(mask, " \t\r\n"))
 		code := string(mask[start:])

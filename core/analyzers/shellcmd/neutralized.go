@@ -131,12 +131,20 @@ func (c *code) writesNumbers(at int) bool {
 	if !strings.HasPrefix(after, ",") {
 		return false // more text
 	}
-	return !strings.Contains(goVerbRe.ReplaceAllString(c.text[at+1:at+1+end], ""), "%")
+	format, verbs := c.text[at+1:at+1+end], goVerbRe
+	if strings.ContainsAny(format, "'\"`") {
+		verbs = goNumberRe // in quotes of the shell an escape protects nothing
+	}
+	return !strings.Contains(verbs.ReplaceAllString(format, ""), "%")
 }
 
+// characterRe is a place in a format that makes a character of a number.
+var characterRe = regexp.MustCompile(`%[-+0# ]*\d*c\b`)
+
 var (
-	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
-	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
+	goVerbRe   = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
+	goNumberRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%%`)
+	goFmtRe    = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
 // quoted reports whether something that re finds in the command stands in quotes of the
@@ -211,6 +219,9 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 				expr = expr[:m[0]] + strings.Repeat(" ", open-m[0]) + expr[open:]
 			}
 		}
+	}
+	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && strings.Contains(expr, "<<") {
+		return nil, false // "%c" % n and "" << n make a character of a number
 	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
 	number := numberRe

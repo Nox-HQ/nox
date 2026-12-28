@@ -83,6 +83,8 @@ var (
 	// rubyReads are the places in which a name is read, and its value left as it is.
 	rubyReads = words("if", "unless", "elsif", "while", "until", "if_modifier", "unless_modifier", "while_modifier",
 		"until_modifier", "conditional", "case", "when", "parenthesized_statements", "return", "array", "pair", "then", "else", "body_statement", "block_body")
+	// rubyBodies hold statements one after the other.
+	rubyBodies = words("body_statement", "block_body", "then", "else", "do", "begin")
 	// rubyStatements hold statements, whose value goes nowhere.
 	rubyStatements = words("body_statement", "block_body", "then", "else", "elsif", "if", "unless", "case", "when", "while", "until", "do",
 		"begin", "ensure", "rescue", "if_modifier", "unless_modifier", "while_modifier", "until_modifier", "rescue_modifier")
@@ -172,8 +174,16 @@ func (c code) onlyConversions(key rubyName) bool {
 
 // isStatement reports whether nothing takes the value of i.
 func (f *rubyFile) isStatement(i, scope int32) bool {
-	for p := f.nodes[i].Parent; p != scope && !rubyBlocks[f.nodes[p].Kind]; p = f.nodes[p].Parent {
-		if !rubyStatements[f.nodes[p].Kind] {
+	last := true // a block returns what its last statement gives
+	for p := f.nodes[i].Parent; p != scope; i, p = p, f.nodes[p].Parent {
+		kind := f.nodes[p].Kind
+		if rubyBlocks[kind] || rubyBodies[kind] {
+			last = last && f.kids[p][len(f.kids[p])-1] == i
+		}
+		if rubyBlocks[kind] {
+			return !last
+		}
+		if !rubyStatements[kind] {
 			return false
 		}
 	}
