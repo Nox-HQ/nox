@@ -358,7 +358,7 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			return false // a pattern sets the names in it
 		}
 	}
-	if regexp.MustCompile(`\bfor\b[^:]*\b` + expr + `\b[^:]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
+	if regexp.MustCompile(`\bfor\b(?:[^:\n]*|\s*\([^):]*)\b` + expr + `\b[^:\n]*(?:\bin\b|\n)`).MatchString(fn.code[fn.start:fn.end]) {
 		return false // a loop sets it
 	}
 	if set < 0 {

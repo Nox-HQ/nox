@@ -297,19 +297,20 @@ func (wf dispatchWorkflow) reached(j *yaml.Node, from []string) []string {
 		}
 	}
 	for i := 0; i < len(out); i++ {
-		s := out[i]
-		add(jobs[i], r.matrixValues(jobs[i], s))
-		for _, m := range neededOutputRe.FindAllStringSubmatchIndex(s, -1) {
-			if m[6] >= 0 || comparedRe.MatchString(s[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
-				continue
-			}
-			needed := wf.jobs[s[m[2]:m[3]]]
-			made := texts(mappingValue(resolved(mappingValue(needed, "outputs")), s[m[4]:m[5]]), r.read)
-			add(needed, made)
-			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
-				add(needed, texts(mappingValue(needed, "steps"), r.read))
-				add(needed, texts(mappingValue(needed, "env"), r.read))
-				add(needed, texts(wf.env, r.read))
+		add(jobs[i], r.matrixValues(jobs[i], out[i]))
+		for _, e := range expressions(out[i]) {
+			for _, m := range neededOutputRe.FindAllStringSubmatchIndex(e, -1) {
+				if m[6] >= 0 || comparedRe.MatchString(e[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
+					continue
+				}
+				needed := wf.jobs[e[m[2]:m[3]]]
+				made := texts(mappingValue(resolved(mappingValue(needed, "outputs")), e[m[4]:m[5]]), r.read)
+				add(needed, made)
+				if slices.ContainsFunc(made, stepOutputRe.MatchString) {
+					add(needed, texts(mappingValue(needed, "steps"), r.read))
+					add(needed, texts(mappingValue(needed, "env"), r.read))
+					add(needed, texts(wf.env, r.read))
+				}
 			}
 		}
 	}
