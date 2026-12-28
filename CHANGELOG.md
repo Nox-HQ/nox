@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SQLI-001 reads only the SQL text of a call, not the values bound to it** ([#1562](https://github.com/Nox-HQ/nox/issues/1562)). `execute("… VALUES (?,?)", (f"order_{n}", shop))` and `Query("… LIKE ?", "%"+name+"%")` were reported in every language of the rule.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
