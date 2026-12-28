@@ -470,7 +470,7 @@ func (e *StructuralEngine) forwardPass(
 			}
 
 			// In Kotlin only the requests to an address need it, the calls it shares with Java.
-			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
+			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF && !info.Repeated) {
 				info = firstArgTaintFromState(info, tainted, inline)
 			}
 			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
@@ -494,8 +494,12 @@ func (e *StructuralEngine) forwardPass(
 				if ofExtensions.MatchString(rawCall) {
 					valueSlot++ // behind the client
 				}
-				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
-				info.PositionalVars = withoutLabels(info)
+				if info.Repeated {
+					slotted = sink.Call != jsonDeserialize // which argument is the type, one call doesn't say for the other
+				} else {
+					valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
+					info.PositionalVars = withoutLabels(info)
+				}
 			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
 			// on that argument alone. With every argument a keyword there is no
@@ -546,7 +550,7 @@ func (e *StructuralEngine) forwardPass(
 
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
-				if hasInfo && sink.VulnClass == taint.VulnSQLInjection && literalArgs[lang] {
+				if hasInfo && !info.Repeated && sink.VulnClass == taint.VulnSQLInjection && literalArgs[lang] {
 					continue // the text is a literal: who opened the database is not in it
 				}
 				argVars = st.Reads
@@ -1615,7 +1619,7 @@ var (
 func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.SinkArgInfo {
 	form := namesArguments[lang]
 	named := form != nil && (len(info.KeywordArgs) > 0 || slices.ContainsFunc(info.PositionalArgs, func(a string) bool { return form.MatchString(a) }))
-	if !named || len(sum.params) == 0 {
+	if !named || info.Repeated || len(sum.params) == 0 {
 		return info
 	}
 	vars := make([][]string, max(len(info.PositionalVars), len(sum.params)))
