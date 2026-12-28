@@ -41,6 +41,12 @@ func TestDeclaredNumbers(t *testing.T) {
 		"go, a fmt handed in":        {"a.go", "package a\n\nfunc z(fmt printer, n int) {\n\t" + goRun + "\n}\n", true},
 		"java, a method, spaced":     {"A.java", "class A {\n  void z(long n) {\n    Runtime.getRuntime().exec(\"x \" + n ());\n  }\n}\n", true},
 		"java, a field before it":    {"A.java", "class A {\n  String n;\n  void z() {\n    " + run + "\n    int n = 1;\n  }\n}\n", true},
+		"go, a time elsewhere":       {"a.go", goFn("n int", goRun) + "\nfunc other(n time.Time) {}\n", false},
+		"go, a time, spaced":         {"a.go", "package a\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc z(n time. /* x */ Time) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprintf(\"x %v\", n)).Run()\n}\n", true},
+		"go, another fmt":            {"a.go", "package a\n\nimport \"example.org/fmt\"\n\nvar name = \"fmt\"\n\nfunc z(n int) {\n\t" + goRun + "\n}\n", true},
+		"go, an own String":          {"a.go", goFn("n int", `exec.Command("sh", "-c", "x "+String(n)).Run()`), true},
+		"js, an own String":          {"a.js", "function String(a) { return names[a]; }\nfunction z(n) {\n  child_process.exec('x ' + String(parseInt(n)));\n}\n", true},
+		"two on a line":              {"A.java", "class A { void y(String n) { Runtime.getRuntime().exec(\"x \" + n); } void z(long n) { Runtime.getRuntime().exec(\"x \" + n); } }\n", true},
 		"go, a joined format":        {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("x " + "%c", n)).Run()`), true},
 		"kotlin":                     {"a.kt", "fun z(n: Long) {\n    Runtime.getRuntime().exec(\"x \" + n)\n}\n", false},
 		"kotlin, in the text":        {"a.kt", "fun z(n: Long) {\n    Runtime.getRuntime().exec(\"x $n\")\n}\n", false},
@@ -61,8 +67,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		"go, another text":           {"a.go", goFn("n int, f string", `exec.Command("sh", "-c", fmt.Sprintf(f, n)).Run()`), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lang := map[byte]lexctx.Lang{'a': lexctx.LangJava, 't': lexctx.LangKotlin, 's': lexctx.LangCSharp, 'o': lexctx.LangGo}[c.path[len(c.path)-1]]
-			if got := len(ScanFile(c.path, lang, []byte(c.src))) > 0; got != c.want {
+			if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))) > 0; got != c.want {
 				t.Errorf("reported = %v, want %v\n%s", got, c.want, c.src)
 			}
 		})

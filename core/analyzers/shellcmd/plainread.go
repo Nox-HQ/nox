@@ -1,6 +1,8 @@
 package shellcmd
 
 import (
+	"go/parser"
+	"go/token"
 	"regexp"
 	"strings"
 
@@ -63,16 +65,35 @@ type code struct {
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
 	goFmt      bool                      // Go: fmt is the package, and nothing else has that name
-	times      map[string]bool           // Go: the names declared as a time, filled when asked for
+	ownWriter  bool                      // str, String or strval may be a function of the project
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 	declared   map[int]map[string]bool   // engine.TextlessNames, once it is asked for
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
 	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
-	c.goFmt = lang == lexctx.LangGo && strings.Contains(text, `"fmt"`) && !goFmtRe.MatchString(mask)
+	c.goFmt = lang == lexctx.LangGo && importsFmt(text) && !goFmtRe.MatchString(mask)
+	c.ownWriter = lang == lexctx.LangGo || ownWriterRe.MatchString(mask) // Go has none of them
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
+}
+
+// importsFmt reports whether fmt is Go's own package in a file.
+func importsFmt(text string) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), "", text, parser.ImportsOnly)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, i := range f.Imports {
+		switch {
+		case i.Path.Value == `"fmt"` && i.Name == nil:
+			found = true
+		case i.Name != nil && i.Name.Name == "fmt", i.Name == nil && strings.HasSuffix(i.Path.Value, `/fmt"`):
+			return false
+		}
+	}
+	return found
 }
 
 // importsShellQuote reports whether the file imports quote from shlex or pipes

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"maps"
 	"regexp"
@@ -348,14 +349,44 @@ func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
 			}
 			both := map[string]bool{}
 			for name := range before {
-				if names[name] {
+				if names[name] && before[name] {
 					both[name] = true
 				}
 			}
 			out[line] = both
 		}
 	}
+	if lang == lexctx.LangGo {
+		dropGoTimes(content, out)
+	}
 	return out
+}
+
+// dropGoTimes takes the times out: Go writes one out with the name of its zone, any text.
+func dropGoTimes(content []byte, names map[int]map[string]bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	if err != nil {
+		clear(names)
+		return
+	}
+	for _, decl := range file.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		var times []string
+		for name, typ := range goTextless(d) {
+			if typ == "time.Time" {
+				times = append(times, name)
+			}
+		}
+		for line := fset.Position(d.Pos()).Line; len(times) > 0 && line <= fset.Position(d.End()).Line; line++ {
+			for _, name := range times {
+				delete(names[line], name)
+			}
+		}
+	}
 }
 
 // goBound are the names a Go function's body declares, in whatever way but as the

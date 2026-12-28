@@ -105,20 +105,7 @@ func (c *code) declaredNumber(at int, name string) bool {
 	if c.declared == nil {
 		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
 	}
-	return c.declared[1+strings.Count(c.text[:at], "\n")][name] && (c.lang != lexctx.LangGo || !c.isGoTime(name))
-}
-
-// isGoTime reports whether the file declares a time of this name.
-func (c *code) isGoTime(name string) bool {
-	if c.times == nil {
-		c.times = map[string]bool{}
-		for _, decl := range goTimeRe.FindAllString(c.mask, -1) {
-			for _, n := range nameRe.FindAllString(decl, -1) {
-				c.times[n] = true
-			}
-		}
-	}
-	return c.times[name]
+	return c.declared[1+strings.Count(c.text[:at], "\n")][name]
 }
 
 // goFormatRe: Go's call that fills in a text.
@@ -140,8 +127,6 @@ func (c *code) writesNumbers(at int) bool {
 
 var (
 	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dvsxXfgetb]|%%`)
-	// goTimeRe is a time, which is written out with the name of its zone: any text.
-	goTimeRe = regexp.MustCompile(`(\w+)(?:\s*,\s*\w+)*\s+time\.Time\b`)
 	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
@@ -186,6 +171,9 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
+		if c.ownWriter && !strings.Contains(m, ".") {
+			return m
+		}
 		if isIdent(m[0]) {
 			return "("
 		}
@@ -197,6 +185,10 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 	}
 	return names, numbers || escapes
 }
+
+// ownWriterRe: a file that has another function under the name of one that writes a number
+// out.
+var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(?:str|String|strval)\b|\b(?:str|String|strval)\s*=[^=]`)
 
 // nameOrCallRe: a name, with the parenthesis behind it that calls it.
 var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)
