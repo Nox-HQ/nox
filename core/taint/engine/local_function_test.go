@@ -45,6 +45,8 @@ func TestLocalFunctionWithLiterals(t *testing.T) {
 		"one of an object":         {with(call+` this.Has(c, from, "Name");`, head, query), true},
 		"calls itself":             {with(call, head, query+` Has(c, table + column, "a");`), true},
 		"bound, and set there":     {with(call, head, "helper.AddWithValue(ref table); "+query), true},
+		"of a type of its own":     {with(call, strings.Replace(head, "string table", "Table table", 1), query), true},
+		"set by a constructor":     {with(call, head, "var r = new ReadCommand(out table); "+query), true},
 		"given another":            {with(call, head, "table = from; "+query), true},
 		"more in it":               {with(call, head, strings.Replace(query, "{column}", "{column}{from}", 1)), true},
 		"in a format":              {with(call, head, strings.Replace(query, "{column}", "{column:from}", 1)), true},

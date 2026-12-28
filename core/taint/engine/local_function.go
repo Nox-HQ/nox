@@ -23,6 +23,7 @@ type localFunctions struct {
 	names map[string][]int32 // the identifiers of each name, in the order of the file
 	tops  map[int32]int32
 	texts map[int32]bool
+	left  int             // how many calls more are looked at
 	vars  map[string]bool // by variable, whether it is a text that only becomes commands
 }
 
@@ -39,7 +40,7 @@ func attachFixedCallers(lang lexctx.Lang, units []taint.Unit, content []byte) {
 	if lim != nil || len(tree.Nodes) == 0 || tree.Nodes[0].HasError {
 		return
 	}
-	l := &localFunctions{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, tops: map[int32]int32{}}
+	l := &localFunctions{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, tops: map[int32]int32{}, left: 1_000_000}
 	var declared []int32
 	for i := range l.nodes {
 		n := &l.nodes[i]
@@ -114,18 +115,24 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 		return false
 	}
 	params := l.kids[list]
-	fixed := make([]bool, len(params))
+	fixed, text := make([]bool, len(params)), make([]bool, len(params))
 	for i, p := range params {
 		// More than a type and a name: ref, params, a default.
 		if l.kind(p) != "parameter" || len(l.kids[p]) != 2 {
 			return false
 		}
+		// Any other type may make another text of the literal.
+		text[i] = literalTypes[l.str(l.kids[p][0])]
 		fixed[i] = true
 	}
 	calls := 0
 	for _, use := range l.names[l.name(name)] {
 		if use == name {
 			continue
+		}
+		l.left--
+		if l.left < 0 {
+			return false
 		}
 		call := l.nodes[use].Parent
 		if l.kind(call) != "invocation_expression" || l.nodes[use].Field != "function" {
@@ -136,7 +143,7 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 			return false
 		}
 		for i, a := range args {
-			fixed[i] = fixed[i] && literalKinds[l.kind(l.kids[a][0])]
+			fixed[i] = fixed[i] && text[i] && literalKinds[l.kind(l.kids[a][0])]
 		}
 		calls++
 	}
@@ -165,6 +172,8 @@ func (l *localFunctions) onlyLiterals(fn int32) bool {
 	}
 	return true
 }
+
+var literalTypes = map[string]bool{"string": true, "int": true, "long": true}
 
 var literalKinds = map[string]bool{
 	"string_literal": true, "verbatim_string_literal": true, "raw_string_literal": true, "integer_literal": true,
@@ -273,7 +282,7 @@ func (l *localFunctions) created(i int32, n int) bool {
 	arg := l.nodes[i].Parent
 	list := l.nodes[arg].Parent
 	made := l.nodes[max(list, 0)].Parent
-	return l.kind(arg) == "argument" && len(l.kids[arg]) == 1 && l.kind(made) == "object_creation_expression" &&
+	return l.kind(arg) == "argument" && l.nodes[arg].Start == l.nodes[i].Start && len(l.kids[arg]) == 1 && l.kind(made) == "object_creation_expression" &&
 		strings.HasSuffix(l.str(l.child(made, "type")), "Command") && slices.Index(l.kids[list], arg) == n
 }
 
