@@ -456,7 +456,7 @@ func (e *StructuralEngine) forwardPass(
 			// callers. Decided on the taint state, like firstArgTaintFromState.
 			valueSlot, slotted := sinkValueSlot[sink.Call]
 			if lang == "csharp" && slotted {
-				if strings.HasPrefix(rawCall, "HttpClientJsonExtensions.") {
+				if strings.Contains(rawCall, "HttpClientJsonExtensions.") {
 					valueSlot++ // behind the client
 				}
 				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
@@ -2429,8 +2429,16 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 			if csharpValues[class][m[1]] {
 				return i, true
 			}
-			named = named || i <= slot && (class != taint.VulnUnsafeDeserialization || m[1] != "json")
+			named = named || i <= slot
 		}
+	}
+	if class == taint.VulnUnsafeDeserialization && named {
+		// Deserialize<Order>(json: a, options: b) names its type in the brackets. Another
+		// argument than the type may only stand in its place by name.
+		if slot >= len(info.PositionalArgs) || colonArgument.MatchString(info.PositionalArgs[slot]) {
+			return len(info.PositionalArgs), true
+		}
+		return slot, true
 	}
 	return slot, !named
 }

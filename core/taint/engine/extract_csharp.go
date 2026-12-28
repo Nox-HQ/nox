@@ -167,8 +167,8 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 // declaresSerializer is a member, variable, parameter or class that is called JsonSerializer, too.
 var declaresSerializer = regexp.MustCompile(`\bJsonSerializer\b\s*(?:[^.\s]|$)`)
 
-// typeNamed only names a type.
-var typeNamed = regexp.MustCompile(`\b(?:typeof|nameof)\s*\(\s*[\w.]+\s*\)`)
+// typeNamed only names a type, or gives .NET's own one its usual name.
+var typeNamed = regexp.MustCompile(`\b(?:typeof|nameof)\s*\(\s*[\w.]+\s*\)|^\s*(?:global\s+)?using\s+JsonSerializer\s*=\s*(?:global::)?System\.Text\.Json\.JsonSerializer\s*;?\s*$`)
 
 // renameSerializer makes its calls those of a member: this.JsonSerializer may be anything.
 func renameSerializer(u *unitDraft) {

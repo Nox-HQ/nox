@@ -14,6 +14,8 @@ var (
 	// csharpCompares are the calls a condition may hold: they compare, and open nothing.
 	csharpCompares = wordSet("Equals StartsWith EndsWith Contains Compare CompareTo IsNullOrEmpty IsNullOrWhiteSpace " +
 		"ToLower ToLowerInvariant ToUpper ToUpperInvariant ToString Trim HasFlag IsMatch")
+	// csharpSets is an assignment, not a comparison or the arrow of a lambda.
+	csharpSets   = regexp.MustCompile(`(?:^|[^=!<>])=(?:[^=>]|$)|\+\+|--|<<=|>>=`)
 	csharpCalled = regexp.MustCompile(`(\w+)\s*(?:<[^<>()]*>\s*)?\(`)
 )
 
@@ -62,6 +64,9 @@ func csharpRead(ll logicalLine, read func(logicalLine) (stmtDraft, bool)) []stmt
 }
 
 func onlyCompares(condition string) bool {
+	if csharpSets.MatchString(condition) {
+		return false
+	}
 	for _, m := range csharpCalled.FindAllStringSubmatch(condition, -1) {
 		if !csharpCompares[m[1]] {
 			return false

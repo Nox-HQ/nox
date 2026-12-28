@@ -42,6 +42,7 @@ func TestCSharpCheckedRedirect(t *testing.T) {
 		"refused, returns inside":        {"if (!Url.IsLocalUrl(u))\n{\n    if (x)\n    {\n        return null;\n    }\n}\nreturn Redirect(u);", true},
 		"or, with and":                   {"if (x || y && Url.IsLocalUrl(u))\n{\n    return Redirect(u);\n}\nreturn null;", true},
 		"ternary, another":               {"return Url.IsLocalUrl(v) ? Redirect(u) : BadRequest();", true},
+		"by another name for a part":     {"if (!Url.IsLocalUrl(m.Child.Url)) return BadRequest();\nvar other = m.Child;\nother.Url = Request.Query[\"v\"];\nreturn Redirect(m.Child.Url);", true},
 		"set again by a name":            {"if (!Url.IsLocalUrl(u)) return BadRequest();\nReadNext(value: out u);\nreturn Redirect(u);", true},
 		"its object set again":           {"if (!Url.IsLocalUrl(m.Url)) return BadRequest();\nm = Request.Query[\"v\"];\nreturn Redirect(m.Url);", true},
 		"or something else":              {"if (x || Url.IsLocalUrl(u))\n{\n    return Redirect(u);\n}\nreturn null;", true},

@@ -248,9 +248,9 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 	i, _ := slices.BinarySearchFunc(all, c.nodes[method].Start, func(u int32, at uint32) int { return cmp.Compare(c.nodes[u].Start, at) })
 	for ; i < len(all) && c.nodes[all[i]].Start < c.nodes[method].End; i++ {
 		at := c.nodes[all[i]].Start
-		p, field, whole := c.nodes[all[i]].Parent, c.nodes[all[i]].Field, true
+		p, field, whole, read := c.nodes[all[i]].Parent, c.nodes[all[i]].Field, true, all[i]
 		for c.nodes[p].Kind == "member_access_expression" && field == "expression" {
-			p, field, whole = c.nodes[p].Parent, c.nodes[p].Field, false
+			p, field, whole, read = c.nodes[p].Parent, c.nodes[p].Field, false, p
 		}
 		sets := false
 		own = own || whole && field == "name" && (c.nodes[p].Kind == "parameter" || c.nodes[p].Kind == "variable_declarator")
@@ -266,7 +266,7 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 			sets = handedToSet.MatchString(c.str(p))
 		}
 		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
-			isMember && whole && field != "name" && at < to {
+			isMember && field != "name" && at < to && strings.HasPrefix(target, c.str(read)+".") { // var other = m, or m.Child
 			return false
 		}
 	}
