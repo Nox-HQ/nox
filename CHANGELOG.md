@@ -8,13 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+
 - **C#: what a controller's action is called with counts as user input** ([#1532](https://github.com/Nox-HQ/nox/issues/1532)), with `[FromQuery]`, `[FromRoute]`, `[FromHeader]`, `[FromForm]` or `[FromBody]`, and without an attribute. A method with an expression body is read. So is `using var cmd = …`. TAINT-004 knows `PhysicalFile`, the asynchronous file calls and more, and TAINT-007 no longer reports a redirect target that `Url.IsLocalUrl` has checked, or one that begins with a fixed path, where the method itself shows it.
 - **TAINT-005 no longer reports `JsonSerializer.Deserialize` in C#** unless the request chooses the type. System.Text.Json builds only the type the code names.
 - **TAINT-006 follows the address of a request into another file for more HTTP clients** ([#1416](https://github.com/Nox-HQ/nox/issues/1416)): in Java, `exchange`, `put`, `delete` and `execute` of a `RestTemplate` under any name, OkHttp's `new Request.Builder().url(url)`, `new URL(url)` kept in a variable and opened later, `RequestEntity.get(uri)`, Apache's fluent requests, Unirest, and the base URL of `WebClient` and `RestClient`. Kotlin gets these and the ones Java had.
 - **SSRF-001 sees an address that is read back from a database row** ([#1439](https://github.com/Nox-HQ/nox/issues/1439)): `r.getString(2)`, `row["url"]`, `for id, url in rows`. The row has to come from one literal `SELECT` in the lines above, and the column at that place has to be called `url`, `uri`, `…_url` or `…_uri`. Not reported: `SELECT *`, a query put together of parts, a table of settings. In Java, Kotlin, Python and JavaScript.
 - **TAINT-001 gives no hint for a local function of C# that only gets literals** ([#1541](https://github.com/Nox-HQ/nox/issues/1541)). Nobody outside its block can call it. The hint stays when one call passes anything else, when the function is used other than by calling it, or when anything else goes into the query.
 - **TAINT-006 no longer reports a request whose host the code fixes** ([#1526](https://github.com/Nox-HQ/nox/issues/1526)): in `https://api.example.com/v1?key=${k}` the value chooses a query, not the server. The fixed text has to go up to the first `/`, `?` or `#` behind the host, and a variable counts only if every assignment to it gives such an address. In Python, JavaScript, Go, Java, Kotlin, Scala, C#, Ruby, Rust, Swift, Dart, Perl, Elixir and Lua; not for a PHP `curl` handle, whose address can still be set later.
-
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
 ## [1.75.2] - 2026-12-27

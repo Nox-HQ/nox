@@ -6190,6 +6190,12 @@
           "note": "sentinel: a parameter bound by [FromBody] or [FromForm]; see RequestBoundQuery"
         },
         {
+          "call": "RequestBoundNumber",
+          "kind": "http_query",
+          "not_for": ["argument_injection", "code_injection", "command_injection", "ldap_injection", "log_injection", "mass_assignment", "nosql_injection", "open_redirect", "path_traversal", "prompt_injection", "sql_injection", "ssti", "trust_boundary", "unsafe_deserialization", "xpath_injection", "xss", "xxe"],
+          "note": "sentinel: a bound parameter that is a number, a date or a GUID: it can only choose the port of a request; see RequestBoundQuery"
+        },
+        {
           "call": "Request.QueryString",
           "kind": "http_query"
         },

@@ -1,6 +1,11 @@
 package engine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/nox-hq/nox/core/lexctx"
+)
 
 // A redirect to a target that ASP.NET has checked stays on the site.
 func TestCSharpCheckedRedirect(t *testing.T) {
@@ -46,6 +51,8 @@ func TestCSharpCheckedRedirect(t *testing.T) {
 		"a part that is not null":        {"if (m.Child is null) return BadRequest();\nif (!Url.IsLocalUrl(m.Child.Url)) return BadRequest();\nreturn Redirect(m.Child.Url);", false},
 		"a part named by a pattern":      {"if (!Url.IsLocalUrl(m.Child.Url)) return BadRequest();\nif (m.Child is Child other) other.Url = Request.Query[\"v\"];\nreturn Redirect(m.Child.Url);", true},
 		"a part by another name, then":   {"if (!Url.IsLocalUrl(m.Child.Url)) return BadRequest();\nvar other = m.Child ?? none;\nother.Url = Request.Query[\"v\"];\nreturn Redirect(m.Child.Url);", true},
+		"under its other spelling":       {"if (!Url.IsLocalUrl(u)) return BadRequest();\n@u = Request.Query[\"v\"];\nreturn Redirect(u);", true},
+		"a reference to it":              {"ref string other = ref u;\nif (!Url.IsLocalUrl(u)) return BadRequest();\nother = Request.Query[\"v\"];\nreturn Redirect(u);", true},
 		"by another name for a part":     {"if (!Url.IsLocalUrl(m.Child.Url)) return BadRequest();\nvar other = m.Child;\nother.Url = Request.Query[\"v\"];\nreturn Redirect(m.Child.Url);", true},
 		"set again by a name":            {"if (!Url.IsLocalUrl(u)) return BadRequest();\nReadNext(value: out u);\nreturn Redirect(u);", true},
 		"its object set again":           {"if (!Url.IsLocalUrl(m.Url)) return BadRequest();\nm = Request.Query[\"v\"];\nreturn Redirect(m.Url);", true},
@@ -95,5 +102,22 @@ func TestCSharpCheckedRedirect(t *testing.T) {
 		"    private IActionResult RedirectToLocal(string returnUrl)\n    {\n        if (Url.IsLocalUrl(returnUrl))\n        {\n            return Redirect(returnUrl);\n        }\n        return RedirectToAction(\"Index\");\n    }\n}\n"
 	if csharpRule(t, helper, "TAINT-007") {
 		t.Error("reported through RedirectToLocal")
+	}
+}
+
+// Every redirect looks at what stands before it. In a method with thousands of them that
+// ends at a limit, and those behind it count as not checked.
+func TestCSharpManyRedirects(t *testing.T) {
+	for n, all := range map[int]bool{100: true, 2500: false} {
+		src := "public class A : Controller\n{\n    public void X(string u)\n    {\n" + strings.Repeat("if (Url.IsLocalUrl(u)) Response.Redirect(u);\n", n) + "    }\n}\n"
+		units := ExtractUnits("a.cs", lexctx.LangCSharp, []byte(src))
+		first, last := false, false
+		for i := range units {
+			first = first || units[i].LocalRedirects[5]
+			last = last || units[i].LocalRedirects[4+n]
+		}
+		if !first || last != all {
+			t.Errorf("%d redirects: the first counts as checked: %v, the last: %v, want %v", n, first, last, all)
+		}
 	}
 }

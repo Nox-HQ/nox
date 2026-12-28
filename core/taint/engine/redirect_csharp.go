@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
@@ -23,6 +24,7 @@ type checkedRedirects struct {
 	nodes []treesitter.Node
 	kids  [][]int32
 	names map[string][]int32
+	left  int // how many more nodes to look at in this file; then nothing counts as checked
 }
 
 var (
@@ -46,7 +48,7 @@ func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) 
 	if lim != nil || len(tree.Nodes) == 0 {
 		return
 	}
-	c := &checkedRedirects{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}}
+	c := &checkedRedirects{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, left: 2_000_000}
 	var redirects []int32
 	for i := range c.nodes {
 		n := &c.nodes[i]
@@ -57,7 +59,11 @@ func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) 
 		case "goto_statement":
 			return
 		case "identifier":
-			c.names[c.str(int32(i))] = append(c.names[c.str(int32(i))], int32(i))
+			name := strings.TrimPrefix(c.str(int32(i)), "@") // @u is u
+			if strings.ContainsFunc(name, func(r rune) bool { return r == '\\' || r > unicode.MaxASCII }) {
+				return // the same name can be written in several ways
+			}
+			c.names[name] = append(c.names[name], int32(i))
 		case "invocation_expression":
 			redirects = append(redirects, int32(i))
 		}
@@ -124,7 +130,8 @@ func (c *checkedRedirects) stays(call int32) bool {
 	if !dottedName.MatchString(target) {
 		return false
 	}
-	for i, p := call, c.nodes[call].Parent; p > 0; i, p = p, c.nodes[p].Parent {
+	for i, p := call, c.nodes[call].Parent; p > 0 && c.left > 0; i, p = p, c.nodes[p].Parent {
+		c.left--
 		field := c.nodes[i].Field
 		switch k := c.nodes[p].Kind; k {
 		case "lambda_expression", "anonymous_method_expression", "local_function_statement", "method_declaration":
@@ -136,9 +143,10 @@ func (c *checkedRedirects) stays(call int32) bool {
 			}
 		case "block":
 			for _, before := range c.kids[p] {
-				if before >= i {
+				if before >= i || c.left <= 0 {
 					break
 				}
+				c.left--
 				if c.nodes[before].Kind != "if_statement" || !c.leaves(c.child(before, "consequence")) {
 					continue
 				}
@@ -188,7 +196,8 @@ func (c *checkedRedirects) operator(i int32) string {
 // checked reports whether target is a local address wherever a condition holds, and
 // whether it is one wherever the condition does not.
 func (c *checkedRedirects) checked(cond int32, target string) (yes, no bool) {
-	if cond < 0 {
+	c.left--
+	if cond < 0 || c.left < 0 {
 		return false, false
 	}
 	switch c.nodes[cond].Kind {
@@ -247,6 +256,10 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 	all := c.names[root]
 	i, _ := slices.BinarySearchFunc(all, c.nodes[method].Start, func(u int32, at uint32) int { return cmp.Compare(c.nodes[u].Start, at) })
 	for ; i < len(all) && c.nodes[all[i]].Start < c.nodes[method].End; i++ {
+		c.left--
+		if c.left < 0 {
+			return false
+		}
 		at := c.nodes[all[i]].Start
 		p, field, whole, read := c.nodes[all[i]].Parent, c.nodes[all[i]].Field, true, all[i]
 		for c.nodes[p].Kind == "member_access_expression" && field == "expression" {
@@ -258,6 +271,8 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 			return false // m.SetUrl(v)
 		}
 		switch k := c.nodes[p].Kind; k {
+		case "ref_expression":
+			return false // ref string other = ref u
 		case "assignment_expression":
 			sets = field == "left"
 		case "postfix_unary_expression", "declaration_pattern", "tuple_expression":

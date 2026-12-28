@@ -149,10 +149,10 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	})
 	for _, u := range units {
 		markTextless(langCSharp, u, types.holdsNoText)
-		// A number, a date or a GUID can carry no path, quote or command.
+		// A number, a date or a GUID can carry no path, quote or command, only a port.
 		for name := range u.requestBound {
 			if types.holdsNoText(u.textless[name]) {
-				delete(u.requestBound, name)
+				u.requestBound[name] = requestBoundNumber
 			}
 		}
 		seedRequestBoundParams(u)

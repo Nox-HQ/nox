@@ -94,6 +94,22 @@ var (
 type aliasTable struct {
 	names map[string]string
 	sep   string
+	// scopes say where a name of names counts, for those that only do in a part of the
+	// file (jvm_scopes.go), and line is the line a chain stands on.
+	scopes map[string][]nameScope
+	line   int
+}
+
+// lookup is the name that head stands for. Where nothing says so, that is what it stands
+// for elsewhere in the file.
+func (t aliasTable) lookup(head string, field bool) (string, bool) {
+	qualified, ok := t.names[head]
+	if all := t.scopes[head]; ok && len(all) > 0 && t.line > 0 {
+		if s, found := declaredAt(all, t.line, field); found && !s.open {
+			return s.kind, s.kind != ""
+		}
+	}
+	return qualified, ok
 }
 
 func (t aliasTable) empty() bool { return len(t.names) == 0 }
@@ -128,11 +144,11 @@ func importAliases(lang lexctx.Lang, content []byte) aliasTable {
 		return aliasTable{names: names, sep: "."}
 	case lexctx.LangJava:
 		// Declared-type receiver bindings only; see receivers.go.
-		return aliasTable{names: javaReceiverBindings(content), sep: "."}
+		names := javaReceiverBindings(content)
+		return aliasTable{names: names, sep: ".", scopes: bindClients(false, content, names)}
 	case lexctx.LangKotlin:
 		names := map[string]string{}
-		bindClients(true, content, names)
-		return aliasTable{names: names, sep: "."}
+		return aliasTable{names: names, sep: ".", scopes: bindClients(true, content, names)}
 	case lexctx.LangRuby:
 		// Constructor-made receiver bindings only; see receivers.go.
 		return aliasTable{names: rubyReceiverBindings(content), sep: "."}
@@ -381,10 +397,11 @@ func expandChain(chain string, t aliasTable) string {
 	head, rest, _ := strings.Cut(chain, t.sep)
 	// A field read through `this` is the field: `this.logger.log` is a call on
 	// whatever `logger` was bound to.
-	if head == "this" && rest != "" {
-		return expandChain(rest, t)
+	field := head == "this" && rest != ""
+	if field {
+		head, rest, _ = strings.Cut(rest, t.sep)
 	}
-	qualified, ok := t.names[head]
+	qualified, ok := t.lookup(head, field)
 	if !ok {
 		return ""
 	}
@@ -406,12 +423,14 @@ func applyImportAliases(drafts []unitDraft, t aliasTable) {
 	for i := range drafts {
 		for j := range drafts[i].stmts {
 			st := &drafts[i].stmts[j]
+			t.line = st.line
 			st.calls = withExpansions(st.calls, t)
 			st.chains = withExpansions(st.chains, t)
 			expandSinkArgs(st, t)
 		}
 		for j := range drafts[i].guards {
 			g := &drafts[i].guards[j]
+			t.line = g.line
 			g.calls = withExpansions(g.calls, t)
 		}
 	}

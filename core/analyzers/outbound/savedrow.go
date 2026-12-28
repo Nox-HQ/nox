@@ -62,7 +62,7 @@ func savedURL(e string, up above) bool {
 		row := span{whole.from, whole.from + m[0]}
 		read := r.text[whole.from+m[0] : whole.to]
 		cols, ok := r.columns(row, up.at)
-		if !ok {
+		if !ok || r.replaced(row, read, up.at) {
 			return false
 		}
 		if place := r.str(whole)[m[2]:m[3]]; place != "" {
@@ -74,6 +74,23 @@ func savedURL(e string, up above) bool {
 		}
 		key := literalKey.FindStringSubmatch(read)
 		return len(key) > 1 && isURLColumn(key[1]) && named(cols, key[1])
+	}
+	return false
+}
+
+// replaced reports that the program has given the column of a row another value before:
+// row["url"] = fixed.
+func (r *rowReader) replaced(row span, read string, at int) bool {
+	name := r.str(row)
+	if !identRe.MatchString(name) {
+		return false
+	}
+	b, _ := r.bound(name, at)
+	from := max(b.at, 0)
+	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name+read)+`\s*=[^=]`).FindAllStringIndex(r.text[from:at], -1) {
+		if r.code[from+m[1]-2] == '=' && r.visible(from+m[0], at) {
+			return true
+		}
 	}
 	return false
 }

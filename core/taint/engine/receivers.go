@@ -3,7 +3,10 @@ package engine
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // Python receiver bindings: a local that holds a DB-API cursor or connection
@@ -157,26 +160,37 @@ var (
 	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
 )
 
-// bindClients adds the HTTP clients a Java or Kotlin file declares to out. Where a name is
-// one in a part of the file, it counts as one in all of it.
-func bindClients(kotlin bool, content []byte, out map[string]string) {
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out, and returns where
+// each of their names counts.
+func bindClients(kotlin bool, content []byte, out map[string]string) map[string][]nameScope {
+	lang := lexctx.LangJava
+	if kotlin {
+		lang = lexctx.LangKotlin
+	}
+	content = lexctx.MaskNonCode(lang, content) // no comment and no text declares one
 	jaxrs := jaxrsClient.Match(content)
-	bind := map[string]string{}
-	add := func(name, typ []byte) {
-		if notTypes[string(typ)] {
+	var declared []declaredName
+	clients := map[string]bool{}
+	// add takes a name and its type, by their places; inferred is one that has none.
+	add := func(name, typ [2]int, inferred bool) {
+		d := declaredName{at: name[0], name: string(content[name[0]:name[1]])}
+		t := string(content[typ[0]:typ[1]])
+		if notTypes[t] {
 			return
 		}
-		kind := jvmClientTypes[string(typ)]
-		if string(typ) == "Client" && !jaxrs {
-			kind = ""
+		d.kind = jvmClientTypes[t]
+		if t == "Client" && !jaxrs {
+			d.kind = ""
 		}
-		if kind != "" || bind[string(name)] == "" {
-			bind[string(name)] = kind
+		d.open = inferred && d.kind == "" && !bytes.HasSuffix(bytes.TrimSpace(content[name[1]:typ[0]]), []byte("new"))
+		if d.kind != "" {
+			clients[d.name], out[d.name] = true, d.kind
 		}
+		declared = append(declared, d)
 	}
 	if kotlin {
-		for _, m := range kotlinOther.FindAllSubmatch(content, -1) {
-			add(m[1], m[2])
+		for _, m := range kotlinOther.FindAllSubmatchIndex(content, -1) {
+			add([2]int(m[2:4]), [2]int(m[4:6]), false)
 		}
 	} else {
 		for at := 0; ; {
@@ -184,18 +198,14 @@ func bindClients(kotlin bool, content []byte, out map[string]string) {
 			if m == nil {
 				break
 			}
-			add(content[at+m[4]:at+m[5]], content[at+m[2]:at+m[3]])
+			add([2]int{at + m[4], at + m[5]}, [2]int{at + m[2], at + m[3]}, false)
 			at += m[1] - 1 // its comma stands before the next one
 		}
 	}
-	for _, m := range madeHere.FindAllSubmatch(content, -1) {
-		add(m[1], m[2])
+	for _, m := range madeHere.FindAllSubmatchIndex(content, -1) {
+		add([2]int(m[2:4]), [2]int(m[4:6]), true)
 	}
-	for name, kind := range bind {
-		if kind != "" {
-			out[name] = kind
-		}
-	}
+	return scopesOf(content, slices.DeleteFunc(declared, func(d declaredName) bool { return !clients[d.name] }))
 }
 
 // javaReceiverBindings maps each local declared as an XPath or an LDAP
@@ -242,7 +252,6 @@ func javaReceiverBindings(content []byte) map[string]string {
 			out["log"] = "app_logger"
 		}
 	}
-	bindClients(false, content, out)
 	// XML parsers from a factory nobody hardened: see xxe_java.go.
 	for name, kind := range javaXMLParserBindings(content) {
 		out[name] = kind
