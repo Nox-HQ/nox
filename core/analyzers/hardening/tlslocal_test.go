@@ -46,6 +46,7 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"a case that has nothing to do with it", fn("(r)", "CTX    url = \"https://127.0.0.1\"\n    match r:\n        case 200:\n            pass\n    urllib.request.urlopen(url, context=ctx)\n"), 0},
 		{"a setting from a call with a named argument", fn("()", "    ctx = ssl.create_default_context()\n    ctx.minimum_version = pick(strict=True)\n    ctx.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 0},
 		{"a connection that gets another host", fn("(h)", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", context=ctx)\n    c.host = h\n    c.request(\"GET\", \"/\")\n"), 2},
+		{"another object's host, in another function", fn("()", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n") + "\ndef g(o, h):\n    o.host = h\n", 0},
 		{"a setting shared with another context", fn("()", "    ctx = ssl.create_default_context()\n    ctx.verify_mode = remote.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},

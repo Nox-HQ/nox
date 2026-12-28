@@ -217,16 +217,20 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
+		labels = append(labels, wf.neededOutputs(labels)...)
+		// A step of the job before can hand on what it was given.
+		throughStep := slices.ContainsFunc(labels, stepOutputRe.MatchString)
 		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			read := map[*yaml.Node]bool{}
 			for i := 1; i < len(inputs.Content); i += 2 {
-				if !names[anyName] && !names[strings.ToLower(inputs.Content[i-1].Value)] {
+				direct := names[anyName] || names[strings.ToLower(inputs.Content[i-1].Value)]
+				if !direct && !throughStep {
 					continue
 				}
 				input := resolved(inputs.Content[i])
 				options := mappingValue(input, "options")
-				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") {
+				if kind := scalar(mappingValue(input, "type")); direct && options == nil && (kind == "" || kind == "string") {
 					return "runs on a runner that whoever starts it can name"
 				}
 				labels = append(labels, texts(options, read)...)
@@ -238,6 +242,26 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		return "runs on a self-hosted runner"
 	}
 	return ""
+}
+
+var (
+	neededOutputRe = regexp.MustCompile(`(?i)\bneeds\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)`)
+	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
+)
+
+// neededOutputs are the texts of the outputs of other jobs that labels read.
+func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, label := range labels {
+		for _, m := range neededOutputRe.FindAllStringSubmatch(label, -1) {
+			if !seen[m[0]] {
+				seen[m[0]] = true
+				out = append(out, scalars(mappingValue(resolved(mappingValue(wf.jobs[m[1]], "outputs")), m[2]))...)
+			}
+		}
+	}
+	return out
 }
 
 // matrixValues are the texts that the matrix of j has for the names the labels read.
@@ -285,11 +309,12 @@ var (
 	testsRe = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*$`)
 )
 
-// anyName stands for a name that an expression works out: matrix[vars.KEY].
+// anyName stands for a name that an expression works out, matrix[vars.KEY], or for all of
+// them, toJSON(matrix).
 const anyName = "["
 
 func referenceRe(context string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b` + context + `(?:'\s*\])?\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\])` +
+	return regexp.MustCompile(`(?i)\b` + context + `(?:'\s*\])?\s*(?:(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?|(\[)[^\]]*\]|(\)))` +
 		`(?:\s*\.\s*[\w*-]+|\s*\[[^\]]*\])*\s*(==|!=|<|>|&&)?`)
 }
 
@@ -303,8 +328,8 @@ func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
 			for _, m := range re.FindAllStringSubmatchIndex(e, -1) {
 				before := e[max(0, m[0]-maxTest):m[0]]
 				switch {
-				case m[6] >= 0 || testsRe.MatchString(before):
-				case m[4] >= 0:
+				case m[8] >= 0 || testsRe.MatchString(before):
+				case m[4] >= 0 || m[6] >= 0:
 					names[anyName] = true
 				default:
 					names[strings.ToLower(e[m[2]:m[3]])] = true
