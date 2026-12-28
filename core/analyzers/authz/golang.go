@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -632,7 +633,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 // what the field holds when the function is done with it (#1328).
 func (e *goExec) finish() {
 	end := e.fn.body.end - 1
-	for name := range e.wrapEvs {
+	for _, name := range slices.Sorted(maps.Keys(e.wrapEvs)) { // the first label stays
 		if strings.HasSuffix(name, ".Handler") {
 			e.serveWrapped(name, end)
 		}
@@ -1416,7 +1417,7 @@ func (e *goExec) scanCalls(s span, served bool) {
 		}
 	}
 	if served {
-		for name := range e.wrapEvs {
+		for _, name := range slices.Sorted(maps.Keys(e.wrapEvs)) { // the first label stays
 			if hasWord(code[s.start:s.end], name) {
 				e.serveWrapped(name, s.start)
 			}

@@ -63,3 +63,35 @@ func TestCleanArgumentBesideANamedOne(t *testing.T) {
 		}
 	}
 }
+
+// Two clients under names of their own are one in the catalog. Each call is still judged by
+// its own arguments, whichever stands first, and the same in every scan.
+func TestTwoNamesForOneCall(t *testing.T) {
+	const (
+		java   = "import org.springframework.web.client.RestTemplate;\nclass A {\n  RestTemplate a;\n  RestTemplate b;\n  void x(HttpServletRequest request) {\n    String v = request.getParameter(\"v\");\n    use(CALLS);\n  }\n}\n"
+		python = "import requests as a\nimport requests as b\nfrom flask import request\n\ndef x():\n    v = request.args['v']\n    use(CALLS)\n"
+	)
+	for _, c := range []struct {
+		file         string
+		lang         lexctx.Lang
+		src          string
+		first, other string
+		want         bool
+	}{
+		{"A.java", lexctx.LangJava, java, `a.put(v, x)`, `b.put("https://a.example/", y)`, true},
+		{"A.java", lexctx.LangJava, java, `b.put(v, x)`, `a.put("https://a.example/", y)`, true},
+		{"A.java", lexctx.LangJava, java, `a.put("https://a.example/", v)`, `b.put("https://b.example/", y)`, false},
+		{"a.py", lexctx.LangPython, python, `a.get(v)`, `b.get('https://a.example/', params=v)`, true},
+		{"a.py", lexctx.LangPython, python, `b.get(v)`, `a.get('https://a.example/', params=v)`, true},
+		{"a.py", lexctx.LangPython, python, `a.get('https://a.example/', params=v)`, `b.get('https://b.example/', timeout=y)`, false},
+	} {
+		for _, calls := range []string{c.first + ", " + c.other, c.other + ", " + c.first} {
+			for range 50 {
+				if got := slices.Contains(analyzeRuleIDs(t, c.file, c.lang, strings.Replace(c.src, "CALLS", calls, 1)), "TAINT-006"); got != c.want {
+					t.Errorf("%s: reported = %v, want %v", calls, got, c.want)
+					break
+				}
+			}
+		}
+	}
+}

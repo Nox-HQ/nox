@@ -3,6 +3,8 @@ package engine
 import (
 	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -473,20 +475,26 @@ func withExpansions(in []string, t aliasTable) []string {
 // qualified name, so the argument shape a sink is judged on survives the
 // rewrite. Without it a call would match the catalog by its expanded name and
 // then be judged on no argument evidence at all.
+//
+// Two calls of a statement can have one qualified name: a.put(v, x) and b.put(w, y) on two
+// clients. The second gets a number in front, "2.spring_rest_client.put", so that each is
+// judged by its own arguments. The catalog matches the end of a name.
 func expandSinkArgs(st *stmtDraft, t aliasTable) {
 	if len(st.sinkArgs) == 0 {
 		return
 	}
-	for call, info := range st.sinkArgs {
-		expanded := expandChain(call, t)
-		if expanded == "" || expanded == call {
+	more := map[string]int{}
+	for _, call := range slices.Sorted(maps.Keys(st.sinkArgs)) {
+		name := expandChain(call, t)
+		if name == "" || name == call {
 			continue
 		}
-		if other, exists := st.sinkArgs[expanded]; exists { // called by both names
-			other.repeated = true
-			st.sinkArgs[expanded] = other
-			continue
+		expanded := name
+		if _, taken := st.sinkArgs[name]; taken {
+			more[name]++
+			expanded = strconv.Itoa(more[name]+1) + "." + name
+			st.calls = append(st.calls, expanded)
 		}
-		st.sinkArgs[expanded] = info
+		st.sinkArgs[expanded] = st.sinkArgs[call]
 	}
 }
