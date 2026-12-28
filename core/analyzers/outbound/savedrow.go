@@ -78,8 +78,11 @@ func savedURL(e string, up above) bool {
 	return false
 }
 
-// replaced reports that the program has given the column of a row another value before:
-// row["url"] = fixed.
+// fixedText is a text and nothing else, up to the end of a line.
+var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")\s*;?\s*(?:\n|$)`)
+
+// replaced reports that the program has given the column of a row a fixed text before:
+// row["url"] = "https://…".
 func (r *rowReader) replaced(row span, read string, at int) bool {
 	name := r.str(row)
 	if !identRe.MatchString(name) {
@@ -88,7 +91,7 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 	b, _ := r.bound(name, at)
 	from := max(b.at, 0)
 	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name+read)+`\s*=[^=]`).FindAllStringIndex(r.text[from:at], -1) {
-		if r.code[from+m[1]-2] == '=' && r.visible(from+m[0], at) {
+		if r.code[from+m[1]-2] == '=' && r.visible(from+m[0], at) && fixedText.MatchString(r.text[from+m[1]-1:]) {
 			return true
 		}
 	}

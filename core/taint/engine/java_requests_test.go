@@ -108,3 +108,20 @@ func TestManyClientScopes(t *testing.T) {
 		}
 	})
 }
+
+// The parameter of a function without braces counts in no other one.
+func TestKotlinScopes(t *testing.T) {
+	for name, before := range map[string]string{
+		"an expression":  "fun size(rest: Map<String, String>) = rest.size",
+		"without a body": "abstract fun size(rest: Map<String, String>)",
+		"nothing":        "",
+		"a body":         "fun size(rest: Map<String, String>) { }",
+	} {
+		src := "class A(private val rest: RestTemplate) : Base(1) {\n" + before + "\nfun post(url: String) {\nrest.put(url, null)\n}\n}\n"
+		names := aliasTable{names: map[string]string{}, sep: ".", line: 4}
+		names.scopes = bindClients(true, []byte(src), names.names)
+		if kind, ok := names.lookup("rest", false); !ok || kind != "spring_rest_client" {
+			t.Errorf("%s: rest is %q", name, kind)
+		}
+	}
+}

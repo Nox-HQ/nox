@@ -30,6 +30,8 @@ type nameScope struct {
 // classHead is what stands before the braces of a class.
 var classHead = regexp.MustCompile(`\b(?:class|interface|enum|record|object)\b|\bnew\s+[\w.<>,\s]+\([^{}]*\)\s*$`)
 
+var functionWord = regexp.MustCompile(`\bfun\b`)
+
 // scopesOf returns where each declaration counts, by name. One that stands in brackets
 // without a body behind them is left out.
 func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
@@ -53,7 +55,12 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 	var parameters []waiting // until the brackets close and a body opens
 	scopes := make([]nameScope, len(declared))
 	known := make([]bool, len(declared))
-	depth, head, next := 0, 0, 0
+	depth, head, next, closed := 0, 0, 0, 0
+	drop := func() {
+		if len(parameters) > 0 {
+			parameters = slices.DeleteFunc(parameters, func(w waiting) bool { return w.depth >= depth })
+		}
+	}
 	for at := 0; at < len(code); at++ {
 		for ; next < len(declared) && declared[next].at <= at; next++ {
 			scopes[next] = nameScope{declaredName: declared[next], from: line(at)}
@@ -69,9 +76,15 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 		}
 		switch code[at] {
 		case '(':
+			if len(parameters) > 0 && functionWord.Match(code[closed:at]) { // the one before has no body
+				drop()
+			}
 			depth++
 		case ')':
 			depth--
+			closed = at
+		case '=': // fun size(rest: Map<…>) = rest.size
+			drop()
 		case '{':
 			b := block{from: at, class: classHead.Match(code[head:at]), depth: depth}
 			parameters = slices.DeleteFunc(parameters, func(w waiting) bool {
@@ -93,7 +106,7 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 			}
 			head = at + 1
 		case ';':
-			parameters = slices.DeleteFunc(parameters, func(w waiting) bool { return w.depth >= depth })
+			drop()
 			head = at + 1
 		}
 	}

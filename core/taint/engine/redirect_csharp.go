@@ -24,7 +24,9 @@ type checkedRedirects struct {
 	nodes []treesitter.Node
 	kids  [][]int32
 	names map[string][]int32
-	left  int // how many more nodes to look at in this file; then nothing counts as checked
+	// spelled: a name in the file is written in another way than usual.
+	spelled bool
+	left    int // how many more nodes to look at in this file; then nothing counts as checked
 }
 
 var (
@@ -60,9 +62,8 @@ func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) 
 			return
 		case "identifier":
 			name := strings.TrimPrefix(c.str(int32(i)), "@") // @u is u
-			if strings.ContainsFunc(name, func(r rune) bool { return r == '\\' || r > unicode.MaxASCII }) {
-				return // the same name can be written in several ways
-			}
+			// \u0075 is u, and so is u with a sign that isn't seen.
+			c.spelled = c.spelled || strings.ContainsFunc(name, func(r rune) bool { return r == '\\' || unicode.Is(unicode.Cf, r) })
 			c.names[name] = append(c.names[name], int32(i))
 		case "invocation_expression":
 			redirects = append(redirects, int32(i))
@@ -244,6 +245,9 @@ func (c *checkedRedirects) leaves(i int32) bool {
 // it belongs to has no other name. A property of the class may be set by any other method,
 // and in a loop what stands below runs before the next round: there no check counts.
 func (c *checkedRedirects) unset(target string, from, to uint32, call int32) bool {
+	if c.spelled {
+		return false
+	}
 	root, _, isMember := strings.Cut(target, ".")
 	method := c.function(call)
 	for p := c.nodes[call].Parent; p != method && p > 0; p = c.nodes[p].Parent {
