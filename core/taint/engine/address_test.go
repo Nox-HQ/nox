@@ -214,3 +214,13 @@ func TestFixedHostLanguages(t *testing.T) {
 		}
 	}
 }
+
+// `else url = …` declares nothing: url is the one of before.
+func TestFixedHostBehindElse(t *testing.T) {
+	const src = "class A {\n  void f(HttpServletRequest req, RestTemplate restTemplate) throws Exception {\n    String k = req.getParameter(\"k\");\n    if (a) b(); %s url = \"https://api.example.com/\";\n    restTemplate.getForObject(url + k, String.class);\n  }\n}\n"
+	for before, want := range map[string]bool{"else": true, "String": false} {
+		if got := requests(t, lexctx.LangJava, fmt.Sprintf(src, before)); got != want {
+			t.Errorf("%s: %v, want %v", before, got, want)
+		}
+	}
+}
