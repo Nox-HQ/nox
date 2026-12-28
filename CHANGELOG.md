@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **The taint rules follow a value that is handed over by its parameter's name** ([#1547](https://github.com/Nox-HQ/nox/issues/1547)): `f(t=v, s="a")` in Python, and the same in Kotlin, C#, PHP, Ruby, Scala, Swift and Dart. It was missed, or taken for the wrong parameter.
+- **Python: JSON that is sent as `application/json` is no cross-site scripting** ([#1564](https://github.com/Nox-HQ/nox/issues/1564)), for an answer written with `wfile.write`.
+- **TAINT-001 looks at the text of a query, not at who opened the database** ([#1566](https://github.com/Nox-HQ/nox/issues/1566)). A query whose text is a literal is not reported because the user named the database file.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 

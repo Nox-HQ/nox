@@ -216,6 +216,9 @@ type Unit struct {
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
+	// JSONAnswers are the lines that write a JSON answer sent as such (see
+	// engine/py_json.go).
+	JSONAnswers map[int]bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch

@@ -1,0 +1,364 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/taint"
+	"github.com/nox-hq/nox/core/treesitter"
+)
+
+// No browser runs a script in an answer that is JSON and says so (#1564). That takes more
+// than the call that writes it to see, so it is read from the syntax tree.
+
+type pyShapes struct {
+	src   []byte
+	nodes []treesitter.Node
+	kids  [][]int32
+	line  func(uint32) int
+	kinds map[string][]int32 // calls by kind
+}
+
+// attachJSONAnswers records on each unit the lines that write such an answer.
+func attachJSONAnswers(units []taint.Unit, content []byte) {
+	if !strings.Contains(string(content), "wfile.write") {
+		return
+	}
+	p := sharedTreeParser()
+	if p == nil {
+		return
+	}
+	tree, lim := p.ParseFile(context.Background(), "python", content, treesitter.Budget{})
+	if lim != nil {
+		return
+	}
+	starts := lineStartsOf(content)
+	seg := pySegmenter{lineStarts: starts}
+	s := pyShapes{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), kinds: map[string][]int32{}, line: func(at uint32) int { return seg.row(at) + 1 }}
+	for i, n := range tree.Nodes {
+		if n.Parent >= 0 && n.Named && !n.Extra {
+			s.kids[n.Parent] = append(s.kids[n.Parent], int32(i))
+		}
+	}
+	at := map[int]int32{}
+	names := map[string][]int32{}
+	for i, n := range tree.Nodes {
+		if n.Kind == "function_definition" {
+			at[s.line(n.Start)] = int32(i)
+		}
+		if n.Kind == "call" {
+			s.kinds[n.Kind] = append(s.kinds[n.Kind], int32(i))
+		}
+		if n.Kind == "identifier" {
+			names[s.str(int32(i))] = append(names[s.str(int32(i))], int32(i))
+		}
+	}
+	if !s.meant("json", names) {
+		return
+	}
+	for i := range units {
+		u := &units[i]
+		fn, ok := at[u.Line]
+		if u.FuncName == "" {
+			fn, ok = 0, true
+		}
+		if ok {
+			u.JSONAnswers = s.jsonAnswers(fn, names)
+		}
+	}
+}
+
+func (s *pyShapes) str(i int32) string { return string(s.src[s.nodes[i].Start:s.nodes[i].End]) }
+
+func (s *pyShapes) child(i int32, field string) int32 {
+	for _, k := range s.kids[i] {
+		if s.nodes[k].Field == field {
+			return k
+		}
+	}
+	return -1
+}
+
+func (s *pyShapes) kind(i int32) string {
+	if i < 0 {
+		return ""
+	}
+	return s.nodes[i].Kind
+}
+
+// in reports whether node i stands in outer.
+func (s *pyShapes) in(i, outer int32) bool {
+	return s.nodes[i].Start >= s.nodes[outer].Start && s.nodes[i].End <= s.nodes[outer].End
+}
+
+// function is the function that node i stands in, 0 for none.
+func (s *pyShapes) function(i int32) int32 {
+	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
+		if k := s.nodes[p].Kind; k == "function_definition" || k == "lambda" {
+			return p
+		}
+	}
+	return 0
+}
+
+// call takes `a.b.c(args)` apart; name is "" for anything else.
+func (s *pyShapes) call(i int32) (name string, args []int32) {
+	if s.kind(i) != "call" {
+		return "", nil
+	}
+	if a := s.child(i, "arguments"); s.kind(a) == "argument_list" {
+		args = s.kids[a]
+	}
+	if fn := s.child(i, "function"); s.kind(fn) == "identifier" || s.kind(fn) == "attribute" {
+		return s.str(fn), args
+	}
+	return "", args
+}
+
+// literal returns the text of a string without values in it.
+func (s *pyShapes) literal(i int32) (string, bool) {
+	if s.kind(i) != "string" {
+		return "", false
+	}
+	text := ""
+	for _, k := range s.kids[i] {
+		switch s.kind(k) {
+		case "string_start", "string_end":
+		case "string_content":
+			text += s.str(k)
+		default:
+			return "", false
+		}
+	}
+	return text, true
+}
+
+// meant reports that name, or the module before its dot, is what everyone means by it:
+// the file only calls it, or hands it on.
+func (s *pyShapes) meant(name string, names map[string][]int32) bool {
+	name, _, _ = strings.Cut(name, ".")
+	return !slices.ContainsFunc(names[name], func(i int32) bool {
+		n := s.nodes[i]
+		switch p := s.kind(n.Parent); {
+		case p == "call" && n.Field == "function", p == "attribute", p == "argument_list", p == "keyword_argument":
+			return false
+		case p == "dotted_name":
+			return s.kind(s.nodes[n.Parent].Parent) != "import_statement"
+		}
+		return true
+	})
+}
+
+// jsonAnswers are the lines of fn that write a JSON answer. From where the function starts
+// the answer to where it writes it, it sends the type once and first, and does nothing else
+// that could send, change or end it:
+//
+//	self.send_response(200)
+//	self.send_header("Content-Type", "application/json")
+//	self.end_headers()
+//	self.wfile.write(json.dumps(v).encode())
+//
+// What another function does with the answer in between is not followed.
+func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool {
+	var starts, writes []int32
+	raw := map[int]bool{} // lines with a write that is something else
+	for _, i := range s.nodesIn(fn, "call") {
+		switch name, args := s.call(i); {
+		case s.function(i) != fn:
+		case name == "self.send_response" && s.kind(s.nodes[i].Parent) == "expression_statement":
+			starts = append(starts, i)
+		case name == "self.wfile.write" && len(args) == 1 && s.kind(s.nodes[i].Parent) == "expression_statement":
+			writes = append(writes, i)
+			continue
+		}
+		if f := s.child(i, "function"); strings.HasSuffix(s.str(max(f, 0)), "write") {
+			raw[s.line(s.nodes[i].Start)] = true
+		}
+	}
+	var out map[int]bool
+	known := map[string]bool{} // by variable, whether json.dumps made its text
+	left := maxDumpedLooks
+	read := make([]*answer, len(starts))
+	for _, w := range writes {
+		_, args := s.call(w)
+		seen, line := map[string]bool{}, s.line(s.nodes[w].Start)
+		ok := s.dumped(args[0], fn, names, seen, known, &left)
+		if ok {
+			maps.Copy(known, seen) // each of them is one
+			at, _ := slices.BinarySearch(starts, w)
+			for at--; at >= 0; at-- {
+				if s.in(w, s.block(starts[at])) {
+					break
+				}
+			}
+			ok = at >= 0
+			if ok && read[at] == nil {
+				read[at] = &answer{next: starts[at], typed: map[int32]bool{}}
+			}
+			ok = ok && s.staysJSON(read[at], starts[at], w)
+		}
+		if !ok {
+			raw[line] = true
+			continue
+		}
+		if out == nil {
+			out = map[int]bool{}
+		}
+		out[line] = true
+	}
+	maps.DeleteFunc(out, func(line int, _ bool) bool { return raw[line] })
+	return out
+}
+
+// nodesIn are the nodes of a kind inside node i.
+func (s *pyShapes) nodesIn(i int32, kind string) []int32 {
+	all := s.kinds[kind]
+	from, _ := slices.BinarySearch(all, i)
+	to, _ := slices.BinarySearchFunc(all, s.nodes[i].End, func(n int32, end uint32) int { return cmp.Compare(s.nodes[n].Start, end) })
+	return all[from:max(from, to)]
+}
+
+// block is the block that holds the statement of a call.
+func (s *pyShapes) block(call int32) int32 { return s.nodes[s.nodes[call].Parent].Parent }
+
+var (
+	// answers are what a handler may do with itself between the start of an answer and its text.
+	answers = regexp.MustCompile(`^self\.(?:send_header|end_headers|flush_headers|wfile\.(?:write|flush)|path|command|client_address|headers(?:\.get)?|requestline)$`)
+	// plain are the calls that touch no answer.
+	plain = regexp.MustCompile(`^(?:str|len|int|bytes|json\.dumps|[\w.]+\.encode)$`)
+)
+
+// answer is one answer that a handler starts, read up to the node next.
+type answer struct {
+	next   int32
+	broken bool           // something else happens to it
+	ended  bool           // its headers are sent
+	typed  map[int32]bool // the blocks in which it is said to be JSON
+}
+
+// staysJSON reports whether the answer that begins at start is JSON by its type when the
+// call at write writes its text.
+func (s *pyShapes) staysJSON(a *answer, start, write int32) bool {
+	end := s.nodes[write].Start
+	for p := s.nodes[write].Parent; p > 0 && s.nodes[p].Start > s.nodes[start].Start; p = s.nodes[p].Parent {
+		if k := s.kind(p); k == "for_statement" || k == "while_statement" {
+			end = s.nodes[p].End // what stands below runs before the next text
+		}
+	}
+	for ; int(a.next) < len(s.nodes) && s.nodes[a.next].Start < end && !a.broken; a.next++ {
+		// Not the start itself.
+		a.broken = s.nodes[a.next].Start >= s.nodes[start].End && !s.keepsJSON(a, a.next)
+	}
+	return !a.broken && s.saidIn(a, write)
+}
+
+// saidIn reports whether the type is said in a block around node i.
+func (s *pyShapes) saidIn(a *answer, i int32) bool {
+	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
+		if a.typed[p] {
+			return true
+		}
+	}
+	return a.typed[0]
+}
+
+// keepsJSON reads one node behind the start of an answer. False is anything that could
+// make it another one.
+func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
+	switch s.kind(i) {
+	case "call":
+		name, args := s.call(i)
+		if f := s.child(i, "function"); s.kind(f) == "attribute" && s.kind(s.child(f, "object")) == "call" {
+			name = "a." + s.str(s.child(f, "attribute")) // made of what another call returns
+		}
+		if !plain.MatchString(name) && !answers.MatchString(name) {
+			return false
+		}
+		if name == "self.send_header" && len(args) != 2 {
+			return false
+		}
+		a.ended = a.ended || name == "self.end_headers"
+		if name != "self.send_header" {
+			return true
+		}
+		header, ok := s.literal(args[0])
+		if !ok || strings.Contains(header, "\\") {
+			return false
+		}
+		if !strings.EqualFold(header, "content-type") {
+			return true
+		}
+		if value, ok := s.literal(args[1]); !ok || !jsonType.MatchString(value) {
+			return false
+		}
+		if !a.ended && s.kind(s.nodes[i].Parent) == "expression_statement" {
+			a.typed[s.block(i)] = true
+		}
+	case "identifier":
+		if s.str(i) != "self" {
+			return true
+		}
+		p := s.nodes[i].Parent
+		if s.kind(p) != "attribute" {
+			return false // handed on, or set
+		}
+		if q := s.nodes[p].Parent; s.kind(q) == "attribute" {
+			p = q
+		}
+		if k := s.kind(s.nodes[p].Parent); !answers.MatchString(s.str(p)) || k == "assignment" && s.nodes[p].Field == "left" {
+			return false
+		}
+	}
+	return true
+}
+
+var jsonType = regexp.MustCompile(`(?i)^application/json\s*(?:;|$)`)
+
+// maxDumpedLooks is at how many uses of variables dumped looks in one function.
+const maxDumpedLooks = 1_000_000
+
+// dumped reports text that json.dumps made, also when it is encoded. seen are the variables
+// on the way, taken to be one until something says otherwise; known has the answers so far.
+func (s *pyShapes) dumped(i, fn int32, names map[string][]int32, seen, known map[string]bool, left *int) bool {
+	switch s.kind(i) {
+	case "call":
+		if name, _ := s.call(i); name == "json.dumps" {
+			return true
+		}
+		f := s.child(i, "function")
+		return s.kind(f) == "attribute" && s.child(f, "attribute") >= 0 && s.str(s.child(f, "attribute")) == "encode" && s.dumped(s.child(f, "object"), fn, names, seen, known, left)
+	case "identifier":
+		if seen[s.str(i)] {
+			return true // adds nothing of its own
+		}
+		if ok, told := known[s.str(i)]; told {
+			return ok
+		}
+		seen[s.str(i)] = true
+		set := 0
+		for _, u := range names[s.str(i)] {
+			*left--
+			if *left < 0 {
+				return false
+			}
+			p := s.nodes[u].Parent
+			switch {
+			case !s.in(u, fn) || s.kind(p) == "argument_list" || s.kind(p) == "attribute":
+			case s.kind(p) == "assignment" && s.nodes[u].Field == "left" && s.kind(s.child(p, "right")) == "call" && s.dumped(s.child(p, "right"), fn, names, seen, known, left):
+				set++
+			default:
+				known[s.str(i)] = false
+				return false
+			}
+		}
+		if set == 0 {
+			known[s.str(i)] = false
+		}
+		return set > 0
+	}
+	return false
+}

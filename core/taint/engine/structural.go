@@ -101,6 +101,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
+	if lang == lexctx.LangPython {
+		attachJSONAnswers(units, content)
+	}
 	return units
 }
 
@@ -447,6 +450,9 @@ func (e *StructuralEngine) forwardPass(
 			if hasInfo && (lang == "python" || lang == "java") {
 				info = firstArgTaintFromState(info, tainted, inline)
 			}
+			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
+				continue // JSON, and sent as such
+			}
 
 			// An HTTP client call is server-side request forgery when the URL
 			// is tainted. Any argument used to count, so `requests.get(url,
@@ -504,6 +510,9 @@ func (e *StructuralEngine) forwardPass(
 
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
+				if hasInfo && sink.VulnClass == taint.VulnSQLInjection && literalArgs[lang] {
+					continue // the text is a literal: who opened the database is not in it
+				}
 				argVars = st.Reads
 			}
 			if slotted {
@@ -823,6 +832,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 		if !ok {
 			continue
 		}
+		info = byParameter(lang, info, sum)
 		for argIdx := range info.PositionalVars {
 			sinks, has := sum.sinksArg[argIdx]
 			if !has {
@@ -1102,6 +1112,7 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 		if !ok {
 			continue
 		}
+		info = byParameter(lang, info, sum)
 		// The result carries every tainted argument it returns. It names the first, and is
 		// clean only of what all of them are.
 		var out taintInfo
@@ -1510,6 +1521,61 @@ type inlineOperand struct {
 type argOperand struct {
 	ti        taintInfo
 	sourceVar string
+}
+
+// literalArgs are the languages in which a value inside a text counts as an argument's
+// variable, so that a call without one holds only literals.
+var literalArgs = map[string]bool{"python": true, "javascript": true, "java": true, "go": true}
+
+// namesArguments are the languages whose calls can name a parameter.
+var namesArguments = map[string]*regexp.Regexp{
+	"python": equalsArg, "kotlin": equalsArg, "scala": equalsArg,
+	"csharp": colonArg, "php": colonArg, "ruby": colonArg, "swift": colonArg, "dart": colonArg,
+}
+
+var (
+	equalsArg = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*=[^=>]`)
+	colonArg  = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
+)
+
+// byParameter returns the arguments of a call in the order of the parameters they are
+// given to: f(t=v, s="a") for `def f(s, t)`. An argument whose name is no parameter stays
+// where it is.
+func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.SinkArgInfo {
+	form := namesArguments[lang]
+	named := form != nil && (len(info.KeywordArgs) > 0 || slices.ContainsFunc(info.PositionalArgs, func(a string) bool { return form.MatchString(a) }))
+	if !named || len(sum.params) == 0 {
+		return info
+	}
+	vars := make([][]string, max(len(info.PositionalVars), len(sum.params)))
+	args := make([]string, len(vars))
+	put := func(at int, v []string, a string) {
+		vars[at] = append(slices.Clone(vars[at]), v...)
+		args[at] = strings.TrimPrefix(args[at]+", "+a, ", ")
+	}
+	for i, v := range info.PositionalVars {
+		a, at := "", i
+		if i < len(info.PositionalArgs) {
+			a = info.PositionalArgs[i]
+			if m := form.FindStringSubmatch(a); m != nil {
+				if p := slices.Index(sum.params, m[1]); p >= 0 {
+					at = p
+					a = strings.TrimLeft(a[strings.Index(a, m[1])+len(m[1]):], " \t\r\n=:")
+					if !containsWord(a, m[1]) { // the name is the parameter's, no variable
+						v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
+					}
+				}
+			}
+		}
+		put(at, v, a)
+	}
+	for name, value := range info.KeywordArgs { // written with =
+		if p := slices.Index(sum.params, name); p >= 0 && form == equalsArg {
+			put(p, info.KeywordVars[name], value)
+		}
+	}
+	info.PositionalVars, info.PositionalArgs = vars, args
+	return info
 }
 
 // argOperands returns every tainted value reaching positional slot argIdx of a
