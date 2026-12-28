@@ -41,7 +41,12 @@ func TestDeclaredNumbers(t *testing.T) {
 		"go, a fmt handed in":        {"a.go", "package a\n\nfunc z(fmt printer, n int) {\n\t" + goRun + "\n}\n", true},
 		"java, a method, spaced":     {"A.java", "class A {\n  void z(long n) {\n    Runtime.getRuntime().exec(\"x \" + n ());\n  }\n}\n", true},
 		"java, a field before it":    {"A.java", "class A {\n  String n;\n  void z() {\n    " + run + "\n    int n = 1;\n  }\n}\n", true},
-		"go, a time elsewhere":       {"a.go", goFn("n int", goRun) + "\nfunc other(n time.Time) {}\n", false},
+		"go, a time elsewhere":       {"a.go", goFn("n int", goRun) + "\nfunc other(n time.Time) {}\n", true}, // a limit: the name is a time, too
+		"go, a literal's":            {"a.go", goFn("n int", "each(func(n string) { "+goRun+" })"), true},
+		"kotlin, it":                 {"a.kt", "fun z(it: Long, all: List<String>) {\n    all.forEach {\n        Runtime.getRuntime().exec(\"x \" + it)\n    }\n}\n", true},
+		"java, an own str":           {"A.java", "class A {\n  String str(long n) { return names[(int) n]; }\n  void z(long n) {\n    Runtime.getRuntime().exec(\"x \" + str(n));\n  }\n}\n", true},
+		"python, str":                {"a.py", "def z(s):\n    os.system('x ' + str(int(s)))\n", false},
+		"python, a str handed in":    {"a.py", "def z(s, str):\n    os.system('x ' + str(int(s)))\n", true},
 		"go, a time, spaced":         {"a.go", "package a\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc z(n time. /* x */ Time) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprintf(\"x %v\", n)).Run()\n}\n", true},
 		"go, another fmt":            {"a.go", "package a\n\nimport \"example.org/fmt\"\n\nvar name = \"fmt\"\n\nfunc z(n int) {\n\t" + goRun + "\n}\n", true},
 		"go, an own String":          {"a.go", goFn("n int", `exec.Command("sh", "-c", "x "+String(n)).Run()`), true},

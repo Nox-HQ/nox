@@ -75,7 +75,7 @@ func newCode(lang lexctx.Lang, mask, text string) code {
 	c.goFmt = lang == lexctx.LangGo && importsFmt(text) && !goFmtRe.MatchString(mask)
 	c.ownWriter = map[string]bool{}
 	for _, m := range ownWriterRe.FindAllStringSubmatch(mask, -1) {
-		c.ownWriter[m[1]+m[2]] = true
+		c.ownWriter[strings.Join(m[1:], "")] = true
 	}
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c

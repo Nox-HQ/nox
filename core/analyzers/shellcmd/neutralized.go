@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -171,7 +172,9 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
-		if c.ownWriter[strings.Trim(m, " \t\r\n(")] || c.lang == lexctx.LangGo && !strings.Contains(m, ".") { // Go has no String
+		// A bare name writes numbers out in one language, and is anything in another.
+		if name := strings.TrimFunc(m, func(r rune) bool { return !unicode.IsLetter(r) }); c.ownWriter[name] ||
+			!strings.Contains(name, ".") && !slices.Contains(writers[name], c.lang) {
 			return m
 		}
 		if isIdent(m[0]) {
@@ -186,9 +189,16 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 	return names, numbers || escapes
 }
 
+// writers are the languages that have such a function without a type before it.
+var writers = map[string][]lexctx.Lang{
+	"str": {lexctx.LangPython}, "strval": {lexctx.LangPHP},
+	"String": {lexctx.LangJavaScript, lexctx.LangRuby, lexctx.LangSwift},
+}
+
 // ownWriterRe: a file that has another function under the name of one that writes a number
 // out.
-var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(str|String|strval)\b|\b(str|String|strval)\s*=[^=]`)
+var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(str|String|strval)\b|\b(str|String|strval)\s*=[^=]|` +
+	`\b(?:def|function)\b[^()]*\((?:[^()]*,)?\s*\*{0,2}(str|String)\s*[,:)=]|\b(str|String)\s*=>|\b(?:for|lambda)\s+(str)\b`)
 
 // nameOrCallRe: a name, with the parenthesis behind it that calls it.
 var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)

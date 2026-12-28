@@ -328,13 +328,23 @@ func beforeArrow(line string) []bool {
 // statement on one line, it is what both agree on.
 func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
 	out := map[int]map[string]bool{}
+	other := map[string]bool{}
+	switch lang {
+	case lexctx.LangGo:
+		var all bool
+		if other, all = goOtherNames(content); all {
+			return out
+		}
+	case lexctx.LangKotlin:
+		other["it"] = true // what a block without parameters is called with
+	}
 	units := ExtractUnits("", lang, content)
 	for i := range units {
 		// A variable of the function itself holds only from its declaration on, and in its
 		// block; before that, the name may be a field.
 		names, seen := map[string]bool{}, map[int]bool{}
 		for _, p := range units[i].Params {
-			names[p] = units[i].Textless[p]
+			names[p] = units[i].Textless[p] && !other[p]
 		}
 		for j := range units[i].Stmts {
 			line := units[i].Stmts[j].Line
@@ -356,38 +366,43 @@ func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
 			out[line] = both
 		}
 	}
-	if lang == lexctx.LangGo {
-		dropGoTimes(content, out)
-	}
 	return out
 }
 
-// dropGoTimes takes the times out: Go writes one out with the name of its zone, any text.
-func dropGoTimes(content []byte, names map[int]map[string]bool) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+// goOtherNames are the names that mean something else in a Go file, too: a time, which Go
+// writes out with the name of its zone, any text; or a parameter of a function literal.
+// all says that the file can't be read.
+func goOtherNames(content []byte) (names map[string]bool, all bool) {
+	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
 	if err != nil {
-		clear(names)
-		return
+		return nil, true
 	}
-	for _, decl := range file.Decls {
-		d, ok := decl.(*ast.FuncDecl)
-		if !ok {
-			continue
+	names = map[string]bool{}
+	add := func(fields *ast.FieldList, onlyTimes bool) {
+		if fields == nil {
+			return
 		}
-		var times []string
-		for name, typ := range goTextless(d) {
-			if typ == "time.Time" {
-				times = append(times, name)
+		for _, f := range fields.List {
+			sel, ok := f.Type.(*ast.SelectorExpr)
+			if onlyTimes && (!ok || sel.Sel.Name != "Time") {
+				continue
 			}
-		}
-		last := fset.PositionFor(d.End(), false).Line
-		for line := fset.PositionFor(d.Pos(), false).Line; len(times) > 0 && line <= last; line++ {
-			for _, name := range times {
-				delete(names[line], name)
+			for _, n := range f.Names {
+				names[n.Name] = true
 			}
 		}
 	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			add(x.Type.Params, false)
+			add(x.Type.Results, false)
+		case *ast.FuncDecl:
+			add(x.Type.Params, true)
+		}
+		return true
+	})
+	return names, false
 }
 
 // goBound are the names a Go function's body declares, in whatever way but as the
