@@ -30,7 +30,10 @@ type nameScope struct {
 // classHead is what stands before the braces of a class.
 var classHead = regexp.MustCompile(`\b(?:class|interface|enum|record|object)\b|\bnew\s+[\w.<>,\s]+\([^{}]*\)\s*$`)
 
-var functionWord = regexp.MustCompile(`\bfun\b`)
+var (
+	functionWord = regexp.MustCompile(`\bfun\b`)
+	propertyWord = regexp.MustCompile(`(?:^|\s)va[lr]\s[^=]*$`)
+)
 
 // scopesOf returns where each declaration counts, by name. One that stands in brackets
 // without a body behind them is left out.
@@ -57,6 +60,13 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 	scopes := make([]nameScope, len(declared))
 	known := make([]bool, len(declared))
 	depth, head, next, bracket := 0, 0, 0, 0
+	// ended ends what the functions without braces hold: something else begins.
+	ended := func(top *block, at int) {
+		for _, s := range top.short {
+			scopes[s].to = max(scopes[s].from, line(at)-1)
+		}
+		top.short = nil
+	}
 	drop := func() {
 		if len(parameters) > 0 {
 			parameters = slices.DeleteFunc(parameters, func(w waiting) bool { return w.depth >= depth })
@@ -80,10 +90,7 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 			top := &blocks[len(blocks)-1]
 			if len(parameters)+len(top.short) > 0 && functionWord.Match(code[bracket:at]) { // the one before has ended
 				drop()
-				for _, s := range top.short {
-					scopes[s].to = max(scopes[s].from, line(at)-1)
-				}
-				top.short = nil
+				ended(top, at)
 			}
 			depth++
 			bracket = at
@@ -92,6 +99,10 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 			bracket = at
 		case '=':
 			top := &blocks[len(blocks)-1]
+			if len(top.short) > 0 && propertyWord.Match(code[max(bracket, at-200):at]) {
+				ended(top, at)
+			}
+			begin := 0 // where the expression does, once it is asked for
 			for _, w := range parameters {
 				if w.depth != depth {
 					continue
@@ -103,7 +114,9 @@ func scopesOf(code []byte, declared []declaredName) map[string][]nameScope {
 				if scopes[w.scope].kind != "" {
 					top.short = append(top.short, w.scope)
 				} else {
-					begin := at + 1
+					if begin == 0 {
+						begin = at + 1
+					}
 					for begin < len(code)-1 && (code[begin] == ' ' || code[begin] == '\t' || code[begin] == '\r' || code[begin] == '\n') {
 						begin++
 					}

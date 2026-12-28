@@ -142,6 +142,12 @@ func TestKotlinScopes(t *testing.T) {
 	if _, ok := shown.lookup("rest", false); !ok {
 		t.Error("the client is lost in the last function of a file")
 	}
+	beside := "val rest: MutableMap<String, String?> = make()\nfun size(rest: RestTemplate) = 1\nval previous =\nrest.put(url, null)\n"
+	shown = aliasTable{names: map[string]string{}, sep: ".", line: 4}
+	shown.scopes = bindClients(true, []byte(beside), shown.names)
+	if _, ok := shown.lookup("rest", false); ok {
+		t.Error("the client of a function counts in the property below it")
+	}
 	src := "class A(private val rest: Map<String, String>) {\nfun post(rest: RestTemplate, url: String) = run {\nrest.put(url, null)\n}\nfun size() = rest.size\n}\n"
 	names := aliasTable{names: map[string]string{}, sep: "."}
 	names.scopes = bindClients(true, []byte(src), names.names)

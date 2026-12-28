@@ -81,20 +81,40 @@ func savedURL(e string, up above) bool {
 // fixedText is a text and nothing else, up to the end of a line.
 var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")[ \t]*(?:[;\r\n]|$)`)
 
+var (
+	// oneColumn is a column of a row by its name or number.
+	oneColumn = regexp.MustCompile(`^\s*\[\s*(?:["']([^"'\n]*)["']|(\d+))\s*\]`)
+	// setsColumn is what follows a column that is given a value, plainly or not.
+	setsColumn = regexp.MustCompile(`^\s*(?:(=)(?:[^=>~]|$)|[-+*/%&|^.?<>@]{1,3}=|,[^=()\n]{0,200}=(?:[^=]|$))`)
+)
+
 // replaced reports that the program has given the column of a row a fixed text before:
-// row["url"] = "https://…".
+// row["url"] = "https://…". After that, it may only read single columns of the row, or give
+// this one another fixed text: whatever else it does with the row may bring the old one back.
 func (r *rowReader) replaced(row span, read string, at int) bool {
-	name := r.str(row)
-	if !identRe.MatchString(name) {
+	name, key := r.str(row), oneColumn.FindStringSubmatch(read)
+	if !identRe.MatchString(name) || key == nil {
 		return false
 	}
 	b, _ := r.bound(name, at)
 	from := max(b.at, 0)
-	fixed := false // whatever happened, the column holds a fixed text
-	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name+read)+`\s*=[^=]`).FindAllStringIndex(r.text[from:at], -1) {
-		if r.code[from+m[1]-2] == '=' {
-			// One that may not happen leaves the column as fixed as it was.
-			fixed = fixedText.MatchString(r.text[from+m[1]-1:]) && (fixed || r.visible(from+m[0], at))
+	fixed := false
+	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+srcfile.Quote(name)+`\b`).FindAllStringIndex(r.code[from:at], -1) {
+		rest := r.text[from+m[1]:]
+		column := oneColumn.FindStringSubmatch(rest)
+		if column == nil {
+			fixed = false
+			continue
+		}
+		rest = rest[len(column[0]):]
+		set := setsColumn.FindStringSubmatchIndex(rest)
+		switch {
+		case set == nil:
+		case column[1] != key[1] || column[2] != key[2]:
+			// By its number, a column with a name may be the same one.
+			fixed = fixed && (column[1] == "") == (key[1] == "") && set[2] >= 0
+		default:
+			fixed = set[2] >= 0 && fixedText.MatchString(rest[set[3]:]) && (fixed || r.visible(from+m[0], at))
 		}
 	}
 	return fixed
