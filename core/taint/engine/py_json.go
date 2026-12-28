@@ -164,13 +164,16 @@ func (s *pyShapes) meant(name string, names map[string][]int32) bool {
 //
 // What another function does with the answer in between is not followed.
 func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool {
-	var starts, writes []int32
+	var writes []int32
+	starts, places := map[int32][]int32{}, map[int32]int{} // by block, and their order
+	var begun []int32
 	raw := map[int]bool{} // lines with a write that is something else
 	for _, i := range s.nodesIn(fn, "call") {
 		switch name, args := s.call(i); {
 		case s.function(i) != fn:
 		case name == "self.send_response" && s.kind(s.nodes[i].Parent) == "expression_statement":
-			starts = append(starts, i)
+			places[i], begun = len(begun), append(begun, i)
+			starts[s.block(i)] = append(starts[s.block(i)], i)
 		case name == "self.wfile.write" && len(args) == 1 && s.kind(s.nodes[i].Parent) == "expression_statement":
 			writes = append(writes, i)
 			continue
@@ -182,24 +185,26 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 	var out map[int]bool
 	known := map[string]bool{} // by variable, whether json.dumps made its text
 	left := maxDumpedLooks
-	read := make([]*answer, len(starts))
+	read := make([]*answer, len(begun))
 	for _, w := range writes {
 		_, args := s.call(w)
 		seen, line := map[string]bool{}, s.line(s.nodes[w].Start)
 		ok := s.dumped(args[0], fn, names, seen, known, &left)
 		if ok {
 			maps.Copy(known, seen) // each of them is one
-			at, _ := slices.BinarySearch(starts, w)
-			for at--; at >= 0; at-- {
-				if s.in(w, s.block(starts[at])) {
-					break
+			// The last one before it, in a block around it.
+			at := -1
+			for p := s.nodes[w].Parent; p >= 0; p = s.nodes[p].Parent {
+				before, _ := slices.BinarySearch(starts[p], w)
+				if before > 0 {
+					at = max(at, places[starts[p][before-1]])
 				}
 			}
 			ok = at >= 0
 			if ok && read[at] == nil {
-				read[at] = &answer{next: starts[at], typed: map[int32]bool{}}
+				read[at] = &answer{next: begun[at], typed: map[int32]uint32{}}
 			}
-			ok = ok && s.staysJSON(read[at], starts[at], w)
+			ok = ok && s.staysJSON(read[at], begun[at], w)
 		}
 		if !ok {
 			raw[line] = true
@@ -235,9 +240,9 @@ var (
 // answer is one answer that a handler starts, read up to the node next.
 type answer struct {
 	next   int32
-	broken bool           // something else happens to it
-	ended  bool           // its headers are sent
-	typed  map[int32]bool // the blocks in which it is said to be JSON
+	broken bool             // something else happens to it
+	ended  bool             // its headers are sent
+	typed  map[int32]uint32 // the blocks in which it is said to be JSON, and from where on
 }
 
 // staysJSON reports whether the answer that begins at start is JSON by its type when the
@@ -259,11 +264,12 @@ func (s *pyShapes) staysJSON(a *answer, start, write int32) bool {
 // saidIn reports whether the type is said in a block around node i.
 func (s *pyShapes) saidIn(a *answer, i int32) bool {
 	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
-		if a.typed[p] {
+		if from, ok := a.typed[p]; ok && from < s.nodes[i].Start {
 			return true
 		}
 	}
-	return a.typed[0]
+	from, ok := a.typed[0]
+	return ok && from < s.nodes[i].Start
 }
 
 // keepsJSON reads one node behind the start of an answer. False is anything that could
@@ -296,7 +302,9 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 			return false
 		}
 		if !a.ended && s.kind(s.nodes[i].Parent) == "expression_statement" {
-			a.typed[s.block(i)] = true
+			if _, ok := a.typed[s.block(i)]; !ok {
+				a.typed[s.block(i)] = s.nodes[i].Start
+			}
 		}
 	case "identifier":
 		if s.str(i) != "self" {

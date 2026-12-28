@@ -1561,6 +1561,9 @@ func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.Si
 				if p := slices.Index(sum.params, m[1]); p >= 0 {
 					at = p
 					a = strings.TrimLeft(a[strings.Index(a, m[1])+len(m[1]):], " \t\r\n=:")
+					if lang == "ruby" && strings.TrimSpace(a) == "" {
+						a = m[1] // Ruby's run(cmd:) hands over the variable cmd
+					}
 					if !containsWord(a, m[1]) { // the name is the parameter's, no variable
 						v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
 					}
