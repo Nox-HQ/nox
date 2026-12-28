@@ -11,7 +11,7 @@ import (
 )
 
 // localDSNRules are the connection-string rules whose address can be one of
-// this machine: `postgres://user:pw@localhost:5432/app` in a test or a setup
+// this machine, with a user named user and a password such as pw, in a test or a setup
 // guide. Such an address opens nothing for a reader of the repository, so the
 // finding stays at info (#1550). A real host, or a password that is no
 // placeholder, keeps the rule's rating.
