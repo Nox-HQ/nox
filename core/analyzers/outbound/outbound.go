@@ -209,6 +209,7 @@ type above struct {
 	text, code string
 	forms      *formChecks
 	at         int // where the expression is read
+	start      int // where text begins in the file
 	// next and nextCode are what follows: the request may go on in the next line.
 	next, nextCode string
 	// later: the value was only found below the place that reads it.
@@ -1528,7 +1529,7 @@ func linesAbove(mask []byte, text string, at int, forms *formChecks) above {
 		end = at + i
 	}
 	stop := min(len(text), end+1000)
-	return above{text: w, code: string(mask[end-len(w) : end]), forms: forms, at: at - (end - len(w)), next: text[end:stop], nextCode: string(mask[end:stop])}
+	return above{text: w, code: string(mask[end-len(w) : end]), forms: forms, at: at - (end - len(w)), start: end - len(w), next: text[end:stop], nextCode: string(mask[end:stop])}
 }
 
 // windowAbove is the n lines before at, and the line at holds.

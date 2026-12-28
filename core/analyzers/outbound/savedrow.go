@@ -17,7 +17,7 @@ import (
 // address.
 
 // rowReader follows a row through the lines above a request. Everything is an offset into
-// them; code is text with comments and strings blank.
+// them; code is text with strings blank, and in both the comments are.
 type rowReader struct {
 	lang       lexctx.Lang
 	text, code string
@@ -45,7 +45,7 @@ func savedURL(e string, up above) bool {
 	if up.later || len(up.text) != len(up.code) || up.at <= 0 || up.at > len(up.code) {
 		return false
 	}
-	r := &rowReader{lang: up.forms.lang, text: up.text + up.next, code: up.code + up.nextCode, left: 12}
+	r := &rowReader{lang: up.forms.lang, text: up.forms.withoutComments()[up.start : up.start+len(up.text)+len(up.next)], code: up.code + up.nextCode, left: 12}
 	if identRe.MatchString(e) {
 		return r.unpacked(e, up.at)
 	}
@@ -179,13 +179,18 @@ func (r *rowReader) query(e span, at int) (string, bool) {
 	method := r.code[e.from+m[2] : e.from+m[3]]
 	receiver := r.trim(span{e.from, e.from + m[0]})
 	receiver.to = max(receiver.from, strings.LastIndexByte(r.code[:receiver.to], '.'))
-	if first := r.trim(r.firstArgument(open + 1)); first.from < first.to && runs.MatchString(method) {
+	if oneOf.MatchString(method) {
 		// stmt.get('abc') binds a value: the query is in the statement.
+		if sql, ok := r.query(receiver, at); ok {
+			return sql, true
+		}
+	}
+	if first := r.trim(r.firstArgument(open + 1)); first.from < first.to && runs.MatchString(method) {
 		if sql, ok := r.literal(first, at); ok && selects.MatchString(sql) {
 			return sql, true
 		}
 	}
-	if oneOf.MatchString(method) || method == "executeQuery" && r.trim(span{open + 1, e.to - 1}).from >= e.to-1 {
+	if method == "executeQuery" && r.trim(span{open + 1, e.to - 1}).from >= e.to-1 {
 		return r.query(receiver, at)
 	}
 	return "", false
@@ -294,6 +299,11 @@ var (
 	textTail   = regexp.MustCompile(`\.\s*(?:trimIndent|trimMargin|strip|trim|stripIndent)\s*\(\s*\)$`)
 )
 
+// addedTo reports that a name gets more between two offsets: sql += table.
+func (r *rowReader) addedTo(name string, from, to int) bool {
+	return regexp.MustCompile(`(?:^|[^\w$.])` + srcfile.Quote(name) + `\s*(?:[-+*/%.&|^]|\|\||&&|\?\?|<<)=`).MatchString(r.code[from:to])
+}
+
 // literal is the text of an expression made of nothing but text literals, or of a name for
 // one.
 func (r *rowReader) literal(e span, at int) (string, bool) {
@@ -305,7 +315,7 @@ func (r *rowReader) literal(e span, at int) (string, bool) {
 	code := r.str(e)
 	if identRe.MatchString(code) {
 		b, _ := r.bound(code, at)
-		if b.at < 0 || b.from < 0 || b.lambda || b.loop || !r.visible(b.at, at) {
+		if b.at < 0 || b.from < 0 || b.lambda || b.loop || !r.visible(b.at, at) || r.addedTo(code, b.at, at) {
 			return "", false
 		}
 		return r.literal(r.expression(b.from), b.at)
@@ -402,13 +412,16 @@ func selected(sql string) ([]string, bool) {
 			if m := ends.FindStringIndex(tables); m != nil {
 				tables = tables[:m[0]]
 			}
-			return cols, add(i) && !operatorTable.MatchString(tables)
+			return cols, add(i) && !operatorTable.MatchString(joinedOn.ReplaceAllString(tables, " $1"))
 		}
 	}
 	return nil, false
 }
 
 var (
+	// joinedOn is the condition of a join, which names columns.
+	joinedOn   = regexp.MustCompile(`(?is)\b(?:on\b.*?|using\s*\([^()]*\)\s*)(\bjoin\b|,|$)`)
+	sqlType    = regexp.MustCompile(`(?i)(?:\s+as\s+|::\s*)[a-z_][\w ]*(?:\([\d\s,]*\))?\s*(\)|$)`)
 	sqlLiteral = regexp.MustCompile(`'[^']*'`)
 	sqlWords   = regexp.MustCompile(`(?i)\s+as\s+\S+$|\b(?:null|true|false|case|when|then|else|end|and|or|not|is)\b|\w+\s*\(`)
 	sqlName    = regexp.MustCompile(`[A-Za-z_]`)
@@ -416,7 +429,15 @@ var (
 
 // fromColumn reports an item that reads a column. 'https://example.com/' AS url doesn't.
 func fromColumn(item string) bool {
-	return sqlName.MatchString(sqlWords.ReplaceAllString(sqlLiteral.ReplaceAllString(item, ""), ""))
+	item = sqlLiteral.ReplaceAllString(item, "")
+	for { // CAST(CAST('x' AS TEXT) AS TEXT) AS url: a type is no column either
+		less := sqlType.ReplaceAllString(item, "$1")
+		if less == item {
+			break
+		}
+		item = less
+	}
+	return sqlName.MatchString(sqlWords.ReplaceAllString(item, ""))
 }
 
 func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
@@ -426,6 +447,7 @@ var awaits = regexp.MustCompile(`^(?:await|new)\s+`)
 // trim takes spaces, await, a type's ! and enclosing parentheses off an expression. What
 // is blank in the code but not in the text is a literal, and stays.
 func (r *rowReader) trim(e span) span {
+	var closedAt map[int]int // by offset, for the brackets of e
 	for {
 		before := e
 		for e.from < e.to && isSpaceByte(r.text[e.from]) {
@@ -435,13 +457,37 @@ func (r *rowReader) trim(e span) span {
 			e.to--
 		}
 		e.from += len(awaits.FindString(r.str(e)))
-		if e.from < e.to && r.code[e.from] == '(' && r.code[e.to-1] == ')' && r.opening(e.to-1) == e.from {
+		if e.from < e.to && r.code[e.from] == '(' && r.code[e.to-1] == ')' {
+			if closedAt == nil {
+				closedAt = r.closings(e)
+			}
+			if at, ok := closedAt[e.from]; !ok || at != e.to-1 {
+				return e
+			}
 			e.from, e.to = e.from+1, e.to-1
 		}
 		if e == before {
 			return e
 		}
 	}
+}
+
+// closings are the brackets within e, and where each closes.
+func (r *rowReader) closings(e span) map[int]int {
+	out := map[int]int{}
+	var open []int
+	for i := e.from; i < e.to; i++ {
+		switch r.code[i] {
+		case '(', '[', '{':
+			open = append(open, i)
+		case ')', ']', '}':
+			if len(open) > 0 {
+				out[open[len(open)-1]] = i
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	return out
 }
 
 // opening is the offset of the bracket that the one at i closes, -1 if it is not here.

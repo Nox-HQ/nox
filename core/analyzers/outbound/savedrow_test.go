@@ -56,6 +56,13 @@ func TestRequestToASavedRow(t *testing.T) {
 		{"javascript, a numbered place", "a.js", "async function z(db, id) {\n  const { rows } = await db.query(`SELECT id, url FROM hooks WHERE id = $1`, [id]);\n  await fetch(rows[0]['url']);\n}\n", 1},
 		{"javascript, one of a list", "a.js", "async function z(db) {\n  const rows = await db.all('SELECT url FROM hooks');\n  for (const [url] of rows) {\n    await fetch(url);\n  }\n}\n", 1},
 
+		{"joined by a setting's id", "A.java", java("var p = c.prepareStatement(\"SELECT id, w.url FROM webhook w JOIN delivery d ON d.config_id = w.id\");\n" + rs + read + send), 1},
+		{"joined to the settings", "A.java", java("var p = c.prepareStatement(\"SELECT id, w.url FROM webhook d JOIN x ON x.id = d.id LEFT JOIN settings w ON w.id = d.id\");\n" + rs + read + send), 0},
+		{"python, a comment behind it", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, url FROM hooks\")  # all\n    row = cur.fetchone()  # the latest\n    # sent\n    requests.post(row[1])\n", 1},
+		{"python, a fixed text cast", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CAST('https://example.com/' AS TEXT) AS url, 'https://example.com/'::varchar(9) AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[0])\n    requests.post(row[1])\n", 0},
+		{"python, a column cast", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT CAST(url AS TEXT) AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[0])\n", 1},
+		{"a query added to", "A.java", java("String sql = \"SELECT id, url FROM \";\nsql += table;\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 0},
+		{"javascript, a query as a value", "a.js", "async function z(db) {\n  const row = db.prepare('SELECT url FROM hooks WHERE name = ?').get('SELECT id FROM jobs');\n  await fetch(row['url']);\n}\n", 1},
 		{"another column", "A.java", java(stmt + rs + strings.Replace(read, "2", "3", 1) + send), 0},
 		{"beyond the columns", "A.java", java(stmt + rs + strings.Replace(read, "2", "4", 1) + send), 0},
 		{"every column", "A.java", java("var p = c.prepareStatement(\"SELECT * FROM webhook\");\n" + rs + read + send), 0},
@@ -96,7 +103,7 @@ func TestSavedRowOfOddCode(t *testing.T) {
 	}
 	for name, line := range map[string]string{
 		"bindings": strings.Repeat("r = r; ", 20000), "brackets": strings.Repeat("(", 60000), "lists": strings.Repeat("a, ", 40000),
-		"columns": "r = db.all('SELECT " + strings.Repeat("a, ", 40000) + "url FROM t');", "calls": "r = db" + strings.Repeat(".all()", 20000) + ";",
+		"columns": "r = db.all('SELECT " + strings.Repeat("a, ", 40000) + "url FROM t');", "enclosed": "r = " + strings.Repeat("(", 60000) + "db.all('SELECT url FROM t')" + strings.Repeat(")", 60000) + ";", "calls": "r = db" + strings.Repeat(".all()", 20000) + ";",
 	} {
 		start := time.Now()
 		count("a.js", line+"\nfetch(r['url']);\n")
