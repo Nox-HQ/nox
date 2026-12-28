@@ -191,24 +191,27 @@ var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})(?:22|27|60)|u\{0*(?
 // %<n>c, %(n)c.
 var characterRe = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*c`)
 
+// wholeNumberRe is the name of a conversion where a % can fill in a format: in Python and Ruby.
+var wholeNumberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:int|float|len|Integer|Float)\s*$`)
+
 // fillsIn reports whether a % in a masked expression may stand behind a text: behind a
-// quote or a bracket. Behind a number, a name or a call it is the rest of a division, or the
-// name is left to be judged.
+// quote or a bracket, also that of a call. Behind a number or a conversion to one it is the
+// rest of a division, and a name is left to be judged.
 func fillsIn(expr string) bool {
 	var before byte
-	var calls []bool // for each open parenthesis, whether it is a call's
-	call := false    // whether the last one closed was
+	var numbers []bool // for each open parenthesis, whether it is that of a conversion
+	number := false    // whether the last one closed was
 	for i := range len(expr) {
 		switch b := expr[i]; b {
 		case ' ', '\t', '\r', '\n':
 			continue
 		case '(':
-			calls = append(calls, isIdent(before))
+			numbers = append(numbers, wholeNumberRe.MatchString(expr[max(0, i-16):i]))
 		case ')':
-			call = len(calls) > 0 && calls[len(calls)-1]
-			calls = calls[:max(len(calls)-1, 0)]
+			number = len(numbers) > 0 && numbers[len(numbers)-1]
+			numbers = numbers[:max(len(numbers)-1, 0)]
 		case '%':
-			if strings.IndexByte("\"'`]", before) >= 0 || before == ')' && !call {
+			if strings.IndexByte("\"'`]", before) >= 0 || before == ')' && !number {
 				return true
 			}
 		}

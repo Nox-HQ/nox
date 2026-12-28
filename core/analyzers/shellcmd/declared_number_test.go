@@ -71,6 +71,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		"python, one in braces":       {"a.py", "def z(s):\n    os.system(f'x {int(s):c}')\n", true},
 		"python, a percent":           {"a.py", "def z(s):\n    os.system('x 100% complete ' + str(int(s)))\n", false},
 		"python, a rest":              {"a.py", "def z(s):\n    os.system('x 100% complete ' + str(int(s) % 10))\n", false},
+		"python, a format in a call":  {"a.py", "def z(s):\n    os.system(str('x %c') % int(s))\n", true},
 		"python, joined, a character": {"a.py", "def z(s):\n    os.system(('x ' + '%c') % int(s))\n", true},
 		"python, filled in":           {"a.py", "def z(s):\n    os.system('x %d' % int(s))\n", false},
 		"go, digits of a number":      {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("echo %.8x", n)).Run()`), false},
