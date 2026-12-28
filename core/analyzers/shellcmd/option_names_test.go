@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // Options that switch the shell on count also when a variable holds them (#1554).
@@ -51,6 +51,10 @@ func TestOptionsInAVariable(t *testing.T) {
 		"set in an if around it":     {"a.js", "let options = {};\nif (y) {\n  options = { shell: true };\n  " + call + "}\n", true},
 		"one of another block":       {"a.js", on + "if (y) {\n  const options = {};\n  g(options);\n}\n" + call, true},
 		"set further down":           {"a.js", call + "var options = { shell: true };\n", false},
+		"dict, an option read":       {"a.py", "opts = {'shell': True, 'cwd': d}\ncwd = opts['cwd']\n" + pyRun, true},
+		"dict, off with a comment":   {"a.py", "opts = {'shell': False  # not needed\n}\n" + pyRun, false},
+		"dict, by its method":        {"a.py", pyOn + "opts.update(more)\n" + pyRun, false},
+		"an option read":             {"a.js", on + "const e = options.env;\nif (options.cwd) g();\n" + call, true},
 		"another option set":         {"a.js", on + "options.cwd = d;\noptions['env'] = e;\n" + call, true},
 		"a key nobody knows":         {"a.js", on + "options[k] = d;\n" + call, false},
 		"switched on":                {"a.js", "const options = {};\noptions.shell = true;\n" + call, true},
@@ -121,15 +125,19 @@ func TestOptionsInAVariable(t *testing.T) {
 	}
 }
 
-// Many calls with many names are read in a bounded time.
+// Many calls with many names are read in a bounded time: each call looks at every use of the
+// name, up to maxLookups.
 func TestManyOptions(t *testing.T) {
-	var b strings.Builder
-	for i := range 5000 {
-		fmt.Fprintf(&b, "options = { ...options, a: %d };\nspawn('ls ' + x, [], options);\n", i)
-	}
-	start := time.Now()
-	ScanFile("a.js", lexctx.LangJavaScript, []byte(b.String()))
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("took %v", took)
+	testenv.Linear(t, 5000, func(n int) func() {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "options = { ...options, a: %d };\nspawn('ls ' + x, [], options);\n", i)
+		}
+		return func() { ScanFile("a.js", lexctx.LangJavaScript, []byte(b.String())) }
+	})
+	// None is dropped in a file of an ordinary size.
+	src := strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 500)
+	if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))); got != 500 {
+		t.Errorf("%d findings, want 500", got)
 	}
 }

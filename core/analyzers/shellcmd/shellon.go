@@ -108,6 +108,7 @@ func (o options) pyDict(dict string) (on, set bool) {
 	if open < 0 || len(dict) < open+2 {
 		return false, false
 	}
+	dict = string(lexctx.WithoutComments(lexctx.LangPython, []byte(dict)))
 	entries := splitTop(lexctx.MaskNonCode(lexctx.LangPython, []byte(dict)), dict, open+1, len(dict)-1)
 	if dict[open] == '(' {
 		if strings.TrimSpace(dict[:open]) != "dict" {

@@ -23,7 +23,12 @@ import (
 // on stays on.
 
 // maxLookups bounds the names looked at for one file.
-const maxLookups = 200000
+const maxLookups = 5_000_000
+
+type outerName struct {
+	function int32
+	name     string
+}
 
 type optionNames struct {
 	text   string
@@ -32,11 +37,14 @@ type optionNames struct {
 	names  map[string][]int32 // in the order of the file
 	left   int
 	python bool
+	uses   map[int32]use // what is known about a name so far
+	// outer are the names that a Python function takes from outside.
+	outer map[outerName]bool
 }
 
 // newOptionNames reads a file; its lookups find nothing when it does not parse.
 func newOptionNames(path string, lang lexctx.Lang, text string) *optionNames {
-	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}, python: lang == lexctx.LangPython}
+	o := &optionNames{text: text, left: maxLookups, names: map[string][]int32{}, uses: map[int32]use{}, outer: map[outerName]bool{}, python: lang == lexctx.LangPython}
 	if !strings.Contains(text, "shell") {
 		return o // no options say anything about it
 	}
@@ -54,6 +62,9 @@ func newOptionNames(path string, lang lexctx.Lang, text string) *optionNames {
 		case "identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern":
 			name := text[n.Start:n.End]
 			o.names[name] = append(o.names[name], int32(i))
+			if k := o.kind(n.Parent); k == "global_statement" || k == "nonlocal_statement" {
+				o.outer[outerName{o.function(int32(i)), name}] = true
+			}
 		}
 	}
 	return o
@@ -152,7 +163,12 @@ func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, fo
 		if o.left < 0 {
 			return -1, true
 		}
-		switch o.use(u) {
+		how, known := o.uses[u]
+		if !known {
+			how = o.use(u)
+			o.uses[u] = how
+		}
+		switch how {
 		case useRead:
 			continue
 		case useDeclares:
@@ -357,8 +373,19 @@ func (o *optionNames) use(u int32) use {
 		if key, ok := o.entrySet(p); ok && key != "shell" {
 			return useRead // another option
 		}
+		// Written are options.x = v, options.x += v and delete options.x; a method may
+		// change them all.
 		switch g := o.parent(p); o.kind(g) {
-		case "arguments", "argument_list", "variable_declarator", "return_statement", "binary_expression", "pair", "if_statement":
+		case "assignment", "assignment_expression", "augmented_assignment", "augmented_assignment_expression":
+			if o.nodes[p].Field != "left" {
+				return useRead
+			}
+		case "call", "call_expression":
+			if o.nodes[p].Field != "function" {
+				return useRead
+			}
+		case "delete_statement", "unary_expression", "update_expression":
+		default:
 			return useRead
 		}
 	case "keyword_argument":
@@ -394,15 +421,8 @@ func (o *optionNames) use(u int32) use {
 
 // pythonSets: an assignment makes a variable of the function, unless it says otherwise.
 func (o *optionNames) pythonSets(u int32) use {
-	fn := o.function(u)
-	for _, other := range o.names[o.text[o.nodes[u].Start:o.nodes[u].End]] {
-		o.left--
-		if o.left < 0 {
-			return useOther
-		}
-		if k := o.kind(o.parent(other)); (k == "global_statement" || k == "nonlocal_statement") && o.function(other) == fn {
-			return useOther
-		}
+	if o.outer[outerName{o.function(u), o.str(u)}] {
+		return useOther
 	}
 	return useDeclares
 }
