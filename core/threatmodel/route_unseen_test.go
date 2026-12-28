@@ -33,3 +33,19 @@ func TestUnseenAuthenticationIsALimitNotALead(t *testing.T) {
 		}
 	}
 }
+
+// #1255: what is registered under an unknown path is a limit, and a handler without a
+// router is an element of its own.
+func TestUnreadRoutesAndHandlers(t *testing.T) {
+	in := fixture()
+	in.Report.Routes = []report.Route{{Method: "ALL", Path: "/", FilePath: "cli/app.go", Line: 180, Handler: "receiver", Loopback: true, AuthnUnseen: true}}
+	in.Report.UnreadRoutes = []report.Place{{FilePath: "api/http.go", Line: 22}}
+	m := Build(in)
+	e := elementByID(t, m, "route:handler `receiver` on loopback listener")
+	if c := cell(t, m, e.ID, Spoofing); c.Status == LeadsToVerify {
+		t.Errorf("a loopback handler is a lead: %+v", c)
+	}
+	if !strings.Contains(strings.Join(m.Limits, "\n"), "api/http.go:22") {
+		t.Errorf("the unread registration is not among the limits: %q", m.Limits)
+	}
+}

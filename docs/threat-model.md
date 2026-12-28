@@ -131,6 +131,11 @@ elements, data sensitivity, third-party and MCP server internals. Per-run limits
 are added when a scope was not scanned, the scan ran offline or did not complete,
 or an input is missing.
 
+In Go, a route whose path nox can't work out is named here with its file and line
+(`unread_routes` in `findings.json`). A handler that is served without a router is an
+entry point as soon as an `http.Server` with it is written out: nox can't tell
+whether the program starts that server, or gives it another handler first.
+
 ## What changed
 
 `--previous model.json` compares against an earlier model and reports elements,

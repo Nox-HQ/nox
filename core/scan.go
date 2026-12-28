@@ -247,6 +247,8 @@ type ScanResult struct {
 	// the access-control middleware it could see on each. Descriptive context
 	// for a system model; never a finding.
 	Routes []report.Route
+	// UnreadRoutes are registrations whose path the reader does not know.
+	UnreadRoutes []report.Place
 }
 
 // Lead is one thing a scan found worth verifying by hand or at runtime,
@@ -333,6 +335,7 @@ func authzRoutes(a *authz.Analyzer) []report.Route {
 		out = append(out, report.Route{
 			Method: r.Method, Path: r.Path, FilePath: r.FilePath, Line: r.Line,
 			Authn: r.Authn, Authz: r.Authz, Reader: r.Reader, AuthnUnseen: r.AuthnUnseen,
+			Handler: r.Handler, Loopback: r.Loopback,
 		})
 	}
 	return out
@@ -1486,9 +1489,13 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	var leads []Lead
 	var leadChecks []string
 	var routes []report.Route
+	var unreadRoutes []report.Place
 	if opts.Scopes.RunsAnalyzer("authz") {
 		leads, leadChecks = authzLeads(authzAnalyzer)
 		routes = authzRoutes(authzAnalyzer)
+		for _, r := range authzAnalyzer.UnreadRoutes() {
+			unreadRoutes = append(unreadRoutes, report.Place{FilePath: r.FilePath, Line: r.Line})
+		}
 	}
 
 	var infrastructure *infra.Inventory
@@ -1503,6 +1510,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Leads:              leads,
 		LeadChecks:         leadChecks,
 		Routes:             routes,
+		UnreadRoutes:       unreadRoutes,
 		Capabilities:       capabilities,
 		Coverage:           coverage,
 		CompetenceProfiles: competenceProfiles,

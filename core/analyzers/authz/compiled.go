@@ -22,6 +22,7 @@ const (
 )
 
 type compiledReaders struct {
+	unread    []goPlace // Go registrations whose path is not known
 	goFiles   []*goFile
 	rsFiles   []*rsFile
 	csFiles   []*csFile
@@ -81,6 +82,7 @@ func (c *compiledReaders) routes() ([]Route, []routeView) {
 		gi := newGoIndex(c.goFiles)
 		gi.run()
 		r, v := gi.routes()
+		c.unread = gi.unreadPlaces()
 		routes, views = append(routes, r...), append(views, v...)
 	}
 	if len(c.rsFiles) > 0 {

@@ -3,7 +3,10 @@ package engine
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
 )
 
 // Python receiver bindings: a local that holds a DB-API cursor or connection
@@ -138,6 +141,72 @@ var (
 	javaLoggerDecl   = regexp.MustCompile(`(?:^|[^\w.])(?:[a-z]\w*\s*\.\s*)*(?:Logger|Log|XLogger|FluentLogger)\s+([A-Za-z_]\w*)\s*[=;]`)
 	javaLombokLogger = regexp.MustCompile(`(?m)^\s*@(?:lombok\s*\.\s*(?:extern\s*\.\s*\w+\s*\.\s*)?)?(?:Slf4j|XSlf4j|Log4j2?|Log|CommonsLog|JBossLog|Flogger|CustomLog)\b`)
 )
+
+// HTTP clients: exchange, put, delete and target are names many types have, so a name
+// counts that is declared as Spring's RestTemplate or its interface, a request builder of OkHttp or a JAX-RS
+// client. `Client` counts only in a file that imports JAX-RS. Kotlin writes the type behind
+// the name.
+var (
+	jvmClientTypes = map[string]string{"RestTemplate": "spring_rest_client", "RestOperations": "spring_rest_client", "Request.Builder": "Request.Builder", "Client": "client",
+		"org.springframework.web.client.RestTemplate": "spring_rest_client", "org.springframework.web.client.RestOperations": "spring_rest_client", "okhttp3.Request.Builder": "Request.Builder",
+		"javax.ws.rs.client.Client": "client", "jakarta.ws.rs.client.Client": "client"}
+	// javaDecl and kotlinOther are any declaration, madeHere one whose type is what it is
+	// made of.
+	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*>[^<>;(){}=]*)*>[^<>;(){}=]*)*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
+	kotlinOther = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)`)
+	madeHere    = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?([\w.]*)`)
+	// notTypes are the words that may stand there and are no type.
+	notTypes    = wordSet("return var val new throw final case else assert yield")
+	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
+)
+
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out, and returns where
+// each of their names counts.
+func bindClients(kotlin bool, content []byte, out map[string]string) map[string][]nameScope {
+	lang := lexctx.LangJava
+	if kotlin {
+		lang = lexctx.LangKotlin
+	}
+	content = lexctx.MaskNonCode(lang, content) // no comment and no text declares one
+	jaxrs := jaxrsClient.Match(content)
+	var declared []declaredName
+	clients := map[string]bool{}
+	// add takes a name and its type, by their places; inferred is one that has none.
+	add := func(name, typ [2]int, inferred bool) {
+		d := declaredName{at: name[0], name: string(content[name[0]:name[1]])}
+		t := string(content[typ[0]:typ[1]])
+		if notTypes[t] {
+			return
+		}
+		d.kind = jvmClientTypes[t]
+		if t == "Client" && !jaxrs {
+			d.kind = ""
+		}
+		d.open = inferred && d.kind == "" && !bytes.HasSuffix(bytes.TrimSpace(content[name[1]:typ[0]]), []byte("new"))
+		if d.kind != "" {
+			clients[d.name], out[d.name] = true, d.kind
+		}
+		declared = append(declared, d)
+	}
+	if kotlin {
+		for _, m := range kotlinOther.FindAllSubmatchIndex(content, -1) {
+			add([2]int(m[2:4]), [2]int(m[4:6]), false)
+		}
+	} else {
+		for at := 0; ; {
+			m := javaDecl.FindSubmatchIndex(content[at:])
+			if m == nil {
+				break
+			}
+			add([2]int{at + m[4], at + m[5]}, [2]int{at + m[2], at + m[3]}, false)
+			at += m[1] - 1 // its comma stands before the next one
+		}
+	}
+	for _, m := range madeHere.FindAllSubmatchIndex(content, -1) {
+		add([2]int(m[2:4]), [2]int(m[4:6]), true)
+	}
+	return scopesOf(content, slices.DeleteFunc(declared, func(d declaredName) bool { return !clients[d.name] }))
+}
 
 // javaReceiverBindings maps each local declared as an XPath or an LDAP
 // directory context to the receiver name the catalog uses for it.

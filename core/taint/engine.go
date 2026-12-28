@@ -113,6 +113,9 @@ type SinkArgInfo struct {
 	AfterMinus map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
+	// Repeated says that the statement calls the function more than once. The rest holds for
+	// one of the calls only, so an exception must not go by it.
+	Repeated bool
 	// ShellTrue records that a shell=True / shell:true keyword was passed —
 	// the trigger that turns subprocess.*/spawn into a real command-injection
 	// sink. For os.system/os.popen (always shell) this is irrelevant.
@@ -290,6 +293,9 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
+	// EnvironmentOnly records that the value reaches a Python program start in env= and
+	// nowhere else (engine/py_environment.go).
+	EnvironmentOnly bool
 	// WholeParsed records that the value written to a mass-assignment sink
 	// is an object parsed, in the function reaching the sink, from text the
 	// client sent: whole whatever its caller passes (a cookie string). A

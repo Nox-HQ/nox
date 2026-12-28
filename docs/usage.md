@@ -730,6 +730,10 @@ nox fix --content
 nox fix --content --write
 ```
 
+The `version` input of nox's own action goes with its pin, because it decides which nox
+is installed. For any other action, the output names a `version` or `*-version` input that
+stays at its value; check whether the two belong together.
+
 `--content` rewrites the flagged line to its one unambiguous secure value
 (Kubernetes hardening flips, Terraform encryption/HTTPS/ACL, Dockerfile
 `ADD`→`COPY`, …). It is template-free and uses no LLM — rules that need a value

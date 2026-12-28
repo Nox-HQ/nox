@@ -268,6 +268,12 @@ func (b *builder) collectRoutes() {
 	var order []string
 	for _, r := range rep.Routes {
 		name := r.Method + " " + r.Path
+		if r.Handler != "" {
+			name = "handler `" + r.Handler + "`"
+			if r.Loopback {
+				name += " on loopback listener"
+			}
+		}
 		e := b.add(Element{
 			ID: "route:" + name, Kind: KindRoute, Name: name, Zone: ZoneApplication,
 			Location: loc(r.FilePath, r.Line),
@@ -296,6 +302,15 @@ func (b *builder) collectRoutes() {
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authentication middleware `" + r.Authn + "` is on the route's chain; nox reads middleware by name and does not evaluate that it works",
+			}})
+		case r.Handler != "":
+			where := "it is served without a router and answers every path"
+			if r.Loopback {
+				where += ", on a loopback address that only processes of this machine can reach"
+			}
+			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
+				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
+				Statement: where + "; nox saw no check of the caller in its ServeHTTP, and does not read what that calls",
 			}})
 		case r.AuthnUnseen:
 			// The reader could not trace the router to where it is served

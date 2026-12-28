@@ -98,6 +98,9 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 		for _, v := range info.taintedArgVars {
 			reads[v] = struct{}{}
 		}
+		if _, twice := st.sinkArgs[calls[i].callee]; twice {
+			info.repeated = true
+		}
 		st.sinkArgs[calls[i].callee] = info
 	}
 	for r := range reads {

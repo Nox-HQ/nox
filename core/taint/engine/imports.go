@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -94,6 +97,29 @@ var (
 type aliasTable struct {
 	names map[string]string
 	sep   string
+	// scopes say where a name of names counts, for those that only do in a part of the
+	// file (jvm_scopes.go), and line is the line a chain stands on.
+	scopes map[string][]nameScope
+	line   int
+	// before is what those names stand for where they are no such thing: in another method
+	// than the RestTemplate client, client may be a Logger.
+	before map[string]string
+}
+
+// lookup is the name that head stands for. Where nothing says so, that is what it stands
+// for elsewhere in the file.
+func (t aliasTable) lookup(head string, field bool) (string, bool) {
+	qualified, ok := t.names[head]
+	if all := t.scopes[head]; ok && len(all) > 0 && t.line > 0 {
+		s, found := declaredAt(all, t.line, field)
+		if found && s.kind != "" {
+			return s.kind, true
+		}
+		if other, had := t.before[head]; had || found && !s.open {
+			return other, had
+		}
+	}
+	return qualified, ok
 }
 
 func (t aliasTable) empty() bool { return len(t.names) == 0 }
@@ -128,7 +154,12 @@ func importAliases(lang lexctx.Lang, content []byte) aliasTable {
 		return aliasTable{names: names, sep: "."}
 	case lexctx.LangJava:
 		// Declared-type receiver bindings only; see receivers.go.
-		return aliasTable{names: javaReceiverBindings(content), sep: "."}
+		names := javaReceiverBindings(content)
+		before := maps.Clone(names)
+		return aliasTable{names: names, sep: ".", scopes: bindClients(false, content, names), before: before}
+	case lexctx.LangKotlin:
+		names := map[string]string{}
+		return aliasTable{names: names, sep: ".", scopes: bindClients(true, content, names)}
 	case lexctx.LangRuby:
 		// Constructor-made receiver bindings only; see receivers.go.
 		return aliasTable{names: rubyReceiverBindings(content), sep: "."}
@@ -377,10 +408,11 @@ func expandChain(chain string, t aliasTable) string {
 	head, rest, _ := strings.Cut(chain, t.sep)
 	// A field read through `this` is the field: `this.logger.log` is a call on
 	// whatever `logger` was bound to.
-	if head == "this" && rest != "" {
-		return expandChain(rest, t)
+	field := head == "this" && rest != ""
+	if field {
+		head, rest, _ = strings.Cut(rest, t.sep)
 	}
-	qualified, ok := t.names[head]
+	qualified, ok := t.lookup(head, field)
 	if !ok {
 		return ""
 	}
@@ -402,12 +434,14 @@ func applyImportAliases(drafts []unitDraft, t aliasTable) {
 	for i := range drafts {
 		for j := range drafts[i].stmts {
 			st := &drafts[i].stmts[j]
+			t.line = st.line
 			st.calls = withExpansions(st.calls, t)
 			st.chains = withExpansions(st.chains, t)
 			expandSinkArgs(st, t)
 		}
 		for j := range drafts[i].guards {
 			g := &drafts[i].guards[j]
+			t.line = g.line
 			g.calls = withExpansions(g.calls, t)
 		}
 	}
@@ -441,18 +475,26 @@ func withExpansions(in []string, t aliasTable) []string {
 // qualified name, so the argument shape a sink is judged on survives the
 // rewrite. Without it a call would match the catalog by its expanded name and
 // then be judged on no argument evidence at all.
+//
+// Two calls of a statement can have one qualified name: a.put(v, x) and b.put(w, y) on two
+// clients. The second gets a number in front, "2.spring_rest_client.put", so that each is
+// judged by its own arguments. The catalog matches the end of a name.
 func expandSinkArgs(st *stmtDraft, t aliasTable) {
 	if len(st.sinkArgs) == 0 {
 		return
 	}
-	for call, info := range st.sinkArgs {
-		expanded := expandChain(call, t)
-		if expanded == "" {
+	more := map[string]int{}
+	for _, call := range slices.Sorted(maps.Keys(st.sinkArgs)) {
+		name := expandChain(call, t)
+		if name == "" || name == call {
 			continue
 		}
-		if _, exists := st.sinkArgs[expanded]; exists {
-			continue
+		expanded := name
+		if _, taken := st.sinkArgs[name]; taken {
+			more[name]++
+			expanded = strconv.Itoa(more[name]+1) + "." + name
+			st.calls = append(st.calls, expanded)
 		}
-		st.sinkArgs[expanded] = info
+		st.sinkArgs[expanded] = st.sinkArgs[call]
 	}
 }
