@@ -244,6 +244,7 @@ func TestCSharpActionForms(t *testing.T) {
 		"all by name":                   {"TAINT-005", "public IActionResult X(string d)\n    {\n        var o = JsonSerializer.Deserialize<Order>(json: d, options: options);\n        return Ok();\n    }", false},
 		"options, then the type":        {"TAINT-005", "public IActionResult X(string d)\n    {\n        var o = JsonSerializer.Deserialize(text, options: o, returnType: Type.GetType(d));\n        return Ok();\n    }", true},
 		"an extension by its full name": {"TAINT-006", "public IActionResult X(string d)\n    {\n        var o = System.Net.Http.Json.HttpClientJsonExtensions.GetFromJsonAsync<Order>(client, d);\n        return Ok();\n    }", true},
+		"a client of that name":         {"TAINT-006", "public IActionResult X(string d)\n    {\n        var o = myHttpClientJsonExtensions.GetFromJsonAsync<Order>(d);\n        return Ok();\n    }", true},
 		"set while picking":             {"TAINT-004", "public IActionResult X(string d)\n    {\n        var f = list.First(i => (i.Path = d) != null);\n        System.IO.File.ReadAllText(f.Path);\n        return Ok();\n    }", true},
 		"a type in expression":          {"TAINT-006", "public Task<Order> X(string d) => client.GetFromJsonAsync<Order>(d);", true},
 	} {

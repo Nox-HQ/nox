@@ -266,12 +266,30 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 			sets = handedToSet.MatchString(c.str(p))
 		}
 		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
-			isMember && field != "name" && at < to && strings.HasPrefix(target, c.str(read)+".") { // var other = m, or m.Child
+			isMember && field != "name" && at < to && strings.HasPrefix(target, c.str(read)+".") && !c.compared(p) { // var other = m, or m.Child
 			return false
 		}
 	}
 	return own
 }
+
+// compared reports an expression that only compares its operands: m.Child == null.
+func (c *checkedRedirects) compared(i int32) bool {
+	switch c.nodes[i].Kind {
+	case "binary_expression":
+		op := c.operator(i)
+		return op == "==" || op == "!="
+	case "is_pattern_expression":
+		return nullPattern.MatchString(c.str(c.child(i, "pattern")))
+	}
+	return false
+}
+
+// nullPattern gives what it looks at no other name, as `is Child other` does.
+var nullPattern = regexp.MustCompile(`^(?:not\s+)?null$`)
+
+// ofExtensions is a call of the class itself, not of a variable that ends in its name.
+var ofExtensions = regexp.MustCompile(`(?:^|\.)HttpClientJsonExtensions\.`)
 
 // handedToSet is an argument that the callee may set, also one given by name.
 var handedToSet = regexp.MustCompile(`^(?:\w+\s*:\s*)?(?:ref|out)\b`)

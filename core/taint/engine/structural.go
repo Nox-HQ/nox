@@ -456,7 +456,7 @@ func (e *StructuralEngine) forwardPass(
 			// callers. Decided on the taint state, like firstArgTaintFromState.
 			valueSlot, slotted := sinkValueSlot[sink.Call]
 			if lang == "csharp" && slotted {
-				if strings.Contains(rawCall, "HttpClientJsonExtensions.") {
+				if ofExtensions.MatchString(rawCall) {
 					valueSlot++ // behind the client
 				}
 				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
