@@ -70,6 +70,8 @@ type argSink struct {
 	parsed bool
 	// others: more than own input and the parameters reaches the sink (own_input.go).
 	others bool
+	// environment: see taint.Flow.EnvironmentOnly.
+	environment bool
 }
 
 // funcSummary is the interprocedural summary of one locally-defined function.
@@ -576,12 +578,13 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				for i := range sum.sinksArg[idx] {
 					if as := &sum.sinksArg[idx][i]; as.file == f.FilePath && as.line == f.SinkLine && as.sink.RuleID == f.Sink.RuleID {
 						as.others = as.others || !f.OwnInput
+						as.environment = as.environment && f.EnvironmentOnly
 					}
 				}
 				continue
 			}
 			held[same] = true
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, others: !f.OwnInput})
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, others: !f.OwnInput, environment: f.EnvironmentOnly})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set

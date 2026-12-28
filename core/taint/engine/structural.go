@@ -542,6 +542,7 @@ func (e *StructuralEngine) forwardPass(
 			if byKeyword {
 				argVars = kwVars
 			}
+			argVars = environmentLast(lang, &sink, info, argVars)
 			for _, v := range argVars {
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
@@ -620,6 +621,8 @@ func (e *StructuralEngine) forwardPass(
 					ThroughCall: ti.throughCall,
 					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
 					OwnInput:    e.ownArguments(lang, given, unit, st, info, tainted, summaries),
+
+					EnvironmentOnly: onlyEnvironment(lang, &sink, info, v),
 				})
 				break // one flow per sink call is enough
 			}
@@ -856,6 +859,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *tai
 		if !ok {
 			continue
 		}
+		named := info.KeywordArgs
 		info = byParameter(lang, info, sum)
 		for argIdx := range info.PositionalVars {
 			sinks, has := sum.sinksArg[argIdx]
@@ -887,6 +891,9 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *tai
 					}
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {
 						continue // the argument itself is wrapped: helper(escape(x))
+					}
+					if as.environment && handedByName(named, sum, argIdx) {
+						continue // execute(cmd, env=os.environ.copy()): not the command
 					}
 					if op.ti.src.Kind == SourceParameter && as.chain != nil && as.chain.calls >= maxWay {
 						continue
@@ -938,6 +945,8 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *tai
 						ThroughCall: op.ti.throughCall,
 						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
 						OwnInput:    !as.others && e.ownArguments(lang, given, unit, st, info, tainted, summaries),
+
+						EnvironmentOnly: as.environment,
 					})
 					reached[at] = true
 				}

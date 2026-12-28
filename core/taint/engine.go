@@ -304,6 +304,9 @@ type Flow struct {
 	// OwnInput records that nothing reached the sink but what the program was given on
 	// its own command line (or, in a summary, its parameter).
 	OwnInput bool
+	// EnvironmentOnly records that the value reaches a Python program start in env= and
+	// nowhere else (engine/py_environment.go).
+	EnvironmentOnly bool
 	// WholeParsed records that the value written to a mass-assignment sink
 	// is an object parsed, in the function reaching the sink, from text the
 	// client sent: whole whatever its caller passes (a cookie string). A
