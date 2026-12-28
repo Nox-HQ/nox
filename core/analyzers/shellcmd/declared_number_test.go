@@ -62,6 +62,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		"csharp, converted":          {"A.cs", java("string s", `Process.Start("cmd.exe", "/c x " + int.Parse(s));`), false},
 		"csharp, an own Number":      {"A.cs", "class A {\n  string Number(string s) => s;\n  void z(string s) {\n    Process.Start(\"cmd.exe\", \"/c \" + Number(s));\n  }\n}\n", true},
 		"csharp, an own escape":      {"A.cs", java("string s", `Process.Start("cmd.exe", "/c " + shellEscape(s));`), true},
+		"go, digits of a number":     {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("echo %.8x", n)).Run()`), false},
 		"go, an escape cut off":      {"a.go", goFn("a, b string", `exec.Command("sh", "-c", fmt.Sprintf("echo %.5s %s", shellescape(a), shellescape(b))).Run()`), true},
 		"csharp, in three":           {"A.cs", java("int n", `Process.Start("cmd.exe", "/c", "x " + n);`), false},
 		"two on one line":            {"A.java", "class A {\n  void a(long n) { use(n); } void b(String n) { " + run + " }\n}\n", true},

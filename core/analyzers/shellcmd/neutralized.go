@@ -128,7 +128,7 @@ func (c *code) writesNumbers(at int) bool {
 }
 
 var (
-	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetb]|%[-+0]?\d*[vsxX]|%%`)
+	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
 	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
