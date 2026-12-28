@@ -227,3 +227,11 @@ func TestManySpreads(t *testing.T) {
 		}
 	}
 }
+
+// Functions within functions, with a call for each, take no longer than their length.
+func TestOptionsInNestedFunctions(t *testing.T) {
+	testenv.Linear(t, 100, func(n int) func() {
+		src := []byte("// shell\n" + strings.Repeat("function f(){", n) + strings.Repeat("spawn(c, [], z);", 4*n) + strings.Repeat("}", n) + "\nuse(z);\n")
+		return func() { ScanFile("a.js", lexctx.LangJavaScript, src) }
+	})
+}

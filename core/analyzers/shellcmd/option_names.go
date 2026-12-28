@@ -22,7 +22,7 @@ import (
 // function, or the object under another name, does to it is not followed: a shell that was
 // on stays on.
 
-// maxLookups bounds the names looked at for one file.
+// maxLookups bounds the names looked at for one file, and the steps from each up its tree.
 const maxLookups = 5_000_000
 
 type outerName struct {
@@ -78,7 +78,9 @@ func (o *optionNames) kind(i int32) string {
 	return o.nodes[i].Kind
 }
 
+// parent is the node around i. Every step up counts, so that no nesting makes a file slow.
 func (o *optionNames) parent(i int32) int32 {
+	o.left--
 	if i <= 0 {
 		return -1
 	}
@@ -123,7 +125,7 @@ func (o *optionNames) function(i int32) int32 {
 // lookup returns the text of the object or dict that name holds at an offset, and where
 // it is set.
 func (o *optionNames) lookup(name string, at int) (object string, start int, ok bool) {
-	if len(o.names[name]) == 0 {
+	if len(o.names[name]) == 0 || o.left < 0 {
 		return "", 0, false
 	}
 	offset := uint32(at)
@@ -272,6 +274,7 @@ func (o *optionNames) valueIn(fn int32, name string, at uint32) (value int32, fo
 // around is the innermost function at an offset, looked for from fn.
 func (o *optionNames) around(at uint32, fn int32) int32 {
 	for i := fn; ; {
+		o.left--
 		kids := o.kids[i]
 		k, exact := slices.BinarySearchFunc(kids, at, func(k int32, at uint32) int { return cmp.Compare(o.nodes[k].Start, at) })
 		if !exact {
@@ -394,6 +397,7 @@ func (o *optionNames) str(i int32) string {
 
 // entry is an object or dict with this value for the shell, and nothing else.
 func (o *optionNames) entry(value int32) string {
+	o.left -= len(o.str(value)) / 16
 	if o.python {
 		return "{'shell': " + o.str(value) + "}"
 	}
