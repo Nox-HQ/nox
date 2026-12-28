@@ -184,12 +184,22 @@ func (s *pyShapes) onlyAsks(i, value int32) bool {
 		}
 		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kind(s.child(call, "function")) == "attribute" {
 			method := s.str(s.child(s.child(call, "function"), "attribute"))
-			if at := slices.Index(s.kids[p], i); at >= 0 && at < asksWith[method] {
+			if at := slices.Index(s.kids[p], i); at >= 0 && at < asksWith[method] && s.ofValue(s.child(s.child(call, "function"), "object")) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// ofValue reports that what a method is called on is no module and no type. Those are given
+// the value: shlex.split("sh"), str.strip("sh").
+func (s *pyShapes) ofValue(i int32) bool {
+	if s.kind(i) != "identifier" {
+		return i >= 0
+	}
+	name := s.str(i)
+	return name != "str" && name != "bytes" && name != "bytearray" && !slices.ContainsFunc(s.names[name], s.importedAs)
 }
 
 // noShellText is noShell for the texts written out in i; names says it of a name.
@@ -205,11 +215,25 @@ func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
 			continue
 		}
 		word, plain := s.literal(k)
-		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || shellPrograms[programName(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) && !strings.HasPrefix(word, "--no-") || runsText[programName(word)]) {
+		if !plain {
+			continue
+		}
+		words := []string{word}
+		if names == nil { // a value may be split before it gets into the list
+			words = append(words, strings.Fields(word)...)
+		}
+		if slices.ContainsFunc(words, namesShell) {
 			return false
 		}
 	}
 	return true
+}
+
+// namesShell reports a word that names a shell or tells a program to run a text, and one
+// that is spelled out in another way.
+func namesShell(word string) bool {
+	return strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || shellPrograms[programName(word)] || runsText[strings.ToLower(word)] ||
+		startsMore.MatchString(word) && !strings.HasPrefix(word, "--no-") || runsText[programName(word)]
 }
 
 // between is what stands between the two sides of a binary expression.
