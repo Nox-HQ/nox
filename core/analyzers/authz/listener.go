@@ -115,6 +115,11 @@ func (e *goExec) bindServe(local bool, handler span) {
 	switch {
 	case r == nil:
 		e.bindHandler(local, handler)
+		if !local { // requireAuth(mux), for everyone: mux is not only on this machine
+			if r, _ := e.followHandler(handler); r != nil {
+				r.root.exposed = true
+			}
+		}
 	case local:
 		r.root.loopback = true
 	default:

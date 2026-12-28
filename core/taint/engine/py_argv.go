@@ -170,6 +170,19 @@ func (s *pyShapes) setTo(i int32) int32 {
 	return -1
 }
 
+// onlyAsks reports a text in value that a method or an index is asked with, no part of what
+// comes out: v.rstrip("\n"), args["cmd"].
+func (s *pyShapes) onlyAsks(i, value int32) bool {
+	for ; i != value; i = s.nodes[i].Parent {
+		p := s.nodes[i].Parent
+		if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" ||
+			s.kind(p) == "call" && s.nodes[i].Field == "arguments" && s.kind(s.child(p, "function")) == "attribute" {
+			return true
+		}
+	}
+	return false
+}
+
 // noShellText is noShell for the texts written out in i; names says it of a name.
 func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
 	for k := i; int(k) < len(s.nodes) && s.nodes[k].Start < s.nodes[i].End; k++ {
@@ -179,7 +192,7 @@ func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
 		if s.kind(k) == "identifier" && names != nil && !names(s.str(k)) {
 			return false
 		}
-		if s.kind(k) != "string" {
+		if s.kind(k) != "string" || names == nil && s.onlyAsks(k, i) {
 			continue
 		}
 		word, plain := s.literal(k)

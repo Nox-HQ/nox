@@ -222,6 +222,23 @@ func TestOneRouteOnTwoRouters(t *testing.T) {
 	}
 }
 
+// The route on the public router is the one that counts, with what guards it there.
+func TestOneRouteGuardedInPublic(t *testing.T) {
+	const build = "func build() *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/a\", nil)\n\treturn mux\n}\n\n"
+	local, public := "\tgo http.ListenAndServe(\"127.0.0.1:80\", build())\n", "\tgo http.ListenAndServe(\":80\", requireAuth(build()))\n"
+	const held = "\tm := build()\n\tgo http.ListenAndServe(\"127.0.0.1:80\", m)\n\tgo http.ListenAndServe(\":80\", requireAuth(m))\n"
+	a, _ := scanFiles(t, goMain(httpHead+build, held))
+	if r := a.Routes(); len(r) != 1 || r[0].Loopback {
+		t.Errorf("got %+v, want one public route\n%s", r, held)
+	}
+	for _, body := range []string{local + public, public + local} {
+		a, _ := scanFiles(t, goMain(httpHead+build, body))
+		if r := a.Routes(); len(r) != 1 || r[0].Loopback || r[0].Authn == "" {
+			t.Errorf("got %+v, want one public route behind a check\n%s", r, body)
+		}
+	}
+}
+
 // A router that is only served on this machine says so in the report.
 func TestARouterOnThisMachine(t *testing.T) {
 	a, _ := scanFiles(t, goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(\"127.0.0.1:80\", mux)\n"))

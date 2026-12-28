@@ -1421,13 +1421,10 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		key := rec.place.file + ":" + strconv.Itoa(rec.place.line) + " " + rec.method + " " + p
 		root := rec.rt.root
 		loopback := root.loopback && !root.exposed
-		if at, again := seen[key]; again {
-			// A function that builds routers registers it on each: one public one counts.
-			routes[at].Loopback = routes[at].Loopback && loopback
-			views[at].route.Loopback, views[at].loopbackOnly = routes[at].Loopback, routes[at].Loopback
+		at, again := seen[key]
+		if again && (loopback || !routes[at].Loopback) {
 			continue
 		}
-		seen[key] = len(routes)
 		reader := ReaderGo
 		if rec.rt.kind == goMux {
 			reader = ReaderGorillaMux
@@ -1435,10 +1432,16 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		rt := Route{Method: rec.method, Path: p, FilePath: rec.place.file, Line: rec.place.line, Authn: authn, Authz: authz, Reader: reader,
 			AuthnUnseen: opaque && authn == ""}
 		rt.Loopback = loopback
-		routes = append(routes, rt)
-		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: rt.Loopback, framework: "go",
+		view := routeView{route: rt, guardUnseen: opaque, loopbackOnly: rt.Loopback, framework: "go",
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),
-			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }})
+			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }}
+		if again {
+			// A function that builds routers registers it on each: the public one counts, with its own checks.
+			routes[at], views[at] = rt, view
+			continue
+		}
+		seen[key] = len(routes)
+		routes, views = append(routes, rt), append(views, view)
 	}
 	for _, h := range ix.served {
 		rt := Route{Method: "ALL", Path: "/", FilePath: h.place.file, Line: h.place.line, Authn: h.authn, Reader: ReaderGo,
