@@ -1,7 +1,6 @@
 package shellcmd
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -13,7 +12,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		return "class A {\n  void z(" + params + ") {\n    " + body + "\n  }\n}\n"
 	}
 	goFn := func(params, body string) string {
-		return "package a\n\nfunc z(" + params + ") {\n\t" + body + "\n}\n"
+		return "package a\n\nimport \"fmt\"\n\nfunc z(" + params + ") {\n\t" + body + "\n}\n"
 	}
 	const (
 		run   = `Runtime.getRuntime().exec("x " + n);`
@@ -24,7 +23,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		want      bool
 	}{
 		"java":                       {"A.java", java("long n", run), false},
-		"java, a local one":          {"A.java", java("String s", "int n = count(s);\n    "+run), false},
+		"java, a local one":          {"A.java", java("String s", "int n = count(s);\n    "+run), true},
 		"java, a text":               {"A.java", java("String n", run), true},
 		"java, both":                 {"A.java", java("long n, String s", `Runtime.getRuntime().exec("x " + n + s);`), true},
 		"java, a loop's":             {"A.java", java("long n, List<String> all", "for (String n : all) {\n      "+run+"\n    }"), true},
@@ -35,8 +34,13 @@ func TestDeclaredNumbers(t *testing.T) {
 		"java, of the method above":  {"A.java", "class A {\n  void a(long n) {\n    use(n);\n  }\n  void b(String n) {\n    " + run + "\n  }\n}\n", true},
 		"java, a type of its own":    {"A.java", java("Date n", run), true},
 		"java, a method of the name": {"A.java", "class A {\n  String n() { return s; }\n  void z(long n) {\n    Runtime.getRuntime().exec(\"x \" + n());\n  }\n}\n", true},
-		"go, a time":                 {"a.go", strings.Replace(goFn("n time.Time", `exec.Command("sh", "-c", fmt.Sprintf("x %v", n)).Run()`), "\n", "\n\nimport \"time\"\n", 1), true},
+		"go, a time":                 {"a.go", "package a\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc z(n time.Time) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprintf(\"x %v\", n)).Run()\n}\n", true},
 		"go, as a value":             {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("x %v", n)).Run()`), false},
+		"go, a number beside a time": {"a.go", "package a\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc z(at time.Time, n int) {\n\texec.Command(\"sh\", \"-c\", fmt.Sprintf(\"x %v\", n)).Run()\n}\n", false},
+		"go, an own fmt":             {"a.go", goFn("n int", "fmt := printer{}\n\t"+goRun), true},
+		"go, a fmt handed in":        {"a.go", "package a\n\nfunc z(fmt printer, n int) {\n\t" + goRun + "\n}\n", true},
+		"java, a method, spaced":     {"A.java", "class A {\n  void z(long n) {\n    Runtime.getRuntime().exec(\"x \" + n ());\n  }\n}\n", true},
+		"java, a field before it":    {"A.java", "class A {\n  String n;\n  void z() {\n    " + run + "\n    int n = 1;\n  }\n}\n", true},
 		"go, a joined format":        {"a.go", goFn("n int", `exec.Command("sh", "-c", fmt.Sprintf("x " + "%c", n)).Run()`), true},
 		"kotlin":                     {"a.kt", "fun z(n: Long) {\n    Runtime.getRuntime().exec(\"x \" + n)\n}\n", false},
 		"kotlin, in the text":        {"a.kt", "fun z(n: Long) {\n    Runtime.getRuntime().exec(\"x $n\")\n}\n", false},

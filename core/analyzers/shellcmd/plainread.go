@@ -62,12 +62,15 @@ type code struct {
 	lang       lexctx.Lang
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
+	goFmt      bool                      // Go: fmt is the package, and nothing else has that name
+	times      map[string]bool           // Go: the names declared as a time, filled when asked for
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 	declared   map[int]map[string]bool   // engine.TextlessNames, once it is asked for
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
 	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
+	c.goFmt = lang == lexctx.LangGo && strings.Contains(text, `"fmt"`) && !goFmtRe.MatchString(mask)
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
 }

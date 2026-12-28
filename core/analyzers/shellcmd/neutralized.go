@@ -105,14 +105,27 @@ func (c *code) declaredNumber(at int, name string) bool {
 	if c.declared == nil {
 		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
 	}
-	return c.declared[1+strings.Count(c.text[:at], "\n")][name]
+	return c.declared[1+strings.Count(c.text[:at], "\n")][name] && (c.lang != lexctx.LangGo || !c.isGoTime(name))
+}
+
+// isGoTime reports whether the file declares a time of this name.
+func (c *code) isGoTime(name string) bool {
+	if c.times == nil {
+		c.times = map[string]bool{}
+		for _, decl := range goTimeRe.FindAllString(c.mask, -1) {
+			for _, n := range nameRe.FindAllString(decl, -1) {
+				c.times[n] = true
+			}
+		}
+	}
+	return c.times[name]
 }
 
 // goFormatRe: Go's call that fills in a text.
 var goFormatRe = regexp.MustCompile("\\bfmt\\.Sprintf\\s*\\(\\s*[\"`]")
 
 // writesNumbers reports whether the text that opens at at fills in its values as they are
-// written out. %c makes any character of a number, and %v the name of a time's zone.
+// written out. %c makes any character of a number.
 func (c *code) writesNumbers(at int) bool {
 	end := strings.IndexByte(c.text[at+1:], c.text[at])
 	if end < 0 || strings.Contains(c.text[at+1:at+1+end], `\`) {
@@ -122,17 +135,14 @@ func (c *code) writesNumbers(at int) bool {
 	if !strings.HasPrefix(after, ",") {
 		return false // more text
 	}
-	text := c.text[at+1 : at+1+end]
-	if goTextVerbRe.MatchString(text) && goTimeRe.MatchString(c.text) {
-		return false
-	}
-	return !strings.Contains(goVerbRe.ReplaceAllString(text, ""), "%")
+	return !strings.Contains(goVerbRe.ReplaceAllString(c.text[at+1:at+1+end], ""), "%")
 }
 
 var (
-	goVerbRe     = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dvsxXfgetb]|%%`)
-	goTextVerbRe = regexp.MustCompile(`%[-+0-9.]*[vs]`)
-	goTimeRe     = regexp.MustCompile(`\btime\.Time\b`)
+	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dvsxXfgetb]|%%`)
+	// goTimeRe is a time, which is written out with the name of its zone: any text.
+	goTimeRe = regexp.MustCompile(`(\w+)(?:\s*,\s*\w+)*\s+time\.Time\b`)
+	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
 // wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
@@ -148,7 +158,7 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
-	if c.lang == lexctx.LangGo {
+	if c.goFmt {
 		for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
 			if c.writesNumbers(from + m[1] - 1) {
 				open := m[0] + strings.IndexByte(expr[m[0]:], '(')
@@ -189,7 +199,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 }
 
 // nameOrCallRe: a name, with the parenthesis behind it that calls it.
-var nameOrCallRe = regexp.MustCompile(nameRe.String() + `\(?`)
+var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)
 
 // takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {

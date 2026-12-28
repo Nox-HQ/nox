@@ -322,14 +322,19 @@ func beforeArrow(line string) []bool {
 	return arrow
 }
 
-// TextlessNames returns, for each line a statement starts on, the names that hold no text
-// there, for rules that read a file on their own (#1438). Where two functions have a
+// TextlessNames returns, for each line a statement starts on, the parameters that hold no
+// text there, for rules that read a file on their own (#1438). Where two functions have a
 // statement on one line, it is what both agree on.
 func TextlessNames(lang lexctx.Lang, content []byte) map[int]map[string]bool {
 	out := map[int]map[string]bool{}
 	units := ExtractUnits("", lang, content)
 	for i := range units {
-		names, seen := units[i].Textless, map[int]bool{}
+		// A variable of the function itself holds only from its declaration on, and in its
+		// block; before that, the name may be a field.
+		names, seen := map[string]bool{}, map[int]bool{}
+		for _, p := range units[i].Params {
+			names[p] = units[i].Textless[p]
+		}
 		for j := range units[i].Stmts {
 			line := units[i].Stmts[j].Line
 			if seen[line] {
