@@ -55,6 +55,7 @@ func TestJSONAnswers(t *testing.T) {
 		"one in the other branch":     {dump + in("if x:", start+html+end) + in("else:", all), false},
 		"an unpacked status":          {dump + "self.send_response(*(200, 'OK\\r\\n'))\n" + header + end + write, true},
 		"a status by name":            {dump + "self.send_response(HTTPStatus.OK)\n" + header + end + write, false},
+		"a status chosen":             {dump + "self.send_response(200 if ok else 400)\n" + header + end + write, false},
 		"in a finally":                {dump + in("try:", start+html+end+"return\n") + "\n" + in("finally:", all), true},
 		"started in a loop":           {in("for x in y:", all), true},
 		"headers not sent":            {dump + start + header + write, true},

@@ -222,8 +222,8 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 // answered are the calls that send a part of an answer.
 var answered = regexp.MustCompile(`^self\.(?:send_\w+|end_headers|flush_headers|wfile\.\w+)$`)
 
-// plainStatus are the ways to write one status: 200, code, HTTPStatus.OK.
-var plainStatus = map[string]bool{"integer": true, "identifier": true, "attribute": true}
+// plainStatus are the ways to write one status: 200, code, HTTPStatus.OK, 200 if ok else 400.
+var plainStatus = map[string]bool{"integer": true, "identifier": true, "attribute": true, "conditional_expression": true, "call": true, "subscript": true}
 
 // isFirst reports whether the answer that begins at start has a plain status and follows no
 // other one: each call before it stands in another branch, or in a block that returns.
