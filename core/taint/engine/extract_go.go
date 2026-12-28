@@ -217,6 +217,11 @@ func (ex *goExtractor) walkStmt(u *unitDraft, s ast.Stmt) {
 	case *ast.IfStmt:
 		ex.walkIf(u, st)
 	case *ast.ForStmt:
+		if post, ok := st.Post.(*ast.AssignStmt); ok {
+			for _, e := range post.Lhs {
+				u.unset = append(u.unset, lhsAssignedName(e)) // for the next round
+			}
+		}
 		if st.Init != nil {
 			ex.walkStmt(u, st.Init)
 		}

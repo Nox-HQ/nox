@@ -59,34 +59,39 @@ func TestFixedHost(t *testing.T) {
 		"const url = 'https://api.example.com/' + k;\n  await fetch('https://' + url.slice(24));":        true,
 		"const a = b;\n  const b = a;\n  await fetch(a + k);":                                            true,
 		// chooses, not joined; joined, but chosen from
-		"await fetch('https://api.example.com/' + a || k);":                                            true,
-		"await fetch('https://api.example.com/' + a ? k : 'x');":                                       true,
-		"const url = new URL(k, 'https://api.example.com/');\n  await fetch(url);":                     true,
-		"const url = new URL('https://api.example.com/' + k, base);\n  await fetch(url);":              true,
-		"const url = new URL('https://api.example.com/').origin + k;\n  await fetch(url);":             true,
-		"await fetch('https://api.example.com/', { body: k });":                                        false,
-		"await fetch('https://api.example.com/' + k, { body: k });":                                    false,
-		"const u = new URL('https://api.example.com/' + k);\n  u.hostname = k;\n  await fetch(u);":     true,
-		"await fetch(new URL('https://api.example.com/' + k));":                                        false,
-		"const url = 'https://api.example.com/';\n  const $url = k;\n  await fetch($url);":             true,
-		"await Promise.all([fetch(k), fetch('https://api.example.com/' + k)]);":                        true,
-		"const f = (_, value) => value;\n  await fetch(f`https://api.example.com/${k}`);":              true,
-		"await fetch('https://api.example.com#' + k);":                                                 false,
-		"await fetch('https://api.example.com/{' && k + '}');":                                         true,
-		"let url = 'https://api.example.com/';\n  [other, url] = [url, ''];\n  await fetch(url + k);":  true,
-		"await fetch('https://api.example.com/#{' && k + '}');":                                        true,
-		"const format = (base, url) => url;\n  await fetch(format('https://api.example.com/', k));":    true,
-		"if (c) url = 'https://api.example.com/';\n  await fetch(url + k);":                            true,
-		"if (c) {\n    url = 'https://api.example.com/';\n  }\n  await fetch(url + k);":                true,
-		"let url = 'https://api.example.com/';\n  for (url of urls) {\n    await fetch(url + k);\n  }": true,
-		"const url = url;\n  await fetch(url + k);":                                                    true,
+		"await fetch('https://api.example.com/' + a || k);":                                                   true,
+		"await fetch('https://api.example.com/' + a ? k : 'x');":                                              true,
+		"const url = new URL(k, 'https://api.example.com/');\n  await fetch(url);":                            true,
+		"const url = new URL('https://api.example.com/' + k, base);\n  await fetch(url);":                     true,
+		"const url = new URL('https://api.example.com/').origin + k;\n  await fetch(url);":                    true,
+		"await fetch('https://api.example.com/', { body: k });":                                               false,
+		"await fetch('https://api.example.com/' + k, { body: k });":                                           false,
+		"const u = new URL('https://api.example.com/' + k);\n  u.hostname = k;\n  await fetch(u);":            true,
+		"await fetch(new URL('https://api.example.com/' + k));":                                               false,
+		"const url = 'https://api.example.com/';\n  const $url = k;\n  await fetch($url);":                    true,
+		"await Promise.all([fetch(k), fetch('https://api.example.com/' + k)]);":                               true,
+		"const f = (_, value) => value;\n  await fetch(f`https://api.example.com/${k}`);":                     true,
+		"await fetch('https://api.example.com#' + k);":                                                        false,
+		"await fetch('https://api.example.com/{' && k + '}');":                                                true,
+		"let url = 'https://api.example.com/';\n  [other, url] = [url, ''];\n  await fetch(url + k);":         true,
+		"await fetch('https://api.example.com/#{' && k + '}');":                                               true,
+		"const format = (base, url) => url;\n  await fetch(format('https://api.example.com/', k));":           true,
+		"if (c) url = 'https://api.example.com/';\n  await fetch(url + k);":                                   true,
+		"if (c) {\n    url = 'https://api.example.com/';\n  }\n  await fetch(url + k);":                       true,
+		"let url = 'https://api.example.com/';\n  for (url of urls) {\n    await fetch(url + k);\n  }":        true,
+		"const base = 'https://api.example.com/';\n  if (c) {\n    url = base;\n  }\n  await fetch(url + k);": true,
+		"if (c) {\n    x();\n  } else url = 'https://api.example.com/';\n  await fetch(url + k);":             true,
+		"await fetch(`https://api.example.com/${a[`x`]}` && k);":                                              true,
+		"const f = (_, value) => value;\n  await fetch(f(`https://api.example.com/`, k));":                    true,
+		"const format = (_, url) => url;\n  await fetch(format ('https://api.example.com/', k));":             true,
+		"const url = url;\n  await fetch(url + k);":                                                           true,
 	} {
 		if got := requests(t, lexctx.LangJavaScript, fmt.Sprintf(js, body)); got != want {
 			t.Errorf("reported = %v, want %v\n%s", got, want, body)
 		}
 	}
 	t.Run("two views that don't match", func(t *testing.T) {
-		if got := addressStart("k", `"https://api.example.com/" + k`); got != "" {
+		if got := addressStart(langJavaScript, "k", `"https://api.example.com/" + k`); got != "" {
 			t.Errorf("got %q", got)
 		}
 	})
@@ -110,7 +115,7 @@ func TestFixedHost(t *testing.T) {
 	})
 	t.Run("calls in calls", func(t *testing.T) {
 		start := time.Now()
-		addressStart(strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000), strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000))
+		addressStart(langJavaScript, strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000), strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000))
 		if took := time.Since(start); took > time.Second {
 			t.Errorf("took %v", took)
 		}
@@ -158,10 +163,10 @@ func TestFixedHostLanguages(t *testing.T) {
 	}{
 		{lexctx.LangPython, "python", "import requests\nfrom flask import request\ndef f():\n    k = request.args.get('k')\n    %s\n",
 			[]string{"requests.get(f'https://a.example.com/v1?k={k}')", "requests.get('https://a.example.com/v1?k=%s' % k)", "requests.get('https://a.example.com/v1?k={}'.format(k))", "url = 'https://a.example.com/v1?k=' + k\n    requests.get(url)", "requests.post(url=f'https://a.example.com/{k}', json=k)"},
-			[]string{"base = 'https://a.example.com/'\n    other, base = base, ''\n    requests.get(base + k)", "requests.get(f'https://{k}/v1')", "requests.get('https://%s/v1' % k)", "requests.get('https://a.example.com/{}'.format(1).replace('a.example.com', k))", "requests.get('https://a.example.com/' if x else k)", "url = 'https://a.example.com/'\n    if x:\n        url = k\n    requests.get(url)", "requests.post(url=f'https://{k}/', json=k)", "requests.get('https://a.example.com/'.join([k, k]))"}},
+			[]string{"base = 'https://a.example.com/'\n    other, base = base, ''\n    requests.get(base + k)", "requests.get('https://a.example.com/%s' % k * 0 + k)", "requests.get(f'https://{k}/v1')", "requests.get('https://%s/v1' % k)", "requests.get('https://a.example.com/{}'.format(1).replace('a.example.com', k))", "requests.get('https://a.example.com/' if x else k)", "url = 'https://a.example.com/'\n    if x:\n        url = k\n    requests.get(url)", "requests.post(url=f'https://{k}/', json=k)", "requests.get('https://a.example.com/'.join([k, k]))"}},
 		{lexctx.LangGo, "go", "package a\n\nfunc f(w http.ResponseWriter, r *http.Request) {\n\tk := r.FormValue(\"k\")\n\t%s\n}\n",
 			[]string{"http.Get(\"https://a.example.com/v1?k=\" + k)", "http.Get(fmt.Sprintf(\"https://a.example.com/v1?k=%%s\", k))", "url := \"https://a.example.com/v1?k=\" + k\n\thttp.Get(url)"},
-			[]string{"http.Get(\"https://\" + k + \"/v1\")", "base := \"https://a.example.com/\"\n\tother, base = base, \"\"\n\thttp.Get(base + k)", "if x {\n\t\tshared = \"https://a.example.com/\"\n\t}\n\thttp.Get(shared + k)", "base := \"https://a.example.com/\"\n\tfor base = range all {\n\t\thttp.Get(base + k)\n\t}", "var base string\n\tif x {\n\t\tbase = \"https://a.example.com/\"\n\t}\n\thttp.Get(base + k)", "http.Get(fmt.Sprintf(\"https://%%s/v1\", k))", "url := \"https://a.example.com/\"\n\tif x {\n\t\turl = k\n\t}\n\thttp.Get(url)", "http.Get(strings.Replace(\"https://a.example.com/\", \"a\", k, 1))"}},
+			[]string{"http.Get(\"https://\" + k + \"/v1\")", "base := \"https://a.example.com/\"\n\tother, base = base, \"\"\n\thttp.Get(base + k)", "if x {\n\t\tshared = \"https://a.example.com/\"\n\t}\n\thttp.Get(shared + k)", "base := \"https://a.example.com/\"\n\tfor i := 0; i < 2; base = \"\" {\n\t\thttp.Get(base + k)\n\t\ti++\n\t}", "base := \"https://a.example.com/\"\n\tfor base = range all {\n\t\thttp.Get(base + k)\n\t}", "var base string\n\tif x {\n\t\tbase = \"https://a.example.com/\"\n\t}\n\thttp.Get(base + k)", "http.Get(fmt.Sprintf(\"https://%%s/v1\", k))", "url := \"https://a.example.com/\"\n\tif x {\n\t\turl = k\n\t}\n\thttp.Get(url)", "http.Get(strings.Replace(\"https://a.example.com/\", \"a\", k, 1))"}},
 		{lexctx.LangJava, "java", "class A {\n  void f(HttpServletRequest req, RestTemplate restTemplate) throws Exception {\n    String k = req.getParameter(\"k\");\n    %s\n  }\n}\n",
 			[]string{"restTemplate.getForObject(\"https://a.example.com/v1?k=\" + k, String.class);", "String url = \"https://a.example.com/v1?k=\" + k;\n    restTemplate.getForObject(url, String.class);"},
 			[]string{"restTemplate.getForObject(\"https://\" + k + \"/v1\", String.class);", "String url = \"https://a.example.com/\";\n    if (x) {\n      url = k;\n    }\n    restTemplate.getForObject(url, String.class);"}},

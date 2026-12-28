@@ -26,18 +26,30 @@ const fixedAddress = `"`
 const hostText = `https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?]|#(?:[^{]|$))`
 
 var (
-	hostStart = regexp.MustCompile("^(?:(?:[fFrRbBuUs]{1,2}|\\$@?|@\\$?)?(?:\"\"\"|'''|[\"'])|`)" + hostText)
+	hostStart = regexp.MustCompile("^(?:\"\"\"|'''|[\"'`])" + hostText)
+	// textPrefixes are what may stand before a text and only say how it is read. In
+	// JavaScript, f`…` calls f.
+	textPrefixes = map[langKind]*regexp.Regexp{
+		langPython: regexp.MustCompile(`^[fFrRbBuU]{1,2}`), langScala: regexp.MustCompile(`^(?:s|f|raw)`),
+		langCSharp: regexp.MustCompile(`^(?:\$@?|@\$?)`), langDart: regexp.MustCompile(`^r`), langRust: regexp.MustCompile(`^r`),
+	}
 	// Not $url: PHP and Perl take a variable that was never set as an empty text.
 	nameStart = regexp.MustCompile(`^([A-Za-z_]\w*)\s*`)
 	// chooses is what can make the text another one after all: a choice, a comparison,
-	// a second value.
-	chooses = regexp.MustCompile(`[?|&<>=,;!{}]|\b(?:if|else|or|and|unless|when|match|in|is|as|not|instanceof|rescue|then|for)\b`)
+	// a second value, or arithmetic.
+	chooses = regexp.MustCompile(`[?|&<>=,;!{}*/~^-]|\b(?:if|else|or|and|unless|when|match|in|is|as|not|instanceof|rescue|then|for)\b`)
 	// wraps are calls that make an address object of one text.
-	// fillsIn are those that fill in a text, their first argument. Rust's format!( is
+	wraps = regexp.MustCompile(`^(?:new\s+)?(?:URL|URI|Uri|(?:java\.net\.)?(?:URL|URI)|URI\.create|URI\.parse|Uri\.parse|Url\.parse|URL\.init|URL\.string)\s*\(`)
+	// fillsIn are the calls that fill in a text, their first argument. Rust's format!( is
 	// read as format (.
-	wraps   = regexp.MustCompile(`^(?:new\s+)?(?:URL|URI|Uri|(?:java\.net\.)?(?:URL|URI)|URI\.create|URI\.parse|Uri\.parse|Url\.parse|URL\.init|URL\.string)\s*\(`)
-	fillsIn = regexp.MustCompile(`^(?:String\.format|string\.format|sprintf|format(?:!|[ ]))\s*\(`)
-	label   = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*:(?:\s|$)`)
+	fillsIn = map[langKind]*regexp.Regexp{
+		langJava: javaFormat, langKotlin: javaFormat, langScala: javaFormat, langGroovy: javaFormat, langSwift: regexp.MustCompile(`^String\s*\(format:\s*`),
+		langCSharp: regexp.MustCompile(`^(?:[Ss]tring|String)\.Format\s*\(`), langLua: regexp.MustCompile(`^string\.format\s*\(`),
+		langRuby: regexp.MustCompile(`^(?:sprintf|format)\s*\(`), langPHP: regexp.MustCompile(`^sprintf\s*\(`), langPerl: regexp.MustCompile(`^sprintf\s*\(`),
+		langRust: regexp.MustCompile(`^format \(`),
+	}
+	javaFormat = regexp.MustCompile(`^String\.format\s*\(`)
+	label      = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*:(?:\s|$)`)
 	// joined is all that may stand behind the start, outside brackets: more text and values
 	// joined to it, or the values that fill it in.
 	joined = regexp.MustCompile(`^(?:(?:[+%]|\.\.|\.\s*[$(])[^,;]*|\.\s*|\.format\s*\([^()]*\))$`)
@@ -45,34 +57,39 @@ var (
 
 // addressStart says what a text expression begins with. code is raw with its literals
 // blank.
-func addressStart(code, raw string) string { return startWithin(code, raw, 3) }
+func addressStart(lang langKind, code, raw string) string { return startWithin(lang, code, raw, 3) }
 
 // startWithin is addressStart for a text in at most so many calls, one inside the other.
-func startWithin(code, raw string, calls int) string {
+func startWithin(lang langKind, code, raw string, calls int) string {
 	if len(code) != len(raw) || calls == 0 {
 		return ""
 	}
 	cut := len(raw) - len(strings.TrimLeft(raw, " \t\n"))
 	code, raw = code[cut:], strings.TrimRight(raw[cut:], " \t\n;")
 	code = code[:len(raw)]
-	for i, call := range []*regexp.Regexp{wraps, fillsIn} {
+	for i, call := range []*regexp.Regexp{wraps, fillsIn[lang]} {
+		if call == nil {
+			continue
+		}
 		head := call.FindString(code)
 		if head == "" {
 			continue
 		}
-		if closing := matchParen(code, len(head)-1); closing != len(strings.TrimRight(code, " \t\n!"))-1 {
+		if closing := matchParen(code, strings.IndexByte(head, '(')); closing != len(strings.TrimRight(code, " \t\n!"))-1 {
 			return ""
 		}
 		end := strings.LastIndexByte(code, ')')
-		args, _ := startsWithin(code[len(head):end], raw[len(head):end], calls-1)
+		args, _ := startsWithin(lang, code[len(head):end], raw[len(head):end], calls-1)
 		if len(args) == 0 || i == 0 && len(args) != 1 {
 			return ""
 		}
 		return args[0]
 	}
-	start, end := "", 0
-	if m := hostStart.FindString(raw); m != "" {
-		open := strings.IndexAny(raw, "\"'`")
+	start, end, open := "", 0, 0
+	if before := textPrefixes[lang]; before != nil {
+		open = len(before.FindString(raw))
+	}
+	if hostStart.MatchString(raw[open:]) {
 		if end = textEnd(raw, open); end < 0 {
 			return ""
 		}
@@ -91,25 +108,17 @@ func startWithin(code, raw string, calls int) string {
 }
 
 // textEnd returns the offset behind the text that starts with the quote at open, -1 if it
-// can't be told: a quote behind an open brace may stand in a value, `{d["k"]}`, or end it.
+// does not end. A quote in a value, `{d["k"]}`, ends it as well: what follows is then no
+// text that is joined, and nothing can be told.
 func textEnd(raw string, open int) int {
 	quote := raw[open : open+1]
 	if t := strings.Repeat(quote, 3); strings.HasPrefix(raw[open:], t) {
 		quote = t
 	}
-	depth := 0
 	for i := open + len(quote); i < len(raw); i++ {
-		switch c := raw[i]; {
-		case c == '\\':
+		if raw[i] == '\\' {
 			i++
-		case c == '{':
-			depth++
-		case c == '}' && depth > 0:
-			depth--
-		case strings.HasPrefix(raw[i:], quote):
-			if depth > 0 {
-				return -1
-			}
+		} else if strings.HasPrefix(raw[i:], quote) {
 			return i + len(quote)
 		}
 	}
@@ -142,11 +151,11 @@ func outsideBrackets(code string) string {
 }
 
 // argumentStarts returns addressStart of each positional argument, and of the named ones.
-func argumentStarts(code, raw string) (positional []string, named map[string]string) {
-	return startsWithin(code, raw, 3)
+func argumentStarts(lang langKind, code, raw string) (positional []string, named map[string]string) {
+	return startsWithin(lang, code, raw, 3)
 }
 
-func startsWithin(code, raw string, calls int) (positional []string, named map[string]string) {
+func startsWithin(lang langKind, code, raw string, calls int) (positional []string, named map[string]string) {
 	if len(code) != len(raw) {
 		return nil, nil
 	}
@@ -159,7 +168,7 @@ func startsWithin(code, raw string, calls int) (positional []string, named map[s
 			if name := label.FindString(c); name != "" { // GetAsync(requestUri: url)
 				c, r = c[len(name):], r[len(name):]
 			}
-			positional = append(positional, startWithin(c, r, calls))
+			positional = append(positional, startWithin(lang, c, r, calls))
 			return
 		}
 		if name, _, ok := keywordParts(c); ok {
@@ -167,7 +176,7 @@ func startsWithin(code, raw string, calls int) (positional []string, named map[s
 				named = map[string]string{}
 			}
 			at := strings.IndexByte(c, '=') + 1
-			named[name] = startWithin(c[at:], r[at:], calls)
+			named[name] = startWithin(lang, c[at:], r[at:], calls)
 		}
 	}
 	depth, from := 0, 0
