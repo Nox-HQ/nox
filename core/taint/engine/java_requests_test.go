@@ -30,6 +30,7 @@ func TestRequestAddressFromAnotherFile(t *testing.T) {
 		"put in a map, inferred":    {"RestTemplate other() { RestTemplate rest = make(); return rest; }", "var rest = new HashMap<String, String>();\n    rest.put(url, null);", false, true}, // the same limit
 		"an exchange of its own":    {"Market rest;", "return rest.exchange(url, a, b, c);", false, false},
 		"put":                       {"RestTemplate rest;", "rest.put(url, null);", false, true},
+		"put, by the interface":     {"private final RestOperations restTemplate;", "restTemplate.put(url, null);", false, true},
 		"put, by the full name":     {"org.springframework.web.client.RestTemplate rest;", "rest.put(url, null);", false, true},
 		"put, no space before":      {"Poster(String s,RestTemplate rest) { }", "rest.put(url, null);", false, true},
 		"put, host filled in":       {"RestTemplate rest;", "rest.put(\"https://{host}/hook\", null, url);", false, true},
