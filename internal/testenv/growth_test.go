@@ -1,9 +1,6 @@
 package testenv
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 type failing struct {
 	testing.TB
@@ -25,9 +22,9 @@ func TestLinear(t *testing.T) {
 		work func(n int)
 		want bool
 	}{
-		"linear":    {func(n int) { time.Sleep(time.Duration(n) * time.Millisecond) }, false},
-		"quadratic": {func(n int) { time.Sleep(time.Duration(n*n) * time.Millisecond) }, true},
-		// Far below a millisecond.
+		"linear":    {func(n int) { add(n * 250_000) }, false},
+		"quadratic": {func(n int) { add(n * n * 250_000) }, true},
+		// Far below what can be measured.
 		"linear, quick":    {func(n int) { add(n * 1000) }, false},
 		"quadratic, quick": {func(n int) { add(n * n * 1000) }, true},
 	} {

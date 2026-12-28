@@ -8,12 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+
 - **The taint rules follow a value that is handed over by its parameter's name** ([#1547](https://github.com/Nox-HQ/nox/issues/1547)): `f(t=v, s="a")` in Python, and the same in Kotlin, C#, PHP, Ruby, Scala, Swift and Dart. It was missed, or taken for the wrong parameter.
 - **Python: JSON that is sent as `application/json` is no cross-site scripting** ([#1564](https://github.com/Nox-HQ/nox/issues/1564)), for an answer written with `wfile.write`.
 - **TAINT-001 looks at the text of a query, not at who opened the database** ([#1566](https://github.com/Nox-HQ/nox/issues/1566)). A query whose text is a literal is not reported because the user named the database file.
 - **`nox model` lists Go routes that are registered through a function of the project** ([#1255](https://github.com/Nox-HQ/nox/issues/1255)): `routes.add("POST", "/v1/freeze", h)` is a route, at that line, with the authentication of its handler. A type with its own `ServeHTTP` that is served without a router is listed, too, and whether it listens on a loopback address only. A route whose path nox can't read no longer goes unmentioned: *What nox cannot see* names the place, and `findings.json` has them as `unread_routes`.
-
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
+- **Python: a program started from a fixed list is no command injection when a variable or a function holds the list** ([#1567](https://github.com/Nox-HQ/nox/issues/1567), [#1521](https://github.com/Nox-HQ/nox/issues/1521)). The list has to begin with the program's own name, on every way, and the program may not be a shell. The counter of `enumerate` is a number.
+- **TAINT-004 rates a file named on the program's own command line as info** ([#1565](https://github.com/Nox-HQ/nox/issues/1565)). It stays medium if a request or any other value from outside can reach the same place, or if the path is read from that file.
 
 ## [1.75.2] - 2026-12-27
 

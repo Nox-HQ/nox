@@ -102,7 +102,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	if lang == lexctx.LangPython {
-		attachJSONAnswers(units, content)
+		attachPyShapes(units, content)
 	}
 	return units
 }
@@ -277,6 +277,9 @@ type taintInfo struct {
 	// parsed: whole because it was parsed here from a string the client
 	// sent (parsesWhole), not because of what the caller passed.
 	parsed bool
+	// own: nothing went into the value but the program's own command line and fixed
+	// text (own_input.go). In a summary the parameter counts as such.
+	own bool
 }
 
 // passResult is the output of a forward pass: the flows found, the final taint
@@ -290,8 +293,11 @@ type passResult struct {
 	// They are the refutations this engine performs and used to discard — see
 	// taint.Suppression.
 	suppressed []taint.Suppression
-	state      map[string]taintInfo
-	returned   []string
+	argv       []ArgvCall // calls made harmless by the list they start a program from
+	// returnsOthers: a return gives back more than own input (own_input.go).
+	returnsOthers bool
+	state         map[string]taintInfo
+	returned      []string
 	// returnedAs is the state each entry of returned had at its return; the zero
 	// value if it carried no taint there.
 	returnedAs []taintInfo
@@ -388,6 +394,10 @@ func (e *StructuralEngine) forwardPass(
 	summaries map[string]*funcSummary,
 ) passResult {
 	tainted := map[string]taintInfo{}
+	given := false // the parameters are the caller's to judge
+	for _, ti := range seed {
+		given = given || ti.src.Kind == SourceParameter
+	}
 	for k, v := range seed {
 		tainted[k] = cloneTaintInfo(v)
 	}
@@ -395,6 +405,8 @@ func (e *StructuralEngine) forwardPass(
 	var returnedClean []map[taint.VulnClass]bool
 	var chains []*sinkWay
 	var suppressed []taint.Suppression
+	var argv []ArgvCall
+	returnsOthers := false
 	var returned []string
 	var returnedAs []taintInfo
 	var returnedParsed map[string]bool
@@ -452,6 +464,12 @@ func (e *StructuralEngine) forwardPass(
 			}
 			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
 				continue // JSON, and sent as such
+			}
+			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(unit, st, info, summaries) {
+				info.FirstArgTainted, info.ShellProgram = false, false
+				if !info.ShellTrue {
+					argv = append(argv, ArgvCall{File: unit.FilePath, Sink: sink.Call, Line: st.Line})
+				}
 			}
 
 			// An HTTP client call is server-side request forgery when the URL
@@ -601,6 +619,7 @@ func (e *StructuralEngine) forwardPass(
 					SQLBuilt:    ti.sqlBuilt || slices.Contains(info.FirstArgSQLVars, v),
 					ThroughCall: ti.throughCall,
 					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
+					OwnInput:    e.ownArguments(lang, given, unit, st, info, tainted, summaries),
 				})
 				break // one flow per sink call is enough
 			}
@@ -610,11 +629,15 @@ func (e *StructuralEngine) forwardPass(
 		//    summary says a tainted argument reaches a sink inside it emits a
 		//    cross-function flow. Only when summary resolution is enabled.
 		if summaries != nil {
-			through, how := e.interprocSinkFlows(lang, unit, st, tainted, summaries)
+			through, how := e.interprocSinkFlows(lang, given, unit, st, tainted, summaries)
 			if len(through) > 0 {
 				chains = append(append(chains, make([]*sinkWay, len(flows)-len(chains))...), how...)
 				flows = append(flows, through...)
 			}
+		}
+
+		if st.IsReturn && !e.ownStatement(lang, given, unit, st, tainted, summaries) {
+			returnsOthers = true
 		}
 
 		// 3) Record returned variables (for summary observation). A return never
@@ -661,6 +684,7 @@ func (e *StructuralEngine) forwardPass(
 		prev, hadPrev := tainted[st.Assigns]
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
+			ti.own = e.ownStatement(lang, given, unit, st, tainted, summaries)
 			if weak {
 				ti = weakMerge(prev, ti)
 			}
@@ -812,7 +836,7 @@ func (e *StructuralEngine) forwardPass(
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, chains: chains, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
+	return passResult{flows: flows, chains: chains, suppressed: suppressed, argv: argv, returnsOthers: returnsOthers, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -820,7 +844,7 @@ func (e *StructuralEngine) forwardPass(
 // inside the helper. It maps each positional argument to the callee parameter of
 // the same index, and suppresses the flow when the helper sanitized that
 // parameter for the sink's class.
-func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
+func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
 	var out []taint.Flow
 	var chains []*sinkWay
 	for _, rawCall := range sortedReads(st.Calls) {
@@ -913,6 +937,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 						// caller's to report.
 						ThroughCall: op.ti.throughCall,
 						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
+						OwnInput:    !as.others && e.ownArguments(lang, given, unit, st, info, tainted, summaries),
 					})
 					reached[at] = true
 				}
@@ -1278,7 +1303,7 @@ func cloneTaintInfo(ti taintInfo) taintInfo {
 	for k, v := range ti.cleared {
 		cleared[k] = v
 	}
-	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
+	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed, own: ti.own}
 }
 
 // otherFile is file when it is not the reporting file, else empty: a flow
@@ -2388,6 +2413,7 @@ func suppression(lang string, unit *taint.Unit, st *taint.Statement, sink *taint
 // that may not have run neutralises nothing.
 func weakMerge(old, updated taintInfo) taintInfo {
 	merged := cloneTaintInfo(old)
+	merged.own = old.own && updated.own
 	cleared := map[taint.VulnClass]bool{}
 	for class, ok := range old.cleared {
 		if ok && updated.cleared[class] {

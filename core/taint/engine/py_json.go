@@ -23,9 +23,12 @@ type pyShapes struct {
 	kinds map[string][]int32 // calls by kind
 }
 
-// attachJSONAnswers records on each unit the lines that write such an answer.
-func attachJSONAnswers(units []taint.Unit, content []byte) {
-	if !strings.Contains(string(content), "wfile.write") {
+// attachPyShapes records on each unit the lines that write such an answer, and the lists
+// that start a program (py_argv.go).
+func attachPyShapes(units []taint.Unit, content []byte) {
+	text := string(content)
+	answers, lists := strings.Contains(text, "wfile.write"), strings.Contains(text, "subprocess") || writtenList.MatchString(text)
+	if !answers && !lists {
 		return
 	}
 	p := sharedTreeParser()
@@ -57,7 +60,10 @@ func attachJSONAnswers(units []taint.Unit, content []byte) {
 			names[s.str(int32(i))] = append(names[s.str(int32(i))], int32(i))
 		}
 	}
-	if !s.meant("json", names) {
+	if lists {
+		s.attachArgv(units, at, names)
+	}
+	if !answers || !s.meant("json", names) {
 		return
 	}
 	for i := range units {

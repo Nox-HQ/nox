@@ -348,9 +348,15 @@ func (a *Analyzer) toFinding(flow *taint.Flow) findings.Finding {
 	if flow.SinkRole != "" {
 		meta["sink_role"] = flow.SinkRole
 	}
+	severity := severityForClass(sink.VulnClass)
+	if flow.OwnInput && flow.Source.Kind == taint.SourceArgv && sink.VulnClass == taint.VulnPathTraversal {
+		// A file named on the program's own command line: whoever starts it can open
+		// that file anyway. What is read from it is another matter.
+		severity = findings.SeverityInfo
+	}
 	return findings.Finding{
 		RuleID:     sink.RuleID,
-		Severity:   severityForClass(sink.VulnClass),
+		Severity:   severity,
 		Confidence: confidence,
 		Location: findings.Location{
 			FilePath:  flow.FilePath,
@@ -441,10 +447,10 @@ func stepName(fn string) string {
 // the call graph bound by the files' imports. files are the units the scan
 // extracted; g is the source call graph built from them. Each finding is at
 // the sink, with the call path as evidence. MergeCrossFile puts them beside
-// the per-file findings.
-func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph) []findings.Finding {
+// the per-file findings. argv are the calls that another file shows to be harmless.
+func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph) (cross []findings.Finding, argv []engine.ArgvCall) {
 	if g == nil || len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 	in := make([]engine.CrossFile, 0, len(files))
 	for _, f := range files {
@@ -457,17 +463,17 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 		}
 		in = append(in, cf)
 	}
-	flows := a.eng.AnalyzeCrossFile(in)
-	out := make([]findings.Finding, 0, len(flows))
+	flows, argv := a.eng.AnalyzeCrossFile(in)
+	cross = make([]findings.Finding, 0, len(flows))
 	for i := range flows {
 		if flows[i].Sink.OptIn && !a.optIn[flows[i].Sink.RuleID] {
 			continue
 		}
 		f := a.toFinding(&flows[i])
 		f.Metadata["cross_file"] = "true"
-		out = append(out, f)
+		cross = append(cross, f)
 	}
-	return out
+	return cross, argv
 }
 
 // MergeCrossFile adds cross-file findings to fs, the scan's findings, one per
@@ -477,17 +483,21 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 // many were added, and supersede, which removes the parameter findings they
 // replace; the caller runs it where a removal is recorded (the scan's
 // withheld ledger), never silently.
-func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added int, supersede func()) {
+func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding, argv []engine.ArgvCall) (added int, supersede func()) {
 	type at struct {
 		rule, file string
 		line       int
 	}
 	existing := map[at]int{}
-	param := map[at]bool{}
+	// weak findings give way to one whose value comes from outside.
+	weak := map[at]int{}
+	own := func(f *findings.Finding) bool {
+		return f.Metadata["source_kind"] == string(taint.SourceArgv) && f.Severity == findings.SeverityInfo
+	}
 	for i, f := range fs.Findings() {
 		k := at{f.RuleID, f.Location.FilePath, f.Location.StartLine}
-		if f.Metadata["source_kind"] == string(engine.SourceParameter) {
-			param[k] = true
+		if f.Metadata["source_kind"] == string(engine.SourceParameter) || own(&f) {
+			weak[k] = i
 			continue
 		}
 		if _, ok := existing[k]; !ok {
@@ -502,10 +512,14 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 			addFlowPaths(fs, j, f)
 			continue
 		}
-		existing[k] = len(fs.Findings())
-		if param[k] {
+		if j, ok := weak[k]; ok {
+			if own(&f) && own(&fs.Findings()[j]) {
+				addFlowPaths(fs, j, f)
+				continue
+			}
 			replaced = append(replaced, k)
 		}
+		existing[k] = len(fs.Findings())
 		fs.Add(f)
 		added++
 	}
@@ -513,12 +527,19 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 	for _, k := range replaced {
 		drop[k] = true
 	}
+	harmless := map[engine.ArgvCall]bool{}
+	for _, c := range argv {
+		harmless[c] = true
+	}
 	return added, func() {
-		if len(drop) == 0 {
+		if len(drop) == 0 && len(harmless) == 0 {
 			return
 		}
 		fs.RemoveWhere(func(f *findings.Finding) bool {
-			return f.Metadata["source_kind"] == string(engine.SourceParameter) &&
+			if harmless[engine.ArgvCall{File: f.Location.FilePath, Sink: f.Metadata["sink"], Line: f.Location.StartLine}] && f.Metadata["cross_file"] == "" {
+				return strings.HasPrefix(f.RuleID, "TAINT-")
+			}
+			return (f.Metadata["source_kind"] == string(engine.SourceParameter) || own(f)) &&
 				drop[at{f.RuleID, f.Location.FilePath, f.Location.StartLine}]
 		})
 	}

@@ -1,0 +1,104 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/nox-hq/nox/core/lexctx"
+)
+
+// A program started from a list that begins with its fixed name, held in a variable or
+// returned by a function (#1567, #1521).
+func TestArgvLists(t *testing.T) {
+	for name, tc := range map[string]struct {
+		defs, call string
+		want       bool
+	}{
+		"returned":              {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", false},
+		"returned in a local":   {"def cmd(v):\n    c = ['tool', '--x']\n    c.append(v)\n    return c\n", "subprocess.run(cmd(v))", false},
+		"kept, then run":        {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    subprocess.run(c)", false},
+		"kept, then changed":    {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    c = v\n    subprocess.run(c)", true},
+		"kept, a text":          {"def cmd(v):\n    return v\n", "c = cmd(v)\n    subprocess.run(c)", true},
+		"in a local":            {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
+		"more lists":            {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
+		"with a shell":          {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
+		"a shell":               {"def cmd(v):\n    return ['sh', '-c', v]\n", "subprocess.run(cmd(v))", true},
+		"the program":           {"def cmd(v):\n    return [v, 'x']\n", "subprocess.run(cmd(v))", true},
+		"a text":                {"def cmd(v):\n    return 'tool ' + v\n", "subprocess.run(cmd(v))", true},
+		"a text at times":       {"def cmd(v):\n    if v:\n        return v\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"nothing at times":      {"def cmd(v):\n    if v:\n        return\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"two of the name":       {"class A:\n    def cmd(self, v):\n        return v\n\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"another variable's":    {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(v + str(cmd(v)))", true},
+		"set to it later":       {"", "c = ['tool', v]\n    c = v\n    subprocess.run(c)", true},
+		"set in a loop":         {"", "c = ['tool', v]\n    for x in v:\n        subprocess.run(c)\n        c = x", true},
+		"put in front":          {"def cmd(v):\n    c = ['tool']\n    c.insert(0, v)\n    return c\n", "subprocess.run(cmd(v))", true},
+		"first one replaced":    {"def cmd(v):\n    c = ['tool']\n    c[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"handed on":             {"def cmd(v):\n    c = ['tool']\n    change(c, v)\n    return c\n", "subprocess.run(cmd(v))", true},
+		"under another name":    {"def cmd(v):\n    c = ['tool']\n    d = c\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"unpacked":              {"def cmd(v):\n    c = ['tool']\n    c, d = v, 1\n    return c\n", "subprocess.run(cmd(v))", true},
+		"a parameter":           {"def run(c):\n    if not c:\n        c = ['tool']\n    subprocess.run(c)\n", "run(v)", true},
+		"another program":       {"", "c = ['tool', v]\n    subprocess.run(c, executable='/bin/sh')", true},
+		"another one, written":  {"", "subprocess.run(['tool', '-c', v], executable='/bin/sh')", true},
+		"another one, by place": {"", "c = ['tool', v]\n    subprocess.Popen(c, -1, '/bin/sh')", true},
+		"a shell at times":      {"", "c = ['tool', v]\n    subprocess.run(c, shell=bool(v))", true},
+		"no shell, said so":     {"", "c = ['tool', v]\n    subprocess.run(c, shell=False)", false},
+		"a shell's script":      {"", "c = ['bash', v]\n    subprocess.run(c)", true},
+		"a shell, spelled out":  {"", "c = ['\\x73h', v]\n    subprocess.run(c)", true},
+		"a parameter's name":    {"def cmd(v):\n    return ['tool', v]\n\ndef go(cmd, v):\n    subprocess.run(cmd(v))\n", "go(other, v)", true},
+		"a raw shell":           {"", "c = [r'/bin/sh', '-c', v]\n    subprocess.run(c)", true},
+		"a raw shell, written":  {"", "subprocess.run([r'/bin/sh', '-c', v])", true},
+		"a shell behind":        {"", "c = ['sudo', 'bash', '-c', v]\n    subprocess.run(c)", true},
+		"a shell put behind":    {"", "c = ['sudo']\n    c += ['bash', '-c', v]\n    subprocess.run(c)", true},
+		"a shell put behind 2":  {"", "c = ['sudo']\n    c.extend(['bash', '-c', v])\n    subprocess.run(c)", true},
+		"a text to run":         {"", "c = ['python3', '-c', v]\n    subprocess.run(c)", true},
+		"another print":         {"def print(c):\n    c[0] = X\n", "c = ['tool', v]\n    print(c)\n    subprocess.run(c)", true},
+		"a shell added":         {"", "c = ['tool'] + ['bash', '-c', v]\n    subprocess.run(c)", true},
+		"a program behind":      {"", "c = ['sudo', v]\n    subprocess.run(c)", true},
+		"a script behind":       {"", "c = ['/usr/bin/python3', v]\n    subprocess.run(c)", true},
+		"another of the name":   {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
+		"returned, two names":   {"def cmd(v):\n    d = c = ['tool', v]\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"a python of a version": {"", "c = ['/usr/bin/python3.11', v]\n    subprocess.run(c)", true},
+		"another machine":       {"", "c = ['/usr/bin/ssh', 'host', v]\n    subprocess.run(c)", true},
+		"decorated":             {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"with a value in name":  {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
+		"os.system":             {"", "c = ['tool', v]\n    os.system(' '.join(c))", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := strings.Replace(pyRequest, "def handler", tc.defs+"\ndef handler", 1) + "    " + tc.call + "\n"
+			if got := reports(t, lexctx.LangPython, src, "TAINT-002"); got != tc.want {
+				t.Errorf("reported = %v, want %v\n%s", got, tc.want, src)
+			}
+		})
+	}
+}
+
+// The counter of enumerate is a number; what it counts is not (#1521).
+func TestEnumerateCounter(t *testing.T) {
+	for loop, want := range map[string]bool{
+		"for n, x in enumerate(v):\n        os.system('ls %s' % n)":            false,
+		"for n, x in enumerate(v.split(','), 1):\n        os.system(str(n))":   false,
+		"for n, x in enumerate(v):\n        os.system(x)":                      true,
+		"for n, (x, y) in enumerate(v):\n        os.system(y)":                 true,
+		"for pair in enumerate(v):\n        os.system('ls %s' % pair)":         true,
+		"for *n, in enumerate(v):\n        os.system(n[1])":                    true,
+		"for n, x in v:\n        os.system(n)":                                 true,
+		"for n, x in enumerate(v).items() or zip(v):\n        os.system(n)":    true,
+		"n = v\n    for n, x in enumerate(v):\n        pass\n    os.system(n)": true,
+	} {
+		if got := reports(t, lexctx.LangPython, pyRequest+"    "+loop+"\n", "TAINT-002"); got != want {
+			t.Errorf("reported = %v, want %v\n%s", got, want, loop)
+		}
+	}
+	src := "enumerate = lambda v: [(v, 0)]\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("another enumerate: not reported")
+	}
+	src = strings.Replace(pyRequest, "def handler():", "def handler(enumerate):", 1) + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("enumerate as a parameter: not reported")
+	}
+	src = "def enumerate(x):\n    return [(x, 0)]\n\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("a function enumerate: not reported")
+	}
+}
