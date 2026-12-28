@@ -223,6 +223,8 @@ type Unit struct {
 	// engine/py_shapes.go).
 	ArgvVars    map[string][]string
 	ReturnsArgv bool
+	// Rebound are the names the file calls and also gives another value.
+	Rebound     map[string]bool
 	JSONAnswers map[int]bool
 }
 

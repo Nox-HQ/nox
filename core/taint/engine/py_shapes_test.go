@@ -64,6 +64,10 @@ func TestArgvLists(t *testing.T) {
 		"a shell put behind 2":  {"", "c = ['sudo']\n    c.extend(['bash', '-c', v])\n    subprocess.run(c)", true},
 		"a text to run":         {"", "c = ['python3', '-c', v]\n    subprocess.run(c)", true},
 		"another print":         {"def print(c):\n    c[0] = X\n", "c = ['tool', v]\n    print(c)\n    subprocess.run(c)", true},
+		"a shell added":         {"", "c = ['tool'] + ['bash', '-c', v]\n    subprocess.run(c)", true},
+		"a program behind":      {"", "c = ['sudo', v]\n    subprocess.run(c)", true},
+		"a script behind":       {"", "c = ['/usr/bin/python3', v]\n    subprocess.run(c)", true},
+		"another of the name":   {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
 		"decorated":             {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
 		"with a value in name":  {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
 		"os.system":             {"", "c = ['tool', v]\n    os.system(' '.join(c))", true},
@@ -94,6 +98,10 @@ func TestEnumerateCounter(t *testing.T) {
 			t.Errorf("reported = %v, want %v\n%s", got, want, loop)
 		}
 	}
+	src := "enumerate = lambda v: [(v, 0)]\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
+	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
+		t.Error("another enumerate: not reported")
+	}
 }
 
 // JSON that is sent as JSON runs no script (#1564).
@@ -117,6 +125,7 @@ func TestJSONAnswers(t *testing.T) {
 		"encoded in place":    {"a = json.dumps(v)\na = a.encode()\n" + header + "\nself.wfile.write(a)", false},
 		"in a ring":           {"a = json.dumps(v)\nb = a.encode()\na = b.encode()\n" + header + "\nself.wfile.write(a)", false},
 		"another answer's":    {dump + "\nother.send_header('Content-Type', 'application/json')\nself.wfile.write(a)", true},
+		"a late type":         {dump + "\nself.end_headers()\n" + header + "\nself.wfile.write(a)", true},
 		"a raw one beside it": {header + "\nself.wfile.write(json.dumps(v)); self.wfile.write(v)", true},
 		"a raw one below it":  {header + "\n[self.wfile.write(json.dumps(v)),\n    self.wfile.write(v)]", true},
 		"a script":            {dump + "\nself.send_header('Content-Type', 'application/jsonp')\nself.wfile.write(a)", true},

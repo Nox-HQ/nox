@@ -27,10 +27,13 @@ type pyShapes struct {
 	line  func(uint32) int
 }
 
+// writtenList is a list that begins with a text, given to a name or returned.
+var writtenList = regexp.MustCompile(`(?:=|\breturn)\s*\(?\s*\[\s*[rRbBuU]?["']`)
+
 // attachPyShapes records on each unit the lists and the answers it holds.
 func attachPyShapes(units []taint.Unit, content []byte) {
 	text := string(content)
-	if !strings.Contains(text, "subprocess") && !strings.Contains(text, "wfile.write") && !strings.Contains(text, "return [") {
+	if !strings.Contains(text, "subprocess") && !strings.Contains(text, "wfile.write") && !writtenList.MatchString(text) {
 		return
 	}
 	p := sharedTreeParser()
@@ -59,9 +62,23 @@ func attachPyShapes(units []taint.Unit, content []byte) {
 			names[s.str(int32(i))] = append(names[s.str(int32(i))], int32(i))
 		}
 	}
+	rebound := map[string]bool{}
+	for name, uses := range names {
+		called, set := false, false
+		for _, i := range uses {
+			n := s.nodes[i]
+			p := s.kind(n.Parent)
+			called = called || p == "call" && n.Field == "function"
+			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
+		}
+		if called && set {
+			rebound[name] = true
+		}
+	}
 	returns, other := map[string]bool{}, map[string]bool{}
 	for i := range units {
 		u := &units[i]
+		u.Rebound = rebound
 		fn, ok := at[u.Line]
 		if u.FuncName == "" {
 			fn, ok = 0, true
@@ -155,15 +172,23 @@ func (s *pyShapes) argv(i int32) bool {
 	case "parenthesized_expression":
 		return len(s.kids[i]) == 1 && s.argv(s.kids[i][0])
 	case "binary_operator": // ["ls"] + more
-		return s.argv(s.child(i, "left")) && strings.Contains(s.between(i), "+")
+		return s.argv(s.child(i, "left")) && strings.Contains(s.between(i), "+") && s.noShell(i)
 	case "list":
 		if len(s.kids[i]) == 0 {
 			return false
 		}
-		_, ok := s.literal(s.kids[i][0])
-		return ok && s.noShell(i)
+		program, ok := s.literal(s.kids[i][0])
+		return ok && !startsOthers[shellBasename(program)] && s.noShell(i)
 	}
 	return false
+}
+
+// startsOthers are programs whose arguments name another one to start, or a script.
+var startsOthers = map[string]bool{
+	"sudo": true, "doas": true, "su": true, "runuser": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "xargs": true,
+	"time": true, "setsid": true, "stdbuf": true, "strace": true, "watch": true, "chroot": true, "unshare": true, "nsenter": true, "exec": true,
+	"docker": true, "podman": true, "kubectl": true, "npx": true, "bunx": true, "uvx": true, "pipx": true, "uv": true, "poetry": true,
+	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true, "osascript": true, "wine": true,
 }
 
 // runsText are words that make a program, or one it starts in turn, run a text.
@@ -315,6 +340,7 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 		return nil
 	}
 	var headers, writes []int32
+	ended := false
 	raw := map[int]bool{} // lines with a write that is something else
 	for i := fn; int(i) < len(s.nodes) && s.nodes[i].Start < s.nodes[fn].End; i++ {
 		if s.kind(i) != "call" || s.function(i) != fn {
@@ -324,6 +350,8 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 		switch {
 		case strings.HasSuffix(name, ".wfile.write") && len(args) == 1:
 			writes = append(writes, i)
+		case strings.HasSuffix(name, ".end_headers"):
+			ended = true // what is sent after it is no header any more
 		case strings.HasSuffix(name, ".send_header"):
 			if len(args) != 2 {
 				return nil
@@ -336,7 +364,9 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 			if !ok || !fixed || !jsonType.MatchString(value) {
 				return nil
 			}
-			headers = append(headers, i)
+			if !ended {
+				headers = append(headers, i)
+			}
 		}
 	}
 	for _, w := range writes {
@@ -404,7 +434,7 @@ func (s *pyShapes) dumped(i, fn int32, names map[string][]int32, seen map[string
 // holdsArgv reports whether the first argument of a call is a list that begins with the
 // fixed name of a program: a variable that only holds one, or what a function of the
 // project returns.
-func holdsArgv(unit *taint.Unit, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
+func holdsArgv(unit *taint.Unit, st *taint.Statement, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
 	if len(info.PositionalArgs) != 1 || strings.Contains(info.PositionalArgs[0], "*") {
 		return false // the third one can name another program
 	}
@@ -415,16 +445,19 @@ func holdsArgv(unit *taint.Unit, info taint.SinkArgInfo, summaries map[string]*f
 	}
 	arg := strings.TrimSpace(info.PositionalArgs[0])
 	if from, ok := unit.ArgvVars[arg]; ok {
-		return !slices.ContainsFunc(from, func(f string) bool { return !givesArgv(unit, f, summaries) })
+		return !slices.ContainsFunc(from, func(f string) bool {
+			return slices.ContainsFunc(unit.Stmts, func(s taint.Statement) bool {
+				return s.Assigns == arg && slices.Contains(s.Calls, f) && !givesArgv(unit, &s, f, summaries)
+			}) || !slices.ContainsFunc(unit.Stmts, func(s taint.Statement) bool { return s.Assigns == arg && slices.Contains(s.Calls, f) })
+		})
 	}
 	calls, rest := topLevelCallsRest(arg)
-	return len(calls) == 1 && strings.TrimSpace(rest) == "" && givesArgv(unit, calls[0].callee, summaries)
+	return len(calls) == 1 && strings.TrimSpace(rest) == "" && givesArgv(unit, st, calls[0].callee, summaries)
 }
 
-// givesArgv reports whether function returns such a list. A function of another file is
-// known by the name its import gives it, also with the module in front.
-func givesArgv(unit *taint.Unit, function string, summaries map[string]*funcSummary) bool {
-	if hasParam(unit, function) {
+// givesArgv reports whether function, called in st, returns such a list.
+func givesArgv(unit *taint.Unit, st *taint.Statement, function string, summaries map[string]*funcSummary) bool {
+	if hasParam(unit, function) || unit.Rebound[function] {
 		return false
 	}
 	sum := ownFunction("", function, summaries)
@@ -432,9 +465,11 @@ func givesArgv(unit *taint.Unit, function string, summaries map[string]*funcSumm
 	if found && !sum.returnsArgv {
 		return false
 	}
-	for key, sum := range summaries { // in any order: every one it can be has to
-		name, external := strings.CutPrefix(key, externalKey(""))
-		if external && (name == function || strings.HasSuffix(name, "."+function)) {
+	for _, call := range st.Calls { // also under the name its import stands for
+		if call != function && !strings.HasSuffix(call, "."+function) {
+			continue
+		}
+		if sum := summaries[externalKey(call)]; sum != nil {
 			if !sum.returnsArgv {
 				return false
 			}

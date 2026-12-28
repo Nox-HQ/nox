@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,8 @@ import (
 func extractPython(lines []logicalLine) []unitDraft {
 	// Literal-keyed containers become one variable per key; see keyed.go.
 	rewriteKeyedContainers(langPython, lines)
+	// enumerate counts, unless the file has one of its own.
+	counts := !slices.ContainsFunc(lines, func(l logicalLine) bool { return ownEnumerate.MatchString(l.code) })
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
 	scopes := newScopeStack(module)
@@ -78,7 +81,7 @@ func extractPython(lines []logicalLine) []unitDraft {
 		}
 		// `for k, v in items:` binds each target name from the iterated value,
 		// on every iteration the body may run.
-		for _, b := range pyForBindings(ll) {
+		for _, b := range pyForBindings(ll, counts) {
 			if st, ok := recognizeStatement(langPython, b); ok {
 				st.conditional = true
 				st.fieldBinding = true
@@ -330,6 +333,9 @@ func pyConditionalHeader(trimmed string) bool {
 // pyForHeader is a for loop header: the target and the iterated expression.
 var pyForHeader = regexp.MustCompile(`^(\s*(?:async\s+)?for\s+)(.+?)\s+in\s+(.+):\s*$`)
 
+// ownEnumerate gives the name enumerate another meaning.
+var ownEnumerate = regexp.MustCompile(`\benumerate\s*=[^=]|\bdef\s+enumerate\b|\bimport\b.*\benumerate\b`)
+
 // pyCounted is `enumerate(…)` as the whole of what a loop goes through.
 var pyCounted = regexp.MustCompile(`^\s*enumerate\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$`)
 
@@ -337,7 +343,7 @@ var pyCounted = regexp.MustCompile(`^\s*enumerate\s*\([^()]*(?:\([^()]*\)[^()]*)
 // each from the iterated expression: `for k, v in d.items():` binds k and v
 // from d.items(). The lines keep the header's offsets so a call in the
 // expression is read where it was written.
-func pyForBindings(ll logicalLine) []logicalLine {
+func pyForBindings(ll logicalLine, counts bool) []logicalLine {
 	m := pyForHeader.FindStringSubmatchIndex(ll.code)
 	if m == nil {
 		return nil
@@ -355,7 +361,7 @@ func pyForBindings(ll logicalLine) []logicalLine {
 		if !isSimpleIdent(name) {
 			continue
 		}
-		if counted != nil && i == 0 && strings.Contains(targets, ",") && !strings.Contains(t, "*") {
+		if counts && counted != nil && i == 0 && strings.Contains(targets, ",") && !strings.Contains(t, "*") {
 			// `for number, name in enumerate(names)`: the counter is a number.
 			out = append(out, logicalLine{line: ll.line, code: name + " = 0", raw: name + " = 0"})
 			continue

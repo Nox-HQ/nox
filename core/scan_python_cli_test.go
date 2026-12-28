@@ -54,6 +54,8 @@ func TestScan_ArgvFromAnotherFile(t *testing.T) {
 		"a list, one line":          {"def command(v):\n    return ['tool', v]\n", "); subprocess.run(v)\n", 1},
 		"a text":                    {"def command(v):\n    return v\n", ")\n", 1},
 		"a list there, a text here": {"def command(v):\n    return ['tool', v]\n", ")\n\nimport cmds\n\ndef command(v):\n    return v\n", 1},
+		"a list held there":         {"def command(v):\n    c = ['tool', v]\n    return c\n", ")\n", 0},
+		"another module's":          {"def other(v):\n    return ['tool', v]\n\ndef command(v):\n    return ['tool', v]\n", ")\n    cmds.other(1)\n\nimport cmds\nfrom elsewhere import other\n\ndef more():\n    v = request.args.get('v')\n    subprocess.run(other(v))\n", 1},
 		"a list in a shell":         {"def command(v):\n    return ['tool', v]\n", ", shell=True)\n", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
