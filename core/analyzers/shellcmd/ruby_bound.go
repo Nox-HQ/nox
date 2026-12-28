@@ -24,6 +24,7 @@ type rubyFile struct {
 	scope []int32              // of each node
 	sets  map[rubyBlock]uint32 // where a block first sets a variable
 	known map[rubyName]bool
+	texts map[rubyName]bool // the variables that hold an escaped text at times
 }
 
 // rubyBlock is a variable in a block, or outside every block of its scope.
@@ -39,7 +40,7 @@ type rubyName struct {
 }
 
 func readRuby(text string) *rubyFile {
-	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}}
+	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, texts: map[rubyName]bool{}}
 	tree := engine.RubyTree([]byte(text))
 	if tree == nil {
 		return f
@@ -82,6 +83,9 @@ var (
 	// rubyReads are the places in which a name is read, and its value left as it is.
 	rubyReads = words("if", "unless", "elsif", "while", "until", "if_modifier", "unless_modifier", "while_modifier",
 		"until_modifier", "conditional", "case", "when", "parenthesized_statements", "return", "array", "pair", "then", "else", "body_statement", "block_body")
+	// rubyStatements hold statements, whose value goes nowhere.
+	rubyStatements = words("body_statement", "block_body", "then", "else", "elsif", "if", "unless", "case", "when", "while", "until", "do",
+		"begin", "ensure", "rescue", "if_modifier", "unless_modifier", "while_modifier", "until_modifier", "rescue_modifier")
 	// rubyEvals set a variable by a name in a text.
 	rubyEvals = []string{"eval", "instance_eval", "binding", "local_variable_set"}
 )
@@ -96,7 +100,7 @@ func words(all ...string) map[string]bool {
 
 // alwaysConverted reports whether name, in the call at at, only ever holds what a
 // conversion returned.
-func (c code) alwaysConverted(at int, name string) bool {
+func (c code) alwaysConverted(at int, name string) (ok, text bool) {
 	if c.ruby.names == nil { // also after a parse that failed
 		*c.ruby = *readRuby(c.text)
 	}
@@ -105,16 +109,17 @@ func (c code) alwaysConverted(at int, name string) bool {
 	// The use in the call, or the last one before it, says which variable it is.
 	i, exact := slices.BinarySearchFunc(uses, at, func(u int32, at int) int { return cmp.Compare(int(f.nodes[u].Start), at) })
 	if !exact && i == len(uses) {
-		return false
+		return false, false
 	}
 	key := rubyName{f.scope[uses[i]], name}
 	// It has to be set before, in a block around the call: otherwise the name is a method.
 	for block := f.block(uses[i]); ; block = f.block(block) {
-		if from, ok := f.sets[rubyBlock{block, key}]; ok && int(from) < at {
-			return c.onlyConversions(key)
+		if from, set := f.sets[rubyBlock{block, key}]; set && int(from) < at {
+			ok = c.onlyConversions(key)
+			return ok, f.texts[key]
 		}
 		if block <= key.scope {
-			return false
+			return false, false
 		}
 	}
 }
@@ -145,7 +150,7 @@ func (c code) onlyConversions(key rubyName) bool {
 			names, converted := c.unconverted(int(value.Start), int(value.End))
 			ok = value.Kind == "nil" || value.Kind == "integer" || converted && len(names) == 0
 			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !rubyNumber.MatchString(c.mask[value.Start:value.End])
-			changes = changes || f.nodes[f.nodes[p].Parent].Kind == "assignment" // m = n = v
+			changes = changes || !f.isStatement(p, key.scope) // m = (n = v)
 		case kind == "interpolation": // copied
 		case kind == "assignment", rubyReads[kind]:
 			changes = true // a text may be changed under another name
@@ -160,8 +165,18 @@ func (c code) onlyConversions(key rubyName) bool {
 	}
 	// A number can't be changed, only replaced.
 	ok = ok && (!texts || !changes)
-	f.known[key] = ok
+	f.known[key], f.texts[key] = ok, texts
 	return ok
+}
+
+// isStatement reports whether nothing takes the value of i.
+func (f *rubyFile) isStatement(i, scope int32) bool {
+	for p := f.nodes[i].Parent; p != scope && !rubyBlocks[f.nodes[p].Kind]; p = f.nodes[p].Parent {
+		if !rubyStatements[f.nodes[p].Kind] {
+			return false
+		}
+	}
+	return true
 }
 
 // rubyNumber is a conversion that returns a number, and nothing done with it.

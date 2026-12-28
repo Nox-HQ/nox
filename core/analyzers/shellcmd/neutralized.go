@@ -91,7 +91,8 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 	}
 	for _, name := range names {
 		if c.lang == lexctx.LangRuby {
-			if !c.alwaysConverted(at, name) {
+			ok, text := c.alwaysConverted(at, name)
+			if !ok || text && c.quoted(cmdAt, cmdEnd, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`)) {
 				return false
 			}
 			continue
@@ -101,6 +102,45 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 		}
 	}
 	return true
+}
+
+// quoted reports whether something that re finds in the command stands in single quotes of
+// the shell. There an escape protects nothing: a quote in the value ends them.
+func (c code) quoted(from, to int, re *regexp.Regexp) bool {
+	found := re.FindAllStringIndex(c.mask[from:to], -1)
+	if len(found) == 0 {
+		return false
+	}
+	var literal byte // the sign that closes the text of the program
+	in := false
+	for i := from; i < to && len(found) > 0; i++ {
+		b, end := c.text[i], i
+		switch {
+		case literal == 0:
+			if b == '"' || b == '\'' || b == '`' {
+				literal = b
+			}
+		case b == '\\' && i+1 < to:
+			in = in != (c.text[i+1] == '\'')
+			end++
+		case b == '{' && c.mask[i] == '{': // a value filled in
+			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
+				end += closes
+			}
+		case b == literal:
+			literal = 0
+		case b == '\'':
+			in = !in
+		}
+		for len(found) > 0 && from+found[0][1] <= end+1 {
+			if in {
+				return true
+			}
+			found = found[1:]
+		}
+		i = end
+	}
+	return false
 }
 
 // wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran
@@ -115,6 +155,9 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
+	if c.quoted(from, to, escapeRe) || c.shellQuote && c.quoted(from, to, escapePyRe) {
+		return nil, false
+	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
 	rest, numbers, ok := takeOut(numberRe, rest)
 	if !ok {

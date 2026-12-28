@@ -57,6 +57,11 @@ func TestRubyBound(t *testing.T) {
 		"def a(x)\n  " + run + "  n = Integer(x)\nend\n":                                                     true,
 		"n = x\ndef a(x)\n  n = Integer(x)\nend\n" + run:                                                     true,
 		"def a(x)\n  n = Integer(x)\n  system(\"kill #{n} #{x}\")\nend\n":                                    true,
+		"def a(x)\n  m = (n = Shellwords.escape(x))\n  m << x\n  " + run + "end\n":                           true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo '#{n}'\")\nend\n":                             true,
+		"def a(x)\n  n = Integer(x)\n  system(\"echo '#{n}'\")\nend\n":                                       false,
+		"def a(x)\n  n = Shellwords.escape(x)\n  system(\"echo 'a' #{n}\")\nend\n":                           false,
+		"def a(x)\n  n = Shellwords.escape(x) if x\n  " + run + "end\n":                                      false,
 		"def a(x)\n  n = [Integer(x), x]\n  " + run + "end\n":                                                true,
 	} {
 		if got := len(ScanFile("a.rb", lexctx.LangRuby, []byte(src))) > 0; got != reported {
@@ -111,5 +116,24 @@ func TestRubyBoundIsFast(t *testing.T) {
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("took %v", took)
+	}
+}
+
+// An escape protects nothing inside single quotes of the shell.
+func TestEscapeInQuotes(t *testing.T) {
+	for _, c := range []struct {
+		path, src string
+		want      bool
+	}{
+		{"a.rb", "def a(x)\n  system(\"echo '#{Shellwords.escape(x)}'\")\nend\n", true},
+		{"a.py", "def a(x):\n    os.system(f\"echo '{shlex.quote(x)}'\")\n", true},
+		{"a.py", "def a(x):\n    os.system(f\"echo {shlex.quote(x)}\")\n", false},
+		{"a.py", "def a(x):\n    os.system('echo ' + shlex.quote(x))\n", false},
+		{"a.py", "def a(x):\n    os.system(f\"echo '{int(x)}'\")\n", false},
+		{"a.php", "<?php\nfunction a($x) {\n  exec(\"echo '\" . escapeshellarg($x) . \"'\");\n}\n", true},
+	} {
+		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))) > 0; got != c.want {
+			t.Errorf("reported = %v, want %v\n%s", got, c.want, c.src)
+		}
 	}
 }
