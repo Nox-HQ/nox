@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`nox model` leaves out infrastructure in example, demo, documentation and test files** ([#1258](https://github.com/Nox-HQ/nox/issues/1258)). It was counted as part of the system and opened cells in the summary. *What nox cannot see* names the files. The findings themselves stay in the report.
 
 ### Fixed
+- **SQLI-001 reads only the SQL text of a call, not the values bound to it** ([#1562](https://github.com/Nox-HQ/nox/issues/1562)). `execute("… VALUES (?,?)", (f"order_{n}", shop))` and `Query("… LIKE ?", "%"+name+"%")` were reported in every language of the rule.
 
 - **IAC-121, IAC-122 and IAC-124 judge the image, not the whole Dockerfile** ([#1557](https://github.com/Nox-HQ/nox/issues/1557)). Only the last stage, and the stages of the same file it is built `FROM`, become the image. A `HEALTHCHECK`, `USER` or `LABEL` in a build stage alone no longer hides that the image has none, **so new findings can show up**. The rules now point to the last `FROM`, and a change to another stage doesn't change the fingerprint. Existing baseline and VEX entries keep counting. The text of a heredoc is no longer read as instructions.
 - **IAC-406, IAC-407 and IAC-408 need an autoscaler** ([#1552](https://github.com/Nox-HQ/nox/issues/1552)). An OpenAPI schema named `metrics` was taken for the metrics of a Kubernetes `HorizontalPodAutoscaler`.
