@@ -266,8 +266,13 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 		}
 		at := c.nodes[all[i]].Start
 		p, field, whole, read := c.nodes[all[i]].Parent, c.nodes[all[i]].Field, true, all[i]
-		for c.nodes[p].Kind == "member_access_expression" && field == "expression" {
-			p, field, whole, read = c.nodes[p].Parent, c.nodes[p].Field, false, p
+		for {
+			if k := c.nodes[p].Kind; k == "member_access_expression" && field == "expression" {
+				whole, read = false, p
+			} else if k != "parenthesized_expression" { // (u) = v sets it, too
+				break
+			}
+			p, field = c.nodes[p].Parent, c.nodes[p].Field
 		}
 		sets := false
 		own = own || whole && field == "name" && (c.nodes[p].Kind == "parameter" || c.nodes[p].Kind == "variable_declarator")
@@ -282,7 +287,7 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 		case "postfix_unary_expression", "declaration_pattern", "tuple_expression":
 			sets = true
 		case "argument":
-			sets = handedToSet.MatchString(c.str(p))
+			sets = handedToSet.MatchString(c.str(p)) || c.nodes[c.nodes[p].Parent].Kind == "tuple_expression" // (u, v) = (v, u)
 		}
 		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
 			isMember && field != "name" && at < to && strings.HasPrefix(target, c.str(read)+".") && !c.compared(p) { // var other = m, or m.Child

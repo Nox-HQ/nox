@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,5 +157,22 @@ func TestKotlinScopes(t *testing.T) {
 		if _, ok := names.lookup("rest", false); ok != want {
 			t.Errorf("line %d: rest is a client: %v, want %v", line, ok, want)
 		}
+	}
+}
+
+// Another class or method of the file may give the name of an HTTP client to something else.
+func TestJavaClientNameUsedTwice(t *testing.T) {
+	const head = "import org.slf4j.Logger;\nimport org.springframework.web.client.RestTemplate;\n\nclass A {\n  RestTemplate client;\n  String get(String u) { return client.getForObject(\"https://api.example.com/\", String.class); }\n}\n\n"
+	for name, c := range map[string]struct{ src, rule string }{
+		"a logger":  {"class B {\n  Logger client;\n  void f(HttpServletRequest req) {\n    String v = req.getParameter(\"v\");\n    client.info(\"got \" + v);\n  }\n}\n", "TAINT-013"},
+		"a process": {"class B {\n  void f(HttpServletRequest req) throws Exception {\n    String v = req.getParameter(\"v\");\n    ProcessBuilder client = new ProcessBuilder();\n    client.command(\"sh\", \"-c\", v);\n  }\n}\n", "TAINT-002"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, before := range []string{"import org.slf4j.Logger;\n\n", head} {
+				if got := analyzeRuleIDs(t, "A.java", lexctx.LangJava, before+c.src); !slices.Contains(got, c.rule) {
+					t.Errorf("%v, want %s\n%s", got, c.rule, before+c.src)
+				}
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"regexp"
 	"strings"
 
@@ -98,6 +99,9 @@ type aliasTable struct {
 	// file (jvm_scopes.go), and line is the line a chain stands on.
 	scopes map[string][]nameScope
 	line   int
+	// before is what those names stand for where they are no such thing: in another method
+	// than the RestTemplate client, client may be a Logger.
+	before map[string]string
 }
 
 // lookup is the name that head stands for. Where nothing says so, that is what it stands
@@ -105,8 +109,12 @@ type aliasTable struct {
 func (t aliasTable) lookup(head string, field bool) (string, bool) {
 	qualified, ok := t.names[head]
 	if all := t.scopes[head]; ok && len(all) > 0 && t.line > 0 {
-		if s, found := declaredAt(all, t.line, field); found && !s.open {
-			return s.kind, s.kind != ""
+		s, found := declaredAt(all, t.line, field)
+		if found && s.kind != "" {
+			return s.kind, true
+		}
+		if other, had := t.before[head]; had || found && !s.open {
+			return other, had
 		}
 	}
 	return qualified, ok
@@ -145,7 +153,8 @@ func importAliases(lang lexctx.Lang, content []byte) aliasTable {
 	case lexctx.LangJava:
 		// Declared-type receiver bindings only; see receivers.go.
 		names := javaReceiverBindings(content)
-		return aliasTable{names: names, sep: ".", scopes: bindClients(false, content, names)}
+		before := maps.Clone(names)
+		return aliasTable{names: names, sep: ".", scopes: bindClients(false, content, names), before: before}
 	case lexctx.LangKotlin:
 		names := map[string]string{}
 		return aliasTable{names: names, sep: ".", scopes: bindClients(true, content, names)}

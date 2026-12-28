@@ -115,11 +115,28 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 			fixed = fixed && plain && (column[1] == "") == (key[1] == "")
 		default:
 			value := end + strings.IndexByte(r.text[end:], '=') + 1
-			fixed = plain && fixedText.MatchString(r.text[value:]) && (fixed || r.visible(from+m[0], at))
+			fixed = plain && fixedText.MatchString(r.text[value:]) && (fixed || r.visible(from+m[0], at) && r.always(from+m[1]-len(name)))
 		}
 	}
 	return fixed
 }
+
+// always reports that a statement is under no condition written before it without a bracket
+// of its own: if a: b = c, if (a) b = c.
+func (r *rowReader) always(at int) bool {
+	before := strings.TrimRight(r.code[max(0, at-maxStatement):at], " \t")
+	line := before == "" || strings.HasSuffix(before, "\n")
+	switch r.lang {
+	case lexctx.LangPython: // on lines of their own, the indentation tells
+		return line
+	case lexctx.LangRuby, lexctx.LangGo:
+		return line || strings.HasSuffix(before, ";")
+	}
+	before = strings.TrimSpace(before)
+	return !strings.HasSuffix(before, ")") && !endsElse.MatchString(before) && (line || strings.ContainsAny(before[len(before)-1:], ";{}"))
+}
+
+var endsElse = regexp.MustCompile(`\b(?:else|do)$`)
 
 // maxStatement is how much of a statement is read on either side of a column.
 const maxStatement = 400
