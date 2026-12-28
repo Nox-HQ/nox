@@ -243,14 +243,15 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 
 var (
 	neededOutputRe = regexp.MustCompile(`(?i)\bneeds` + memberRe + `\s*(?:\.\s*outputs|\[\s*'outputs'\s*\])` + memberRe + `\s*(==|!=|<|>|&&)?`)
-	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps` + memberRe)
+	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
 )
 
 // memberRe is a member by its written name: .name or ['name'].
 const memberRe = `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
 
-// neededOutputs are the texts of the outputs of other jobs that labels read, and what the
-// steps that make them are given.
+// neededOutputs are the texts of the outputs of other jobs that labels read. What a step
+// does with what it is given nox can't read, so where a step makes the output, every text
+// its job is given counts.
 func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 	var out []string
 	read := map[*yaml.Node]bool{} // each part once
@@ -261,48 +262,16 @@ func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 			}
 			j := wf.jobs[m[1]]
 			made := texts(mappingValue(resolved(mappingValue(j, "outputs")), m[2]), read)
-			out = append(append(out, made...), wf.givenToSteps(j, made, read)...)
-		}
-	}
-	return out
-}
-
-// givenToSteps are the texts of the steps of j whose outputs from reads, of the steps
-// those read in turn, and of the variables they name.
-func (wf dispatchWorkflow) givenToSteps(j *yaml.Node, from []string, read map[*yaml.Node]bool) []string {
-	steps := resolved(mappingValue(j, "steps"))
-	if steps == nil || steps.Kind != yaml.SequenceNode {
-		return nil
-	}
-	byID := map[string]*yaml.Node{}
-	for _, step := range steps.Content {
-		byID[strings.ToLower(scalar(mappingValue(resolved(step), "id")))] = resolved(step)
-	}
-	var out []string
-	for todo := from; len(todo) > 0; {
-		s := todo[0]
-		todo = todo[1:]
-		for _, m := range stepOutputRe.FindAllStringSubmatch(s, -1) {
-			given := texts(byID[strings.ToLower(m[1])], read)
-			todo, out = append(todo, given...), append(out, given...)
-		}
-	}
-	all := strings.Join(out, "\n")
-	for _, env := range []*yaml.Node{resolved(mappingValue(j, "env")), resolved(wf.env)} {
-		if env == nil || env.Kind != yaml.MappingNode {
-			continue
-		}
-		for i := 1; i < len(env.Content) && i < 2*maxVariables; i += 2 {
-			if strings.Contains(all, env.Content[i-1].Value) {
-				out = append(out, texts(env.Content[i], read)...)
+			out = append(out, made...)
+			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
+				out = append(out, texts(mappingValue(j, "steps"), read)...)
+				out = append(out, texts(mappingValue(j, "env"), read)...)
+				out = append(out, texts(wf.env, read)...)
 			}
 		}
 	}
 	return out
 }
-
-// maxVariables bounds the variables looked for in the steps.
-const maxVariables = 100
 
 // matrixValues are the texts that the matrix of j has for the names the labels read.
 func matrixValues(j *yaml.Node, labels []string) []string {

@@ -106,8 +106,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: self-hosted\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
 		{"an input on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ ('large' == inputs.runner) && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
-		{"an input given to another step", "on:\n  workflow_dispatch:\n    inputs:\n      message:\n        type: string\n" + readOnly +
-			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    steps:\n      - id: pick\n        run: x\n      - run: echo ${{ inputs.message }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", false},
+		{"an input given to another step of the job that picks the runner", "on:\n  workflow_dispatch:\n    inputs:\n      message:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    steps:\n      - id: pick\n        run: x\n      - run: echo ${{ inputs.message }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"an input given to the step in a variable of the job", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    env:\n      RUNNER: ${{ inputs.runner }}\n    steps:\n      - id: pick\n        run: echo runner=$RUNNER\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"an input handed on by two steps", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
