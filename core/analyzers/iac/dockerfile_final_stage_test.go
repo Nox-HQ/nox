@@ -45,6 +45,7 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a heredoc that ends in an unusual word", "FROM alpine:3.19 AS base\n" + all + "FROM base\nCOPY <<'END:FILE' /f\nFROM alpine:3.19\nEND:FILE\n", 0},
 		{"an ARG that has the text of another in quotes", "ARG BASE=alpine:3.19\nARG ABOUT=\"build BASE=full\"\nFROM alpine:3.19 AS full\n" + all + "FROM ${BASE}\nRUN true\n", 7},
 		{"an ARG after an escaped quote", "ARG BASE=full\nARG ABOUT=foo\\\" BASE=slim\nFROM alpine:3.19 AS full\n" + all + "FROM alpine:3.19 AS slim\nRUN true\nFROM ${BASE}\nRUN true\n", 9},
+		{"a backslash that escapes nothing", "# escape=`\nARG BASE=full\nARG DIR=C:\\ BASE=slim\nFROM alpine:3.19 AS full\n" + all + "FROM alpine:3.19 AS slim\nRUN true\nFROM ${BASE}\nRUN true\n", 10},
 		{"an escape directive after a plain comment", "# owner=team\n# escape=`\nFROM alpine:3.19 AS \\\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"another character that continues a line", "# escape=`\nFROM alpine:3.19 AS `\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"a comment inside a FROM", "FROM alpine:3.19 AS \\\n# the tools\nbase\n" + all + "FROM base\nRUN true\n", 0},

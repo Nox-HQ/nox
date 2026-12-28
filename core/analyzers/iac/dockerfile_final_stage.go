@@ -93,7 +93,8 @@ func finalImageTexts(content []byte) [][]byte {
 	}
 	final := len(stages) - 1
 	var texts [][]byte
-	for _, chain := range finalStageChains(lines, stages) {
+	args := globalArgs(lines, stages[0].line, escapeOf(string(content)))
+	for _, chain := range finalStageChains(args, stages) {
 		in := make([]bool, len(stages))
 		for _, i := range chain {
 			in[i] = true
@@ -136,8 +137,7 @@ const (
 // as in `FROM base-${TARGETARCH}`, the build decides which stage it is, and
 // every earlier stage whose name fits makes an image of its own. A stage that
 // lacks an instruction is then found also when the others have it.
-func finalStageChains(lines []logicalLine, stages []*dockerStage) [][]int {
-	args := globalArgs(lines, stages[0].line)
+func finalStageChains(args map[string]string, stages []*dockerStage) [][]int {
 	named := map[string][]int{} // the stages of each name, in order
 	for i, s := range stages {
 		if s.alias != "" {
@@ -203,14 +203,14 @@ var (
 )
 
 // quotedFields splits at blanks outside quotes.
-func quotedFields(s string) []string {
+func quotedFields(s, escape string) []string {
 	var quote rune
 	escaped := false
 	return strings.FieldsFunc(s, func(r rune) bool {
 		switch {
 		case escaped:
 			escaped = false
-		case r == '\\' && quote != '\'':
+		case string(r) == escape && quote != '\'':
 			escaped = true
 		case quote != 0:
 			if r == quote {
@@ -227,7 +227,7 @@ func quotedFields(s string) []string {
 
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
 // ones a FROM can use.
-func globalArgs(lines []logicalLine, firstFrom int) map[string]string {
+func globalArgs(lines []logicalLine, firstFrom int, escape string) map[string]string {
 	args := map[string]string{}
 	for _, l := range lines {
 		if l.line >= firstFrom {
@@ -237,7 +237,7 @@ func globalArgs(lines []logicalLine, firstFrom int) map[string]string {
 		if m == nil {
 			continue
 		}
-		for _, f := range quotedFields(m[1]) {
+		for _, f := range quotedFields(m[1], escape) {
 			if name, value, ok := strings.Cut(f, "="); ok {
 				args[name] = expandArgs(strings.Trim(value, `"'`), args)
 			}

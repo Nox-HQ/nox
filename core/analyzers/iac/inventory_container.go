@@ -224,6 +224,14 @@ func (h *heredocLines) end(text string, after int) int {
 // directives may stand before it; after anything else it is a comment.
 var escapeRe = regexp.MustCompile("(?i)^(?:[ \\t]*#[ \\t]*(?:syntax|check)[ \\t]*=[^\\n]*\\n)*[ \\t]*#[ \\t]*escape[ \\t]*=[ \\t]*([`\\\\])[ \\t\\r]*(?:\\n|$)")
 
+// escapeOf is the character that escapes another in the Dockerfile src, and continues a line.
+func escapeOf(src string) string {
+	if m := escapeRe.FindStringSubmatch(src); m != nil {
+		return m[1]
+	}
+	return "\\"
+}
+
 // logicalLines joins backslash continuations and drops comments, blank lines
 // and the text of heredocs, keeping the line each statement starts on.
 func logicalLines(src string) []logicalLine {
@@ -232,10 +240,7 @@ func logicalLines(src string) []logicalLine {
 	start := 0
 	raw := strings.Split(src, "\n")
 	bodies := heredocLines{raw: raw}
-	escape := "\\"
-	if m := escapeRe.FindStringSubmatch(src); m != nil {
-		escape = m[1]
-	}
+	escape := escapeOf(src)
 	for i := 0; i < len(raw); i++ {
 		trimmed := strings.TrimSpace(raw[i])
 		if strings.HasPrefix(trimmed, "#") || trimmed == "" && buf.Len() == 0 { // a comment doesn't end an instruction
