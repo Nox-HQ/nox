@@ -27,8 +27,6 @@ var (
 	apkSpec = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._+-]*?)(>=|=|>|~=|=~|~)([0-9][A-Za-z0-9._-]*)$`)
 	// apkName is the name a package is asked for by, whatever follows it.
 	apkName = regexp.MustCompile(`^[A-Za-z0-9.][A-Za-z0-9._+:-]*`)
-	// Options with which apk leaves the image as it is.
-	apkElsewhere = map[string]bool{"-s": true, "--simulate": true, "-p": true, "--root": true}
 	// Options that change nothing about which version is installed, or that apk fails.
 	apkOptions = map[string]bool{
 		"--no-cache": true, "-U": true, "--update-cache": true, "--update": true, "-u": true, "--upgrade": true,
@@ -77,7 +75,7 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 			}
 		default:
 			known = false // --root, --simulate, --force-broken-world, and any other
-			changes = changes && !apkElsewhere[name]
+			changes = changes && a != "--simulate" && a != "-s"
 		}
 	}
 	blind := func() {

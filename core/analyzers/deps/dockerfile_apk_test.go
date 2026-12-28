@@ -124,6 +124,7 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN v=add; apk \"$v\" ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                           all,
 		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'busybox=1.38.0-r9'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": all,
 		"RUN apk add --simulate ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                          second,
+		"RUN apk add --root / ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                            all,
 		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                       all,
 		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                     all,
 		"RUN S=client; apk add ssl_${S}\nRUN apk add 'busybox>=1.38.0-r13'":                                                             all,
