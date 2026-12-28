@@ -217,7 +217,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: any place it can take the label from counts.
 		read := map[*yaml.Node]bool{}
-		names := inputsHandedOn(append(slices.Clone(labels), matrixValues(j, labels)...))
+		names := handedOn(inputNameRe, append(slices.Clone(labels), matrixValues(j, labels)...))
 		labels = append(labels, texts(mappingValue(j, "strategy"), read)...)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			for i := 1; i < len(inputs.Content); i += 2 {
@@ -237,9 +237,6 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	return ""
 }
 
-// matrixRe is a value of the job's matrix, by its name.
-var matrixRe = regexp.MustCompile(`(?i)\bmatrix\b(?:\s*\.\s*([\w-]+))?`)
-
 // matrixValues are the texts that the matrix of j has for the names the labels read.
 func matrixValues(j *yaml.Node, labels []string) []string {
 	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
@@ -248,17 +245,17 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 	}
 	var out []string
 	read := map[*yaml.Node]bool{} // each part once, however often it is named
-	names := map[string]bool{}
-	for _, label := range labels {
-		for _, m := range matrixRe.FindAllStringSubmatch(label, -1) {
-			names[m[1]] = true
-		}
+	names := handedOn(matrixRe, labels)
+	if len(names) == 0 {
+		return nil
 	}
-	for name := range names {
-		if name == "" || matrix.Kind != yaml.MappingNode {
-			return texts(matrix, map[*yaml.Node]bool{})
+	if matrix.Kind != yaml.MappingNode {
+		return texts(matrix, read)
+	}
+	for i := 1; i < len(matrix.Content); i += 2 {
+		if names[strings.ToLower(matrix.Content[i-1].Value)] {
+			out = append(out, texts(matrix.Content[i], read)...)
 		}
-		out = append(out, texts(mappingValue(matrix, name), read)...)
 	}
 	include := resolved(mappingValue(matrix, "include"))
 	if include == nil || include.Kind != yaml.SequenceNode {
@@ -269,7 +266,7 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 			continue
 		}
 		for i := 1; i < len(entry.Content); i += 2 {
-			if names[entry.Content[i-1].Value] {
+			if names[strings.ToLower(entry.Content[i-1].Value)] {
 				out = append(out, texts(entry.Content[i], read)...)
 			}
 		}
@@ -277,16 +274,23 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 	return out
 }
 
-// handedOnRe is an input that an expression can end in the text of. One that is only
-// compared (inputs.size == 'large' && …) chooses and is no value itself.
-var handedOnRe = regexp.MustCompile(`(?i)\binputs\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?\s*(?:\|\||[),\]]|$)`)
+// An input, or a value of the matrix, that an expression can end in the text of. One that
+// is only compared (inputs.size == 'large' && …) chooses and is no value itself.
+var (
+	inputNameRe = handedOnRe("inputs")
+	matrixRe    = handedOnRe("matrix")
+)
 
-// inputsHandedOn are the names of those inputs in texts, in lower case.
-func inputsHandedOn(texts []string) map[string]bool {
+func handedOnRe(context string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)`)
+}
+
+// handedOn are the names that re finds in the expressions of texts, in lower case.
+func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
 	names := map[string]bool{}
 	for _, s := range texts {
 		for _, e := range expressions(s) {
-			for _, m := range handedOnRe.FindAllStringSubmatch(e, -1) {
+			for _, m := range re.FindAllStringSubmatch(e, -1) {
 				names[strings.ToLower(m[1])] = true
 			}
 		}

@@ -43,6 +43,8 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"the name of an argument on its own line", fn("()", "CTX    configure(\n        url=\"https://127.0.0.1\"\n    )\n    urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"another address after a line that goes on", fn("(u)", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n    x = 1 + \\\n2\n    urllib.request.urlopen(u, context=ctx)\n"), 2},
 		{"an address a pattern sets", fn("(r)", "CTX    url = \"https://127.0.0.1\"\n    match r:\n        case Request(url):\n            pass\n    urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"a case that has nothing to do with it", fn("(r)", "CTX    url = \"https://127.0.0.1\"\n    match r:\n        case 200:\n            pass\n    urllib.request.urlopen(url, context=ctx)\n"), 0},
+		{"a setting from a call with a named argument", fn("()", "    ctx = ssl.create_default_context()\n    ctx.minimum_version = pick(strict=True)\n    ctx.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 0},
 		{"a setting shared with another context", fn("()", "    ctx = ssl.create_default_context()\n    ctx.verify_mode = remote.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},

@@ -64,6 +64,10 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        runner: ['${{ inputs.runner }}']\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: x\n", true},
 		{"an input that names the runner of one entry", "on:\n  workflow_dispatch:\n    inputs:\n      Runner:\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        include:\n          - os: ${{ inputs.runner }}\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
+		{"an input that the matrix only compares", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        mode: ['${{ inputs.mode }}']\n    runs-on: ${{ matrix.mode == 'large' && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"an input that names the runner, with a fallback", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +

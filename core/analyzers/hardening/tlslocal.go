@@ -131,8 +131,13 @@ func (fn pyFunction) hasInner() bool {
 // isParameter reports whether at stands in the head of fn: the name is then what a
 // caller hands over.
 func (fn pyFunction) isParameter(at int) bool {
+	return at <= fn.headEnd(fn.start)
+}
+
+// headEnd is the colon that ends the head which begins at from: that of a def or a case.
+func (fn pyFunction) headEnd(from int) int {
 	depth := 0
-	for i := fn.start; i < at; i++ {
+	for i := from; i < fn.end; i++ {
 		if lexctx.KindAt(fn.regions, i) != lexctx.KindCode {
 			continue
 		}
@@ -143,11 +148,11 @@ func (fn pyFunction) isParameter(at int) bool {
 			depth--
 		case ':':
 			if depth == 0 {
-				return false
+				return i
 			}
 		}
 	}
-	return true
+	return fn.end
 }
 
 // isOneCall reports whether the value set after the `=` behind at is one call and
@@ -161,8 +166,26 @@ func (fn pyFunction) isOneCall(at int) bool {
 // isOneTarget reports whether the assignment to the name at at sets nothing else:
 // `ctx.verify_mode = other.verify_mode = x` does.
 func (fn pyFunction) isOneTarget(at int) bool {
-	value := at + strings.IndexByte(fn.code[at:], '=') + 1
-	return !strings.Contains(fn.code[value:fn.expressionEnd(value, false)], "=")
+	from := at + strings.IndexByte(fn.code[at:], '=') + 1
+	end := fn.expressionEnd(from, false)
+	depth := 0
+	for i := from; i < end; i++ {
+		if lexctx.KindAt(fn.regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch fn.code[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '=':
+			compares := i+1 < end && fn.code[i+1] == '=' || strings.IndexByte("=!<>", fn.code[i-1]) >= 0
+			if depth == 0 && !compares {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // callsLoopback reports whether the call whose argument stands at `at` is
@@ -276,8 +299,11 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			return false
 		}
 	}
-	if pyCaseRe.MatchString(fn.code[fn.start:fn.end]) {
-		return false // a pattern sets the names in it
+	for _, m := range pyCaseRe.FindAllStringIndex(fn.code[fn.start:fn.end], -1) {
+		pattern := fn.code[fn.start+m[1] : fn.headEnd(fn.start+m[1])]
+		if regexp.MustCompile(`\b` + expr + `\b`).MatchString(pattern) {
+			return false // a pattern sets the names in it
+		}
 	}
 	if regexp.MustCompile(`\bfor\b[^:\n]*\b` + expr + `\b[^:\n]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
 		return false // a loop sets it
