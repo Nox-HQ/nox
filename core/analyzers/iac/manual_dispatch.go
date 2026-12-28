@@ -82,7 +82,9 @@ type dispatchWorkflow struct {
 	selfHosted  bool                // the file mentions such a runner somewhere
 	jobsOpen    bool                // see jobsCanOpen
 	secretFree  map[*yaml.Node]bool // read already, and names no secret
-	given       map[string]bool     // the inputs that always have a written value, see isGiven
+	// By their names in lower case, as GitHub compares them.
+	given        map[string]bool // the inputs that always have a written value, see isGiven
+	environments map[string]bool // those of type environment
 }
 
 // readDispatchWorkflow parses content; ok is false when it is not one YAML
@@ -122,7 +124,7 @@ func readDispatchWorkflow(content []byte) (dispatchWorkflow, bool) {
 	if wf.isTooLarge() {
 		return dispatchWorkflow{}, false
 	}
-	wf.given = givenInputs(wf.inputs)
+	wf.given, wf.environments = givenInputs(wf.inputs)
 	wf.jobsOpen = wf.jobsCanOpen()
 	return wf, true
 }
@@ -266,7 +268,7 @@ func (wf dispatchWorkflow) handsOnUnwritten(e string) bool {
 // environments.
 func (wf dispatchWorkflow) namesEnvironment(e string) bool {
 	return slices.ContainsFunc(inputValueRe.FindAllStringSubmatch(comparisonRe.ReplaceAllString(e, ""), -1), func(m []string) bool {
-		return scalar(mappingValue(resolved(mappingValue(wf.inputs, m[1])), "type")) == "environment"
+		return wf.environments[strings.ToLower(m[1])]
 	})
 }
 
@@ -274,10 +276,10 @@ func (wf dispatchWorkflow) namesEnvironment(e string) bool {
 // file or an environment of the repository.
 func (wf dispatchWorkflow) isGiven(name string) bool { return wf.given[strings.ToLower(name)] }
 
-func givenInputs(inputs *yaml.Node) map[string]bool {
-	given := map[string]bool{}
+func givenInputs(inputs *yaml.Node) (given, environments map[string]bool) {
+	given, environments = map[string]bool{}, map[string]bool{}
 	if inputs == nil || inputs.Kind != yaml.MappingNode {
-		return given
+		return given, environments
 	}
 	for i := 1; i < len(inputs.Content); i += 2 {
 		input := resolved(inputs.Content[i])
@@ -286,10 +288,11 @@ func givenInputs(inputs *yaml.Node) map[string]bool {
 		case "choice":
 			given[name] = allNamed(scalars(mappingValue(input, "options")))
 		case "environment":
+			environments[name] = true
 			given[name] = scalar(mappingValue(input, "required")) == "true"
 		}
 	}
-	return given
+	return given, environments
 }
 
 const (
