@@ -173,7 +173,18 @@ func TestManyOptions(t *testing.T) {
 			})
 		})
 	}
-	src := strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 1500)
+	// Past the limit nothing more is looked at, whoever sets the options.
+	src := "let options = { shell: true };\nfunction f(x) {\n" + strings.Repeat("spawn('ls ' + x, [], options);\n", 10) + strings.Repeat("options.shell = false;\n", 100) + "}\n"
+	o := newOptionNames("a.js", lexctx.LangJavaScript, src)
+	o.lookup("options", strings.Index(src, "spawn"))
+	o.left = 10
+	for range 5 {
+		o.lookup("options", strings.Index(src, "spawn"))
+	}
+	if o.left < -20 {
+		t.Errorf("%d steps past the limit", -o.left)
+	}
+	src = strings.Repeat("opts = {'shell': True}\nsubprocess.run('ls ' + x, **opts)\n", 1500)
 	if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))); got != 1500 {
 		t.Errorf("%d findings, want 1500", got)
 	}

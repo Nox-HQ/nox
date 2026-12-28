@@ -227,12 +227,15 @@ func (o *optionNames) valueIn(fn int32, name string, at uint32) (value int32, fo
 	first, _ := slices.BinarySearchFunc(s.set, at, func(n nameSet, at uint32) int { return cmp.Compare(o.nodes[n.use].Start, at) })
 	if fn != inner {
 		for _, n := range s.set[first:] {
+			o.left--
+			if o.left < 0 {
+				return -1, true
+			}
 			// options.shell = false behind the call: the name may belong to a function between.
 			if o.uses[n.use] != useDeclares && o.function(n.use) == inner {
-				o.left--
 				continue
 			}
-			if o.left < 0 || counts(n.use) {
+			if counts(n.use) {
 				return -1, true // it may be set again before the function runs
 			}
 		}
