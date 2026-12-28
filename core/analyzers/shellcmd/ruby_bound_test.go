@@ -1,0 +1,110 @@
+package shellcmd
+
+import (
+	"fmt"
+	"math/rand"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nox-hq/nox/core/lexctx"
+)
+
+// A value counts as converted if the method never gives its name another one (#1422).
+func TestRubyBound(t *testing.T) {
+	const run = "system(\"kill #{n}\")\n"
+	for src, reported := range map[string]bool{
+		"def a(x)\n  n = Integer(x)\n  " + run + "end\n":                                                     false,
+		"def a(x)\n  n = x.to_i\n  if n > 1 && ok(n)\n    " + run + "  end\nend\n":                           false,
+		"def a(x)\n  n = nil\n  n = Integer(x) if x\n  " + run + "end\n":                                     false,
+		"def a(x)\n  n = Integer(x)\n  hs.each do |h|\n    " + run + "    n = h.to_i\n  end\nend\n":          false,
+		"def a(x)\n  n = Integer(x)\n  begin\n    " + run + "  rescue E\n    n = 1\n    retry\n  end\nend\n": false,
+		"def a(x)\n  hs.each do |h|\n    n = Integer(h)\n    " + run + "  end\nend\n":                        false,
+		"def b(n)\n  log(n)\nend\n\ndef a(x)\n  n = Integer(x)\n  " + run + "end\n":                          false,
+		"def a(x)\n  n = Shellwords.escape(x)\n  " + run + "end\n":                                           false,
+		"def a(x)\n  n = Integer(x)\n  m = Integer(y)\n  system(\"kill #{n} #{m}\")\nend\n":                  false,
+
+		"def a(n)\n  " + run + "end\n":                                                                       true,
+		"def a(n)\n  n = Integer(n)\n  " + run + "end\n":                                                     true,
+		"def a(x)\n  n = x\n  " + run + "end\n":                                                              true,
+		"def a(x)\n  n = Integer(x)\n  n = x if y\n  " + run + "end\n":                                       true,
+		"def a(x)\n  n = Integer(x)\n  hs.each do |h|\n    " + run + "    n = h\n  end\nend\n":               true,
+		"def a(x)\n  n = Integer(x)\n  begin\n    " + run + "  rescue E\n    n = x\n    retry\n  end\nend\n": true,
+		"def a(x)\n  n = Integer(x)\n  hs.each { |n| " + strings.TrimSpace(run) + " }\nend\n":                true,
+		"def a(x)\n  n = Integer(x)\n  n += x\n  " + run + "end\n":                                           true,
+		"def a(x)\n  n = Integer(x)\n  n, m = x\n  " + run + "end\n":                                         true,
+		"def a(x)\n  n = Integer(x)\n  n ||= x\n  " + run + "end\n":                                          true,
+		"def a(x)\n  n = Integer(x)\n  for n in x\n    " + run + "  end\nend\n":                              true,
+		"def a(x)\n  n = Integer(x)\n  begin\n    b\n  rescue E => n\n    " + run + "  end\nend\n":           true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  n << x\n  " + run + "end\n":                                 true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  n.concat(x)\n  " + run + "end\n":                            true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  change(n)\n  " + run + "end\n":                              true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  m = n\n  m << x\n  " + run + "end\n":                        true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  [n].each { |m| m << x }\n  " + run + "end\n":                true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  change(n:)\n  " + run + "end\n":                             true,
+		"def a(x)\n  n = Integer(x)\n  case x\n  in {n:}\n    " + run + "  end\nend\n":                       true,
+		"def a(x)\n  n = Integer(x)\n  /(?<n>.*)/ =~ x\n  " + run + "end\n":                                  true,
+		"def a(x)\n  n = Shellwords.escape(x)\n  m = \"a #{n}\"\n  m << x\n  " + run + "end\n":               false,
+		"def a(x)\n  n = Integer(x)\n  m = n\n  use(m, n:)\n  " + run + "end\n":                              false,
+		"def a(x)\n  n = Integer(x)\n  eval(x)\n  " + run + "end\n":                                          true,
+		"def a(x)\n  n = Integer(x)\nend\n\ndef n\n  x\nend\n\n" + run:                                       true,
+		"def a(x)\n  hs.each do |h|\n    n = Integer(h)\n  end\n  " + run + "end\n":                          true,
+		"def a(x)\n  " + run + "  n = Integer(x)\nend\n":                                                     true,
+		"n = x\ndef a(x)\n  n = Integer(x)\nend\n" + run:                                                     true,
+		"def a(x)\n  n = Integer(x)\n  system(\"kill #{n} #{x}\")\nend\n":                                    true,
+		"def a(x)\n  n = [Integer(x), x]\n  " + run + "end\n":                                                true,
+	} {
+		if got := len(ScanFile("a.rb", lexctx.LangRuby, []byte(src))) > 0; got != reported {
+			t.Errorf("reported = %v, want %v\n%s", got, reported, src)
+		}
+	}
+}
+
+// Whatever a method does around it, one binding to a raw value is reported, and none is not.
+func TestRubyBoundRandom(t *testing.T) {
+	r := rand.New(rand.NewSource(1422))
+	blocks := []string{"if x", "unless x", "while x", "hs.each do |h|", "loop do", "begin", "case x\nwhen 1"}
+	for i := range 3000 {
+		var out strings.Builder
+		raw, open := false, 0
+		value := func() string {
+			if r.Intn(8) == 0 {
+				raw = true
+				return []string{"x", "params[:n]", "h.to_s", "read(x)"}[r.Intn(4)]
+			}
+			return []string{"Integer(x)", "x.to_i", "1", "nil", "params[:n].to_i"}[r.Intn(5)]
+		}
+		fmt.Fprintf(&out, "def a(x, hs)\nn = %s\n", value())
+		for range 1 + r.Intn(6) {
+			switch k := r.Intn(4); {
+			case k == 0 && open > 0:
+				out.WriteString("end\n")
+				open--
+			case k < 2:
+				out.WriteString(blocks[r.Intn(len(blocks))] + "\n")
+				open++
+			default:
+				fmt.Fprintf(&out, "n = %s\n", value())
+			}
+		}
+		out.WriteString("system(\"kill #{n}\")\n")
+		if r.Intn(2) == 0 {
+			fmt.Fprintf(&out, "n = %s\n", value())
+		}
+		out.WriteString(strings.Repeat("end\n", open+1))
+		if got := len(ScanFile("a.rb", lexctx.LangRuby, []byte(out.String()))) > 0; got != raw {
+			t.Fatalf("%d: reported = %v, want %v\n%s", i, got, raw, out.String())
+		}
+	}
+}
+
+func TestRubyBoundIsFast(t *testing.T) {
+	src := "def a(x)\n  n = Integer(x)\n" + strings.Repeat("  system(\"kill #{n}\")\n", 5000) + "end\n"
+	start := time.Now()
+	if got := ScanFile("a.rb", lexctx.LangRuby, []byte(src)); len(got) > 0 {
+		t.Error("reported")
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
+	}
+}

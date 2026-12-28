@@ -62,11 +62,12 @@ type code struct {
 	lang       lexctx.Lang
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
+	ruby       *rubyFile                 // filled when it is asked for
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
-	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
+	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}, ruby: &rubyFile{}}
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
 }
