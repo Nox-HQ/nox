@@ -49,7 +49,7 @@ var (
 	// measuresRe is what stands before a value that is only measured or tested.
 	measuresRe = regexp.MustCompile(`(?:\b(?:len|bool|type|id|hash|count|isinstance)\(\s*|\b(?:if|not)\s+|!)(?:[\w.]|\[[\w."']*\])*(?:(?:\[|\.get\()\s*["'])?$`)
 	// measuredRe is the same behind it: prompt.length, data["prompt"].length, key is not None.
-	measuredRe = regexp.MustCompile(`^["'\])]*\s*(?:\.(?:length|size|count)\b|is\s+(?:not\s+)?None\b|[!=]==?\s)`)
+	measuredRe = regexp.MustCompile(`^["'\])]*\s*(?:\.(?:length|size|count)\b|is\s+(?:not\s+)?None\b|[!=]==?)`)
 	// keyReadRe is a key read from what the name holds: .get("model"), ["model"].
 	keyReadRe = regexp.MustCompile(`^(?:\(|\[)\s*["']([\w-]+)["']`)
 )

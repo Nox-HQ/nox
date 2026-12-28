@@ -31,9 +31,9 @@ var (
 	// agentWordRe is what a file says that has to do with a model: general words, for no
 	// list of products is ever complete. One too many only keeps a finding.
 	agentWordRe = regexp.MustCompile(`(?i)agent|model|llm|gpt|llama|prompt|completion|assistant|chat|claude|gemini|openai|anthropic|mistral|bedrock|langchain|langgraph|crewai|autogen|` +
-		`semantic_kernel|dspy|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
+		`semantic_kernel|dspy|mcp|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|["'](?:function|parameters)\\?["']\s*:`)
 	// userAgentRe is the HTTP header, no agent.
-	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]?agent`)
+	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]agent`)
 	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
 )
 
@@ -48,7 +48,7 @@ func fileNamesAgent(path string, content []byte) bool {
 func notAShellToolList(regions func() []lexctx.Region, content []byte, f *findings.Finding, namesAgent func() bool) string {
 	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
 	list, ok := listAfter(regions, content, start)
-	if !ok {
+	if !ok || len(bytes.TrimSpace(list)) == 0 { // the brackets of a type, written in a way nox doesn't read
 		return ""
 	}
 	if !shellWordRe.Match(list) {
