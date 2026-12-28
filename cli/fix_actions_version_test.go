@@ -2,8 +2,11 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/internal/testlink"
 )
 
 // The version input of nox's own action goes with its pin; that of another one is named
@@ -21,20 +24,23 @@ func TestRunActionsFix_VersionInput(t *testing.T) {
 		body, want, says string // want is "" for: as it was
 		applied          int
 	}{
-		"both together":        {step("nox-hq/nox", older, "v1.70.0", "version: '1.70.0'"), step("nox-hq/nox", newer, "v1.75.2", "version: '1.75.2'"), "plan: nox-hq/nox version: 1.70.0 -> 1.75.2", 1},
-		"with a v":             {step("nox-hq/nox", older, "v1.70.0", "version: v1.70.0 # pinned"), step("nox-hq/nox", newer, "v1.75.2", "version: v1.75.2 # pinned"), "", 1},
-		"in one line":          {"steps:\n  - uses: nox-hq/nox@" + older + " # v1.70.0\n    with: {path: ü, version: \"1.70.0\"}\n", "steps:\n  - uses: nox-hq/nox@" + newer + " # v1.75.2\n    with: {path: ü, version: \"1.75.2\"}\n", "", 1},
-		"before the pin":       {"steps:\n  - with:\n      version: 1.70.0\n    uses: nox-hq/nox@" + older + " # v1.70.0\n", "steps:\n  - with:\n      version: 1.75.2\n    uses: nox-hq/nox@" + newer + " # v1.75.2\n", "", 1},
-		"the remediation":      {step("nox-hq/nox/actions/remediate", older, "v1.70.0", "version: 1.70.0"), step("nox-hq/nox/actions/remediate", newer, "v1.75.2", "version: 1.75.2"), "", 1},
-		"left behind before":   {step("nox-hq/nox", newer, "v1.75.2", "version: '1.70.0'"), step("nox-hq/nox", newer, "v1.75.2", "version: '1.75.2'"), "plan: nox-hq/nox version: 1.70.0 -> 1.75.2", 1},
-		"the latest":           {step("nox-hq/nox", older, "v1.70.0", "version: latest"), step("nox-hq/nox", newer, "v1.75.2", "version: latest"), "", 1},
-		"an expression":        {step("nox-hq/nox", older, "v1.70.0", "version: ${{ env.NOX }}"), step("nox-hq/nox", newer, "v1.75.2", "version: ${{ env.NOX }}"), "", 1},
-		"a newer one":          {step("nox-hq/nox", newer, "v1.75.2", "version: 1.76.0"), "", "", 0},
-		"the same":             {step("nox-hq/nox", newer, "v1.75.2", "version: 1.75.2"), "", "", 0},
-		"another one's":        {step("o/tool", older, "v2.3.0", "tool-version: v2.3.0"), step("o/tool", newer, "v2.4.0", "tool-version: v2.3.0"), "note: o/tool goes to v2.4.0, but its input tool-version stays at v2.3.0", 1},
-		"another one, current": {step("o/tool", newer, "v2.4.0", "version: v2.3.0"), "", "", 0},
-		"what a setup is for":  {step("o/setup-tool", older, "v2.3.0", "tool-version: 1.27.3"), step("o/setup-tool", newer, "v2.4.0", "tool-version: 1.27.3"), "", 1},
-		"another step's":       {"steps:\n  - uses: nox-hq/nox@" + older + " # v1.70.0\n  - uses: x/y@main\n    with:\n      version: 1.70.0\n", "steps:\n  - uses: nox-hq/nox@" + newer + " # v1.75.2\n  - uses: x/y@main\n    with:\n      version: 1.70.0\n", "", 1},
+		"both together":         {step("nox-hq/nox", older, "v1.70.0", "version: '1.70.0'"), step("nox-hq/nox", newer, "v1.75.2", "version: '1.75.2'"), "plan: nox-hq/nox version: 1.70.0 -> 1.75.2", 1},
+		"with a v":              {step("nox-hq/nox", older, "v1.70.0", "version: v1.70.0 # pinned"), step("nox-hq/nox", newer, "v1.75.2", "version: v1.75.2 # pinned"), "", 1},
+		"in one line":           {"steps:\n  - uses: nox-hq/nox@" + older + " # v1.70.0\n    with: {path: ü, version: \"1.70.0\"}\n", "steps:\n  - uses: nox-hq/nox@" + newer + " # v1.75.2\n    with: {path: ü, version: \"1.75.2\"}\n", "", 1},
+		"before the pin":        {"steps:\n  - with:\n      version: 1.70.0\n    uses: nox-hq/nox@" + older + " # v1.70.0\n", "steps:\n  - with:\n      version: 1.75.2\n    uses: nox-hq/nox@" + newer + " # v1.75.2\n", "", 1},
+		"the remediation":       {step("nox-hq/nox/actions/remediate", older, "v1.70.0", "version: 1.70.0"), step("nox-hq/nox/actions/remediate", newer, "v1.75.2", "version: 1.75.2"), "", 1},
+		"left behind before":    {step("nox-hq/nox", newer, "v1.75.2", "version: '1.70.0'"), step("nox-hq/nox", newer, "v1.75.2", "version: '1.75.2'"), "plan: nox-hq/nox version: 1.70.0 -> 1.75.2", 1},
+		"behind another commit": {step("nox-hq/nox", older, "v9.0.0", "version: 1.70.0"), "", "", 0},
+		"with an anchor":        {step("nox-hq/nox", older, "v1.70.0", "version: &nox 1.70.0"), step("nox-hq/nox", newer, "v1.75.2", "version: &nox 1.70.0"), "note: nox-hq/nox goes to v1.75.2, but its input version stays at 1.70.0", 1},
+		"with a type":           {step("nox-hq/nox", older, "v1.70.0", "version: !!str 1.70.0"), step("nox-hq/nox", newer, "v1.75.2", "version: !!str 1.70.0"), "note:", 1},
+		"the latest":            {step("nox-hq/nox", older, "v1.70.0", "version: latest"), step("nox-hq/nox", newer, "v1.75.2", "version: latest"), "", 1},
+		"an expression":         {step("nox-hq/nox", older, "v1.70.0", "version: ${{ env.NOX }}"), step("nox-hq/nox", newer, "v1.75.2", "version: ${{ env.NOX }}"), "", 1},
+		"a newer one":           {step("nox-hq/nox", newer, "v1.75.2", "version: 1.76.0"), "", "", 0},
+		"the same":              {step("nox-hq/nox", newer, "v1.75.2", "version: 1.75.2"), "", "", 0},
+		"another one's":         {step("o/tool", older, "v2.3.0", "tool-version: v2.3.0"), step("o/tool", newer, "v2.4.0", "tool-version: v2.3.0"), "note: o/tool goes to v2.4.0, but its input tool-version stays at v2.3.0", 1},
+		"another one, current":  {step("o/tool", newer, "v2.4.0", "version: v2.3.0"), "", "", 0},
+		"what a setup is for":   {step("o/setup-tool", older, "v2.3.0", "tool-version: 1.27.3"), step("o/setup-tool", newer, "v2.4.0", "tool-version: 1.27.3"), "", 1},
+		"another step's":        {"steps:\n  - uses: nox-hq/nox@" + older + " # v1.70.0\n  - uses: x/y@main\n    with:\n      version: 1.70.0\n", "steps:\n  - uses: nox-hq/nox@" + newer + " # v1.75.2\n  - uses: x/y@main\n    with:\n      version: 1.70.0\n", "", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -59,5 +65,27 @@ func TestRunActionsFix_VersionInput(t *testing.T) {
 				t.Errorf("want %q in:\n%s", tc.says, said)
 			}
 		})
+	}
+}
+
+// What a link leads to outside the repository is not part of it.
+func TestRunActionsFix_LinkedFiles(t *testing.T) {
+	const pinned = "steps:\n  - uses: nox-hq/nox@v1.70.0\n    with:\n      version: 1.70.0\n"
+	res := fakeResolver{"nox-hq/nox": {"v1.75.2", strings.Repeat("b", 40)}}
+	root, outside := t.TempDir(), t.TempDir()
+	writeWFPin(t, root, "own.yml", pinned)
+	other := filepath.Join(outside, "other.yml")
+	if err := os.WriteFile(other, []byte(pinned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testlink.Symlink(t, other, filepath.Join(root, ".github", "workflows", "linked.yml"))
+	testlink.Symlink(t, outside, filepath.Join(root, ".github", "actions"))
+	captureStdout(t, func() {
+		if applied, _, failed := runActionsFix(root, false, false, res); applied != 1 || failed != 0 {
+			t.Errorf("applied %d, failed %d; want its own one", applied, failed)
+		}
+	})
+	if got, _ := os.ReadFile(other); string(got) != pinned {
+		t.Errorf("a file outside was changed:\n%s", got)
 	}
 }

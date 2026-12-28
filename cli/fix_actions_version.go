@@ -16,6 +16,7 @@ type versionInput struct {
 	name, value string
 	line, col   int // of the value: the line from 0, the column in characters
 	quoted      bool
+	fixed       bool // nox can't give it another value: it has an anchor, or a type, before it
 }
 
 // ownActions are nox's own ones, whose version input is the release their pin is one of.
@@ -34,6 +35,7 @@ func versionInputs(data []byte) map[int][]versionInput {
 	if yaml.Unmarshal(data, &doc) != nil {
 		return nil
 	}
+	lines := strings.Split(string(data), "\n")
 	out := map[int][]versionInput{}
 	var walk func(n *yaml.Node)
 	walk = func(n *yaml.Node) {
@@ -48,7 +50,7 @@ func versionInputs(data []byte) map[int][]versionInput {
 				}
 			}
 			if uses != nil && with != nil && with.Kind == yaml.MappingNode {
-				out[uses.Line-1] = versionsOf(uses.Value, with)
+				out[uses.Line-1] = versionsOf(uses.Value, with, lines)
 			}
 		}
 		for _, c := range n.Content { // an alias is not followed: what it stands for is walked where it is
@@ -59,7 +61,7 @@ func versionInputs(data []byte) map[int][]versionInput {
 	return out
 }
 
-func versionsOf(uses string, with *yaml.Node) []versionInput {
+func versionsOf(uses string, with *yaml.Node, lines []string) []versionInput {
 	var out []versionInput
 	for i := 0; i+1 < len(with.Content); i += 2 {
 		name, v := with.Content[i].Value, with.Content[i+1]
@@ -70,7 +72,10 @@ func versionsOf(uses string, with *yaml.Node) []versionInput {
 		if tool, ok := strings.CutSuffix(name, "-version"); ok && strings.Contains(uses, "/setup-"+tool+"@") {
 			continue
 		}
-		out = append(out, versionInput{name: name, value: v.Value, line: v.Line - 1, col: v.Column - 1, quoted: v.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0})
+		in := versionInput{name: name, value: v.Value, line: v.Line - 1, col: v.Column - 1, quoted: v.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0}
+		_, _, err := in.around(lines)
+		in.fixed = err != nil || with.Anchor != "" // other steps may use the same ones
+		out = append(out, in)
 	}
 	return out
 }
@@ -78,7 +83,7 @@ func versionsOf(uses string, with *yaml.Node) []versionInput {
 // raisedBy returns what an input of nox's own action becomes with a pin at tag, "" if it
 // stays as it is.
 func (in *versionInput) raisedBy(full, tag string) string {
-	if !ownActions[strings.ToLower(full)] || in.name != "version" || !fullVersion.MatchString(in.value) || !fullVersion.MatchString(tag) || !versionLess(in.value, tag) {
+	if in.fixed || !ownActions[strings.ToLower(full)] || in.name != "version" || !fullVersion.MatchString(in.value) || !fullVersion.MatchString(tag) || !versionLess(in.value, tag) {
 		return ""
 	}
 	bare := strings.TrimPrefix(tag, "v")
@@ -90,8 +95,17 @@ func (in *versionInput) raisedBy(full, tag string) string {
 
 // writeInto replaces the value in the lines of its file.
 func (in *versionInput) writeInto(lines []string, value string) error {
+	before, after, err := in.around(lines)
+	if err == nil {
+		lines[in.line] = before + value + after
+	}
+	return err
+}
+
+// around is what stands before and after the value on its line.
+func (in *versionInput) around(lines []string) (before, after string, err error) {
 	if in.line >= len(lines) {
-		return fmt.Errorf("line %d: no such line", in.line+1)
+		return "", "", fmt.Errorf("line %d: no such line", in.line+1)
 	}
 	line, at := []rune(lines[in.line]), in.col
 	if in.quoted {
@@ -99,8 +113,7 @@ func (in *versionInput) writeInto(lines []string, value string) error {
 	}
 	end := at + len([]rune(in.value))
 	if end > len(line) || string(line[at:end]) != in.value {
-		return fmt.Errorf("line %d: %s is not where it was read", in.line+1, in.name)
+		return "", "", fmt.Errorf("line %d: %s is not where it was read", in.line+1, in.name)
 	}
-	lines[in.line] = string(line[:at]) + value + string(line[end:])
-	return nil
+	return string(line[:at]), string(line[end:]), nil
 }

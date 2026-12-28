@@ -261,8 +261,12 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 			}
 		default:
 			// Already SHA-pinned and up to date. An earlier run may have raised the
-			// pin alone.
-			if edits := p.versionEdits(cur, false); len(edits) > 0 {
+			// pin alone. Only the commit says what is pinned, the comment may be wrong.
+			var edits []inputEdit
+			if p.ref == l.sha {
+				edits = p.versionEdits(l.tag, false)
+			}
+			if len(edits) > 0 {
 				perFile[p.file] = append(perFile[p.file], rewrite{lineNo: -1, inputs: edits})
 			} else {
 				skipped++
@@ -389,6 +393,9 @@ var skipForActionFiles = map[string]bool{
 }
 
 func parsePins(root, path string) []actionPin {
+	if !insideRoot(root, path) {
+		return nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -417,6 +424,19 @@ func parsePins(root, path string) []actionPin {
 		})
 	}
 	return out
+}
+
+// insideRoot reports whether a file belongs to the repository, also when a link leads to it.
+func insideRoot(root, path string) bool {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func applyRewrites(file string, rs []rewrite) error {
