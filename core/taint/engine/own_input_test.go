@@ -32,6 +32,13 @@ func TestOwnInput(t *testing.T) {
 		"what the file says":       {"a.py", "import sys\np = sys.argv[1]\ninner = open(p).read()\nopen(inner)\n", false},
 		"helper picks one":         {"a.py", "import sys\nfrom flask import request\ndef pick(base, web):\n    if web:\n        return request.args.get('p')\n    return base\np = pick(sys.argv[1], True)\nopen(p)\n", false},
 		"in one line, go, by name": {"a.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n)\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tos.ReadFile(os.Args[1] + r.URL.Path)\n}\n", false},
+		"beside an unknown name":   {"a.py", "import os, sys\ndef handler(z):\n    out = sys.argv[1]\n    for name in z.namelist():\n        open(os.path.join(out, name), 'wb')\n", false},
+		"beside a field":           {"a.py", "import os, sys\ndef handler():\n    out = sys.argv[1]\n    open(os.path.join(out, cfg.name), 'wb')\n", false},
+		"both own, in a helper":    {"a.py", "import sys\ndef show(base, name):\n    open(base + name)\na = sys.argv[1]\nb = sys.argv[2]\nshow(a, b)\n", true},
+		"unknown the second time":  {"a.py", "import os, sys\ndef show(p):\n    open(p)\ndef all(base, z):\n    show(base)\n    for n in z.namelist():\n        show(base + n)\na = sys.argv[1]\nall(a, 1)\n", false},
+		"beside a fixed name":      {"a.py", "import os, sys\nout = sys.argv[1]\nname = 'a.txt'\nopen(os.path.join(out, name), 'wb')\n", true},
+		"unknown, in a helper":     {"a.py", "import os, sys\ndef put(out, z):\n    for name in z.namelist():\n        open(os.path.join(out, name), 'wb')\nout = sys.argv[1]\nput(out, sys.argv[2])\n", false},
+		"unknown, by a helper":     {"a.py", "import os, sys\ndef full(out):\n    name = load()\n    return os.path.join(out, name)\np = full(sys.argv[1])\nopen(p)\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lang := lexctx.LangPython

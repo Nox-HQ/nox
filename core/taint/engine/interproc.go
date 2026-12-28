@@ -68,6 +68,8 @@ type argSink struct {
 	// parsed: the sink is reached by an object the function parsed from
 	// the parameter's text (taint.Flow.WholeParsed).
 	parsed bool
+	// others: more than own input and the parameters reaches the sink (own_input.go).
+	others bool
 }
 
 // funcSummary is the interprocedural summary of one locally-defined function.
@@ -571,10 +573,15 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			// A caller takes the first way to a sink; another adds nothing.
 			same := sinkSeen{argSinkAt{file: f.FilePath, rule: f.Sink.RuleID, line: f.SinkLine}, f.Sink.Call, f.Sink.VulnClass, f.WholeParsed}
 			if held[same] {
+				for i := range sum.sinksArg[idx] {
+					if as := &sum.sinksArg[idx][i]; as.file == f.FilePath && as.line == f.SinkLine && as.sink.RuleID == f.Sink.RuleID {
+						as.others = as.others || !f.OwnInput
+					}
+				}
 				continue
 			}
 			held[same] = true
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed})
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, others: !f.OwnInput})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set
@@ -712,7 +719,7 @@ func summaryEqual(a, b *funcSummary) bool {
 		}
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
-				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed {
+				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed || av[i].others != bv[i].others {
 				return false
 			}
 		}

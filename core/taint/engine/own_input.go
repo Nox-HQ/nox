@@ -23,13 +23,13 @@ var keepsOwn = map[string]bool{
 }
 
 // ownStatement reports whether a statement works on nothing but own input.
-func (e *StructuralEngine) ownStatement(lang string, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
-	return e.ownSources(lang, st) && ownNames(st.Reads, tainted) &&
+func (e *StructuralEngine) ownStatement(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+	return e.ownSources(lang, st) && e.ownNames(lang, unit, st, st.Reads, tainted) &&
 		!slices.ContainsFunc(st.Calls, func(c string) bool { return !e.ownCall(lang, c, summaries) })
 }
 
 // ownArguments reports the same of what a call in the statement is given.
-func (e *StructuralEngine) ownArguments(lang string, st *taint.Statement, info taint.SinkArgInfo, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+func (e *StructuralEngine) ownArguments(lang string, unit *taint.Unit, st *taint.Statement, info taint.SinkArgInfo, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
 	names := info.TaintedArgVars
 	if len(names) == 0 {
 		names = st.Reads
@@ -39,7 +39,7 @@ func (e *StructuralEngine) ownArguments(lang string, st *taint.Statement, info t
 		texts = append(texts, a)
 	}
 	// The call can be a source too: open(p) also gives what the file holds.
-	return (len(texts) > 0 || e.ownSources(lang, st)) && ownNames(names, tainted) &&
+	return (len(texts) > 0 || e.ownSources(lang, st)) && e.ownNames(lang, unit, st, names, tainted) &&
 		!slices.ContainsFunc(texts, func(t string) bool { return !e.ownText(lang, t, summaries) })
 }
 
@@ -63,11 +63,30 @@ func (e *StructuralEngine) ownSources(lang string, st *taint.Statement) bool {
 		!slices.ContainsFunc(st.Calls, foreign)
 }
 
-func ownNames(names []string, tainted map[string]taintInfo) bool {
+// ownNames reports that each of names is own input, or fixed by the function itself. What
+// nothing is known about, such as a name out of an archive, is neither.
+func (e *StructuralEngine) ownNames(lang string, unit *taint.Unit, st *taint.Statement, names []string, tainted map[string]taintInfo) bool {
 	return !slices.ContainsFunc(names, func(v string) bool {
-		ti, ok := tainted[v]
-		return ok && !ti.own
+		if ti, ok := tainted[v]; ok {
+			return !ti.own
+		}
+		// The caller says what its other arguments are.
+		return !slices.Contains(unit.Params, v) && !fixedHere(unit, v) && !e.onlyLeads(lang, st, v)
 	})
+}
+
+// fixedHere reports a variable that the function only gives values without a name in them.
+func fixedHere(unit *taint.Unit, name string) bool {
+	set := false
+	for i := range unit.Stmts {
+		if st := &unit.Stmts[i]; st.Assigns == name {
+			if len(st.Reads)+len(st.Calls)+len(st.Chains) > 0 || st.FieldBinding {
+				return false
+			}
+			set = true
+		}
+	}
+	return set
 }
 
 func (e *StructuralEngine) ownCall(lang, call string, summaries map[string]*funcSummary) bool {
@@ -78,4 +97,24 @@ func (e *StructuralEngine) ownCall(lang, call string, summaries map[string]*func
 		return !sum.returnsOthers && (sum.returnsSource == nil || sum.returnsSource.own)
 	}
 	return handsOn([]string{call}) || keepsOwn[call] || keepsOwn[call[strings.LastIndexByte(call, '.')+1:]]
+}
+
+// onlyLeads reports a name that the statement uses for nothing but what stands behind its
+// dot, a function or a source: os in os.path.join(…), sys in sys.argv.
+func (e *StructuralEngine) onlyLeads(lang string, st *taint.Statement, name string) bool {
+	leads := false
+	for _, c := range st.Calls {
+		leads = leads || strings.HasPrefix(c+".", name+".")
+	}
+	for _, c := range st.Chains {
+		if !strings.HasPrefix(c, name+".") && c != name {
+			continue
+		}
+		_, source := e.sourceForChain(lang, c)
+		if !source && !slices.ContainsFunc(st.Calls, func(call string) bool { return strings.HasPrefix(call+".", c+".") }) {
+			return false
+		}
+		leads = true
+	}
+	return leads
 }

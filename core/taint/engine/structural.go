@@ -615,7 +615,7 @@ func (e *StructuralEngine) forwardPass(
 					SQLBuilt:    ti.sqlBuilt || slices.Contains(info.FirstArgSQLVars, v),
 					ThroughCall: ti.throughCall,
 					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
-					OwnInput:    e.ownArguments(lang, st, info, tainted, summaries),
+					OwnInput:    e.ownArguments(lang, unit, st, info, tainted, summaries),
 				})
 				break // one flow per sink call is enough
 			}
@@ -632,7 +632,7 @@ func (e *StructuralEngine) forwardPass(
 			}
 		}
 
-		if st.IsReturn && !e.ownStatement(lang, st, tainted, summaries) {
+		if st.IsReturn && !e.ownStatement(lang, unit, st, tainted, summaries) {
 			returnsOthers = true
 		}
 
@@ -680,7 +680,7 @@ func (e *StructuralEngine) forwardPass(
 		prev, hadPrev := tainted[st.Assigns]
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
-			ti.own = e.ownStatement(lang, st, tainted, summaries)
+			ti.own = e.ownStatement(lang, unit, st, tainted, summaries)
 			if weak {
 				ti = weakMerge(prev, ti)
 			}
@@ -933,7 +933,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 						// caller's to report.
 						ThroughCall: op.ti.throughCall,
 						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
-						OwnInput:    e.ownArguments(lang, st, info, tainted, summaries),
+						OwnInput:    !as.others && e.ownArguments(lang, unit, st, info, tainted, summaries),
 					})
 					reached[at] = true
 				}
