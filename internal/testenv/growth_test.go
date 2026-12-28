@@ -1,40 +1,61 @@
 package testenv
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-type failing struct {
-	testing.TB
-	failed bool
+// Work that grows with the square is told from work that grows with the length. Nothing is
+// measured here: the readings are made up, those of a machine that is disturbed, and of a
+// clock that only moves in steps.
+func TestLinear(t *testing.T) {
+	const ms = time.Millisecond
+	machines := map[string]struct{ step, enough time.Duration }{
+		"fine":    {1, 5 * ms},
+		"Windows": {15_625 * time.Microsecond, 100 * ms},
+	}
+	slow := map[string]func(run int) time.Duration{
+		"never":              func(int) time.Duration { return 1 },
+		"at first":           func(run int) time.Duration { return []time.Duration{1, 20}[min(1, 1/(run+1))] },
+		"every other run":    func(run int) time.Duration { return []time.Duration{1, 9}[run%2] },
+		"two of every four":  func(run int) time.Duration { return []time.Duration{9, 1, 1, 9}[run%4] },
+		"two runs of three":  func(run int) time.Duration { return []time.Duration{9, 1, 5}[run%3] },
+		"slower and slower":  func(run int) time.Duration { return 1 + time.Duration(run)/20 },
+		"always, as by race": func(int) time.Duration { return 15 },
+	}
+	for name, m := range machines {
+		for how, factor := range slow {
+			for work := time.Microsecond; work <= 4*time.Second; work = work*3 + 7 {
+				for part := range time.Duration(8) { // of a step, that have passed at the start
+					for _, linear := range []bool{true, false} {
+						now, run := part*m.step/8, 0
+						reads := func(work time.Duration) func(int) time.Duration {
+							return func(times int) time.Duration {
+								from := now / m.step
+								now += work * time.Duration(times) * factor(run)
+								run++
+								return (now/m.step - from) * m.step
+							}
+						}
+						more := work * 4
+						if !linear {
+							more = work * 16
+						}
+						if _, _, ok := compare(reads(work), reads(more), m.enough); ok != linear {
+							t.Fatalf("%s, slow %s, %v of work, linear %v: said %v", name, how, work, linear, ok)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
-func (f *failing) Helper()               {}
-func (f *failing) Errorf(string, ...any) { f.failed = true }
-
-// Work that grows with the square is told from work that grows with the length.
-func TestLinear(t *testing.T) {
-	sum := 0
-	add := func(times int) {
-		for i := range times {
-			sum += i
-		}
-	}
-	for name, tc := range map[string]struct {
-		work func(n int)
-		want bool
-	}{
-		"linear":    {func(n int) { add(n * 250_000) }, false},
-		"quadratic": {func(n int) { add(n * n * 250_000) }, true},
-		// Far below what can be measured.
-		"linear, quick":    {func(n int) { add(n * 1000) }, false},
-		"quadratic, quick": {func(n int) { add(n * n * 1000) }, true},
-	} {
-		f := &failing{TB: t}
-		Linear(f, 4, func(n int) func() { return func() { tc.work(n) } })
-		if f.failed != tc.want {
-			t.Errorf("%s: failed = %v, want %v", name, f.failed, tc.want)
-		}
-	}
-	if sum == 0 {
-		t.Error("nothing was added")
+// What can't be measured at all is not called slow.
+func TestLinearNothingToMeasure(t *testing.T) {
+	runs := 0
+	nothing := func(int) time.Duration { runs++; return 0 }
+	if _, _, ok := compare(nothing, nothing, time.Millisecond); !ok || runs > 40 {
+		t.Errorf("ok = %v after %d runs", ok, runs)
 	}
 }
