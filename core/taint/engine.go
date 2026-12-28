@@ -216,6 +216,9 @@ type Unit struct {
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
+	// FixedCallers: nobody else can call the function, and its queries hold only literals
+	// (see engine/local_function.go).
+	FixedCallers bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch

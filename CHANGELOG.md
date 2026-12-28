@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **TAINT-001 gives no hint for a local function of C# that only gets literals** ([#1541](https://github.com/Nox-HQ/nox/issues/1541)). Nobody outside its block can call it. The hint stays when one call passes anything else, when the function is used other than by calling it, or when anything else goes into the query.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
