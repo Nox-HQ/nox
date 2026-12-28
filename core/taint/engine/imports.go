@@ -129,6 +129,10 @@ func importAliases(lang lexctx.Lang, content []byte) aliasTable {
 	case lexctx.LangJava:
 		// Declared-type receiver bindings only; see receivers.go.
 		return aliasTable{names: javaReceiverBindings(content), sep: "."}
+	case lexctx.LangKotlin:
+		names := map[string]string{}
+		bindClients(content, names)
+		return aliasTable{names: names, sep: "."}
 	case lexctx.LangRuby:
 		// Constructor-made receiver bindings only; see receivers.go.
 		return aliasTable{names: rubyReceiverBindings(content), sep: "."}

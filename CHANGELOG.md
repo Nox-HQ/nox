@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **TAINT-006 follows the address of a request into another file for more HTTP clients** ([#1416](https://github.com/Nox-HQ/nox/issues/1416)): in Java, `exchange`, `put`, `delete` and `execute` of a `RestTemplate` under any name, OkHttp's `new Request.Builder().url(url)`, `new URL(url)` kept in a variable and opened later, `RequestEntity.get(uri)`, Apache's fluent requests, Unirest, and the base URL of `WebClient` and `RestClient`. Kotlin gets these and the ones Java had.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 

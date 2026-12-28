@@ -444,7 +444,8 @@ func (e *StructuralEngine) forwardPass(
 				hasInfo = true
 			}
 
-			if hasInfo && (lang == "python" || lang == "java") {
+			// In Kotlin only the requests to an address need it, the calls it shares with Java.
+			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
 				info = firstArgTaintFromState(info, tainted, inline)
 			}
 
@@ -2019,6 +2020,10 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 			return false
 		}
 		return true
+	case "restTemplate.exchange":
+		// exchange(url, method, entity, type). exchange(entity, type) sends what RequestEntity
+		// was made for, a sink of its own; a tainted body is no target.
+		return info.ArgCount > 2 && info.FirstArgTainted
 	case "prepareStatement", "prepareCall", "addBatch", "executeUpdate",
 		"queryForObject", "queryForList", "queryForMap", "queryForRowSet", "batchUpdate",
 		// JPA's createNativeQuery(sql, resultClass) and JdbcTemplate.query(sql,
@@ -2032,7 +2037,10 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		"get.uri", "post.uri", "put.uri", "patch.uri", "delete.uri", "head.uri",
 		"options.uri", "method.uri", "newBuilder.uri", "HttpRequest.newBuilder",
 		"getForEntity", "getForObject", "postForEntity", "postForObject", "postForLocation",
-		"patchForObject", "headForHeaders", "optionsForAllow", "restTemplate.exchange",
+		"patchForObject", "headForHeaders", "optionsForAllow",
+		"restTemplate.execute", "restTemplate.put", "restTemplate.delete",
+		"RequestEntity.get", "RequestEntity.head", "RequestEntity.options", "RequestEntity.delete",
+		"RequestEntity.post", "RequestEntity.put", "RequestEntity.patch", "Request.Builder.url",
 		"client.target", "newClient.target", "HttpClient.create", "Jsoup.connect",
 		"HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead", "build.target",
 		// Java expression languages and Handlebars: the expression or template
@@ -2530,6 +2538,9 @@ func keywordValue(sink *taint.Sink, info taint.SinkArgInfo, hasInfo bool) (vars 
 // depend on the argument, which the forward pass keeps tainted and a summary
 // does not hand to a caller.
 var handingOnCalls = map[string]bool{
+	// An address made of a text is that text (#1416): new URL(u), url.toURI().
+	"URL": true, "URI": true, "Uri": true, "URI.create": true, "HttpUrl.parse": true, "HttpUrl.get": true,
+	"toURL": true, "toURI": true, "toUri": true, "toHttpUrl": true,
 	"format": true, "Format": true, "sprintf": true, "Sprintf": true, "formatted": true,
 	"join": true, "Join": true, "concat": true, "replace": true, "replaceAll": true,
 	"strip": true, "lstrip": true, "rstrip": true, "trim": true, "trimStart": true, "trimEnd": true,
@@ -2546,7 +2557,7 @@ func handsOn(calls []string) bool {
 		if i := strings.LastIndexByte(c, '.'); i >= 0 {
 			name = c[i+1:]
 		}
-		if !handingOnCalls[name] {
+		if !handingOnCalls[name] && !handingOnCalls[c] {
 			return false
 		}
 	}

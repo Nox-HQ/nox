@@ -139,6 +139,35 @@ var (
 	javaLombokLogger = regexp.MustCompile(`(?m)^\s*@(?:lombok\s*\.\s*(?:extern\s*\.\s*\w+\s*\.\s*)?)?(?:Slf4j|XSlf4j|Log4j2?|Log|CommonsLog|JBossLog|Flogger|CustomLog)\b`)
 )
 
+// HTTP clients: exchange, put, delete and target are names many types have, so a name
+// counts that is declared as Spring's RestTemplate, a request builder of OkHttp or a JAX-RS
+// client. `Client` counts only in a file that imports JAX-RS. Kotlin writes the type behind
+// the name.
+var (
+	jvmClientTypes = map[string]string{"RestTemplate": "restTemplate", "Request.Builder": "Request.Builder", "Client": "client"}
+	javaClientDecl = regexp.MustCompile(`(?:^|[^\w.])(RestTemplate|Request\.Builder|Client)\s+([A-Za-z_]\w*)\s*[=;,)]`)
+	javaClientVar  = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?(RestTemplate|Request\.Builder)\s*\(\s*\)\s*[;\n]`)
+	kotlinDecl     = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*(RestTemplate|Request\.Builder|Client)\s*[=,)\n]`)
+	jaxrsClient    = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
+)
+
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out.
+func bindClients(content []byte, out map[string]string) {
+	add := func(name, typ []byte) {
+		if string(typ) != "Client" || jaxrsClient.Match(content) {
+			out[string(name)] = jvmClientTypes[string(typ)]
+		}
+	}
+	for _, m := range javaClientDecl.FindAllSubmatch(content, -1) {
+		add(m[2], m[1])
+	}
+	for _, re := range []*regexp.Regexp{javaClientVar, kotlinDecl} {
+		for _, m := range re.FindAllSubmatch(content, -1) {
+			add(m[1], m[2])
+		}
+	}
+}
+
 // javaReceiverBindings maps each local declared as an XPath or an LDAP
 // directory context to the receiver name the catalog uses for it.
 func javaReceiverBindings(content []byte) map[string]string {
@@ -183,6 +212,7 @@ func javaReceiverBindings(content []byte) map[string]string {
 			out["log"] = "app_logger"
 		}
 	}
+	bindClients(content, out)
 	// XML parsers from a factory nobody hardened: see xxe_java.go.
 	for name, kind := range javaXMLParserBindings(content) {
 		out[name] = kind
