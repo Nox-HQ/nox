@@ -108,8 +108,12 @@ func endsName(b byte) bool { return isWordByte(b) || b == ')' || b == ']' || b =
 // and before to; i when it does not. One in three quotes goes over lines.
 func endOfText(content []byte, i, to int) int {
 	if long := bytes.Repeat(content[i:i+1], 3); bytes.HasPrefix(content[i:to], long) {
-		if n := bytes.Index(content[i+3:to], long); n >= 0 {
-			return i + 3 + n + 2
+		for k := i + 3; k < to; k++ {
+			if content[k] == '\\' {
+				k++
+			} else if bytes.HasPrefix(content[k:to], long) {
+				return k + 2
+			}
 		}
 		return to
 	}

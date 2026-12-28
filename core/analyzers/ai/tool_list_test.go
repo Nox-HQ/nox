@@ -55,6 +55,7 @@ func TestTokenLimitInADocument(t *testing.T) {
 		{"a call with a blank before its bracket", "docs/api.md", fence + "py\nclient.create (max_tokens=1000000)\n" + fence + "\n", true},
 		{"a call that began long before", "docs/api.md", fence + "py\nclient.create(prompt=\"\"\"" + strings.Repeat("some words\n", 500) + "\"\"\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"a bracket in a text over lines", "docs/api.md", fence + "py\nclient.create(prompt=\"\"\"Explain\n)\n\"\"\", max_tokens=1000000)\n" + fence + "\n", true},
+		{"three quotes that are escaped", "docs/api.md", fence + "py\nclient.create(prompt=\"\"\"Show \\\"\"\" )\"\"\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"a bracket in a comment", "docs/api.md", fence + "py\nclient.create(  # see docs)\n    max_tokens=1000000,\n)\n" + fence + "\n", true},
 		{"a bracket in a text", "docs/api.md", fence + "py\nclient.create(prompt=\"Explain )\", max_tokens=1000000)\n" + fence + "\n", true},
 		{"an object in a document", "docs/api.md", fence + "js\nconst body = {\n  max_tokens: 1000000,\n}\n" + fence + "\n", true},
