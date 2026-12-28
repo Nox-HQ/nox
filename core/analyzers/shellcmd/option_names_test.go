@@ -69,6 +69,7 @@ func TestOptionsInAVariable(t *testing.T) {
 		"of a class":                 {"a.py", "options = {'shell': False}\nclass A:\n    options = {'shell': True}\n    def f(self, x):\n        subprocess.run('ls ' + x, **options)\n", false},
 		"of a class, there":          {"a.py", "class A:\n    options = {'shell': True}\n    subprocess.run('ls ' + x, **options)\n", true},
 		"exported":                   {"a.js", "export const options = { shell: true };\n" + call, true},
+		"used in a function of it":   {"a.js", "const options = { shell: true, run: () => spawn('ls ' + x, [], options) };\n", true},
 		"used where it is set":       {"a.js", "let options = { shell: true };\noptions = { child: spawn('ls ' + x, [], options), shell: false };\n", true},
 		"off under another name":     {"a.js", on + "const alias = options;\nalias.shell = false;\n" + call, true}, // a limit
 		"of a class, below it":       {"a.py", "options = {'shell': True}\nclass A:\n    options = {}\nsubprocess.run('ls ' + x, **options)\n", true},

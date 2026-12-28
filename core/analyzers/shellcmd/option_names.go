@@ -171,7 +171,7 @@ func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, fo
 		// What was set last before the call counts. What a branch or a function sets may
 		// not: a shell that was on stays on.
 		before := o.nodes[u].Start < at
-		if before && o.holds(o.block(u), at) && !o.holds(o.parent(u), at) {
+		if before && o.holds(o.block(u), at) && (fn != inner || !o.holds(o.parent(u), at)) {
 			value = o.object(u)
 		}
 		if !before && fn != inner {
