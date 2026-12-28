@@ -90,11 +90,6 @@ func (s *pyShapes) kind(i int32) string {
 	return s.nodes[i].Kind
 }
 
-// in reports whether node i stands in outer.
-func (s *pyShapes) in(i, outer int32) bool {
-	return s.nodes[i].Start >= s.nodes[outer].Start && s.nodes[i].End <= s.nodes[outer].End
-}
-
 // function is the function that node i stands in, 0 for none.
 func (s *pyShapes) function(i int32) int32 {
 	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
@@ -202,7 +197,7 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 			}
 			ok = at >= 0
 			if ok && read[at] == nil {
-				read[at] = &answer{next: begun[at], typed: map[int32]uint32{}}
+				read[at] = &answer{next: begun[at], typed: map[int32]uint32{}, sent: map[int32]uint32{}}
 			}
 			ok = ok && s.staysJSON(read[at], begun[at], w)
 		}
@@ -220,8 +215,10 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 }
 
 // nodesIn are the nodes of a kind inside node i.
-func (s *pyShapes) nodesIn(i int32, kind string) []int32 {
-	all := s.kinds[kind]
+func (s *pyShapes) nodesIn(i int32, kind string) []int32 { return s.usesIn(s.kinds[kind], i) }
+
+// usesIn are those of all that stand inside node i.
+func (s *pyShapes) usesIn(all []int32, i int32) []int32 {
 	from, _ := slices.BinarySearch(all, i)
 	to, _ := slices.BinarySearchFunc(all, s.nodes[i].End, func(n int32, end uint32) int { return cmp.Compare(s.nodes[n].Start, end) })
 	return all[from:max(from, to)]
@@ -242,6 +239,7 @@ type answer struct {
 	next   int32
 	broken bool             // something else happens to it
 	ended  bool             // its headers are sent
+	sent   map[int32]uint32 // the blocks in which its headers are sent, and from where on
 	typed  map[int32]uint32 // the blocks in which it is said to be JSON, and from where on
 }
 
@@ -258,17 +256,17 @@ func (s *pyShapes) staysJSON(a *answer, start, write int32) bool {
 		// Not the start itself.
 		a.broken = s.nodes[a.next].Start >= s.nodes[start].End && !s.keepsJSON(a, a.next)
 	}
-	return !a.broken && s.saidIn(a, write)
+	return !a.broken && s.saidIn(a.typed, write) && s.saidIn(a.sent, write)
 }
 
-// saidIn reports whether the type is said in a block around node i.
-func (s *pyShapes) saidIn(a *answer, i int32) bool {
+// saidIn reports whether something is done before node i, in a block around it.
+func (s *pyShapes) saidIn(done map[int32]uint32, i int32) bool {
 	for p := s.nodes[i].Parent; p > 0; p = s.nodes[p].Parent {
-		if from, ok := a.typed[p]; ok && from < s.nodes[i].Start {
+		if from, ok := done[p]; ok && from < s.nodes[i].Start {
 			return true
 		}
 	}
-	from, ok := a.typed[0]
+	from, ok := done[0]
 	return ok && from < s.nodes[i].Start
 }
 
@@ -287,7 +285,12 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 		if name == "self.send_header" && len(args) != 2 {
 			return false
 		}
-		a.ended = a.ended || name == "self.end_headers"
+		if name == "self.end_headers" {
+			if _, ok := a.sent[s.block(i)]; !ok && s.kind(s.nodes[i].Parent) == "expression_statement" {
+				a.sent[s.block(i)] = s.nodes[i].Start
+			}
+			a.ended = true
+		}
 		if name != "self.send_header" {
 			return true
 		}
@@ -296,7 +299,9 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 			return false
 		}
 		if !strings.EqualFold(header, "content-type") {
-			return true
+			// A line break in a value ends the headers, or begins another type.
+			value, ok := s.literal(args[1])
+			return ok && !strings.Contains(value, "\\") || lengthOf.MatchString(s.str(args[1]))
 		}
 		if value, ok := s.literal(args[1]); !ok || !jsonType.MatchString(value) {
 			return false
@@ -324,6 +329,9 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 	return true
 }
 
+// lengthOf is the usual Content-Length.
+var lengthOf = regexp.MustCompile(`^str\(len\([\w.()]+\)\)$`)
+
 var jsonType = regexp.MustCompile(`(?i)^application/json\s*(?:;|$)`)
 
 // maxDumpedLooks is at how many uses of variables dumped looks in one function.
@@ -348,14 +356,14 @@ func (s *pyShapes) dumped(i, fn int32, names map[string][]int32, seen, known map
 		}
 		seen[s.str(i)] = true
 		set := 0
-		for _, u := range names[s.str(i)] {
+		for _, u := range s.usesIn(names[s.str(i)], fn) {
 			*left--
 			if *left < 0 {
 				return false
 			}
 			p := s.nodes[u].Parent
 			switch {
-			case !s.in(u, fn) || s.kind(p) == "argument_list" || s.kind(p) == "attribute":
+			case s.kind(p) == "argument_list" || s.kind(p) == "attribute":
 			case s.kind(p) == "assignment" && s.nodes[u].Field == "left" && s.kind(s.child(p, "right")) == "call" && s.dumped(s.child(p, "right"), fn, names, seen, known, left):
 				set++
 			default:

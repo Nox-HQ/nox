@@ -47,6 +47,11 @@ func TestJSONAnswers(t *testing.T) {
 		"in a branch":                 {dump + in("if v:", start+header+end+write), false},
 		"another answer before":       {dump + in("if x:", "self.html()\nreturn\n") + all, false},
 		"a check before":              {"if not self.allowed():\n    return\n" + all, false},
+		"headers not sent":            {dump + start + header + write, true},
+		"headers sent at times":       {dump + start + header + in("if x:", end) + write, true},
+		"a value in another header":   {dump + start + "self.send_header('X-A', v)\n" + header + end + write, true},
+		"a line break in a header":    {dump + start + "self.send_header('X-A', 'a\\r\\n\\r\\n')\n" + header + end + write, true},
+		"its length":                  {dump + start + "self.send_header('Content-Length', str(len(a)))\n" + header + end + write, false},
 		"the type after it in a loop": {dump + start + in("for x in y:", write+header), true},
 		"in a loop":                   {dump + start + header + end + in("for x in y:", write), false},
 		"html":                        {dump + start + html + end + write, true},
@@ -153,7 +158,7 @@ func TestNamedArguments(t *testing.T) {
 func TestJSONAnswersOfOddFiles(t *testing.T) {
 	reports(t, lexctx.LangPython, "end_headers = 1\nx = lambda: end_headers\nself.wfile.write(x)\n", "TAINT-003")
 	for _, write := range []string{"a", "a.encode()"} {
-		src := pyRequest + "    a = json.dumps(v)\n    self.send_response(200)\n    self.send_header('Content-Type', 'application/json')\n" + strings.Repeat("    self.wfile.write("+write+")\n", 1000)
+		src := pyRequest + "    a = json.dumps(v)\n    self.send_response(200)\n    self.send_header('Content-Type', 'application/json')\n    self.end_headers()\n" + strings.Repeat("    self.wfile.write("+write+")\n", 1000)
 		start := time.Now()
 		if reports(t, lexctx.LangPython, src, "TAINT-003") {
 			t.Error("reported")
