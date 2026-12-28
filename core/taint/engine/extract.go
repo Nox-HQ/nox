@@ -130,8 +130,8 @@ type sinkArgDraft struct {
 	// variable and is otherwise invisible to variable propagation.
 	positionalArgs []string
 	argTexts       []string // see taint.SinkArgInfo.ArgTexts
-	// repeated: see taint.SinkArgInfo.Repeated.
-	repeated bool
+	// earlier: see taint.SinkArgInfo.Earlier.
+	earlier []sinkArgDraft
 	// keywordArgs maps a keyword argument's name to the code-view text of its
 	// value (`url="…"` -> blanks), and keywordVars to the variables in it. See
 	// taint.SinkArgInfo.KeywordVars.
@@ -145,6 +145,24 @@ type sinkArgDraft struct {
 	// message — the data boundary that makes user-role untrusted content the safe
 	// pattern (see taint.SinkArgInfo.PromptHasStaticSystem).
 	promptStaticSystem bool
+}
+
+// after puts the arguments of a call behind those of the calls of the same function before
+// it in the statement.
+func (d sinkArgDraft) after(before sinkArgDraft, there bool) sinkArgDraft {
+	if there {
+		d.earlier, before.earlier = before.earlier, nil
+		d.earlier = append(d.earlier, before)
+	}
+	return d
+}
+
+// each does something with the arguments of the call and of those before it.
+func (d *sinkArgDraft) each(do func(*sinkArgDraft)) {
+	do(d)
+	for i := range d.earlier {
+		do(&d.earlier[i])
+	}
 }
 
 // extractUnits parses content into unit drafts for the given language. It walks

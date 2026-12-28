@@ -614,11 +614,8 @@ func (ex *goExtractor) collectExpr(st *stmtDraft, e ast.Expr) {
 		if callee != "" && (!isGoRawWriteSink(callee) || xssWriteArgIsHTML(x)) &&
 			(!isGoWriterSink(callee) || ex.writesResponse(x)) {
 			st.calls = appendUnique(st.calls, callee)
-			info := ex.callArgInfo(x)
-			if _, twice := st.sinkArgs[callee]; twice {
-				info.repeated = true
-			}
-			st.sinkArgs[callee] = info
+			before, there := st.sinkArgs[callee]
+			st.sinkArgs[callee] = ex.callArgInfo(x).after(before, there)
 		}
 		// Reads/chains from the callee receiver (e.g. db in db.Query, the package
 		// path in template.New.Parse) and from every argument.
