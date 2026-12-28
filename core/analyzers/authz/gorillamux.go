@@ -121,7 +121,7 @@ func (e *goExec) muxChain(segs []seg) bool {
 	}
 	line := lineAt(e.file.lineStarts, segs[start].start)
 	for _, v := range verbs {
-		e.record(rt, v, pat, line, segs[start].start, handlers)
+		e.record(rt, v, pat, line, segs[start].start, handlers, e.site != nil && e.handed(*path))
 	}
 	return true
 }

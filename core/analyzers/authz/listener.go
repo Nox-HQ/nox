@@ -62,6 +62,14 @@ func (e *goExec) bindListeners(s span) {
 		}
 		e.bindServe(args[0], args[len(args)-1])
 	}
+	for _, loc := range goServeRe.FindAllStringIndex(text, -1) {
+		open := s.start + loc[1] - 1
+		if c := matchClose(code, open); c >= 0 {
+			if args := splitArgs(code, open+1, c); len(args) >= 2 && e.eval(args[1]) == nil {
+				e.bindHandler(span{}, args[1])
+			}
+		}
+	}
 	// The statement splitter ends a statement at `{`, so a server literal is
 	// the statement that ends in the type name and the brace that follows it.
 	if goServerTypeRe.MatchString(text) && s.end < len(code) && code[s.end] == '{' {
@@ -101,6 +109,7 @@ func (e *goExec) bindServerLiteral(open int) {
 func (e *goExec) bindServe(addr, handler span) {
 	r := e.eval(handler)
 	if r == nil {
+		e.bindHandler(addr, handler)
 		return
 	}
 	if addr.end > addr.start {

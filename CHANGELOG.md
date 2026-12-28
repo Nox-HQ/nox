@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`nox model` lists Go routes that are registered through a function of the project** ([#1255](https://github.com/Nox-HQ/nox/issues/1255)): `routes.add("POST", "/v1/freeze", h)` is a route, at that line, with the authentication of its handler. A type with its own `ServeHTTP` that is served without a router is listed, too, and whether it listens on a loopback address only. A route whose path nox can't read no longer goes unmentioned: *What nox cannot see* names the place, and `findings.json` has them as `unread_routes`.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 

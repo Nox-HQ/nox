@@ -50,8 +50,10 @@ import (
 //     function) is opaque: its routes are listed, never claimed to be
 //     unauthenticated, and never a lead.
 //
-// gorilla/mux joins through gorillamux.go. What it does not do: other routers, routes registered
-// through a path held in a constant or a concatenation, Chi Mount of a handler
+// gorilla/mux joins through gorillamux.go. Routes registered through a function of the
+// project that is handed the path are read at its calls (gohelper.go), and so are handlers
+// served without a router. What it does not do: other routers, a path held in a constant or
+// worked out (listed as unread), Chi Mount of a handler
 // that is not a router built in the scanned tree, routers returned through
 // interfaces or stored in maps, and middleware judged by anything but its name
 // and the handler's own text.
@@ -211,6 +213,7 @@ type goFunc struct {
 	// recv is a method's receiver type name and recvName the name it is
 	// bound to; results is the text of the result list.
 	recv, recvName, results string
+	takesPath               bool // see findForwarders
 }
 
 type goPkg struct {
@@ -238,8 +241,7 @@ type goRec struct {
 	mw                   string
 	rt                   *goRouter
 	method, rel          string
-	file                 *goFile
-	line                 int
+	place                goPlace
 	authn, authz         string // on the route itself
 	snapAuthn, snapAuthz string // on its router when it was registered
 }
@@ -248,6 +250,12 @@ type goIndex struct {
 	pkgs map[string]*goPkg
 	dirs []string
 	recs []goRec
+	// See gohelper.go: registrations whose path is unknown, those that wait for a call to
+	// tell it (false once one has), and handlers served without a router.
+	unreadAt []goPlace
+	waiting  map[goPlace]bool
+	served   []goServed
+	forwards int
 }
 
 func newGoFile(p string, raw []byte) *goFile {
@@ -336,7 +344,7 @@ func (f *goFile) typeKind(t string) goKind {
 }
 
 func newGoIndex(files []*goFile) *goIndex {
-	ix := &goIndex{pkgs: map[string]*goPkg{}}
+	ix := &goIndex{pkgs: map[string]*goPkg{}, waiting: map[goPlace]bool{}}
 	for _, f := range files {
 		p := ix.pkgs[f.dir]
 		if p == nil {
@@ -380,6 +388,7 @@ func (p *goPkg) index() {
 			}
 		}
 	}
+	p.findForwarders()
 }
 
 func (p *goPkg) readFunc(f *goFile, loc []int) *goFunc {
@@ -508,6 +517,9 @@ type goExec struct {
 	ret     *goRouter
 	opaque  bool
 	depth   int
+	// texts are the parameters that a call hands a known text, and site is that call.
+	texts map[string]string
+	site  *goSite
 }
 
 // goLocal is one assignment of a handler local. held is false when the value
@@ -574,6 +586,22 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	if depth > 8 {
 		return nil
 	}
+	e := newGoExec(ix, p, fn, args, opaque, depth, caller)
+	e.region(fn.body.start, fn.body.end)
+	// srv.Handler = auth(mux) serves what the field holds when the function
+	// is done with it, so it is judged at the end of the body (#1328).
+	for name := range e.wrapEvs {
+		if strings.HasSuffix(name, ".Handler") {
+			e.serveWrapped(name, fn.body.end-1)
+		}
+	}
+	e.judgeLateUses(fn.body.end - 1)
+	p.memo[key] = e.ret
+	return e.ret
+}
+
+// newGoExec prepares to run fn with the caller's routers bound to its parameters.
+func newGoExec(ix *goIndex, p *goPkg, fn *goFunc, args []*goRouter, opaque bool, depth int, caller func(*goRouter) string) *goExec {
 	e := &goExec{ix: ix, pkg: p, file: fn.file, fn: fn, vars: map[string]*goRouter{}, wrapEvs: map[string][]goWrapEv{}, useEvs: map[*goRouter][]goWrapEv{}, callerUse: caller, opaque: opaque, depth: depth}
 	for i, name := range fn.params {
 		k := fn.paramKinds[i]
@@ -586,17 +614,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 			e.vars[name] = &goRouter{kind: k, root: &goRoot{}, opaque: true}
 		}
 	}
-	e.region(fn.body.start, fn.body.end)
-	// srv.Handler = auth(mux) serves what the field holds when the function
-	// is done with it, so it is judged at the end of the body (#1328).
-	for name := range e.wrapEvs {
-		if strings.HasSuffix(name, ".Handler") {
-			e.serveWrapped(name, fn.body.end-1)
-		}
-	}
-	e.judgeLateUses(fn.body.end - 1)
-	p.memo[key] = e.ret
-	return e.ret
+	return e
 }
 
 func ptrKey(r *goRouter) string { return fmt.Sprintf("%p", r) }
@@ -674,6 +692,7 @@ func (e *goExec) statement(s span) {
 
 // assign runs name := rhs, or name = rhs when rebind.
 func (e *goExec) assign(name string, rhs span, rebind bool) {
+	e.setText(name, rhs)
 	if r := e.eval(rhs); r != nil {
 		e.vars[name] = r
 		e.wrapEvs[name] = append(e.wrapEvs[name], goWrapEv{at: rhs.end, w: goWrap{bare: r}, decl: !rebind})
@@ -894,7 +913,7 @@ func (e *goExec) group(r *goRouter, args []span, at int) *goRouter {
 }
 
 func (e *goExec) literal(s span) (string, bool) {
-	return strictLiteral(e.file.raw, e.file.code, trimSpan(e.file.code, s))
+	return e.text(s)
 }
 
 func (e *goExec) use(r *goRouter, args []span, at int) {
@@ -1182,7 +1201,9 @@ func (e *goExec) register(rt *goRouter, sg seg, args []span) {
 		return
 	}
 	pat, lit := e.literal(pathArg)
+	line := lineAt(e.file.lineStarts, sg.start)
 	if !lit {
+		e.unread(pathArg, line)
 		return
 	}
 	if rt.kind == goStd {
@@ -1191,12 +1212,17 @@ func (e *goExec) register(rt *goRouter, sg seg, args []span) {
 			return
 		}
 	}
-	e.record(rt, method, pat, lineAt(e.file.lineStarts, sg.start), sg.start, handlers)
+	e.record(rt, method, pat, line, sg.start, handlers, e.site != nil && e.handed(span{sg.args.start, pathArg.end}))
 }
 
 // record files one registration with the evidence of its middleware and handler.
-func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers goHandlers) {
-	rec := goRec{rt: rt, method: method, rel: pat, file: e.file, line: line, snapAuthn: rt.authn, snapAuthz: rt.authz}
+func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers goHandlers, handed bool) {
+	place := goPlace{e.file.path, line}
+	if handed {
+		e.followed(line)
+		place = e.place(line)
+	}
+	rec := goRec{rt: rt, method: method, rel: pat, place: place, snapAuthn: rt.authn, snapAuthz: rt.authz}
 	if rec.snapAuthn == "" && !lateUse(rt) {
 		rec.snapAuthn = e.useOf(rt, at)
 	}
@@ -1206,7 +1232,7 @@ func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers
 		rec.mw += " " + e.file.sans[h.start:h.end]
 	}
 	for _, h := range handlers.handler {
-		n, z, _, ref := e.handlerEvidence(h)
+		n, z, ref := e.evidenceOf(h)
 		rec.authn, rec.authz = firstNonEmpty(rec.authn, n), firstNonEmpty(rec.authz, z)
 		if rec.body.file == nil {
 			rec.body = ref
@@ -1303,6 +1329,7 @@ func (e *goExec) scanCalls(s span, served bool) {
 	code := e.file.code
 	served = served || goHandlerCtx.MatchString(code[s.start:s.end])
 	for _, c := range findCalls(code, s) {
+		e.forward(c)
 		if i := strings.LastIndexByte(c.callee, '.'); i > 0 && e.lookup(c.callee[:i]) != nil {
 			continue
 		}
@@ -1357,7 +1384,7 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		if strings.HasSuffix(rec.rel, "/") && p != "/" {
 			p += "/"
 		}
-		key := rec.file.path + ":" + strconv.Itoa(rec.line) + " " + rec.method + " " + p
+		key := rec.place.file + ":" + strconv.Itoa(rec.place.line) + " " + rec.method + " " + p
 		if seen[key] {
 			continue
 		}
@@ -1366,13 +1393,20 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		if rec.rt.kind == goMux {
 			reader = ReaderGorillaMux
 		}
-		rt := Route{Method: rec.method, Path: p, FilePath: rec.file.path, Line: rec.line, Authn: authn, Authz: authz, Reader: reader,
+		rt := Route{Method: rec.method, Path: p, FilePath: rec.place.file, Line: rec.place.line, Authn: authn, Authz: authz, Reader: reader,
 			AuthnUnseen: opaque && authn == ""}
 		routes = append(routes, rt)
 		root := rec.rt.root
 		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go",
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),
 			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }})
+	}
+	for _, h := range ix.served {
+		rt := Route{Method: "ALL", Path: "/", FilePath: h.place.file, Line: h.place.line, Authn: h.authn, Reader: ReaderGo,
+			Handler: h.typ, Loopback: h.loopback, AuthnUnseen: h.authn == ""}
+		routes = append(routes, rt)
+		views = append(views, routeView{route: rt, guardUnseen: true, loopbackOnly: h.loopback, framework: "go",
+			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(h.body) }})
 	}
 	return routes, views
 }
