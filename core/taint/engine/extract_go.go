@@ -656,7 +656,7 @@ func (ex *goExtractor) collectExpr(st *stmtDraft, e ast.Expr) {
 			st.calls = appendUnique(st.calls, callee)
 			info := ex.callArgInfo(x)
 			if _, twice := st.sinkArgs[callee]; twice {
-				info.addresses = nil // it holds for one of the calls only
+				info.addresses, info.repeated = nil, true
 			}
 			st.sinkArgs[callee] = info
 		}

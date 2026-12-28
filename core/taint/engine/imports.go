@@ -482,7 +482,9 @@ func expandSinkArgs(st *stmtDraft, t aliasTable) {
 		if expanded == "" {
 			continue
 		}
-		if _, exists := st.sinkArgs[expanded]; exists {
+		if other, exists := st.sinkArgs[expanded]; exists { // called by both names
+			other.repeated = true
+			st.sinkArgs[expanded] = other
 			continue
 		}
 		st.sinkArgs[expanded] = info

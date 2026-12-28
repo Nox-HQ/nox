@@ -100,7 +100,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 			reads[v] = struct{}{}
 		}
 		if _, twice := st.sinkArgs[calls[i].callee]; twice {
-			info.addresses, info.namedAddresses = nil, nil // it holds for one of the calls only
+			info.addresses, info.namedAddresses, info.repeated = nil, nil, true
 		}
 		st.sinkArgs[calls[i].callee] = info
 	}

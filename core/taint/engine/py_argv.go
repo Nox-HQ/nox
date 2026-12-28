@@ -347,7 +347,7 @@ func (s *pyShapes) returnsArgv(fn int32, vars map[string][]string) bool {
 // fixed name of a program: a variable that only holds one, or what a function of the
 // project returns.
 func holdsArgv(facts *unitFacts, st *taint.Statement, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
-	if len(info.PositionalArgs) != 1 || strings.Contains(info.PositionalArgs[0], "*") {
+	if info.Repeated || len(info.PositionalArgs) != 1 || strings.Contains(info.PositionalArgs[0], "*") {
 		return false // the third one can name another program
 	}
 	for name, value := range info.KeywordArgs { // in any order: one decides

@@ -19,7 +19,7 @@ import (
 // onlyEnvironment reports whether a call that starts a program gets the variable in env=
 // and in no other argument.
 func onlyEnvironment(lang string, sink *taint.Sink, info taint.SinkArgInfo, name string) bool {
-	if lang != "python" || !argvExec[canonicalSuffix(sink.Call)] || !slices.Contains(info.KeywordVars["env"], name) {
+	if lang != "python" || info.Repeated || !argvExec[canonicalSuffix(sink.Call)] || !slices.Contains(info.KeywordVars["env"], name) {
 		return false
 	}
 	for _, slot := range info.PositionalVars {

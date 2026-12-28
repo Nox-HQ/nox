@@ -29,6 +29,12 @@ func TestArgvLists(t *testing.T) {
 		"spread":                          {"", "c = ['tool', v]\n    print([*c, 1])\n    subprocess.run(c)", false},
 		"in a local":                      {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
 		"more lists":                      {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
+		"behind another start":            {"def cmd(v):\n    return ['tool', v]\n", "print(subprocess.run(v, shell=True), subprocess.run(cmd(v)))", true},
+		"behind one without a shell":      {"def cmd(v):\n    return ['tool', v]\n", "print(subprocess.run(v), subprocess.run(cmd(v)))", true},
+		"before another start":            {"def cmd(v):\n    return ['tool', v]\n", "print(subprocess.run(cmd(v)), subprocess.run(v))", true},
+		"kept, behind another start":      {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    print(subprocess.run(v), subprocess.run(c))", true},
+		"behind another function's start": {"def cmd(v):\n    return ['tool', v]\n", "print(subprocess.call(v), subprocess.run(cmd(v)))", true},
+		"behind one in a helper":          {"def cmd(v):\n    return ['tool', v]\n\ndef go(p):\n    print(subprocess.run(p), subprocess.run(cmd(p)))\n", "go(v)", true},
 		"with a shell":                    {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
 		"a shell":                         {"def cmd(v):\n    return ['sh', '-c', v]\n", "subprocess.run(cmd(v))", true},
 		"the program":                     {"def cmd(v):\n    return [v, 'x']\n", "subprocess.run(cmd(v))", true},
@@ -210,5 +216,49 @@ func TestArgvOfAnotherFile(t *testing.T) {
 				t.Errorf("followed by %q: counts as such a list: %v, want %v", after, u.ReturnsArgv, want)
 			}
 		}
+	}
+}
+
+// A list from another file makes the start on its line harmless, unless another program
+// starts there or not every function that gives the list is known.
+func TestArgvStartsAcrossFiles(t *testing.T) {
+	const lib = "def command(v):\n    return ['tool', v]\n\ndef text(v):\n    return v\n"
+	for name, c := range map[string]struct {
+		body string
+		want int
+	}{
+		"one start":               {"subprocess.run(command(v))", 1},
+		"kept, then run":          {"c = command(v)\n    subprocess.run(c)", 1},
+		"two starts on a line":    {"subprocess.run(command(v)); subprocess.run(v, shell=True)", 0},
+		"two in one statement":    {"print(subprocess.run(v), subprocess.run(command(v)))", 0},
+		"by two names":            {"print(run(v), subprocess.run(command(v)))", 0},
+		"twice by a short name":   {"print(run(v), run(command(v)))", 0},
+		"two harmless on a line":  {"subprocess.run(command(v)); subprocess.run(command(v))", 0},
+		"on two lines":            {"subprocess.run(command(v))\n    subprocess.run(v, shell=True)", 1},
+		"a text":                  {"subprocess.run(text(v))", 0},
+		"a list, or a text":       {"c = command(v)\n    if v:\n        c = text(v)\n    subprocess.run(c)", 0},
+		"a list, or an unknown":   {"c = command(v)\n    if v:\n        c = other(v)\n    subprocess.run(c)", 0},
+		"under another name":      {"c = listed(v)\n    subprocess.run(c)", 1},
+		"a text by another name":  {"c = plain(v)\n    subprocess.run(c)", 0},
+		"in one line, an unknown": {"c = command(v) if v else other(v)\n    subprocess.run(c)", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "import subprocess\nfrom lib import command, text, other, command as listed, text as plain\n\ndef f(v):\n    " + c.body + "\n"
+			if strings.Contains(c.body, "(run(") {
+				src = "from subprocess import run\n" + src
+			}
+			callees := map[string]CalleeRef{}
+			for call, fn := range map[string]string{"command": "command", "text": "text", "listed": "command", "plain": "text"} {
+				callees[call] = CalleeRef{File: "lib.py", Func: fn}
+				callees["lib."+fn] = callees[call]
+			}
+			_, argv := NewStructuralEngine(nil).AnalyzeCrossFile([]CrossFile{
+				{Path: "a.py", Units: ExtractUnits("a.py", lexctx.LangPython, []byte(src)), Callees: callees},
+				{Path: "lib.py", Units: ExtractUnits("lib.py", lexctx.LangPython, []byte(lib))},
+			})
+			if len(argv) != c.want {
+				t.Errorf("harmless starts %+v, want %d\n%s", argv, c.want, src)
+			}
+		})
 	}
 }

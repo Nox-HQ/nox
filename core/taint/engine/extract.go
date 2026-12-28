@@ -137,6 +137,8 @@ type sinkArgDraft struct {
 	// addresses, namedAddresses: see taint.SinkArgInfo.Addresses.
 	addresses      []string
 	namedAddresses map[string]string
+	// repeated: see taint.SinkArgInfo.Repeated.
+	repeated bool
 	// keywordArgs maps a keyword argument's name to the code-view text of its
 	// value (`url="…"` -> blanks), and keywordVars to the variables in it. See
 	// taint.SinkArgInfo.KeywordVars.

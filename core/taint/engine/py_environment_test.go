@@ -26,6 +26,7 @@ func TestEnvironmentByName(t *testing.T) {
 		"also in args":                 {"def execute(env):\n    subprocess.run(args=env, shell=True, env=env)\n\ndef f():\n    execute(env=os.environ[\"C\"])\n", true},
 		"the command is made of it":    {"def execute(env):\n    a = \"ls \" + env\n    subprocess.run(a, shell=True, env=env)\n\ndef f():\n    execute(env=os.environ[\"C\"])\n", true},
 		"made of it, on the same line": {"def execute(env):\n    a = \"ls \" + env\n    subprocess.run(\"ls\", shell=True, env=env); subprocess.run(a, shell=True)\n\ndef f():\n    execute(env=os.environ[\"C\"])\n", true},
+		"behind a start of it":         {"def execute(c, env):\n    print(subprocess.run(env, shell=True), subprocess.run(c, shell=True, env=env))\n\ndef f(c):\n    execute(c, env=os.environ[\"C\"])\n", true},
 		"another argument":             {"def execute(c, env):\n    subprocess.run(c, shell=True, executable=env)\n\ndef f(c):\n    execute(c, env=os.environ[\"C\"])\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {

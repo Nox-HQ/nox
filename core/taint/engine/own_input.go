@@ -30,6 +30,9 @@ func (e *StructuralEngine) ownStatement(lang string, given bool, facts *unitFact
 
 // ownArguments reports the same of what a call in the statement is given.
 func (e *StructuralEngine) ownArguments(lang string, given bool, facts *unitFacts, st *taint.Statement, info taint.SinkArgInfo, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+	if info.Repeated {
+		return false
+	}
 	names := info.TaintedArgVars
 	if len(names) == 0 {
 		names = st.Reads

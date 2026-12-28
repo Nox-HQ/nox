@@ -164,6 +164,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 				InHost:                a.inHost,
 				AfterMinus:            a.afterMinus,
 				ArgCount:              a.argCount,
+				Repeated:              a.repeated,
 				ShellTrue:             a.shellTrue,
 				FirstArgTainted:       a.firstArgTainted,
 				FirstArg:              a.first,
