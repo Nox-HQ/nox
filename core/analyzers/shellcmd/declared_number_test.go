@@ -70,6 +70,7 @@ func TestDeclaredNumbers(t *testing.T) {
 		"python, a named one":         {"a.py", "def z(s):\n    os.system('x %(n)c' % {'n': int(s)})\n", true},
 		"python, one in braces":       {"a.py", "def z(s):\n    os.system(f'x {int(s):c}')\n", true},
 		"python, a percent":           {"a.py", "def z(s):\n    os.system('x 100% complete ' + str(int(s)))\n", false},
+		"python, a rest, far off":     {"a.py", "def z(s):\n    os.system('x 100% complete ' + str(int\n                    (s) % 10))\n", false},
 		"python, a rest":              {"a.py", "def z(s):\n    os.system('x 100% complete ' + str(int(s) % 10))\n", false},
 		"python, a format in a call":  {"a.py", "def z(s):\n    os.system(str('x %c') % int(s))\n", true},
 		"python, joined, a character": {"a.py", "def z(s):\n    os.system(('x ' + '%c') % int(s))\n", true},

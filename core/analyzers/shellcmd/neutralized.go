@@ -201,12 +201,13 @@ func fillsIn(expr string) bool {
 	var before byte
 	var numbers []bool // for each open parenthesis, whether it is that of a conversion
 	number := false    // whether the last one closed was
+	last := 0          // behind the last sign that is no space
 	for i := range len(expr) {
 		switch b := expr[i]; b {
 		case ' ', '\t', '\r', '\n':
 			continue
 		case '(':
-			numbers = append(numbers, wholeNumberRe.MatchString(expr[max(0, i-16):i]))
+			numbers = append(numbers, wholeNumberRe.MatchString(expr[max(0, last-16):last]))
 		case ')':
 			number = len(numbers) > 0 && numbers[len(numbers)-1]
 			numbers = numbers[:max(len(numbers)-1, 0)]
@@ -215,7 +216,7 @@ func fillsIn(expr string) bool {
 				return true
 			}
 		}
-		before = expr[i]
+		before, last = expr[i], i+1
 	}
 	return false
 }
