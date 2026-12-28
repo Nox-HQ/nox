@@ -282,7 +282,11 @@ var (
 )
 
 func handedOnRe(context string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)|\b` + context + `\s*(\[)\s*[^'\s]`)
+	const (
+		written  = `(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
+		computed = `(\[)\s*[^'\s\]][^\]]*\]`
+	)
+	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:` + written + `|` + computed + `)(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)`)
 }
 
 // anyName stands for a name that an expression works out: matrix[vars.KEY].
