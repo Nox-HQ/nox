@@ -343,7 +343,10 @@ func (o *optionNames) block(u int32) int32 {
 	if p := o.parent(u); o.kind(p) == "for_in_statement" && o.nodes[u].Field == "left" && loopDeclares.MatchString(o.text[o.nodes[p].Start:o.nodes[u].Start]) {
 		return p
 	}
-	for p := o.parent(u); p > 0; p = o.parent(p) {
+	for i, p := u, o.parent(u); p > 0; i, p = p, o.parent(p) {
+		if functions[o.kind(p)] && o.nodes[i].Field != "name" { // () => options.shell = false
+			return p
+		}
 		switch o.kind(p) {
 		case "lexical_declaration", "variable_declaration", "expression_statement":
 			switch above := o.parent(p); o.kind(above) {
@@ -419,6 +422,11 @@ func (o *optionNames) entrySet(i int32) (key string, ok bool) {
 	if k := o.kind(g); k != "assignment" && k != "assignment_expression" || o.nodes[i].Field != "left" {
 		return "", false
 	}
+	return o.entryKey(i)
+}
+
+// entryKey is the key of options.key, or of options["key"].
+func (o *optionNames) entryKey(i int32) (key string, ok bool) {
 	switch o.kind(i) {
 	case "member_expression":
 		return o.str(o.child(i, "property")), true
@@ -455,9 +463,6 @@ func (o *optionNames) use(u int32) use {
 	case "member_expression", "attribute", "subscript_expression", "subscript":
 		if n.Field == "attribute" || n.Field == "index" || n.Field == "subscript" {
 			return useRead
-		}
-		if key, ok := o.entrySet(p); ok && key != "shell" {
-			return useRead // another option
 		}
 		// options.x = v, options.x += v and delete options.x; and a method may change them all.
 		if o.written(p) {
@@ -515,6 +520,9 @@ func (o *optionNames) changed(i int32) use {
 // a value or loses it: x = v, [x] = v, for (x of v), v as x, delete x, import x.
 func (o *optionNames) written(i int32) bool {
 	for {
+		if key, ok := o.entryKey(i); ok && key != "shell" { // options.env.PATH
+			return false
+		}
 		p := o.parent(i)
 		field := o.nodes[i].Field
 		switch k := o.kind(p); {
@@ -555,7 +563,10 @@ func (o *optionNames) pythonSets(u int32) use {
 func (o *optionNames) parameter(u int32) use {
 	for i := u; i > 0; i = o.parent(i) {
 		p := o.parent(i)
+		field := o.nodes[i].Field
 		switch k := o.kind(p); {
+		case k != "pair_pattern" && (field == "value" || field == "right"): // a default
+			return o.changed(u)
 		case functions[k]:
 			if f := o.nodes[i].Field; f == "parameters" || f == "parameter" {
 				return useDeclares
