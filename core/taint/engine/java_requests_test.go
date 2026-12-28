@@ -25,6 +25,7 @@ func TestRequestAddressFromAnotherFile(t *testing.T) {
 		"exchange, body of entity":  {"RestTemplate restTemplate;", "RequestEntity<String> e = RequestEntity.post(BASE).body(url);\n    return restTemplate.exchange(e, String.class).getBody();", false, false},
 		"an exchange of its own":    {"Market rest;", "return rest.exchange(url, a, b, c);", false, false},
 		"put":                       {"RestTemplate rest;", "rest.put(url, null);", false, true},
+		"put, in two classes":       {"Map<String, String> rest;\n  static class Other { RestTemplate rest; }", "rest.put(url, null);", false, false},
 		"put in a map":              {"Map<String, String> rest;", "rest.put(url, null);", false, false},
 		"okhttp":                    {"", "Request r = new Request.Builder().url(url).build();\n    return ok.newCall(r).execute().body().string();", false, true},
 		"okhttp, lines":             {"", "Request r = new Request.Builder()\n        .url(url)\n        .get()\n        .build();\n    return ok.newCall(r).execute().body().string();", false, true},

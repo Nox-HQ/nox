@@ -148,12 +148,25 @@ var (
 	javaClientDecl = regexp.MustCompile(`(?:^|[^\w.])(RestTemplate|Request\.Builder|Client)\s+([A-Za-z_]\w*)\s*[=;,)]`)
 	javaClientVar  = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?(RestTemplate|Request\.Builder)\s*\(\s*\)\s*[;\n]`)
 	kotlinDecl     = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*(RestTemplate|Request\.Builder|Client)\s*[=,)\n]`)
-	jaxrsClient    = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
+	// jvmDecl is any declaration, Type name or name: Type.
+	jvmDecl = regexp.MustCompile(`(?:^|[^\w.])(?:([A-Za-z_][\w.]*)(?:<[^;(){}=]*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]|([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*))`)
+	// notTypes are the words that may stand there and are no type.
+	notTypes    = wordSet("return var val new throw final case else assert yield")
+	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
 )
 
 // bindClients adds the HTTP clients a Java or Kotlin file declares to out.
 func bindClients(content []byte, out map[string]string) {
+	others := map[string]bool{} // the names that some class declares as something else
+	for _, m := range jvmDecl.FindAllSubmatch(content, -1) {
+		if name, typ := string(m[2])+string(m[3]), string(m[1])+string(m[4]); jvmClientTypes[typ] == "" && !notTypes[typ] {
+			others[name] = true
+		}
+	}
 	add := func(name, typ []byte) {
+		if others[string(name)] {
+			return
+		}
 		if string(typ) != "Client" || jaxrsClient.Match(content) {
 			out[string(name)] = jvmClientTypes[string(typ)]
 		}
