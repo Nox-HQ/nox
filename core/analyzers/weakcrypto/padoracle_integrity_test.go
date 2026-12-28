@@ -184,11 +184,11 @@ func TestPaddingOracleIntegrity_LongLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testtiming.Growth{Small: 20_000, Large: 80_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
 				src := []byte(strings.Repeat(tc.unit, size/len(tc.unit)) + tc.clause)
-				start := time.Now()
+				elapsed := testtiming.Stopwatch()
 				if got := scanPaddingOracle(tc.path, src); len(got) != 1 {
 					t.Fatalf("want one finding, got %d", len(got))
 				}
-				return time.Since(start)
+				return elapsed()
 			})
 		})
 	}
