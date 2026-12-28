@@ -1,0 +1,137 @@
+package ai
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+
+	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/lexctx"
+)
+
+// AI-031's pattern finds a list assigned to a name that ends in "tools" or
+// "functions" and one of its words somewhere on the line, also as the end of
+// another word: "netrun" ends in "run" (#1530). Two things make such a list an
+// agent's tools:
+//
+//   - a word stands by itself or is a whole part of a name: run_command,
+//     runShell, BashTool;
+//   - a list of nothing but strings needs an agent, a model or a tool schema
+//     somewhere in the file, or a path that says so. A list that names
+//     functions or classes needs none.
+
+// maxToolList bounds how far the end of the list is looked for.
+const maxToolList = 4096
+
+var (
+	// shellWordRe is one of the words as a whole part of a name. The second
+	// half reads the parts of a camel-case name, whose capital begins the part.
+	shellWordRe = regexp.MustCompile(`(?:^|[^A-Za-z])(?i:exec(?:ut(?:e|or|ion))?|(?:power)?shell|bash|commands?|commandline|run)(?:[^a-z]|$)|` +
+		`[a-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
+	// agentWordRe is what a file says that hands tools to a model.
+	agentWordRe = regexp.MustCompile(`(?i)agent|langchain|langgraph|llama_?index|crewai|autogen|openai|anthropic|claude|gemini|bedrock|mistral|ollama|` +
+		`semantic_kernel|dspy|\bllm|\bmcp\b|tool_(?:choice|use|call)|toolChoice|function_call|input_?schema|structuredtool|basetool|bind_tools|with_tools|"(?:function|parameters)"\s*:`)
+	// userAgentRe is the HTTP header, no agent.
+	userAgentRe = regexp.MustCompile(`(?i)user[-_ ]?agent`)
+	stringRe    = regexp.MustCompile("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`]*`")
+)
+
+// fileNamesAgent reports whether the file, or its path, names an agent, a model
+// or a tool schema.
+func fileNamesAgent(path string, content []byte) bool {
+	return agentWordRe.MatchString(path) || agentWordRe.Match(userAgentRe.ReplaceAll(content, nil))
+}
+
+// notAShellToolList says why an AI-031 match is no agent's tool list, or "".
+// namesAgent is fileNamesAgent of the file.
+func notAShellToolList(lang lexctx.Lang, content []byte, f *findings.Finding, namesAgent func() bool) string {
+	start := lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn)
+	list, ok := listAfter(lang, content, start)
+	if !ok {
+		return ""
+	}
+	if !shellWordRe.Match(list) {
+		return "none of the list's names runs a command: the word is only the end or the beginning of another one"
+	}
+	if !hasLetter(stringRe.ReplaceAll(list, nil)) && !namesAgent() {
+		return "a list of plain strings in a file that names no agent, model or tool schema"
+	}
+	return ""
+}
+
+// listAfter returns what stands, its comments blanked, between the brackets of the first list at or
+// after from: `[…]`, or the braces of a Go `[]string{…}`. ok is false when it
+// does not end within maxToolList.
+func listAfter(lang lexctx.Lang, content []byte, from int) (list []byte, ok bool) {
+	limit := min(len(content), from+maxToolList)
+	open := bytes.IndexByte(content[from:limit], '[')
+	if open < 0 {
+		return nil, false
+	}
+	open += from
+	regions := lexctx.Classify(lang, content)
+	if m := goSliceRe.FindIndex(content[open:limit]); m != nil {
+		open = elementsOf(regions, content, open, open+m[1]-1, limit)
+	}
+	depth := 0
+	for i := open; i < limit; i++ {
+		if lexctx.KindAt(regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch content[i] {
+		case '[', '{', '(':
+			depth++
+		case ']', '}', ')':
+			depth--
+			if depth == 0 {
+				list = bytes.Clone(content[open+1 : i])
+				for k := range list {
+					if lexctx.KindAt(regions, open+1+k) == lexctx.KindComment {
+						list[k] = ' '
+					}
+				}
+				return list, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// elementsOf returns where the elements of a Go slice begin whose element type
+// begins at from: at the first brace of its own that is no part of the type, as
+// those of interface{} and struct{…} are. Without one it returns open.
+func elementsOf(regions []lexctx.Region, content []byte, open, from, limit int) int {
+	depth := 0
+	for i := from; i < limit; i++ {
+		if lexctx.KindAt(regions, i) != lexctx.KindCode {
+			continue
+		}
+		switch content[i] {
+		case '(', '[':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '{':
+			if depth == 0 && !goTypeBraceRe.Match(content[from:i]) {
+				return i
+			}
+			depth++
+		case '\n':
+			if depth == 0 {
+				return open
+			}
+		}
+	}
+	return open
+}
+
+var goTypeBraceRe = regexp.MustCompile(`\b(?:interface|struct)\s*$`)
+
+// goSliceRe is the bracket a Go slice or array type begins with.
+var goSliceRe = regexp.MustCompile(`^\[(?:\.{3}|\d+)?\][ \t]*[\w*(\[]`)
+
+func hasLetter(b []byte) bool {
+	return bytes.ContainsFunc(b, func(r rune) bool { return r == '_' || strings.ContainsRune(letters, r) })
+}
+
+const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"

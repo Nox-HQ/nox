@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
+- **SEC-073 and SEC-076 rate a placeholder address of a local database as info** ([#1550](https://github.com/Nox-HQ/nox/issues/1550)). `postgres://user:pw@localhost:5432/app` opens nothing for a reader. The host has to be a loopback address or a name without a dot, and the password a placeholder (`p`, `pw`, `pass`, `password`, `secret`) or the user's own name. A host with a domain and any other password stay critical (SEC-073) or as they were (SEC-076).
+- **AI-017 no longer reports a variable in a document** ([#1553](https://github.com/Nox-HQ/nox/issues/1553)), as in `export TOOL_MAX_TOKENS=500000`. An example that calls a model with such a limit is still reported.
+- **AI-031 looks for tools that run commands, not for words that end in one** ([#1530](https://github.com/Nox-HQ/nox/issues/1530)). `"netrun"` in a list named `siblingTools` was taken for `run`. A word counts by itself or as a part of a name (`run_command`, `runShell`), and a list of plain strings only in a file that names an agent, a model or a tool schema.
 
 ## [1.75.2] - 2026-12-27
 
