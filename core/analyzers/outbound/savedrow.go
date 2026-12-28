@@ -79,7 +79,7 @@ func savedURL(e string, up above) bool {
 }
 
 // fixedText is a text and nothing else, up to the end of a line.
-var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")\s*;?\s*(?:\n|$)`)
+var fixedText = regexp.MustCompile(`^\s*(?:'[^'\n]*'|"[^"$\n]*")[ \t]*(?:[;\r\n]|$)`)
 
 // replaced reports that the program has given the column of a row a fixed text before:
 // row["url"] = "https://…".

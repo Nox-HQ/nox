@@ -124,4 +124,13 @@ func TestKotlinScopes(t *testing.T) {
 			t.Errorf("%s: rest is %q", name, kind)
 		}
 	}
+	src := "class A(private val rest: Map<String, String>) {\nfun post(rest: RestTemplate, url: String) = run {\nrest.put(url, null)\n}\nfun size() = rest.size\n}\n"
+	names := aliasTable{names: map[string]string{}, sep: "."}
+	names.scopes = bindClients(true, []byte(src), names.names)
+	for line, want := range map[int]bool{3: true, 5: false} {
+		names.line = line
+		if _, ok := names.lookup("rest", false); ok != want {
+			t.Errorf("line %d: rest is a client: %v, want %v", line, ok, want)
+		}
+	}
 }
