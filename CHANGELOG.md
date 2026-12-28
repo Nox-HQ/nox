@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SQLI-001 reads only the SQL text of a call, not the values bound to it** ([#1562](https://github.com/Nox-HQ/nox/issues/1562)). `execute("… VALUES (?,?)", (f"order_{n}", shop))` and `Query("… LIKE ?", "%"+name+"%")` were reported in every language of the rule.
 
 - **C#: what a controller's action is called with counts as user input** ([#1532](https://github.com/Nox-HQ/nox/issues/1532)), with `[FromQuery]`, `[FromRoute]`, `[FromHeader]`, `[FromForm]` or `[FromBody]`, and without an attribute. A method with an expression body is read. So is `using var cmd = …`. TAINT-004 knows `PhysicalFile`, the asynchronous file calls and more, and TAINT-007 no longer reports a redirect target that `Url.IsLocalUrl` has checked, or one that begins with a fixed path, where the method itself shows it.
 - **TAINT-005 no longer reports `JsonSerializer.Deserialize` in C#** unless the request chooses the type. System.Text.Json builds only the type the code names.
