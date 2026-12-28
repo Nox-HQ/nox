@@ -178,7 +178,8 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	if namedFirstRe.MatchString(name) && strings.Count(name, "${{") == 1 && strings.HasSuffix(name, "}}") {
 		return true
 	}
-	if wf.isFreelyNamed(wf.reached(j, []string{name})) {
+	reached := wf.reached(j, []string{name})
+	if wf.isFreelyNamed(reached) || slices.ContainsFunc(reached, isNewEachTime) {
 		return false
 	}
 	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
@@ -206,6 +207,19 @@ func (wf dispatchWorkflow) isFreelyNamed(name []string) bool {
 		}
 	}
 	return false
+}
+
+// newEachTimeRe is a value of the run, or the branch it was started on: a name made of it
+// is that of a new environment.
+var newEachTimeRe = regexp.MustCompile(`(?i)\bgithub\s*\.\s*(?:run_id|run_number|run_attempt|sha|ref|ref_name|head_ref|actor|triggering_actor)\b\s*(==|!=|&&)?`)
+
+func isNewEachTime(name string) bool {
+	return slices.ContainsFunc(expressions(name), func(e string) bool {
+		return slices.ContainsFunc(newEachTimeRe.FindAllStringSubmatchIndex(e, -1), func(m []int) bool {
+			before := e[max(0, m[0]-maxTest):m[0]]
+			return m[2] < 0 && !comparedRe.MatchString(before) && !testsRe.MatchString(before)
+		})
+	})
 }
 
 // isFreeText: an input is a text of one's own, unless its type leaves only given values.

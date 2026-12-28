@@ -43,6 +43,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    strategy:\n      matrix:\n        target: ['${{ inputs.target }}']\n    environment: deploy-${{ matrix.target }}\n", true},
 		{"a written environment with an input behind it", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\n        required: true\npermissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}-${{ inputs.target }}\n", true},
+		{"an environment that is new for each run", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ github.run_id }}\n", true},
+		{"an environment chosen by the branch", dispatch + "permissions: write-all\n" + job + "    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}\n", false},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},

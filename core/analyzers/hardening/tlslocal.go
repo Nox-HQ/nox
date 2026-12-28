@@ -3,6 +3,7 @@ package hardening
 import (
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -256,11 +257,15 @@ func (fn pyFunction) isFrom(callee, module, name string) bool {
 	} else if callee != name {
 		return false
 	}
+	if slices.ContainsFunc(fn.uses(taken), fn.isParameter) {
+		return false // what a caller hands over
+	}
 	key := from + " " + taken
 	if known, ok := fn.imports[key]; ok {
 		return known
 	}
-	fn.imports[key] = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+` + regexp.QuoteMeta(from) + `[ \t]+import[ \t]*(?:\([^)]*|[^(\n]*)\b` + taken + `\b`).MatchString(fn.code)
+	fn.imports[key] = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+`+regexp.QuoteMeta(from)+`[ \t]+import[ \t]*(?:\([^)]*|[^(\n]*)\b`+taken+`\b`).MatchString(fn.code) &&
+		!regexp.MustCompile(`(?m)\b(?:def|class)[ \t]+`+taken+`\b|^[ \t]*`+taken+`[ \t]*=[^=]`).MatchString(fn.code)
 	return fn.imports[key]
 }
 
