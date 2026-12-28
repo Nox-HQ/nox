@@ -421,7 +421,7 @@ func templateEnd(stmt string, from, limit int) int {
 
 // values returns the non-constant values spliced into the statement's SQL.
 func values(stmt string) []string {
-	r := region(stmt)
+	r := region(sqlArgument(stmt))
 	var out []string
 	for _, rx := range interp {
 		for _, m := range rx.FindAllStringSubmatch(r, -1) {
