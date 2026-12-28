@@ -95,6 +95,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			Stmts:    stmts,
 			Params:   append([]string(nil), d.params...),
 			Guards:   guards,
+			Textless: d.clean,
 		})
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))

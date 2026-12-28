@@ -4,10 +4,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/srcfile"
+	"github.com/nox-hq/nox/core/taint/engine"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -30,6 +32,7 @@ var (
 		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
+	numberCSharpRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+)\s*\(`)
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
 	// Elsewhere the bare name says nothing about a shell.
 	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
@@ -81,7 +84,7 @@ var (
 
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
-func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
+func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	names, converted := c.unconverted(cmdAt, cmdEnd)
 	if len(names) == 0 && !converted {
 		return false
@@ -90,12 +93,44 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 		return false
 	}
 	for _, name := range names {
-		if !c.boundToConversion(at, name) {
+		name, called := strings.CutSuffix(name, "(") // n() is no n
+		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
 			return false
 		}
 	}
 	return true
 }
+
+// declaredNumber reports whether name is declared as a number, a date or a UUID where the
+// call at at stands: `long id`. The taint rules trust the same names.
+func (c *code) declaredNumber(at int, name string) bool {
+	if c.declared == nil {
+		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
+	}
+	return c.declared[1+strings.Count(c.text[:at], "\n")][name]
+}
+
+// goFormatRe: Go's call that fills in a text.
+var goFormatRe = regexp.MustCompile("\\bfmt\\.Sprintf\\s*\\(\\s*[\"`]")
+
+// writesNumbers reports whether the text that opens at at fills in its values as they are
+// written out. %c makes any character of a number.
+func (c *code) writesNumbers(at int) bool {
+	end := strings.IndexByte(c.text[at+1:], c.text[at])
+	if end < 0 || strings.Contains(c.text[at+1:at+1+end], `\`) {
+		return false
+	}
+	after := strings.TrimLeft(c.text[at+2+end:], " \t\r\n")
+	if !strings.HasPrefix(after, ",") {
+		return false // more text
+	}
+	return !strings.Contains(goVerbRe.ReplaceAllString(c.text[at+1:at+1+end], ""), "%")
+}
+
+var (
+	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
+	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
+)
 
 // wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
 // if: ... endif. Neither braces nor indentation then show whether a binding ran
@@ -110,12 +145,27 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
+	if c.goFmt {
+		for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
+			if c.writesNumbers(from + m[1] - 1) {
+				open := m[0] + strings.IndexByte(expr[m[0]:], '(')
+				expr = expr[:m[0]] + strings.Repeat(" ", open-m[0]) + expr[open:]
+			}
+		}
+	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
-	rest, numbers, ok := takeOut(numberRe, rest)
+	number := numberRe
+	if c.lang == lexctx.LangCSharp {
+		number = numberCSharpRe // Number(s) is a method of the project
+	}
+	rest, numbers, ok := takeOut(number, rest)
 	if !ok {
 		return nil, false
 	}
 	rest, escapes, ok := takeOut(escapeRe, rest)
+	if c.lang == lexctx.LangCSharp {
+		ok = ok && !escapes // .NET has no such function
+	}
 	if !ok {
 		return nil, false
 	}
@@ -130,17 +180,36 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
+		// A bare name writes numbers out in one language, and is anything in another.
+		if name := strings.TrimFunc(m, func(r rune) bool { return !unicode.IsLetter(r) }); c.ownWriter[name] ||
+			!strings.Contains(name, ".") && !slices.Contains(writers[name], c.lang) {
+			return m
+		}
 		if isIdent(m[0]) {
 			return "("
 		}
 		return m[:1] + "("
 	})
-	names = nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
+	names = nameOrCallRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
 	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
 		return nil, false
 	}
 	return names, numbers || escapes
 }
+
+// writers are the languages that have such a function without a type before it.
+var writers = map[string][]lexctx.Lang{
+	"str": {lexctx.LangPython}, "strval": {lexctx.LangPHP},
+	"String": {lexctx.LangJavaScript, lexctx.LangRuby, lexctx.LangSwift},
+}
+
+// ownWriterRe: a file that has another function under the name of one that writes a number
+// out.
+var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(str|String|strval)\b|\b(str|String|strval)\s*=[^=]|` +
+	`\b(?:def|function)\b[^()]*\((?:[^()]*,)?\s*\*{0,2}(str|String)\s*[,:)=]|\b(str|String)\s*=>|\b(?:for|lambda)\s+(str)\b`)
+
+// nameOrCallRe: a name, with the parenthesis behind it that calls it.
+var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)
 
 // takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {

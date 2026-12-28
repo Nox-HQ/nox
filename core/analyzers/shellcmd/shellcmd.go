@@ -445,6 +445,9 @@ func listElements(a string) []string {
 // cmdIndex is the argument that holds the command: the third of
 // ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd).
 func cmdIndex(sp callSpec, lang lexctx.Lang, args []string) int {
+	if lang == lexctx.LangCSharp && sp.kind == shellArgv && len(args) == 2 {
+		return 1 // the program, then its arguments in one text
+	}
 	if sp.kind != shellArgv || sp.argvArray || len(args) < 3 {
 		return 0
 	}
