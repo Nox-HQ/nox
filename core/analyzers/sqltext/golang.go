@@ -90,6 +90,12 @@ type goConstants struct {
 	texts  map[string][]goText // by name, in the order of the file
 	inFunc map[ast.Node]goNames
 	known  map[ast.Expr]bool
+
+	file  *ast.File // these are for goquery.go
+	fset  *token.FileSet
+	sets  map[ast.Node]map[string][]goSet
+	reads map[ast.Expr]goQueryText
+	work  int // steps so far, see maxWork
 }
 
 // newGoConstants reads a file. others are the package's other files; nil when the file
@@ -100,7 +106,8 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 	if err != nil {
 		return nil
 	}
-	c := &goConstants{pkg: goNames{}, texts: map[string][]goText{}, inFunc: map[ast.Node]goNames{}, known: map[ast.Expr]bool{}}
+	c := &goConstants{pkg: goNames{}, texts: map[string][]goText{}, inFunc: map[ast.Node]goNames{}, known: map[ast.Expr]bool{},
+		file: f, fset: fset, sets: map[ast.Node]map[string][]goSet{}, reads: map[ast.Expr]goQueryText{}}
 	c.pkg.addFile(f)
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)

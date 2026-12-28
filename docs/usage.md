@@ -1505,6 +1505,17 @@ enabled), verified under the key built into nox; `signature_key_path` overrides
 it and `scan.mcp_feed.disabled: true` opts out. See
 [docs/mcp-advisory-feed.md](mcp-advisory-feed.md).
 
+### SQL queries in Go (SQLI-001)
+
+SQLI-001 has two levels in Go. A query that the lines alone show, such as text in quotes joined
+in the call that runs it, is high. One that nox finds only through the syntax of the file, mostly
+in backticks or kept with `:=` first, is **medium**: nox doesn't check where the joined text comes
+from, so it can be a request or a harmless table name. Medium doesn't mean safe. To stop a build
+for these as well, set `fail_on` to `medium`.
+
+If the syntax of a file takes too long to follow, nox reads only its lines, and the scan says so.
+That is for files built to be slow: ordinary ones stay far below the limit.
+
 ### Conditional Severity
 
 Override severity based on rule patterns and paths:
