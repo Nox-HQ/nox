@@ -48,6 +48,8 @@ var (
 	aboutValueRe = regexp.MustCompile(`(?i:(?:^|[_.])(?:` + aboutWords + `))$|(?:Count|Tokens?|Len|Length|Size|Ids?|IDs?|Names?|Version|Hash|Type|File|Path|Usage|Models?|Index|Total|Used|Format|Error|Reason|Status|Limit|Feedback)$`)
 	// measuresRe is what stands before a value that is only measured or tested.
 	measuresRe = regexp.MustCompile(`(?:\b(?:len|bool|type|id|hash|count|isinstance)\(\s*|\b(?:if|not)\s+|!)(?:[\w.]|\[[\w."']*\])*(?:(?:\[|\.get\()\s*["'])?$`)
+	// measuredRe is the same behind it: prompt.length, data["prompt"].length, key is not None.
+	measuredRe = regexp.MustCompile(`^["'\])]*\s*(?:\.(?:length|size|count)\b|is\s+(?:not\s+)?None\b|[!=]==?\s)`)
 	// keyReadRe is a key read from what the name holds: .get("model"), ["model"].
 	keyReadRe = regexp.MustCompile(`^(?:\(|\[)\s*["']([\w-]+)["']`)
 )
@@ -138,7 +140,7 @@ func joinLogCalls(regions []lexctx.Region, content []byte) ([]byte, []span) {
 func holdsValue(regions []lexctx.Region, content []byte, call span, value *regexp.Regexp) bool {
 	args := content[call.open+1 : call.close]
 	for _, m := range value.FindAllSubmatchIndex(args, -1) {
-		if tellsAbout(args[m[2]:m[3]], args[m[3]:]) || measuresRe.Match(args[max(0, m[0]-64):m[0]]) {
+		if tellsAbout(args[m[2]:m[3]], args[m[3]:]) || measuresRe.Match(args[max(0, m[0]-64):m[0]]) || measuredRe.Match(args[m[3]:]) {
 			continue
 		}
 		end := call.open + 1 + m[2]

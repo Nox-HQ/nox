@@ -20,6 +20,8 @@ func TestShellToolList(t *testing.T) {
 		{"handed to an agent", "a.py", "tools = [\"shell\", \"run_command\"]\nagent = Agent(tools=tools)\n", true},
 		{"runShell", "a.ts", "import { Agent } from 'x'\nconst tools = ['read', 'runShell']\n", true},
 		{"a model nox does not know by its maker", "a.py", "tools = [\"shell\"]\nclient.create(model=\"x-4o\", tools=tools)\n", true},
+		{"a definition without a schema", "config.py", "tools = [{\"type\": \"bash_20250124\", \"name\": \"bash\"}]\n", true},
+		{"a class that begins with an abbreviation", "a.py", "tools = [SSHShell()]\n", true},
 		{"litellm", "a.py", "import litellm\ntools = [\"shell\"]\n", true},
 		{"a schema in single quotes", "a.py", "tools = [{'type': 'function', 'function': {'name': 'run_command', 'parameters': {}}}]\n", true},
 		{"run_command behind netrun", "a.py", "from crewai import Crew\ntools = [\"netrun\", \"run_command\"]\n", true},

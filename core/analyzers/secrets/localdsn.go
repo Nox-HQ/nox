@@ -28,8 +28,8 @@ var plainHostRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?
 var numberHostRe = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]+|\d+)$`)
 
 // elsewhereRe is a parameter that replaces what the address says: another host, a
-// service, or the password itself.
-var elsewhereRe = regexp.MustCompile(`(?i)host|service|pass|pwd|secret|token`)
+// service, the user, or the password itself.
+var elsewhereRe = regexp.MustCompile(`(?i)host|service|user|pass|pwd|secret|token`)
 
 func classifyLocalDSN(content []byte, f *findings.Finding) {
 	if !localDSNRules[f.RuleID] {

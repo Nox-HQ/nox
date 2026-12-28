@@ -18,7 +18,7 @@ import (
 //     runShell, BashTool;
 //   - a list of nothing but strings needs an agent, a model or a tool schema
 //     somewhere in the file, or a path that says so. A list that names
-//     functions or classes needs none.
+//     functions or classes, or holds definitions ({"name": "bash"}), needs none.
 
 // maxToolList bounds how far the end of the list is looked for.
 const maxToolList = 4096
@@ -27,7 +27,7 @@ var (
 	// shellWordRe is one of the words as a whole part of a name. The second
 	// half reads the parts of a camel-case name, whose capital begins the part.
 	shellWordRe = regexp.MustCompile(`(?:^|[^A-Za-z])(?i:exec(?:ut(?:e|or|ion))?|(?:power)?shell|bash|commands?|commandline|run)(?:[^a-z]|$)|` +
-		`[a-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
+		`[A-Za-z0-9](?:Exec(?:ut(?:e|or|ion))?|Shell|Bash|Commands?|CommandLine|Run)(?:[^a-z]|$)`)
 	// agentWordRe is what a file says that has to do with a model: general words, for no
 	// list of products is ever complete. One too many only keeps a finding.
 	agentWordRe = regexp.MustCompile(`(?i)agent|model|llm|gpt|llama|prompt|completion|assistant|chat|claude|gemini|openai|anthropic|mistral|bedrock|langchain|langgraph|crewai|autogen|` +
@@ -54,7 +54,7 @@ func notAShellToolList(regions func() []lexctx.Region, content []byte, f *findin
 	if !shellWordRe.Match(list) {
 		return "none of the list's names runs a command: the word is only the end or the beginning of another one"
 	}
-	if !hasLetter(stringRe.ReplaceAll(list, nil)) && !namesAgent() {
+	if rest := stringRe.ReplaceAll(list, nil); !hasLetter(rest) && !bytes.ContainsAny(rest, "{(") && !namesAgent() {
 		return "a list of plain strings in a file that names no agent, model or tool schema"
 	}
 	return ""

@@ -36,6 +36,7 @@ func TestLocalPlaceholderDSN(t *testing.T) {
 		{"short password of its own", pg + "admin:s3cr3t-Pa55@localhost:5432/app", findings.SeverityCritical},
 		{"several hosts", pg + "user:pw@db1,db2.internal.io/app", findings.SeverityCritical},
 		{"several hosts, the first in brackets", pg + "user:pw@[::1]:5432,db.internal.io:5432/app", findings.SeverityCritical},
+		{"another user in the query", pg + "app:app@localhost/db?user=admin", findings.SeverityCritical},
 		{"another host in the query, escaped", pg + "user:pw@localhost/app?%68ost=db.internal.io", findings.SeverityCritical},
 		{"another host before a path that names this machine", pg + "user:pw@db.internal.io/app@localhost", findings.SeverityCritical},
 		{"a real password in the query", pg + "user:pw@localhost/app?password=Xq7vT2mKp9Lw4RzB", findings.SeverityCritical},
