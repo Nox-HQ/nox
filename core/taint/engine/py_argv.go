@@ -19,6 +19,12 @@ var writtenList = regexp.MustCompile(`(?:=|\breturn)\s*\(?\s*\[\s*[rRbBuU]?["']`
 // attachArgv records on each unit the lists it holds. at are the functions by line.
 func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[string][]int32) {
 	rebound := map[string]bool{}
+	star := uint32(0) // where the last from x import * stands: it can replace each function above it
+	for i := range s.nodes {
+		if s.nodes[i].Kind == "wildcard_import" {
+			star = s.nodes[i].Start
+		}
+	}
 	for name, uses := range names {
 		called, set, imported, defined := false, false, false, false
 		for _, i := range uses {
@@ -27,6 +33,7 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 			called = called || p == "call" && n.Field == "function"
 			imported = imported || s.importedAs(i)
 			defined = defined || p == "function_definition"
+			set = set || p == "function_definition" && n.Start < star
 			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
 		}
 		if called && (set || imported && defined) {

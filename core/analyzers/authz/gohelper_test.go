@@ -144,6 +144,7 @@ func TestGoHandlerWithoutARouter(t *testing.T) {
 		"opened after it":             {"\tgo http.Serve(ln, &receiver{})\n\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln, err)\n", true, false},
 		"a server, opened after it":   {"\tsrv := &http.Server{Handler: &receiver{}}\n\tgo srv.Serve(ln)\n\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln, err)\n", true, false},
 		"opened again, here":          {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tgo http.Serve(ln, &receiver{})\n\tln, err = net.Listen(\"tcp\", \"127.0.0.1:1\")\n\tuse(ln, err)\n", true, true},
+		"replaced by a function":      {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\treplace(&ln)\n\thttp.Serve(ln, &receiver{})\n\tln, err = net.Listen(\"tcp\", \"127.0.0.1:1\")\n\tuse(err)\n", true, false},
 		"compared, only":              {"\tdebug := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\tif debug != nil {\n\t\tgo debug.ListenAndServe()\n\t}\n\tapi.Serve(public)\n", true, true},
 		"another one's address":       {"\tdebug := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\tapi.Addr = \":80\"\n\tdebug.ListenAndServe()\n", true, true},
 		"under another name":          {"\tsrv := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\talias := srv\n\talias.Serve(public)\n", true, false},

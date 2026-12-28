@@ -368,6 +368,7 @@ var (
 	goAddrSet   = regexp.MustCompile(`(\w*)\s*\.\s*Addr\s*=[^=]`)
 	goServerRe  = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
 	goServerVar = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=\s*&?\s*http\s*\.\s*Server\s*$`)
+	goAddressOf = regexp.MustCompile(`&\s*([A-Za-z_]\w*)`)
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
@@ -522,6 +523,9 @@ func (e *goExec) localListeners() map[string]int {
 				out[name] = open
 			}
 		}
+	}
+	for _, m := range goAddressOf.FindAllStringSubmatch(body, -1) {
+		delete(out, m[1]) // replace(&ln)
 	}
 	for name := range out {
 		if left[name] != 0 {
