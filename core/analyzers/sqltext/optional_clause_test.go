@@ -76,6 +76,8 @@ func TestGoVariableOfFixedText(t *testing.T) {
 		"a transaction":              {"", "tx, err := db.Begin()\nmore := ``\ntx.Query(`SELECT id FROM orders `+more, shop)\n", false},
 		"opened here":                {"", "conn, err := sql.Open(`x`, dsn)\nmore := ``\nconn.Query(`SELECT id FROM orders `+more, shop)\n", false},
 		"a field":                    {"type s struct{ base *sql.DB }", "var x s\nmore := ``\nx.base.Query(`SELECT id FROM orders `+more, shop)\n", false},
+		"an embedded wrapper":        {"type store struct{ db }", "var s store\nmore := ``\ns.db.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
+		"an embedded database":       {"type store struct{ *sql.DB }", "var s store\nmore := ``\ns.DB.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", false},
 		"a wrapper in a struct":      {"type store struct{ base wrapper }", "var s store\nmore := ``\ns.base.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
 		"another struct, renamed":    {"type store struct{ db *sql.DB }\n\ntype fake struct{ db wrapper }", "type store = fake\nvar s store\nmore := ``\ns.db.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
 		"a type of a package":        {"type own struct{ DB *sql.DB }", "type client = ext.Client\nvar s client\nmore := ``\ns.DB.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},

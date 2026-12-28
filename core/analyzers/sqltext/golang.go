@@ -125,7 +125,14 @@ func (n goNames) addDatabases(packages map[string]bool, vars varTypes, node ast.
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.TypeSpec:
-			_, isStruct := node.Type.(*ast.StructType)
+			s, isStruct := node.Type.(*ast.StructType)
+			if isStruct {
+				for _, f := range s.Fields.List {
+					if len(f.Names) == 0 {
+						n.add(database(embedded(f.Type)), typed(f.Type))
+					}
+				}
+			}
 			n.add(ownStruct(node.Name.Name), isStruct)
 		case *ast.Field:
 			for _, id := range node.Names {
@@ -223,6 +230,23 @@ func (n goNames) isDatabase(e ast.Expr, vars varTypes) bool {
 		return ok && n[database(e.Sel.Name)] && n[ownStruct(vars[id.Name])]
 	}
 	return false
+}
+
+// embedded is the name of a field that is written as its type alone: *store.DB is DB.
+func embedded(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.StarExpr:
+		return embedded(e.X)
+	case *ast.IndexExpr:
+		return embedded(e.X)
+	case *ast.IndexListExpr:
+		return embedded(e.X)
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	case *ast.Ident:
+		return e.Name
+	}
+	return ""
 }
 
 // importName is the name a package goes by if the import gives none: v5 is a version.
