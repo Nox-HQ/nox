@@ -131,40 +131,35 @@ func (c *code) writesNumbers(at int) bool {
 	if !strings.HasPrefix(after, ",") {
 		return false // more text
 	}
-	format, verbs := c.text[at+1:at+1+end], goVerbRe
-	nested := strings.ContainsAny(format, "'\"") && strings.Contains(format, "$(") || strings.Contains(format, "`")
-	if nested { // "$(echo "%s")": which quotes belong together takes more to tell
-		verbs = goNumberRe
-	}
-	for {
-		open := strings.IndexAny(format, "'\"")
-		if open < 0 || nested {
-			return !strings.Contains(verbs.ReplaceAllString(format, ""), "%")
+	format := c.text[at+1 : at+1+end]
+	var q quoting
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			q.read(format[i], format[min(i+1, len(format)-1)])
+			continue
 		}
-		if strings.Contains(verbs.ReplaceAllString(format[:open], ""), "%") {
+		verb := goVerbRe
+		if q.in != 0 {
+			verb = goNumberRe // in quotes of the shell an escape protects nothing
+		}
+		m := verb.FindString(format[i:])
+		if m == "" {
 			return false
 		}
-		closes := strings.IndexByte(format[open+1:], format[open])
-		if closes < 0 {
-			closes = len(format) - open - 1
-		}
-		// In quotes of the shell an escape protects nothing.
-		if strings.Contains(goNumberRe.ReplaceAllString(format[open+1:open+1+closes], ""), "%") {
-			return false
-		}
-		format = format[min(len(format), open+closes+2):]
+		i += len(m) - 1
 	}
+	return true
 }
 
 // characterRe is a place in a format that makes a character of a number.
 var characterRe = regexp.MustCompile(`(?:^|[^%])(?:%%)*%[-+0# ]*\d*c\b`)
 
 // shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
-var shiftRe = regexp.MustCompile(`<<\s*\d+\s*(?:[;)}\],\n]|$)`)
+var shiftRe = regexp.MustCompile(`(?:<<\s*\d+\s*)+(?:[;)}\],\n]|$)`)
 
 var (
-	goVerbRe   = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
-	goNumberRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%%`)
+	goVerbRe   = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|[-+0]?\d*[vs]|%)`)
+	goNumberRe = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%)`)
 	goFmtRe    = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
@@ -176,18 +171,8 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 	if len(found) == 0 {
 		return false
 	}
-	var literal byte    // the sign that closes the text of the program
-	var in byte         // the quote of the shell that is open
-	var some, runs bool // there was a quote, and a command in $(…): which quotes belong together takes more to tell
-	quote := func(b byte) {
-		some = true
-		switch in {
-		case 0:
-			in = b
-		case b:
-			in = 0
-		}
-	}
+	var literal byte // the sign that closes the text of the program
+	var q quoting
 	for i := from; i < to && len(found) > 0; i++ {
 		b, end := c.text[i], i
 		switch {
@@ -197,22 +182,20 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			}
 		case b == '\\' && i+1 < to:
 			if next := c.text[i+1]; next == '\'' || next == '"' {
-				quote(next)
+				q.read(next, 0)
 			}
 			end++
-		case b == '$' && i+1 < to && c.text[i+1] == '(':
-			runs = true
 		case b == '{' && c.mask[i] == '{': // a value filled in
 			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
 				end += closes
 			}
 		case b == literal:
 			literal = 0
-		case b == '\'' || b == '"':
-			quote(b)
+		default:
+			q.read(b, c.text[min(i+1, len(c.text)-1)])
 		}
 		for len(found) > 0 && from+found[0][1] <= end+1 {
-			if in != 0 || some && runs {
+			if q.in != 0 {
 				return true
 			}
 			found = found[1:]
