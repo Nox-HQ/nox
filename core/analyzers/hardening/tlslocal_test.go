@@ -49,6 +49,9 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"another object's host, in another function", fn("()", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n") + "\ndef g(o, h):\n    o.host = h\n", 0},
 		{"a connection whose caller sets another host", fn("()", "CTX    return http.client.HTTPSConnection(\"127.0.0.1\", context=ctx)\n") + "\ndef g(h):\n    c = local()\n    c.host = h\n", 2},
 		{"a context kept elsewhere too, over two lines", fn("(self)", "    self.ctx = \\\n    ctx = ssl.create_default_context()\n    ctx.check_hostname = False\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
+		{"a function of its own called urlopen", fn("(u)", "CTX    urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
+		{"urlopen by its imported name", "from urllib.request import (\n    Request,\n    urlopen,\n)\n" + fn("()", "CTX    urlopen(\"https://127.0.0.1\", context=ctx)\n"), 0},
+		{"a loop over several lines sets the address", fn("(p)", "CTX    url = \"https://127.0.0.1\"\n    for(\n        url, x\n    ) in p:\n        urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"a setting shared with another context", fn("()", "    ctx = ssl.create_default_context()\n    ctx.verify_mode = remote.verify_mode = ssl.CERT_NONE\n    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 1},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
@@ -83,7 +86,7 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 // What concerns the whole file is read once, however many settings it has.
 func TestAFileIsReadOnceForAllItsSettings(t *testing.T) {
 	one := "def f():\n    ctx = ssl.create_default_context()\n    ctx.check_hostname = False\n    urlopen(\"https://127.0.0.1\", context=ctx)\n"
-	code := strings.Repeat(one, 50)
+	code := "from urllib.request import urlopen\n" + strings.Repeat(one, 50)
 	f := pyFile{content: []byte(code), code: code}
 	settings := 0
 	for at := 0; ; settings++ {

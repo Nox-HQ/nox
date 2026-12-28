@@ -51,7 +51,8 @@ type pyFile struct {
 	regions []lexctx.Region
 	tunnel  bool // a connection may go through to another host
 	setHost bool // a host is set on something
-	reads   int  // for the test
+	imports map[string]bool
+	reads   int // for the test
 }
 
 func (f *pyFile) readOnce() {
@@ -60,6 +61,7 @@ func (f *pyFile) readOnce() {
 	}
 	f.read = true
 	f.reads++
+	f.imports = map[string]bool{}
 	f.regions = lexctx.Classify(lexctx.LangPython, f.content)
 	f.tunnel = strings.Contains(f.code, "set_tunnel")
 	f.setHost = pyHostSetRe.MatchString(f.code)
@@ -82,7 +84,7 @@ func (f *pyFile) staysLocal(off int) bool {
 	if !ok || end-start > maxLocalFunction {
 		return false
 	}
-	fn := pyFunction{code: code, start: start, end: end, regions: regions}
+	fn := pyFunction{code: code, start: start, end: end, regions: regions, imports: f.imports}
 	if fn.hasInner() || f.tunnel || f.setHost && strings.Contains(code[start:end], "HTTPSConnection") { // the connection ends at another host
 		return false
 	}
@@ -109,6 +111,7 @@ type pyFunction struct {
 	code       string
 	start, end int
 	regions    []lexctx.Region
+	imports    map[string]bool // what the file takes from a module, as far as asked
 }
 
 // uses returns where name stands as a word in the function's code. Text in a
@@ -230,14 +233,35 @@ func (fn pyFunction) callsLoopback(at int) bool {
 		return false
 	}
 	arg := fn.firstArgument(open)
-	switch callee[strings.LastIndexByte(callee, '.')+1:] {
-	case "urlopen":
+	switch {
+	case fn.isFrom(callee, "urllib.request", "urlopen"):
 		return fn.isLoopbackURL(arg)
-	case "HTTPSConnection":
+	case fn.isFrom(callee, "http.client", "HTTPSConnection"):
 		m := pyLocalIPRe.FindStringSubmatch(arg)
 		return len(m) == 2 && isLoopback(m[1])
 	}
 	return false
+}
+
+// isFrom reports whether callee is that function of Python's own module: by its full
+// name, or by the name an import takes from it.
+func (fn pyFunction) isFrom(callee, module, name string) bool {
+	if callee == module+"."+name {
+		return true
+	}
+	parent, last, _ := strings.Cut(module, ".")
+	from, taken := module, name // from http.client import HTTPSConnection
+	if callee == last+"."+name {
+		from, taken = parent, last // from http import client
+	} else if callee != name {
+		return false
+	}
+	key := from + " " + taken
+	if known, ok := fn.imports[key]; ok {
+		return known
+	}
+	fn.imports[key] = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+` + regexp.QuoteMeta(from) + `[ \t]+import[ \t]*(?:\([^)]*|[^(\n]*)\b` + taken + `\b`).MatchString(fn.code)
+	return fn.imports[key]
 }
 
 // openBracket is the round bracket that at stands in, or -1.
@@ -334,7 +358,7 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 			return false // a pattern sets the names in it
 		}
 	}
-	if regexp.MustCompile(`\bfor\b[^:\n]*\b` + expr + `\b[^:\n]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
+	if regexp.MustCompile(`\bfor\b[^:]*\b` + expr + `\b[^:]*\bin\b`).MatchString(fn.code[fn.start:fn.end]) {
 		return false // a loop sets it
 	}
 	if set < 0 {

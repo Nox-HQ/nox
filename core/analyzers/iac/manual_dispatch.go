@@ -178,7 +178,7 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	if namedFirstRe.MatchString(name) && strings.Count(name, "${{") == 1 && strings.HasSuffix(name, "}}") {
 		return true
 	}
-	if wf.isFreelyNamed(append(matrixValues(j, []string{name}), name)) {
+	if wf.isFreelyNamed(wf.reached(j, []string{name})) {
 		return false
 	}
 	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
@@ -247,8 +247,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	}
 	if slices.ContainsFunc(labels, func(l string) bool { return strings.Contains(l, "${{") }) {
 		// Chosen by an expression: what it can take the label from counts.
-		labels = append(labels, matrixValues(j, labels)...)
-		labels = append(labels, wf.neededOutputs(labels)...)
+		labels = wf.reached(j, labels)
 		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			read := map[*yaml.Node]bool{}
@@ -280,64 +279,88 @@ var (
 // memberRe is a member by its written name: .name or ['name'].
 const memberRe = `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
 
-// neededOutputs are the texts of the outputs of other jobs that labels read, through as
-// many jobs as hand them on. What a step does with what it is given nox can't read, so
-// where a step makes the output, every text its job is given counts.
-func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
-	todo := slices.Clone(labels)
-	read := map[*yaml.Node]bool{} // each part once
-	for i := 0; i < len(todo); i++ {
-		s := todo[i]
+// reached are the texts from of job j, and those an expression in them can end in: values
+// of the job's matrix and outputs of other jobs, through as many jobs as hand them on.
+// What a step does with what it is given nox can't read, so where a step makes the
+// output, every text its job is given counts.
+func (wf dispatchWorkflow) reached(j *yaml.Node, from []string) []string {
+	r := reader{read: map[*yaml.Node]bool{}, named: map[matrixName]bool{}}
+	out := slices.Clone(from)
+	jobs := make([]*yaml.Node, len(from)) // the job each text stands in
+	for i := range jobs {
+		jobs[i] = j
+	}
+	add := func(j *yaml.Node, texts []string) {
+		out = append(out, texts...)
+		for range texts {
+			jobs = append(jobs, j)
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		s := out[i]
+		add(jobs[i], r.matrixValues(jobs[i], s))
 		for _, m := range neededOutputRe.FindAllStringSubmatchIndex(s, -1) {
-			if m[6] >= 0 || comparedRe.MatchString(s[max(0, m[0]-maxTest):m[0]]) { // one only compared is no label
+			if m[6] >= 0 || comparedRe.MatchString(s[max(0, m[0]-maxTest):m[0]]) { // one only compared is no value
 				continue
 			}
-			j := wf.jobs[s[m[2]:m[3]]]
-			made := texts(mappingValue(resolved(mappingValue(j, "outputs")), s[m[4]:m[5]]), read)
-			todo = append(append(todo, made...), matrixValues(j, made)...)
+			needed := wf.jobs[s[m[2]:m[3]]]
+			made := texts(mappingValue(resolved(mappingValue(needed, "outputs")), s[m[4]:m[5]]), r.read)
+			add(needed, made)
 			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
-				steps := texts(mappingValue(j, "steps"), read)
-				todo = append(append(todo, steps...), matrixValues(j, steps)...)
-				todo = append(todo, texts(mappingValue(j, "env"), read)...)
-				todo = append(todo, texts(wf.env, read)...)
+				add(needed, texts(mappingValue(needed, "steps"), r.read))
+				add(needed, texts(mappingValue(needed, "env"), r.read))
+				add(needed, texts(wf.env, r.read))
 			}
 		}
 	}
-	return todo[len(labels):]
+	return out
 }
 
-// matrixValues are the texts that the matrix of j has for the names the labels read.
-func matrixValues(j *yaml.Node, labels []string) []string {
+// reader reads each part of a workflow, and each name of a matrix, once.
+type reader struct {
+	read  map[*yaml.Node]bool
+	named map[matrixName]bool
+}
+
+type matrixName struct {
+	matrix *yaml.Node
+	name   string
+}
+
+// matrixValues are the texts that the matrix of j has for the names s can end in.
+func (r reader) matrixValues(j *yaml.Node, s string) []string {
 	matrix := resolved(mappingValue(resolved(mappingValue(j, "strategy")), "matrix"))
 	if matrix == nil {
 		return nil
 	}
-	var out []string
-	read := map[*yaml.Node]bool{} // each part once, however often it is named
-	names := handedOn(matrixRe, labels)
+	names := map[string]bool{}
+	for name := range handedOn(matrixRe, []string{s}) {
+		if key := (matrixName{matrix, name}); !r.named[key] {
+			r.named[key], names[name] = true, true
+		}
+	}
 	if len(names) == 0 {
 		return nil
 	}
 	if matrix.Kind != yaml.MappingNode || names[anyName] {
-		return texts(matrix, read)
+		return texts(matrix, r.read)
 	}
-	for i := 1; i < len(matrix.Content); i += 2 {
-		if names[strings.ToLower(matrix.Content[i-1].Value)] {
-			out = append(out, texts(matrix.Content[i], read)...)
+	var out []string
+	take := func(m *yaml.Node) {
+		for i := 1; i < len(m.Content); i += 2 {
+			if names[strings.ToLower(m.Content[i-1].Value)] {
+				out = append(out, texts(m.Content[i], r.read)...)
+			}
 		}
 	}
+	take(matrix)
 	include := resolved(mappingValue(matrix, "include"))
 	if include == nil || include.Kind != yaml.SequenceNode {
-		return append(out, texts(include, read)...)
+		return append(out, texts(include, r.read)...)
 	}
 	for _, entry := range include.Content {
-		if entry = resolved(entry); entry == nil || entry.Kind != yaml.MappingNode {
-			continue
-		}
-		for i := 1; i < len(entry.Content); i += 2 {
-			if names[strings.ToLower(entry.Content[i-1].Value)] {
-				out = append(out, texts(entry.Content[i], read)...)
-			}
+		if entry = resolved(entry); entry != nil && entry.Kind == yaml.MappingNode {
+			take(entry)
 		}
 	}
 	return out
