@@ -32,6 +32,7 @@ var (
 		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
+	numberCSharpRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+)\s*\(`)
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
 	// Elsewhere the bare name says nothing about a shell.
 	escapePyRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])quote\s*\(`)
@@ -127,7 +128,7 @@ func (c *code) writesNumbers(at int) bool {
 }
 
 var (
-	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dvsxXfgetb]|%%`)
+	goVerbRe = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetb]|%[-+0]?\d*[vsxX]|%%`)
 	goFmtRe  = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
 )
 
@@ -153,11 +154,18 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		}
 	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
-	rest, numbers, ok := takeOut(numberRe, rest)
+	number := numberRe
+	if c.lang == lexctx.LangCSharp {
+		number = numberCSharpRe // Number(s) is a method of the project
+	}
+	rest, numbers, ok := takeOut(number, rest)
 	if !ok {
 		return nil, false
 	}
 	rest, escapes, ok := takeOut(escapeRe, rest)
+	if c.lang == lexctx.LangCSharp {
+		ok = ok && !escapes // .NET has no such function
+	}
 	if !ok {
 		return nil, false
 	}
