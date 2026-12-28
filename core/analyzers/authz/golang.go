@@ -257,6 +257,7 @@ type goIndex struct {
 	waiting  map[goPlace]bool
 	served   []goServed
 	forwards int
+	seen     map[goSeen]bool
 }
 
 func newGoFile(p string, raw []byte) *goFile {
@@ -345,7 +346,7 @@ func (f *goFile) typeKind(t string) goKind {
 }
 
 func newGoIndex(files []*goFile) *goIndex {
-	ix := &goIndex{pkgs: map[string]*goPkg{}, waiting: map[goPlace]bool{}}
+	ix := &goIndex{pkgs: map[string]*goPkg{}, waiting: map[goPlace]bool{}, seen: map[goSeen]bool{}}
 	for _, f := range files {
 		p := ix.pkgs[f.dir]
 		if p == nil {
@@ -581,7 +582,11 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	}
 	if site != nil {
 		for _, name := range fn.params {
-			key += "|" + strconv.Quote(texts[name])
+			if text, ok := texts[name]; ok {
+				key += "|" + strconv.Quote(text)
+			} else {
+				key += "|?" + site.caller.file.path + ":" + strconv.Itoa(site.start) // each one is named
+			}
 		}
 	}
 	if r, done := p.memo[key]; done {
@@ -1234,6 +1239,14 @@ func (e *goExec) record(rt *goRouter, method, pat string, line, at int, handlers
 	if handed {
 		e.followed(line)
 		place = e.place(line)
+	}
+	if e.site != nil {
+		// The same one again for every call of the function, unless the call gives it its path.
+		seen := goSeen{rt, method, pat, place}
+		if e.ix.seen[seen] || len(e.ix.seen) >= maxForwards {
+			return
+		}
+		e.ix.seen[seen] = true
 	}
 	rec := goRec{rt: rt, method: method, rel: pat, place: place, snapAuthn: rt.authn, snapAuthz: rt.authz}
 	if rec.snapAuthn == "" && !lateUse(rt) {

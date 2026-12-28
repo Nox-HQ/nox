@@ -47,8 +47,18 @@ var goCallee = regexp.MustCompile(`([A-Za-z_]\w*)\s*\(`)
 // maxText is how long a path may get: path = path + path doubles it.
 const maxText = 1024
 
-// maxForwards is how many calls are followed in one scan.
+// maxForwards is how many calls are followed in one scan, those of a long function for as
+// many as it has pieces, and how many routes they may give.
 const maxForwards = 50_000
+
+const piece = 512
+
+// goSeen is a route that a call has registered.
+type goSeen struct {
+	rt          *goRouter
+	method, rel string
+	place       goPlace
+}
 
 // findForwarders marks the functions of a package that may register a route under a text
 // they are handed: at a router, or by way of another such function.
@@ -120,7 +130,7 @@ func (e *goExec) handing(fn *goFunc, list span, start int) (site *goSite, texts 
 	if e.ix.forwards >= maxForwards {
 		return nil, nil
 	}
-	e.ix.forwards++
+	e.ix.forwards += 1 + (fn.body.end-fn.body.start)/piece
 	args := splitArgs(e.file.code, list.start, list.end)
 	texts = map[string]string{}
 	for i, name := range fn.params {
@@ -142,10 +152,26 @@ func (e *goExec) place(line int) goPlace {
 	return e.site.caller.place(e.site.line)
 }
 
+// namesIt reports whether an expression has the name for itself: h, but not s.h.
+func namesIt(code, name string) bool {
+	for from := 0; name != ""; {
+		i := strings.Index(code[from:], name)
+		if i < 0 {
+			break
+		}
+		at, end := from+i, from+i+len(name)
+		if (at == 0 || !isIdentByte(code[at-1]) && code[at-1] != '.') && (end == len(code) || !isIdentByte(code[end])) {
+			return true
+		}
+		from = end
+	}
+	return false
+}
+
 // handed reports whether an expression names a parameter of the function.
 func (e *goExec) handed(s span) bool {
 	return e.fn != nil && slices.ContainsFunc(e.fn.params, func(name string) bool {
-		return name != "" && hasWord(e.file.code[s.start:s.end], name)
+		return namesIt(e.file.code[s.start:s.end], name)
 	})
 }
 
@@ -163,12 +189,14 @@ func (e *goExec) unread(path span, line int) {
 	case handed:
 		e.ix.waiting[at] = false
 		for i, name := range e.fn.params {
-			if i < len(e.site.args) && isGoString(e.fn.types[i]) && hasWord(e.file.code[path.start:path.end], name) && e.texts[name] == "" {
+			if i < len(e.site.args) && isGoString(e.fn.types[i]) && namesIt(e.file.code[path.start:path.end], name) && e.texts[name] == "" {
 				e.site.caller.unread(e.site.args[i], e.site.line)
 				return
 			}
 		}
 		e.site.caller.unread(span{}, e.site.line) // changed on the way
+	case e.fn != nil && e.fn.builder: // only run for its calls
+		e.ix.unreadAt = append(e.ix.unreadAt, at)
 	}
 	// Else it is noted when the function is run on its own.
 }
@@ -300,7 +328,7 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 		return authn, authz, ref
 	}
 	for i, name := range e.fn.params {
-		if i >= len(e.site.args) || name == "" || isGoString(e.fn.types[i]) || e.setsParam(name) || !hasWord(e.file.code[h.start:h.end], name) {
+		if i >= len(e.site.args) || name == "" || isGoString(e.fn.types[i]) || e.setsParam(name) || !namesIt(e.file.code[h.start:h.end], name) {
 			continue
 		}
 		n, z, r := e.site.caller.evidenceOf(e.site.args[i])
@@ -313,10 +341,11 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 }
 
 var (
-	goServeRe  = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
-	goServesOn = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
-	goServerRe = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
-	goListens  = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
+	goServeRe   = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
+	goServesOn  = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
+	goServerRe  = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
+	goServerVar = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=\s*&?\s*http\s*\.\s*Server\s*$`)
+	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
 // bindHandler records a value with its own ServeHTTP that is served, locally or not. A
@@ -379,25 +408,45 @@ func (e *goExec) localAddr(addr span) bool {
 	return ok && isLoopbackAddr(text)
 }
 
-// serverLocal reports whether a server that is written out can only listen on this machine:
-// by its address, and on every listener that the function serves. Without an address it has
-// to be the only server of the function, and to get nothing but such listeners.
-func (e *goExec) serverLocal(addr span) bool {
+// serverLocal reports whether the server written out at open can only listen on this
+// machine: by its address, if the function serves no other listener than such; without one
+// if it stays in a variable that does nothing but serve listeners of this machine.
+func (e *goExec) serverLocal(addr span, open int) bool {
 	if e.fn == nil {
 		return e.localAddr(addr)
 	}
 	code := e.file.code[e.fn.body.start:e.fn.body.end]
-	on := goServesOn.FindAllStringSubmatch(code, -1)
-	if slices.ContainsFunc(on, func(m []string) bool { return !e.listensHere(strings.TrimSpace(m[1])) }) {
+	for _, m := range goServesOn.FindAllStringSubmatch(code, -1) {
+		if !e.listensHere(strings.TrimSpace(m[1])) {
+			return false
+		}
+	}
+	if addr.end > addr.start {
+		return e.localAddr(addr)
+	}
+	m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)])
+	if m == nil {
 		return false
 	}
-	return e.localAddr(addr) || addr.end <= addr.start && len(on) > 0 && !goListenServeRe.MatchString(code) && len(goServerRe.FindAllString(code, 2)) == 1
+	serves, alone := false, 0
+	for _, use := range regexp.MustCompile(`(?:^|[^\w.])`+m[1]+`\b\s*(?:\.\s*(\w+))?`).FindAllStringSubmatch(code, -1) {
+		switch use[1] {
+		case "Serve", "ServeTLS":
+			serves = true
+		case "Shutdown", "Close":
+		case "":
+			alone++ // where it is made, or handed on
+		default:
+			return false
+		}
+	}
+	return serves && alone == 1
 }
 
 // listensHere reports a listener that the function opens at a loopback address, and sets
 // nowhere else.
 func (e *goExec) listensHere(name string) bool {
-	if !identOnly.MatchString(name) {
+	if !identOnly.MatchString(name) || slices.Contains(e.fn.params, name) {
 		return false
 	}
 	code, sets, opens := e.file.code, 0, 0
@@ -409,6 +458,9 @@ func (e *goExec) listensHere(name string) bool {
 	for _, l := range goListens.FindAllStringSubmatchIndex(code[e.fn.body.start:e.fn.body.end], -1) {
 		if code[e.fn.body.start+l[2]:e.fn.body.start+l[3]] != name {
 			continue
+		}
+		if before := code[e.fn.body.start+1 : e.fn.body.start+l[2]]; strings.Count(before, "{") != strings.Count(before, "}") {
+			return false // in a block of its own
 		}
 		open := e.fn.body.start + l[1] - 1
 		end := matchClose(code, open)
