@@ -218,7 +218,13 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		// Chosen by an expression: any place it can take the label from counts.
 		read := map[*yaml.Node]bool{}
 		labels = append(labels, texts(mappingValue(j, "strategy"), read)...)
-		labels = append(labels, texts(wf.inputs, read)...)
+		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
+			for i := 1; i < len(inputs.Content); i += 2 {
+				input := resolved(inputs.Content[i])
+				labels = append(labels, texts(mappingValue(input, "options"), read)...)
+				labels = append(labels, texts(mappingValue(input, "default"), read)...)
+			}
+		}
 	}
 	if slices.ContainsFunc(labels, selfHostedRe.MatchString) {
 		return "runs on a self-hosted runner"

@@ -38,6 +38,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
 		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
+		{"the word in an input's description", "on:\n  workflow_dispatch:\n    inputs:\n      skip:\n        description: Skip self-hosted tests\n" + readOnly +
+			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
 		{"an input named secrets", dispatch + readOnly + job + "        env:\n          K: ${{ inputs.secrets }}\n", false},
 		{"the word secrets in a text", dispatch + readOnly + job + "        env:\n          K: ${{ contains(github.ref, 'secrets') }}\n", false},
