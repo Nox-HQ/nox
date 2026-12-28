@@ -161,6 +161,8 @@ func (inv *Inventory) WriteFile(path string) error {
 // extracts an inventory of AI components.
 type Analyzer struct {
 	engine *rules.Engine
+	// logCalls holds AI-006 and AI-007 for calls over several lines.
+	logCalls *rules.Engine
 	// deg collects visible degradations for MCP/agent config parse failures
 	// hit while building the tool permission matrix. A nil collector silently
 	// discards them (see degrade.Degradations), so tests and library callers
@@ -221,7 +223,8 @@ func NewAnalyzer(opts ...Option) *Analyzer {
 		rs.Add(r)
 	}
 	a := &Analyzer{
-		engine: rules.NewEngine(rs),
+		engine:   rules.NewEngine(rs),
+		logCalls: newLogCallEngine(aiRules),
 	}
 	for _, o := range opts {
 		o(a)
@@ -375,6 +378,11 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	// comments are dropped here because a code pattern in a comment is never a
 	// real code path.
 	lang := lexctx.LangFromPath(artifact.Path)
+	overLines, err := a.logCallsOverLines(artifact.Path, lang, content)
+	if err != nil {
+		return nil, fmt.Errorf("scanning artifact %s: %w", artifact.Path, err)
+	}
+	results = append(results, overLines...)
 	// Read once for a file, and only when a finding asks.
 	blocks := sync.OnceValue(func() docBlocks { return readBlocks(content) })
 	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })

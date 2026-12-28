@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SEC-073 and SEC-076 rate a placeholder address of a local database as info** ([#1550](https://github.com/Nox-HQ/nox/issues/1550)). `postgres://user:pw@localhost:5432/app` opens nothing for a reader. The host has to be a loopback address or a name without a dot, and the password a placeholder (`p`, `pw`, `pass`, `password`, `secret`) or the user's own name. A host with a domain and any other password stay critical (SEC-073) or as they were (SEC-076).
 - **AI-017 no longer reports a variable in a document** ([#1553](https://github.com/Nox-HQ/nox/issues/1553)), as in `export TOOL_MAX_TOKENS=500000`. An example that calls a model with such a limit is still reported.
 - **AI-031 looks for tools that run commands, not for words that end in one** ([#1530](https://github.com/Nox-HQ/nox/issues/1530)). `"netrun"` in a list named `siblingTools` was taken for `run`. A word counts by itself or as a part of a name (`run_command`, `runShell`), and a list of plain strings only in a file that names an agent, a model or a tool schema.
+- **AI-006 and AI-007 find a prompt or key logged by a call over several lines** ([#1535](https://github.com/Nox-HQ/nox/issues/1535)). Only calls on one line were read. On the later lines the value itself has to stand: a word in the text, a token count, a length or an ID doesn't count. On 300 files of large LLM projects this finds 30 more places, mostly whole response bodies written to a log.
 
 ## [1.75.2] - 2026-12-27
 
