@@ -560,7 +560,7 @@ func (ix *goIndex) run() {
 		p := ix.pkgs[d]
 		for _, fn := range p.all {
 			if !fn.builder {
-				ix.runFunc(p, fn, nil, false, 0, nil)
+				ix.runFunc(p, fn, nil, false, 0, nil, nil, nil)
 			}
 		}
 	}
@@ -568,16 +568,21 @@ func (ix *goIndex) run() {
 		p := ix.pkgs[d]
 		for _, fn := range p.all {
 			if !p.handled[fn] {
-				ix.runFunc(p, fn, nil, true, 0, nil)
+				ix.runFunc(p, fn, nil, true, 0, nil, nil, nil)
 			}
 		}
 	}
 }
 
-func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, depth int, caller func(*goRouter) string) *goRouter {
+func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, depth int, caller func(*goRouter) string, site *goSite, texts map[string]string) *goRouter {
 	key := fn.file.path + ":" + strconv.Itoa(fn.body.start)
 	for _, a := range args {
 		key += "|" + ptrKey(a)
+	}
+	if site != nil {
+		for _, name := range fn.params {
+			key += "|" + strconv.Quote(texts[name])
+		}
 	}
 	if r, done := p.memo[key]; done {
 		return r
@@ -588,6 +593,7 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 		return nil
 	}
 	e := newGoExec(ix, p, fn, args, opaque, depth, caller)
+	e.site, e.texts = site, texts
 	e.region(fn.body.start, fn.body.end)
 	// srv.Handler = auth(mux) serves what the field holds when the function
 	// is done with it, so it is judged at the end of the body (#1328).
@@ -650,6 +656,7 @@ func (e *goExec) statement(s span) {
 	if s.end <= s.start {
 		return
 	}
+	e.bindListeners(s) // also in return http.Serve(ln, h)
 	if rest, ok := strings.CutPrefix(code[s.start:s.end], "return"); ok && (rest == "" || !isIdentByte(rest[0])) {
 		if args := splitArgs(code, s.start+len("return"), s.end); len(args) > 0 && e.ret == nil {
 			r := e.eval(args[0])
@@ -671,7 +678,6 @@ func (e *goExec) statement(s span) {
 		}
 		return
 	}
-	e.bindListeners(s)
 	text := code[s.start:s.end]
 	if m := goAssignRe.FindStringSubmatchIndex(text); m != nil {
 		name := strings.Join(strings.Fields(text[m[2]:m[3]]), "")
@@ -853,7 +859,7 @@ func (e *goExec) callFunc(callee string, sg seg) *goRouter {
 	if fn == nil || !fn.builder || e.depth >= 8 {
 		return nil
 	}
-	r := e.ix.runFunc(p, fn, e.argRouters(fn, sg.args), e.opaque, e.depth+1, e.useAtCall(sg.start))
+	r := e.run(p, fn, sg.args, sg.start)
 	if r != nil {
 		// The caller holds the router now: what it does with it is read there.
 		r.root.linked = true
@@ -1341,7 +1347,7 @@ func (e *goExec) scanCalls(s span, served bool) {
 			continue
 		}
 		if fn, p := e.ix.resolve(e.pkg, e.file, c.callee); fn != nil && fn.builder && e.depth < 8 {
-			e.ix.runFunc(p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
+			e.run(p, fn, c.args, c.start)
 			continue
 		}
 		if served && goServeCall.MatchString(c.callee) {
@@ -1894,7 +1900,7 @@ func (e *goExec) runReturning(p *goPkg, fn *goFunc, exact bool) *goRouter {
 	if fn == nil || (fn.ambiguous && !exact) {
 		return nil
 	}
-	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1, nil)
+	r := e.ix.runFunc(p, fn, nil, e.opaque, e.depth+1, nil, nil, nil)
 	if r == nil || !r.root.escaped {
 		return nil
 	}

@@ -60,13 +60,14 @@ func (e *goExec) bindListeners(s span) {
 		if len(args) < 2 {
 			continue // srv.ListenAndServe(): the server literal says where
 		}
-		e.bindServe(args[0], args[len(args)-1])
+		e.bindServe(e.localAddr(args[0]), args[len(args)-1])
 	}
 	for _, loc := range goServeRe.FindAllStringIndex(text, -1) {
 		open := s.start + loc[1] - 1
 		if c := matchClose(code, open); c >= 0 {
 			if args := splitArgs(code, open+1, c); len(args) >= 2 && e.eval(args[1]) == nil {
-				e.bindHandler(span{}, trimSpan(code, args[0]), args[1])
+				on := trimSpan(code, args[0])
+				e.bindHandler(e.fn != nil && e.listensHere(code[on.start:on.end]), args[1])
 			}
 		}
 	}
@@ -100,23 +101,20 @@ func (e *goExec) bindServerLiteral(open int) {
 		}
 	}
 	if handler.end > handler.start {
-		e.bindServe(addr, handler)
+		e.bindServe(e.serverLocal(addr), handler)
 	}
 }
 
-// bindServe records one serve of the router the handler expression denotes. An
-// address that is missing or not a plain string literal counts as exposed.
-func (e *goExec) bindServe(addr, handler span) {
+// bindServe records one serve of the router the handler expression denotes, on this machine
+// only or not.
+func (e *goExec) bindServe(local bool, handler span) {
 	r := e.eval(handler)
-	if r == nil {
-		e.bindHandler(addr, span{}, handler)
-		return
+	switch {
+	case r == nil:
+		e.bindHandler(local, handler)
+	case local:
+		r.root.loopback = true
+	default:
+		r.root.exposed = true
 	}
-	if addr.end > addr.start {
-		if v, ok := e.literal(addr); ok && isLoopbackAddr(v) {
-			r.root.loopback = true
-			return
-		}
-	}
-	r.root.exposed = true
 }

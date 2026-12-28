@@ -92,12 +92,37 @@ func (e *goExec) forward(c stmtCall) {
 			fn, p = q.method(typ, parts[len(parts)-1]), q
 		}
 	}
-	if fn == nil || fn == e.fn || e.depth >= 8 || !fn.takesPath || e.ix.forwards >= maxForwards {
+	if fn == nil || fn == e.fn || e.depth >= 8 || !fn.takesPath || fn.builder {
 		return
 	}
+	site, texts := e.handing(fn, c.args, c.start)
+	if site == nil {
+		return
+	}
+	x := newGoExec(e.ix, p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
+	x.site, x.texts = site, texts
+	x.region(fn.body.start, fn.body.end)
+}
+
+// run runs a function that builds or gets routers, with the texts it is handed if it may
+// register a route under one.
+func (e *goExec) run(p *goPkg, fn *goFunc, args span, start int) *goRouter {
+	var site *goSite
+	var texts map[string]string
+	if fn.takesPath {
+		site, texts = e.handing(fn, args, start)
+	}
+	return e.ix.runFunc(p, fn, e.argRouters(fn, args), e.opaque, e.depth+1, e.useAtCall(start), site, texts)
+}
+
+// handing is a call of fn, with the texts it hands over. It is nil after too many of them.
+func (e *goExec) handing(fn *goFunc, list span, start int) (site *goSite, texts map[string]string) {
+	if e.ix.forwards >= maxForwards {
+		return nil, nil
+	}
 	e.ix.forwards++
-	args := splitArgs(e.file.code, c.args.start, c.args.end)
-	texts := map[string]string{}
+	args := splitArgs(e.file.code, list.start, list.end)
+	texts = map[string]string{}
 	for i, name := range fn.params {
 		if i >= len(args) || !isGoString(fn.types[i]) {
 			continue
@@ -106,9 +131,7 @@ func (e *goExec) forward(c stmtCall) {
 			texts[name] = text
 		}
 	}
-	x := newGoExec(e.ix, p, fn, e.argRouters(fn, c.args), e.opaque, e.depth+1, e.useAtCall(c.start))
-	x.texts, x.site = texts, &goSite{caller: e, args: args, start: c.start, line: lineAt(e.file.lineStarts, c.start)}
-	x.region(fn.body.start, fn.body.end)
+	return &goSite{caller: e, args: args, start: start, line: lineAt(e.file.lineStarts, start)}, texts
 }
 
 // place is where a registration that depends on the call is written: the call.
@@ -232,18 +255,39 @@ func (e *goExec) setText(name string, rhs span) {
 	e.texts[name] = text
 }
 
-// goCompoundRe is path += "/x"; goSetsRe, any way to set a name.
-var (
-	goCompoundRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*(?:[-+*/%&|^]|<<|>>|&\^)=`)
-	goSetsRe     = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*(?:,[^=\n;]*)?(?:[-+*/%&|^]|<<|>>|:)?=(?:[^=]|$)`)
-)
+// goCompoundRe is path += "/x".
+var goCompoundRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*(?:[-+*/%&|^]|<<|>>|&\^)=`)
+
+// setNames are the names that a piece of code sets, in every place of a, b = c. A word of
+// the statement around them (if, var) is among them.
+func setNames(code string) []string {
+	var out []string
+	for i := 0; i < len(code); i++ {
+		if code[i] != '=' {
+			continue
+		}
+		if i+1 < len(code) && code[i+1] == '=' || i > 0 && strings.IndexByte("!=", code[i-1]) >= 0 ||
+			i > 1 && (code[i-1] == '<' || code[i-1] == '>') && code[i-2] != code[i-1] {
+			continue // a comparison
+		}
+		from := strings.LastIndexAny(code[max(0, i-200):i], ";{}\n") + 1 + max(0, i-200)
+		for _, target := range strings.Split(strings.TrimRight(code[from:i], ":+-*/%&|^<> \t"), ",") {
+			for _, word := range strings.Fields(target) {
+				if identOnly.MatchString(word) {
+					out = append(out, word)
+				}
+			}
+		}
+	}
+	return out
+}
 
 // setsParam reports whether the function sets one of its parameters anew.
 func (e *goExec) setsParam(name string) bool {
 	if e.fn.sets == nil {
 		e.fn.sets = map[string]bool{}
-		for _, m := range goSetsRe.FindAllStringSubmatch(e.fn.file.code[e.fn.body.start:e.fn.body.end], -1) {
-			e.fn.sets[m[1]] = true
+		for _, set := range setNames(e.fn.file.code[e.fn.body.start:e.fn.body.end]) {
+			e.fn.sets[set] = true
 		}
 	}
 	return e.fn.sets[name]
@@ -271,12 +315,13 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 var (
 	goServeRe  = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
 	goServesOn = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
+	goServerRe = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
 	goListens  = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
 
-// bindHandler records a value with its own ServeHTTP that is served at addr, or on a
-// listener. A server that is written out counts as one that runs.
-func (e *goExec) bindHandler(addr, on, handler span) {
+// bindHandler records a value with its own ServeHTTP that is served, locally or not. A
+// server that is written out counts as one that runs.
+func (e *goExec) bindHandler(local bool, handler span) {
 	a, authn := trimSpan(e.file.code, handler), ""
 	for range 4 {
 		p, typ := e.valueType(a)
@@ -286,7 +331,7 @@ func (e *goExec) bindHandler(addr, on, handler span) {
 					authn = firstNonEmpty(authn, inlineAuthLabel)
 				}
 				e.ix.served = append(e.ix.served, goServed{typ: typ, authn: authn, place: e.place(lineAt(e.file.lineStarts, handler.start)),
-					loopback: e.onLoopback(addr, on), body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
+					loopback: local, body: goBodyRef{serve.file, serve.body.start, serve.body.end}})
 				return
 			}
 		}
@@ -325,28 +370,28 @@ func (e *goExec) valueType(a span) (in *goPkg, name string) {
 	return p, typ
 }
 
-// onLoopback reports whether a value is served on this machine only: at such an address, or
-// on listeners that the function opens there itself. on is the listener http.Serve gets; a
-// server's own Serve calls say it otherwise.
-func (e *goExec) onLoopback(addr, on span) bool {
-	if addr.end > addr.start {
-		if text, ok := e.literal(addr); ok {
-			return isLoopbackAddr(text)
-		}
-	}
-	if e.fn == nil {
+// localAddr reports a literal address of this machine.
+func (e *goExec) localAddr(addr span) bool {
+	if addr.end <= addr.start {
 		return false
 	}
-	code := e.file.code[e.fn.body.start:e.fn.body.end]
-	var names []string
-	if on.end > on.start {
-		names = append(names, e.file.code[on.start:on.end])
-	} else {
-		for _, m := range goServesOn.FindAllStringSubmatch(code, -1) {
-			names = append(names, m[1])
-		}
+	text, ok := e.literal(addr)
+	return ok && isLoopbackAddr(text)
+}
+
+// serverLocal reports whether a server that is written out can only listen on this machine:
+// by its address, and on every listener that the function serves. Without an address it has
+// to be the only server of the function, and to get nothing but such listeners.
+func (e *goExec) serverLocal(addr span) bool {
+	if e.fn == nil {
+		return e.localAddr(addr)
 	}
-	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !e.listensHere(strings.TrimSpace(name)) })
+	code := e.file.code[e.fn.body.start:e.fn.body.end]
+	on := goServesOn.FindAllStringSubmatch(code, -1)
+	if slices.ContainsFunc(on, func(m []string) bool { return !e.listensHere(strings.TrimSpace(m[1])) }) {
+		return false
+	}
+	return e.localAddr(addr) || addr.end <= addr.start && len(on) > 0 && !goListenServeRe.MatchString(code) && len(goServerRe.FindAllString(code, 2)) == 1
 }
 
 // listensHere reports a listener that the function opens at a loopback address, and sets
@@ -356,8 +401,8 @@ func (e *goExec) listensHere(name string) bool {
 		return false
 	}
 	code, sets, opens := e.file.code, 0, 0
-	for _, m := range goSetsRe.FindAllStringSubmatch(code[e.fn.body.start:e.fn.body.end], -1) {
-		if m[1] == name {
+	for _, set := range setNames(code[e.fn.body.start:e.fn.body.end]) {
+		if set == name {
 			sets++
 		}
 	}
