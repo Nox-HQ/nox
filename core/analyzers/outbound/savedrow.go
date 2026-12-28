@@ -125,7 +125,7 @@ func (r *rowReader) replaced(row span, read string, at int) bool {
 // of its own: if a: b = c, if (a) b = c.
 func (r *rowReader) always(at int) bool {
 	before := strings.TrimRight(r.code[max(0, at-maxStatement):at], " \t")
-	line := before == "" || strings.HasSuffix(before, "\n")
+	line := before == "" && at <= maxStatement || strings.HasSuffix(before, "\n")
 	switch r.lang {
 	case lexctx.LangPython: // on lines of their own, the indentation tells
 		return line
@@ -133,10 +133,38 @@ func (r *rowReader) always(at int) bool {
 		return line || strings.HasSuffix(before, ";")
 	}
 	before = strings.TrimSpace(before)
-	return !strings.HasSuffix(before, ")") && !endsElse.MatchString(before) && (line || strings.ContainsAny(before[len(before)-1:], ";{}"))
+	if before == "" {
+		return at <= maxStatement // else what stands there is too far away
+	}
+	return !endsCondition(before) && (line || strings.ContainsAny(before[len(before)-1:], ";{}"))
 }
 
-var endsElse = regexp.MustCompile(`\b(?:else|do)$`)
+var (
+	endsElse = regexp.MustCompile(`\b(?:else|do)$`)
+	// underOne ends what stands before the bracket of a condition or a loop, not of a call.
+	underOne = regexp.MustCompile(`(?:^|[^\w$.])(?:if|for|foreach|while|with|using|lock|synchronized|when|switch|catch)(?:\s+await)?\s*$`)
+)
+
+// endsCondition reports whether code ends with the head of a condition or a loop: if (a), else.
+// So does one whose bracket opens too far away.
+func endsCondition(code string) bool {
+	if !strings.HasSuffix(code, ")") {
+		return endsElse.MatchString(code)
+	}
+	depth := 0
+	for i := len(code) - 1; i >= 0; i-- {
+		switch code[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+		}
+		if depth == 0 {
+			return underOne.MatchString(code[:i])
+		}
+	}
+	return true
+}
 
 // maxStatement is how much of a statement is read on either side of a column.
 const maxStatement = 400

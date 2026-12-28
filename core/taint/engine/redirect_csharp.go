@@ -284,10 +284,12 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 			return false // ref string other = ref u
 		case "assignment_expression":
 			sets = field == "left"
-		case "postfix_unary_expression", "declaration_pattern", "tuple_expression":
+		case "postfix_unary_expression", "declaration_pattern":
 			sets = true
+		case "tuple_expression":
+			sets = c.setsTuple(p)
 		case "argument":
-			sets = handedToSet.MatchString(c.str(p)) || c.nodes[c.nodes[p].Parent].Kind == "tuple_expression" // (u, v) = (v, u)
+			sets = handedToSet.MatchString(c.str(p)) || c.setsTuple(c.nodes[p].Parent)
 		}
 		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
 			isMember && field != "name" && at < to && strings.HasPrefix(target, c.str(read)+".") && !c.compared(p) { // var other = m, or m.Child
@@ -295,6 +297,20 @@ func (c *checkedRedirects) unset(target string, from, to uint32, call int32) boo
 		}
 	}
 	return own
+}
+
+// setsTuple reports a tuple that is given values, (u, v) = (v, u), also as a part of one.
+func (c *checkedRedirects) setsTuple(i int32) bool {
+	if c.nodes[i].Kind != "tuple_expression" {
+		return false
+	}
+	for k := c.nodes[i].Kind; k == "tuple_expression" || k == "argument" || k == "parenthesized_expression"; k = c.nodes[i].Kind {
+		if p := c.nodes[i].Parent; c.nodes[p].Kind == "assignment_expression" {
+			return c.nodes[i].Field == "left"
+		}
+		i = c.nodes[i].Parent
+	}
+	return false
 }
 
 // compared reports an expression that only compares its operands: m.Child == null.

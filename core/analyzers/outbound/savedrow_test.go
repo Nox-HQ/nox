@@ -182,3 +182,38 @@ func TestSetsLater(t *testing.T) {
 		}
 	}
 }
+
+// Whether a column is replaced in any case, or only under a condition in front of it.
+func TestAlways(t *testing.T) {
+	js, kt, py := lexctx.LangJavaScript, lexctx.LangKotlin, lexctx.LangPython
+	for _, c := range []struct {
+		lang   lexctx.Lang
+		before string
+		want   bool
+	}{
+		{js, "const row = db.prepare(q).get(id)\n", true},
+		{kt, "val row = rows.first(id)\n  ", true},
+		{js, "f();\n", true},
+		{js, "f(); ", true},
+		{js, "{ ", true},
+		{js, "", true},
+		{js, "if (on)\n  ", false},
+		{js, "if (on(a, (b))) ", false},
+		{js, "} else if (on)\n", false},
+		{js, "for await (const a of b)\n", false},
+		{js, "else\n", false},
+		{js, "on && ", false},
+		{js, "x.if(on)\n", true},
+		{js, "f(" + strings.Repeat("a, ", 200) + "b)\n", false}, // too long to tell
+		{js, "if (on)" + strings.Repeat(" ", 2*maxStatement) + "\f", false},
+		{js, "if (on)" + strings.Repeat(" ", 2*maxStatement) + "\n", false},
+		{py, "f()\n    ", true},
+		{py, "if on: ", false},
+		{py, strings.Repeat(" ", 2*maxStatement), false},
+	} {
+		r := &rowReader{lang: c.lang, code: c.before + "row['url'] = 'x'"}
+		if got := r.always(len(c.before)); got != c.want {
+			t.Errorf("%.60q: %v, want %v", c.before, got, c.want)
+		}
+	}
+}

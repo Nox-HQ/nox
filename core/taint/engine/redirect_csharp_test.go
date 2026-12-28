@@ -21,6 +21,8 @@ func TestCSharpCheckedRedirect(t *testing.T) {
 		"checked, brace on line": {"if (Url.IsLocalUrl(u)) {\n    return Redirect(u);\n}\nreturn null;", false},
 		"checked, next line":     {"if (Url.IsLocalUrl(u))\n    return Redirect(u);\nreturn null;", false},
 		"checked, same line":     {"if (Url.IsLocalUrl(u)) return Redirect(u);\nreturn null;", false},
+		"read in a tuple":        {"if (!Url.IsLocalUrl(u)) return BadRequest();\nvar key = (u, 1);\nlog((u, (2, u)));\nreturn Redirect(u);", false},
+		"set in a tuple of one":  {"if (!Url.IsLocalUrl(u)) return BadRequest();\nvar v = \"/\"; var w = 1;\n((u, v), w) = ((v, u), 2);\nreturn Redirect(u);", true},
 		"swapped after":          {"if (!Url.IsLocalUrl(u)) return BadRequest();\nvar v = \"/\";\n(u, v) = (v, u);\nreturn Redirect(u);", true},
 		"set in brackets":        {"if (!Url.IsLocalUrl(u)) return BadRequest();\n(u) = Request.Query[\"v\"];\nreturn Redirect(u);", true},
 		"read in brackets":       {"if (!Url.IsLocalUrl(u)) return BadRequest();\nlog((u));\nreturn Redirect(u);", false},
