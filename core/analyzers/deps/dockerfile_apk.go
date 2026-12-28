@@ -234,10 +234,11 @@ func askedFor(contents image.Contents, steps stageSteps) askedNames {
 // askedName is the package a constraint is about, or "" where nox can't read it: the
 // shell puts something into the name, or it is a file.
 func askedName(spec string) string {
-	if strings.ContainsAny(spec, "$`*?[{/") || strings.HasSuffix(strings.TrimRight(spec, `"'`), ".apk") {
+	name := bareName(strings.Trim(spec, `"'`))
+	if strings.ContainsAny(name, "$`*?[{/") || strings.HasSuffix(name, ".apk") {
 		return ""
 	}
-	return apkName.FindString(spec)
+	return apkName.FindString(name)
 }
 
 // onlyWith reports whether nothing but its install_if keeps p when that RUN is done:

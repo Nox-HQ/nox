@@ -108,6 +108,8 @@ func TestCallsInAMappingOnOneLine(t *testing.T) {
 		"a:\n    uses: " + builder + "v2.1.0,dev":                                               1,
 		"a:\n    uses: " + builder + "v2.1.0#dev":                                               1,
 		"a:\n    uses: " + builder + "v2.1.0 # release":                                         0,
+		"a: {\n    uses: " + builder + "v2.1.0,\n    with: {a: b}\n  }":                         0,
+		"a: { # call\n    name: x,\n\n    uses: " + builder + "v2.1.0\n  }":                     0,
 		"a: {uses: " + builder + "main}":                                                        1,
 		"{a: {uses: other/x/.github/workflows/x.yml@main}, b: {uses: '" + builder + "v2.1.0'}}": 1,
 		"{a: {uses: '" + builder + "v2.1.0'}, b: {uses: other/x/.github/workflows/x.yml@main}}": 1,

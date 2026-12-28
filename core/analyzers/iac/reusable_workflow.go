@@ -102,7 +102,8 @@ var reusableRefRe = regexp.MustCompile(`(?i)^[\w.-]+/[\w.-]+/\.github/workflows/
 // calledWorkflow is the workflow that the `uses:` at at in line calls, or "". It is the
 // whole value as YAML reads it: one in quotes ends at the quote, and only in a mapping
 // written with braces does another one end at a comma or a brace.
-func calledWorkflow(line string, at int) string {
+// open says that such a mapping began on a line before.
+func calledWorkflow(line string, at int, open bool) string {
 	_, value, _ := strings.Cut(line[at:], ":")
 	value = strings.TrimSpace(value)
 	switch {
@@ -112,7 +113,7 @@ func calledWorkflow(line string, at int) string {
 		value, _, _ = strings.Cut(value[1:], value[:1])
 	default:
 		ends := " \t"
-		if strings.ContainsAny(line[:at], "{[") {
+		if open || strings.ContainsAny(line[:at], "{[") {
 			ends += ",{}[]"
 		}
 		if end := strings.IndexAny(value, ends); end >= 0 {
@@ -123,6 +124,29 @@ func calledWorkflow(line string, at int) string {
 		return ""
 	}
 	return value
+}
+
+// flowGoesOn reports whether a mapping with braces is open after lines: the last one
+// that is not blank ends with a brace or, in one, with a comma.
+func flowGoesOn(lines []string) bool {
+	const maxLines = 50 // of one job on many lines
+	for i := len(lines) - 1; i >= max(0, len(lines)-maxLines); i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		if before, _, found := strings.Cut(line, " #"); found {
+			line = strings.TrimSpace(before)
+		}
+		switch line[len(line)-1] {
+		case '{', '[':
+			return true
+		case ',':
+			continue
+		}
+		return false
+	}
+	return false
 }
 
 // refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
@@ -137,7 +161,7 @@ func refineReusableCalls(in []findings.Finding, content []byte, drop refuteFunc)
 	for _, f := range in {
 		// The finding begins at its own `uses:`; a line can hold several.
 		if n, col := f.Location.StartLine, f.Location.StartColumn; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) && col >= 1 && col <= len(lines[n-1]) {
-			if called := calledWorkflow(lines[n-1], col-1); called != "" {
+			if called := calledWorkflow(lines[n-1], col-1, flowGoesOn(lines[:n-1])); called != "" {
 				if slsaBuilderRe.MatchString(called) {
 					drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
 					continue
