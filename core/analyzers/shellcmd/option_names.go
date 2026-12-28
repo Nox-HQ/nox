@@ -17,7 +17,9 @@ import (
 //
 // Which value a name has at a call is read from the syntax tree. It counts only where it
 // is plain: an object or a dict written out, in the last assignment before the call, in a
-// block around the call. Anything else says nothing about the shell, as before.
+// block around the call. Anything else says nothing about the shell, as before. What another
+// function, or the object under another name, does to it is not followed: a shell that was
+// on stays on.
 
 // maxLookups bounds the names looked at for one file.
 const maxLookups = 200000
@@ -306,7 +308,7 @@ func (o *optionNames) use(u int32) use {
 		if n.Field == "name" {
 			return useDeclares
 		}
-		return useOther // another name for it
+		return useRead
 	case "assignment":
 		if n.Field == "right" {
 			return useRead
