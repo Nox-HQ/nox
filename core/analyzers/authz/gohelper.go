@@ -420,13 +420,16 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 	name, serves, alone, others := "", false, 0, false
 	if m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)]); len(m) > 1 {
 		name = m[1]
-		for _, use := range regexp.MustCompile(`(?:^|[^\w.])`+name+`\b\s*(?:\.\s*(\w+)|([!=]=))?`).FindAllStringSubmatch(code, -1) {
+		for _, use := range regexp.MustCompile(`(?:^|[^\w.])`+name+`\b\s*(?:\.\s*(\w+)\s*(\()?|([!=]=))?`).FindAllStringSubmatch(code, -1) {
 			switch use[1] {
 			case "Serve", "ServeTLS":
+				if use[2] == "" {
+					return false // the method, under another name
+				}
 				serves = true
 			case "Shutdown", "Close":
 			case "":
-				if use[2] == "" { // not `srv != nil`
+				if use[3] == "" { // not `srv != nil`
 					alone++ // where it is made, or handed on
 				}
 			default:
