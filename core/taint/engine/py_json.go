@@ -157,14 +157,19 @@ func (s *pyShapes) meant(name string, names map[string][]int32) bool {
 //	self.end_headers()
 //	self.wfile.write(json.dumps(v).encode())
 //
-// What another function does with the answer in between is not followed.
+// Another answer before it has to leave the function. What a method called before the start
+// does with the answer is not followed.
 func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool {
-	var writes []int32
+	var writes, sent []int32
 	starts, places := map[int32][]int32{}, map[int32]int{} // by block, and their order
 	var begun []int32
 	raw := map[int]bool{} // lines with a write that is something else
 	for _, i := range s.nodesIn(fn, "call") {
-		switch name, args := s.call(i); {
+		name, args := s.call(i)
+		if answered.MatchString(name) && s.function(i) == fn {
+			sent = append(sent, i)
+		}
+		switch {
 		case s.function(i) != fn:
 		case name == "self.send_response" && s.kind(s.nodes[i].Parent) == "expression_statement":
 			places[i], begun = len(begun), append(begun, i)
@@ -197,7 +202,7 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 			}
 			ok = at >= 0
 			if ok && read[at] == nil {
-				read[at] = &answer{next: begun[at], typed: map[int32]uint32{}, sent: map[int32]uint32{}}
+				read[at] = &answer{next: begun[at], typed: map[int32]uint32{}, sent: map[int32]uint32{}, broken: !s.isFirst(begun[at], fn, sent, &left)}
 			}
 			ok = ok && s.staysJSON(read[at], begun[at], w)
 		}
@@ -212,6 +217,46 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 	}
 	maps.DeleteFunc(out, func(line int, _ bool) bool { return raw[line] })
 	return out
+}
+
+// answered are the calls that send a part of an answer.
+var answered = regexp.MustCompile(`^self\.(?:send_\w+|end_headers|flush_headers|wfile\.\w+)$`)
+
+// isFirst reports whether the answer that begins at start has a plain status and follows no
+// other one: each call before it stands in another branch, or in a block that returns.
+func (s *pyShapes) isFirst(start, fn int32, sent []int32, left *int) bool {
+	if _, args := s.call(start); len(args) != 1 {
+		return false // the text behind the status may hold a header
+	}
+	for p := s.nodes[start].Parent; p > fn; p = s.nodes[p].Parent {
+		if k := s.kind(p); k == "for_statement" || k == "while_statement" {
+			return false
+		}
+	}
+	for _, c := range sent {
+		if c >= start {
+			break
+		}
+		for p, ends := c, false; !ends; {
+			*left--
+			if *left < 0 {
+				return false
+			}
+			from := p
+			p = s.nodes[p].Parent
+			switch k := s.kind(p); {
+			case s.nodes[p].End > s.nodes[start].Start: // around both
+				if k != "if_statement" || s.kind(from) == "call" {
+					return false
+				}
+				ends = true
+			case k == "block":
+				last := s.kids[p][len(s.kids[p])-1]
+				ends = s.kind(last) == "return_statement"
+			}
+		}
+	}
+	return true
 }
 
 // nodesIn are the nodes of a kind inside node i.
@@ -282,6 +327,9 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 		if !plain.MatchString(name) && !answers.MatchString(name) {
 			return false
 		}
+		if !a.ended && (name == "self.flush_headers" || strings.HasPrefix(name, "self.wfile.")) {
+			return false
+		}
 		if name == "self.send_header" && len(args) != 2 {
 			return false
 		}
@@ -295,13 +343,13 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 			return true
 		}
 		header, ok := s.literal(args[0])
-		if !ok || strings.Contains(header, "\\") {
+		if !ok || strings.ContainsAny(header, "\\\r\n") {
 			return false
 		}
 		if !strings.EqualFold(header, "content-type") {
 			// A line break in a value ends the headers, or begins another type.
 			value, ok := s.literal(args[1])
-			return ok && !strings.Contains(value, "\\") || lengthOf.MatchString(s.str(args[1]))
+			return ok && !strings.ContainsAny(value, "\\\r\n") || lengthOf.MatchString(s.str(args[1]))
 		}
 		if value, ok := s.literal(args[1]); !ok || !jsonType.MatchString(value) {
 			return false
@@ -332,7 +380,7 @@ func (s *pyShapes) keepsJSON(a *answer, i int32) bool {
 // lengthOf is the usual Content-Length.
 var lengthOf = regexp.MustCompile(`^str\(len\([\w.()]+\)\)$`)
 
-var jsonType = regexp.MustCompile(`(?i)^application/json\s*(?:;|$)`)
+var jsonType = regexp.MustCompile(`(?i)^application/json(?:\s*;\s*charset\s*=\s*[\w-]+)?$`)
 
 // maxDumpedLooks is at how many uses of variables dumped looks in one function.
 const maxDumpedLooks = 1_000_000
