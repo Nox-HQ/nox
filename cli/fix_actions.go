@@ -50,7 +50,8 @@ type actionPin struct {
 	ref     string // pinned ref (SHA or tag)
 	comment string // trailing comment, e.g. " # v4" ("" if none)
 	lineNo  int
-	prefix  string // the `uses:` line's leading portion (indent + "uses: ")
+	prefix  string         // the `uses:` line's leading portion (indent + "uses: ")
+	inputs  []versionInput // the versions its step hands over
 }
 
 // currentVersion is the version the pin currently tracks: the trailing
@@ -147,6 +148,9 @@ type actionResolver interface {
 // the latest release pinned by SHA (`@<sha> # <tag>`), and returns how many
 // were applied/skipped. Major-version jumps are skipped unless includeMajor.
 func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (applied, skipped, failed int) {
+	if resolved, err := realPath(root); err == nil {
+		root = resolved
+	}
 	pins := collectActionPins(root)
 	if len(pins) == 0 {
 		return 0, 0, 0
@@ -259,8 +263,17 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 				continue
 			}
 		default:
-			// Already SHA-pinned and up to date — nothing to do.
-			skipped++
+			// Already SHA-pinned and up to date. An earlier run may have raised the
+			// pin alone. Only the commit says what is pinned, the comment may be wrong.
+			var edits []inputEdit
+			if p.ref == l.sha {
+				edits = p.versionEdits(l.tag, false)
+			}
+			if len(edits) > 0 {
+				perFile[p.file] = append(perFile[p.file], rewrite{lineNo: -1, inputs: edits})
+			} else {
+				skipped++
+			}
 			continue
 		}
 
@@ -269,7 +282,7 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 			continue
 		}
 		newLine := fmt.Sprintf("%s@%s # %s%s", p.full, sha, tag, commentTail(p.comment))
-		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine})
+		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine, inputs: p.versionEdits(tag, tag != p.ref && outdated)})
 		fmt.Printf("plan: %s %s (%s)\n", p.full, why, short(sha))
 	}
 
@@ -280,7 +293,7 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 		return applied, skipped, failed
 	}
 	for file, rs := range perFile {
-		if err := applyRewrites(file, rs); err != nil {
+		if err := applyRewrites(root, file, rs); err != nil {
 			fmt.Fprintf(os.Stderr, "error: rewrite %s: %v\n", file, err)
 			failed += len(rs)
 			continue
@@ -291,9 +304,31 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 }
 
 type rewrite struct {
-	lineNo  int
+	lineNo  int // of the pin, -1 if it stays as it is
 	prefix  string
 	newRest string
+	inputs  []inputEdit
+}
+
+// inputEdit gives a version input another value.
+type inputEdit struct {
+	versionInput
+	to string
+}
+
+// versionEdits returns the inputs beside a pin that go with it to tag, and says what
+// happens to each one: nox knows that only of its own action.
+func (p *actionPin) versionEdits(tag string, raised bool) []inputEdit {
+	var out []inputEdit
+	for _, in := range p.inputs {
+		if to := in.raisedBy(p.full, tag); to != "" {
+			fmt.Printf("plan: %s %s: %s -> %s\n", p.full, in.name, in.value, to)
+			out = append(out, inputEdit{in, to})
+		} else if raised && (!ownActions[strings.ToLower(p.full)] || cmpVersion(in.value, tag) != 0) {
+			fmt.Printf("note: %s goes to %s, but its input %s stays at %s; check whether they belong together\n", p.full, tag, in.name, in.value)
+		}
+	}
+	return out
 }
 
 // collectActionPins walks .github/workflows and .github/actions under root and
@@ -361,10 +396,16 @@ var skipForActionFiles = map[string]bool{
 }
 
 func parsePins(root, path string) []actionPin {
-	data, err := os.ReadFile(path)
+	dir, name, err := openInside(root, path)
 	if err != nil {
 		return nil
 	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
+	if err != nil {
+		return nil
+	}
+	inputs := versionInputs(data)
 	var out []actionPin
 	for i, line := range strings.Split(string(data), "\n") {
 		m := usesRe.FindStringSubmatch(line)
@@ -384,24 +425,68 @@ func parsePins(root, path string) []actionPin {
 			comment: strings.TrimRight(m[4], "\r"),
 			lineNo:  i,
 			prefix:  m[1],
+			inputs:  inputs[i],
 		})
 	}
 	return out
 }
 
-func applyRewrites(file string, rs []rewrite) error {
-	data, err := os.ReadFile(file)
+// openInside opens the repository, and gives the name that a file has in it, also when a
+// link leads to it. A file outside is an error. What is read and written by that name stays
+// inside even if a link is put in its place meanwhile.
+func openInside(root, path string) (dir *os.Root, name string, err error) {
+	if root, err = realPath(root); err != nil {
+		return nil, "", err
+	}
+	if path, err = realPath(path); err != nil {
+		return nil, "", err
+	}
+	if name, err = filepath.Rel(root, path); err != nil {
+		return nil, "", err
+	}
+	if !filepath.IsLocal(name) {
+		return nil, "", fmt.Errorf("%s is outside of the repository", path)
+	}
+	dir, err = os.OpenRoot(root)
+	return dir, name, err
+}
+
+// realPath is a path from the top without links. They go first: behind a link, .. leads to
+// the directory above its target.
+func realPath(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path) // the working directory may be named by one
+}
+
+func applyRewrites(root, file string, rs []rewrite) error {
+	dir, name, err := openInside(root, file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(name)
 	if err != nil {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
 	for _, rw := range rs {
+		for _, in := range rw.inputs {
+			if err := in.writeInto(lines, in.to); err != nil {
+				return err
+			}
+		}
 		if rw.lineNo < 0 || rw.lineNo >= len(lines) {
 			continue
 		}
 		lines[rw.lineNo] = rw.prefix + rw.newRest
 	}
-	return os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o644)
+	return dir.WriteFile(name, []byte(strings.Join(lines, "\n")), 0o644)
 }
 
 // --- version comparison ----------------------------------------------------
