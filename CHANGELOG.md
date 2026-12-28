@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SQLI-001 reads only the SQL text of a call, not the values bound to it** ([#1562](https://github.com/Nox-HQ/nox/issues/1562)). `execute("… VALUES (?,?)", (f"order_{n}", shop))` and `Query("… LIKE ?", "%"+name+"%")` were reported in every language of the rule.
 
 - **The taint rules follow a value that is handed over by its parameter's name** ([#1547](https://github.com/Nox-HQ/nox/issues/1547)): `f(t=v, s="a")` in Python, and the same in Kotlin, C#, PHP, Ruby, Scala, Swift and Dart. It was missed, or taken for the wrong parameter.
 - **Python: JSON that is sent as `application/json` is no cross-site scripting** ([#1564](https://github.com/Nox-HQ/nox/issues/1564)), for an answer written with `wfile.write`.
