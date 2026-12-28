@@ -59,7 +59,8 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 		return false
 	}
 	fn := pyFunction{code: code, start: start, end: end, regions: regions}
-	if fn.hasInner() || strings.Contains(code, "set_tunnel") || pyHostSetRe.MatchString(code[start:end]) { // the connection ends at another host
+	if fn.hasInner() || strings.Contains(code, "set_tunnel") ||
+		strings.Contains(code[start:end], "HTTPSConnection") && pyHostSetRe.MatchString(code) { // the connection ends at another host
 		return false
 	}
 	made, calls := 0, 0

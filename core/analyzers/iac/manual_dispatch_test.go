@@ -96,6 +96,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ inputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"a choice handed on by a step of the job before", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"an output of the job before that is only compared", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      mode: ${{ inputs.mode }}\n    steps:\n      - run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.mode == 'large' && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +

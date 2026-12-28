@@ -245,7 +245,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 }
 
 var (
-	neededOutputRe = regexp.MustCompile(`(?i)\bneeds\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)`)
+	neededOutputRe = regexp.MustCompile(`(?i)\bneeds\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)\s*(==|!=|<|>|&&)?`)
 	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
 )
 
@@ -255,7 +255,7 @@ func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 	seen := map[string]bool{}
 	for _, label := range labels {
 		for _, m := range neededOutputRe.FindAllStringSubmatch(label, -1) {
-			if !seen[m[0]] {
+			if m[3] == "" && !seen[m[0]] { // one only compared is no label
 				seen[m[0]] = true
 				out = append(out, scalars(mappingValue(resolved(mappingValue(wf.jobs[m[1]], "outputs")), m[2]))...)
 			}
