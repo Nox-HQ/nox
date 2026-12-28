@@ -96,6 +96,8 @@ func TestWhatALogCallHolds(t *testing.T) {
 		{"AI-006", "a.js", "console.log(\n  data[\"prompt\"]\n)", true},
 		{"AI-007", "a.py", "print(\n    openai_api_key is not None,\n)", false},
 		{"AI-007", "a.py", "print(\n    openai_api_key!=None\n)", false},
+		{"AI-007", "a.py", "print(\n    openai_api_key in allowed_keys,\n)", false},
+		{"AI-006", "a.py", "log.info(\n    \"sent %s\",\n    prompt.format(user=user),\n)", true},
 		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data[ \"prompt\"]),\n)", false},
 		{"AI-006", "a.py", "log.info(\n    \"length %d\",\n    len(data.get(\"prompt\")),\n)", false},
 		{"AI-006", "a.py", "log.info(\n    x,  # the prompt\n    y,\n)", false},

@@ -237,7 +237,8 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		return false
 	}
 	if strings.TrimSpace(expressionRe.ReplaceAllString(name, "")) != "" {
-		return true
+		// With text beside it, an environment chosen from the repository's is another one.
+		return !slices.ContainsFunc(found, wf.namesEnvironment)
 	}
 	if len(found) != 1 {
 		return false
@@ -259,6 +260,14 @@ func (wf dispatchWorkflow) handsOnUnwritten(e string) bool {
 		return ref
 	})
 	return wordRe.MatchString(textRe.ReplaceAllString(rest, ""))
+}
+
+// namesEnvironment reports whether e hands on an input that is one of the repository's
+// environments.
+func (wf dispatchWorkflow) namesEnvironment(e string) bool {
+	return slices.ContainsFunc(inputValueRe.FindAllStringSubmatch(comparisonRe.ReplaceAllString(e, ""), -1), func(m []string) bool {
+		return scalar(mappingValue(resolved(mappingValue(wf.inputs, m[1])), "type")) == "environment"
+	})
 }
 
 // isGiven reports whether the input always has a value, and one of those written in the
@@ -411,7 +420,7 @@ var readValueRe = regexp.MustCompile(`(?i)\b(?:fromJSON|toJSON)\s*\(`)
 // file, or is put together of parts that can make self-hosted: self-${{ … }}. The values
 // of the job's matrix are among the labels already.
 func (wf dispatchWorkflow) isUnwrittenRunner(label string) bool {
-	if written := expressionRe.Split(label, -1); len(written) > 1 && strings.TrimSpace(strings.Join(written, "")) != "" {
+	if written := expressionRe.Split(label, -1); len(written) > 2 || len(written) == 2 && strings.TrimSpace(strings.Join(written, "")) != "" {
 		for i := range written {
 			written[i] = regexp.QuoteMeta(strings.TrimSpace(written[i]))
 		}

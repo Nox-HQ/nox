@@ -49,7 +49,7 @@ var (
 	// measuresRe is what stands before a value that is only measured or tested.
 	measuresRe = regexp.MustCompile(`(?:\b(?:len|bool|type|id|hash|count|isinstance)\(\s*|\b(?:if|not)\s+|!)(?:[\w.]|\[[\w."']*\])*(?:(?:\[|\.get\()\s*["'])?$`)
 	// measuredRe is the same behind it: prompt.length, data["prompt"].length, key is not None.
-	measuredRe = regexp.MustCompile(`^["'\])]*\s*(?:\.(?:length|size|count)\b|is\s+(?:not\s+)?None\b|[!=]==?)`)
+	measuredRe = regexp.MustCompile(`^["'\])]*\s*(?:\.(?:length|size|count)\b|is\s+(?:not\s+)?None\b|[!=]==?|(?:not\s+)?in\s)`)
 	// keyReadRe is a key read from what the name holds: .get("model"), ["model"].
 	keyReadRe = regexp.MustCompile(`^(?:\(|\[)\s*["']([\w-]+)["']`)
 )
@@ -154,6 +154,9 @@ func holdsValue(regions []lexctx.Region, content []byte, call span, value *regex
 // tellsAbout reports whether the name, by its end, or the key read of it is about the
 // value. after is what follows the name.
 func tellsAbout(rest, after []byte) bool {
+	if bytes.HasSuffix(rest, []byte(".format")) && bytes.HasPrefix(after, []byte("(")) {
+		return false // prompt.format(user=user) is the prompt, filled in
+	}
 	name, isGet := bytes.CutSuffix(rest, []byte(".get"))
 	if key := keyReadRe.FindSubmatch(after); key != nil && (isGet || after[0] == '[') {
 		return aboutValueRe.Match(name) || aboutValueRe.Match(key[1])
