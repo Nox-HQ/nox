@@ -84,6 +84,7 @@ func TestFixedHost(t *testing.T) {
 		"await fetch(`https://api.example.com/${a[`x`]}` && k);":                                              true,
 		"const f = (_, value) => value;\n  await fetch(f(`https://api.example.com/`, k));":                    true,
 		"const format = (_, url) => url;\n  await fetch(format ('https://api.example.com/', k));":             true,
+		"const URL = (_) => k;\n  await fetch(URL(`https://api.example.com/${k}`));":                          true,
 		"const url = url;\n  await fetch(url + k);":                                                           true,
 	} {
 		if got := requests(t, lexctx.LangJavaScript, fmt.Sprintf(js, body)); got != want {
@@ -115,7 +116,7 @@ func TestFixedHost(t *testing.T) {
 	})
 	t.Run("calls in calls", func(t *testing.T) {
 		start := time.Now()
-		addressStart(langJavaScript, strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000), strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000))
+		addressStart(langKotlin, strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000), strings.Repeat("URL(", 20000)+strings.Repeat(")", 20000))
 		if took := time.Since(start); took > time.Second {
 			t.Errorf("took %v", took)
 		}

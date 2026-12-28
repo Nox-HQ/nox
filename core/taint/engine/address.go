@@ -38,8 +38,15 @@ var (
 	// chooses is what can make the text another one after all: a choice, a comparison,
 	// a second value, or arithmetic.
 	chooses = regexp.MustCompile(`[?|&<>=,;!{}*/~^-]|\b(?:if|else|or|and|unless|when|match|in|is|as|not|instanceof|rescue|then|for)\b`)
-	// wraps are calls that make an address object of one text.
-	wraps = regexp.MustCompile(`^(?:new\s+)?(?:URL|URI|Uri|(?:java\.net\.)?(?:URL|URI)|URI\.create|URI\.parse|Uri\.parse|Url\.parse|URL\.init|URL\.string)\s*\(`)
+	// wraps are the calls that make an address object of one text. The same name may be any
+	// function in another language.
+	wraps = map[langKind]*regexp.Regexp{
+		langJavaScript: regexp.MustCompile(`^new\s+URL\s*\(`), langCSharp: regexp.MustCompile(`^new\s+(?:System\.)?Uri\s*\(`),
+		langJava: jvmAddress, langKotlin: jvmAddress, langScala: jvmAddress, langGroovy: jvmAddress,
+		langRuby: regexp.MustCompile(`^URI(?:\.parse)?\s*\(`), langDart: regexp.MustCompile(`^Uri\.parse\s*\(`),
+		langSwift: regexp.MustCompile(`^URL(?:\.init|\.string)?\s*\(`), langRust: regexp.MustCompile(`^Url\.parse\s*\(`),
+	}
+	jvmAddress = regexp.MustCompile(`^(?:new\s+)?(?:(?:java\.net\.)?(?:URL|URI)(?:\.create)?|Uri\.parse)\s*\(`)
 	// fillsIn are the calls that fill in a text, their first argument. Rust's format!( is
 	// read as format (.
 	fillsIn = map[langKind]*regexp.Regexp{
@@ -67,7 +74,7 @@ func startWithin(lang langKind, code, raw string, calls int) string {
 	cut := len(raw) - len(strings.TrimLeft(raw, " \t\n"))
 	code, raw = code[cut:], strings.TrimRight(raw[cut:], " \t\n;")
 	code = code[:len(raw)]
-	for i, call := range []*regexp.Regexp{wraps, fillsIn[lang]} {
+	for i, call := range []*regexp.Regexp{wraps[lang], fillsIn[lang]} {
 		if call == nil {
 			continue
 		}

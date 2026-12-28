@@ -149,7 +149,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 		st.fixedHost = fixedHostRe.MatchString(ll.raw)
 		if eq := strings.IndexByte(code, '=') + 1; lhs != "" && len(code) == len(ll.raw) {
 			st.address = addressStart(lang, code[eq:], ll.raw[eq:])
-			if (lang == langJavaScript || lang == langRuby) && wraps.MatchString(strings.TrimSpace(code[eq:])) {
+			if (lang == langJavaScript || lang == langRuby) && wraps[lang].MatchString(strings.TrimSpace(code[eq:])) {
 				st.address = "" // u.hostname = … gives it another host
 			}
 		}
