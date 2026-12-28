@@ -223,7 +223,7 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 			for i := 1; i < len(inputs.Content); i += 2 {
 				input := resolved(inputs.Content[i])
 				options := mappingValue(input, "options")
-				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") && names[strings.ToLower(inputs.Content[i-1].Value)] {
+				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") && (names[anyName] || names[strings.ToLower(inputs.Content[i-1].Value)]) {
 					return "runs on a runner that whoever starts it can name"
 				}
 				labels = append(labels, texts(options, read)...)
@@ -249,7 +249,7 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 	if len(names) == 0 {
 		return nil
 	}
-	if matrix.Kind != yaml.MappingNode {
+	if matrix.Kind != yaml.MappingNode || names[anyName] {
 		return texts(matrix, read)
 	}
 	for i := 1; i < len(matrix.Content); i += 2 {
@@ -282,8 +282,11 @@ var (
 )
 
 func handedOnRe(context string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)`)
+	return regexp.MustCompile(`(?i)\b` + context + `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?(?:\.[\w-]+)*\s*(?:\|\||[),\]]|$)|\b` + context + `\s*(\[)\s*[^'\s]`)
 }
+
+// anyName stands for a name that an expression works out: matrix[vars.KEY].
+const anyName = "["
 
 // handedOn are the names that re finds in the expressions of texts, in lower case.
 func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
@@ -291,7 +294,7 @@ func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
 	for _, s := range texts {
 		for _, e := range expressions(s) {
 			for _, m := range re.FindAllStringSubmatch(e, -1) {
-				names[strings.ToLower(m[1])] = true
+				names[strings.ToLower(m[1])+m[2]] = true
 			}
 		}
 	}
