@@ -126,6 +126,7 @@ func TestAnApkFloorIsTheLowestVersion(t *testing.T) {
 		"RUN v=add; apk \"$v\" ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                           all,
 		"RUN apk add 'busybox>=1.38.0-r13'\nRUN apk add 'busybox=1.38.0-r9'\nRUN apk add ssl_client\nRUN apk add 'busybox>=1.38.0-r13'": all,
 		"RUN apk add --simulate ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                          second,
+		"RUN apk add ssl_\\\nclient\nRUN apk add 'busybox>=1.38.0-r13'":                                                                 all,
 		"RUN apk add --root / ssl_client\nRUN apk add 'busybox>=1.38.0-r13'":                                                            all,
 		"RUN apk add ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                       all,
 		"RUN apk add ./ssl_client-1.38.0-r9.apk\nRUN apk add 'busybox>=1.38.0-r13'":                                                     all,
@@ -202,7 +203,7 @@ func TestAnApkFloorLeavesWhatIsNamed(t *testing.T) {
 // A version the image's own world file pins stays through an apk upgrade.
 func TestAnApkUpgradeLeavesWhatTheWorldFilePins(t *testing.T) {
 	const upgrade = "RUN apk upgrade && apk add 'busybox>=1.38.0-r13'"
-	for world, want := range map[string]int{"ssl_client=1.38.0-r9": 3, "ssl_client": 1, "ssl_client>1.0": 1} {
+	for world, want := range map[string]int{"ssl_client=1.38.0-r9": 3, "cmd:ssl_client=1.38.0-r9": 3, "ssl_client": 1, "ssl_client>1.0": 1} {
 		if n := len(scanAlpine(t, alpineDatabase+"\nworld: "+world, upgrade).all); n != want {
 			t.Errorf("%s: %d findings, want %d", world, n, want)
 		}
@@ -237,7 +238,7 @@ func TestManyApkFloorsAreReadOnce(t *testing.T) {
 	const n = 3000
 	var db, add, world strings.Builder
 	for i := range n {
-		fmt.Fprintf(&db, "P:part%d\nV:1.0-r0\no:whole\n\n", i)
+		fmt.Fprintf(&db, "P:part%d\nV:1.0-r0\no:whole\ni:part%d=1.0-r0 musl\n\n", i, i-1)
 		fmt.Fprintf(&world, " other%d", i)
 		if i%2 == 0 {
 			fmt.Fprintf(&add, " 'part%d>=2.0-r0'", i)

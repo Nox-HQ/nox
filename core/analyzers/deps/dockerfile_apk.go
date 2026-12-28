@@ -168,7 +168,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 	}
 	holding := steps.holding(contents.ApkWorld)
-	firstAsk := map[int]int{} // for the packages in exactly, as far as asked
+	firstAsk := steps.firstAsks()
 	moved := slices.Clone(by)
 	for i, p := range apks {
 		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" {
@@ -183,7 +183,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 				moved[i] = by[j]
 			}
 		}
-		if moved[i] != nil || holding[p.Name] {
+		if moved[i] != nil || holding[p.Name] || slices.ContainsFunc(p.Provides, func(s string) bool { return holding[bareName(s)] }) {
 			continue
 		}
 		if j, ok := whole[p.Origin]; ok {
@@ -195,10 +195,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 			if !ok || !unchanged(by[j].run) {
 				continue
 			}
-			if _, known := firstAsk[j]; !known {
-				firstAsk[j] = steps.firstAsk(by[j])
-			}
-			if asked.onlyWith(p, firstAsk[j]) {
+			if asked.onlyWith(p, firstAsk[apks[j].Name]) {
 				moved[i] = by[j]
 				break
 			}
@@ -241,17 +238,16 @@ type askedPackage struct {
 	held bool
 }
 
-// firstAsk is the first command that asks for exactly what pin does, with no other
-// constraint on that package after it. The same constraint again changes nothing.
-func (st stageSteps) firstAsk(pin *aptPin) int {
-	first := pin.seq
-	for i := len(st.floors) - 1; i >= 0; i-- {
-		if f := st.floors[i]; f.binary == pin.binary {
-			if f.op != pin.op || f.version != pin.version {
-				break
-			}
-			first = f.seq
+// firstAsks are, for each package with a floor, the first command that asks for exactly
+// what the last one does, with no other constraint on it in between. The same constraint
+// again changes nothing.
+func (st stageSteps) firstAsks() map[string]int {
+	first, before := map[string]int{}, map[string]aptPin{}
+	for _, f := range st.floors {
+		if b, ok := before[f.binary]; !ok || b.op != f.op || b.version != f.version {
+			first[f.binary] = f.seq
 		}
+		before[f.binary] = f
 	}
 	return first
 }

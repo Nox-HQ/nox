@@ -78,6 +78,12 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 			}
 			var t string
 			t, cont = cutContinuation(next, esc)
+			before := &ins.segs[len(ins.segs)-1]
+			if goesOnAsWord(before.text, lines[i]) { // Docker puts nothing in between
+				before.text += t
+				parts[len(parts)-1] += t
+				continue
+			}
 			ins.segs = append(ins.segs, shellSeg{line: i + 1, text: t})
 			parts = append(parts, t)
 		}
@@ -113,6 +119,12 @@ func cutContinuation(line, esc string) (string, bool) {
 		return line, false
 	}
 	return strings.CutSuffix(line, esc)
+}
+
+// goesOnAsWord reports whether no blank stands between a line that is continued and the
+// next, so that a word can go over both.
+func goesOnAsWord(before, next string) bool {
+	return before != "" && strings.TrimRight(before, " \t") == before && strings.TrimLeft(next, " \t") == next
 }
 
 // reParserDirective is a parser directive line: # name=value.
@@ -153,19 +165,17 @@ func heredocDelimiters(segs []shellSeg) []string {
 }
 
 // reHeredocWord is a heredoc word, its quotes still on.
-var reHeredocWord = regexp.MustCompile(`^\d*<<-?(?:"([^\s<>"']+)"|'([^\s<>"']+)'|([^\s<>"'][^\s<>"']*))$`)
+var reHeredocWord = regexp.MustCompile(`^\d*<<-?((?:"[^\s<>"']*"|'[^\s<>"']*'|[^\s<>"'])+)$`)
 
+// heredocWord is the line that closes the heredoc: the word without its quotes, also
+// where only a part of it stands in some.
 func heredocWord(w string) (string, bool) {
 	m := reHeredocWord.FindStringSubmatch(w)
 	if m == nil {
 		return "", false
 	}
-	for _, d := range m[1:] {
-		if d != "" {
-			return d, true
-		}
-	}
-	return "", false
+	word := strings.NewReplacer(`"`, "", `'`, "").Replace(m[1])
+	return word, word != ""
 }
 
 // shellWords splits a line into words at unquoted blanks, keeping quotes and

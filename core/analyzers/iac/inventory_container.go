@@ -131,7 +131,11 @@ type logicalLine struct {
 
 // heredocRe matches the opening of a heredoc in a RUN, COPY or ADD, whose lines
 // are text and hold no instruction.
-var heredocRe = regexp.MustCompile(`^\d*<<(-?)(?:"([^"]+)"|'([^']+)'|([^\s"'<>|&;()]+))`)
+var heredocRe = regexp.MustCompile(`^\d*<<(-?)((?:"[^"]*"|'[^']*'|\\.|[^\s"'\\<>|&;()])+)`)
+
+// quotedPartRe is a part of a shell word in quotes, or one escaped character. The word
+// that closes a heredoc is written without them: <<'END'FILE ends at ENDFILE.
+var quotedPartRe = regexp.MustCompile(`"([^"]*)"|'([^']*)'|\\(.)`)
 
 // heredocs is the words that close the heredocs an instruction opens, in order;
 // a tab in front of one means that tabs before it do not count. A `<<` inside
@@ -161,7 +165,7 @@ func heredocs(text string) []string {
 			}
 		case i == 0 || args[i-1] == ' ' || args[i-1] == '\t':
 			if m := heredocRe.FindStringSubmatch(args[i:]); m != nil {
-				closing := m[2] + m[3] + m[4]
+				closing := quotedPartRe.ReplaceAllString(m[2], "$1$2$3")
 				if m[1] == "-" {
 					closing = "\t" + closing
 				}
