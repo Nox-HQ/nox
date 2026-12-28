@@ -40,6 +40,8 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 			"FROM alpine:3.19 AS slim\nRUN true\nFROM ${BASE:-${FALLBACK}}\nRUN true\n", 0},
 		{"a word for an ARG that is not set", "FROM alpine:3.19 AS base\n" + all + "FROM alpine:3.19 AS base-debug\nRUN true\n" +
 			"FROM base${DEBUG:+-debug}\nRUN true\n", 0},
+		{"a word for an ARG the build sets", "FROM alpine:3.19 AS base\n" + all + "FROM alpine:3.19 AS base-arch\nRUN true\n" +
+			"FROM base${TARGETARCH:+-arch}\nRUN true\n", 7},
 		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 0},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +
 			"FROM ${BASE:-base-$TARGETARCH}\nRUN true\n", 0},

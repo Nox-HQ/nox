@@ -198,6 +198,8 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 var (
 	dockerArgRe  = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
 	dockerNameRe = regexp.MustCompile(`^[A-Za-z_]\w*`)
+	// platformArgRe are the ARGs the build itself sets. A VARIANT can be empty.
+	platformArgRe = regexp.MustCompile(`^(?:BUILD|TARGET)(?:PLATFORM|OS|ARCH|VARIANT)$`)
 )
 
 // globalArgs returns the defaults of the ARGs before the first FROM, the only
@@ -270,6 +272,12 @@ func expandBraces(inner string, args map[string]string) string {
 	op := inner[len(name):]
 	word, colon := strings.CutPrefix(op, ":")
 	value, set := args[name]
+	if !set && platformArgRe.MatchString(name) {
+		if strings.HasPrefix(word, "+") && !strings.HasSuffix(name, "VARIANT") {
+			return expandArgs(word[1:], args)
+		}
+		return unknown
+	}
 	set = set && (value != "" || !colon) // with a colon, empty is unset
 	switch {
 	case name == "" || op != "" && word == "":

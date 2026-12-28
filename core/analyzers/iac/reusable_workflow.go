@@ -95,9 +95,35 @@ func withMeta(m map[string]string, key, value string) map[string]string {
 // repositories, are like anybody else's (#1281).
 var slsaBuilderRe = regexp.MustCompile(`(?i)^slsa-framework/slsa-github-generator/\.github/workflows/(?:builder|generator)_[\w-]+\.ya?ml@v\d+\.\d+\.\d+(?:-[\w.]+)?$`)
 
-// reusableRefRe is a call of another repository's workflow, read from its `uses:`: a
-// file, as a job calls it. The `uses:` of a step is an action, wherever it lies.
-var reusableRefRe = regexp.MustCompile(`(?i)^uses:[ \t]*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/,{}\[\]]+\.ya?ml@[^\s"'#,{}\[\]]+)`)
+// reusableRefRe is another repository's workflow: a file, as a job calls it. The
+// `uses:` of a step is an action, wherever it lies.
+var reusableRefRe = regexp.MustCompile(`(?i)^[\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/]+\.ya?ml@\S+$`)
+
+// calledWorkflow is the workflow that the `uses:` at at in line calls, or "". It is the
+// whole value as YAML reads it: one in quotes ends at the quote, and only in a mapping
+// written with braces does another one end at a comma or a brace.
+func calledWorkflow(line string, at int) string {
+	_, value, _ := strings.Cut(line[at:], ":")
+	value = strings.TrimSpace(value)
+	switch {
+	case value == "":
+		return ""
+	case value[0] == '"' || value[0] == '\'':
+		value, _, _ = strings.Cut(value[1:], value[:1])
+	default:
+		ends := " \t"
+		if strings.ContainsAny(line[:at], "{[") {
+			ends += ",{}[]"
+		}
+		if end := strings.IndexAny(value, ends); end >= 0 {
+			value = value[:end]
+		}
+	}
+	if !reusableRefRe.MatchString(value) {
+		return ""
+	}
+	return value
+}
 
 // refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
 // names the called workflow on the others, for the scan to compare its owner with
@@ -111,12 +137,12 @@ func refineReusableCalls(in []findings.Finding, content []byte, drop refuteFunc)
 	for _, f := range in {
 		// The finding begins at its own `uses:`; a line can hold several.
 		if n, col := f.Location.StartLine, f.Location.StartColumn; f.RuleID == "IAC-013" && n >= 1 && n <= len(lines) && col >= 1 && col <= len(lines[n-1]) {
-			if m := reusableRefRe.FindStringSubmatch(lines[n-1][col-1:]); len(m) == 2 {
-				if slsaBuilderRe.MatchString(m[1]) {
+			if called := calledWorkflow(lines[n-1], col-1); called != "" {
+				if slsaBuilderRe.MatchString(called) {
 					drop(f, "a SLSA builder has to be called by its release tag: it reads its own identity from it, and a pinned commit fails")
 					continue
 				}
-				f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, m[1])
+				f.Metadata = withMeta(f.Metadata, CalledWorkflowKey, called)
 			}
 		}
 		out = append(out, f)

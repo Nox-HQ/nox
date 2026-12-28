@@ -101,9 +101,14 @@ func TestCallsInAMappingOnOneLine(t *testing.T) {
 	const head = "on: push\npermissions: {}\njobs:\n  "
 	const builder = "slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@"
 	for jobs, want := range map[string]int{
-		"a: {uses: " + builder + "v2.1.0}":     0,
-		"a: { uses: '" + builder + "v2.1.0' }": 0,
-		"a: {uses: " + builder + "main}":       1,
+		"a: {uses: " + builder + "v2.1.0}":                                                      0,
+		"a: { uses: '" + builder + "v2.1.0' }":                                                  0,
+		"a: {uses: " + builder + "v2.1.0, with: {a: b}}":                                        0,
+		"a: {uses: '" + builder + "v2.1.0,dev'}":                                                1,
+		"a:\n    uses: " + builder + "v2.1.0,dev":                                               1,
+		"a:\n    uses: " + builder + "v2.1.0#dev":                                               1,
+		"a:\n    uses: " + builder + "v2.1.0 # release":                                         0,
+		"a: {uses: " + builder + "main}":                                                        1,
 		"{a: {uses: other/x/.github/workflows/x.yml@main}, b: {uses: '" + builder + "v2.1.0'}}": 1,
 		"{a: {uses: '" + builder + "v2.1.0'}, b: {uses: other/x/.github/workflows/x.yml@main}}": 1,
 	} {

@@ -92,7 +92,9 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 	case "add":
 		named := len(specs) == 0
 		for _, s := range specs {
-			st.apkNames = append(st.apkNames, askedPackage{askedName(s.text), st.run})
+			asked := askedPackage{name: askedName(s.text), run: st.run}
+			asked.held = strings.ContainsAny(s.text, "<=~") && !strings.Contains(s.text, ">")
+			st.apkNames = append(st.apkNames, asked)
 			m := apkSpec.FindStringSubmatch(s.text)
 			if m == nil || s.redirects {
 				named = true
@@ -148,7 +150,7 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 	}
 	for i, p := range apks {
-		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" {
+		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" || steps.holdsApk(p.Name) {
 			continue
 		}
 		for _, j := range named[p.Origin] {
@@ -190,9 +192,16 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 }
 
 // askedPackage is a name an apk add gives, "" where nox can't read it, and its RUN.
+// held is a constraint that can keep or bring back an older version: =, ~ and <.
 type askedPackage struct {
 	name string
 	run  int
+	held bool
+}
+
+// holdsApk reports whether an apk add can keep that package at an older version.
+func (st stageSteps) holdsApk(name string) bool {
+	return slices.ContainsFunc(st.apkNames, func(p askedPackage) bool { return p.held && p.name == name })
 }
 
 // askedNames are the names packages are kept for, with the first RUN that gives them:
@@ -202,12 +211,15 @@ type askedNames map[string]int
 
 func askedFor(contents image.Contents, steps stageSteps) askedNames {
 	asked := askedNames{}
+	const fromTheStart = -1
 	for _, p := range steps.apkNames {
+		if p.held || p.name == "" {
+			p.run = fromTheStart
+		}
 		if run, ok := asked[p.name]; !ok || p.run < run {
 			asked[p.name] = p.run
 		}
 	}
-	const fromTheStart = -1
 	for _, spec := range contents.ApkWorld {
 		asked[askedName(spec)] = fromTheStart
 	}
