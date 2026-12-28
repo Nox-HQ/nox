@@ -96,8 +96,8 @@ func withMeta(m map[string]string, key, value string) map[string]string {
 var slsaBuilderRe = regexp.MustCompile(`(?i)^slsa-framework/slsa-github-generator/\.github/workflows/(?:builder|generator)_[\w-]+\.ya?ml@v\d+\.\d+\.\d+(?:-[\w.]+)?$`)
 
 // reusableRefRe is a line that calls another repository's workflow: a file, as the
-// `uses:` of a job. The `uses:` of a step is an action, wherever it lies.
-var reusableRefRe = regexp.MustCompile(`(?i)^[ \t]*["']?uses["']?[ \t]*:[ \t]*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/]+\.ya?ml@[^\s"'#]+)`)
+// `uses:` of a job, on a line of its own or in a mapping on one line. The `uses:` of a step is an action, wherever it lies.
+var reusableRefRe = regexp.MustCompile(`(?i)^(?:[^#"']*[{,])?[ \t]*["']?uses["']?[ \t]*:[ \t]*["']?([\w.-]+/[\w.-]+/\.github/workflows/[^\s"'#/]+\.ya?ml@[^\s"'#]+)`)
 
 // refineReusableCalls drops an IAC-013 on a SLSA builder at its release tag, and
 // names the called workflow on the others, for the scan to compare its owner with

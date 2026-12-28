@@ -1,6 +1,9 @@
 package iac
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // #1257: a reusable workflow called at a mutable ref is the same supply-chain
 // risk as an action at one. The pattern allowed only owner/repo@ref, so
@@ -23,6 +26,7 @@ func TestIAC013MatchesReusableWorkflowRefs(t *testing.T) {
 		{"SLSA generator on a branch", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@main", true},
 		{"SLSA generator at a major tag, which moves", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2", true},
 		{"a SLSA builder in a comment", "outsider/setup@main # uses: slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0", true},
+		{"a SLSA builder in a mapping in a comment", "outsider/setup@main # {uses: slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0}", true},
 		{"another workflow of slsa-framework", "slsa-framework/other/.github/workflows/x.yml@v1.0.0", true},
 		{"an action of slsa-framework", "slsa-framework/slsa-verifier/actions/installer@main", true},
 		{"local reusable workflow", "./.github/workflows/x.yml", false},
@@ -92,5 +96,15 @@ func TestIAC508SecretsInheritedByMutableReusableWorkflow(t *testing.T) {
 				t.Errorf("IAC-508 at %v, want line %d", lines, tt.wantLine)
 			}
 		})
+	}
+}
+
+// A job can be written on one line too.
+func TestSLSABuilderInAMappingOnOneLine(t *testing.T) {
+	const call = "on: push\npermissions: {}\njobs:\n  call: { uses: 'slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@REF' }\n"
+	for ref, want := range map[string]int{"v2.1.0": 0, "main": 1} {
+		if n := countRule(t, ".github/workflows/a.yml", strings.Replace(call, "REF", ref, 1), "IAC-013"); n != want {
+			t.Errorf("@%s: IAC-013 %d times, want %d", ref, n, want)
+		}
 	}
 }
