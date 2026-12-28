@@ -138,6 +138,8 @@ func TestGoVariableOfFixedText(t *testing.T) {
 		{"\t\"example.org/go-store/v2\"\n", "more := ``\nstore.Query(`SELECT id FROM orders WHERE shop = `+more, shop)\n", true},
 		{"", "more := ``\nstore := db\nstore.Query(`SELECT id FROM orders WHERE shop = ?`+more, shop)\n", true}, // not followed
 		{"\t\"strings\"\n", "const cols = `id`\ndb.Query(strings.TrimSpace(`SELECT `+cols+` FROM orders`) + ` WHERE id = ?`, shop)\n", false},
+		{"\t\"strings\"\n", "const cols = `id`\ndb.Query(strings.TrimSpace(p.Sprintf(\"SELECT %s FROM orders\", cols)) + ` WHERE id = ?`, shop)\n", true},
+		{"\t\"fmt\"\n\t\"strings\"\n", "const cols = `id`\ndb.Query(strings.TrimSpace(fmt.Sprintf(\"SELECT %s FROM orders\", cols)) + ` WHERE id = ?`, shop)\n", false},
 		{"\t\"os\"\n", "const cols = `id`\ndb.Query(os.Getenv(`SELECT `+cols+` FROM orders`) + ` WHERE id = ?`, shop)\n", true},
 	} {
 		src := "package shop\n\nimport (\n\t\"database/sql\"\n" + c.imports + ")\n\nfunc other(store *sql.DB) {}\n\nfunc run(db *sql.DB, shop string) {\n" + c.body + "}\n"

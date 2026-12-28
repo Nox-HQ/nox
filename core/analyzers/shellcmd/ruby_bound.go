@@ -26,6 +26,7 @@ type rubyFile struct {
 	known   map[rubyName]bool
 	escaped map[rubyName]bool // the variables that hold an escaped text at times
 	groups  map[string]bool   // the groups of patterns, which =~ binds
+	own     bool              // the file has a conversion of its own: def Integer(x)
 }
 
 // rubyBlock is a variable in a block, or outside every block of its scope.
@@ -42,6 +43,7 @@ type rubyName struct {
 
 func readRuby(text string) *rubyFile {
 	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}, groups: map[string]bool{}}
+	f.own = rubyOwnRe.MatchString(text)
 	for _, m := range rubyGroupRe.FindAllStringSubmatch(text, -1) {
 		f.groups[m[1]] = true
 	}
@@ -138,7 +140,7 @@ func (c code) onlyConversions(key rubyName) bool {
 	if seen {
 		return ok
 	}
-	ok = true
+	ok = !f.own
 	for _, eval := range rubyEvals {
 		ok = ok && len(f.uses[rubyName{key.scope, eval}]) == 0
 	}
@@ -192,6 +194,8 @@ func (f *rubyFile) isStatement(i, scope int32) bool {
 	}
 	return true
 }
+
+var rubyOwnRe = regexp.MustCompile(`\bdef\s+(?:self\s*\.\s*)?(?:Integer|Float|to_i|to_f)\b`)
 
 var rubyGroupRe = regexp.MustCompile(`\(\?[<']([\w\x{80}-\x{10ffff}]+)[>']`)
 

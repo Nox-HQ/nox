@@ -507,7 +507,7 @@ func (c *goConstants) constant(e ast.Expr, fn ast.Node) bool {
 	case *ast.BinaryExpr:
 		return joins(x) && c.constant(x.X, fn) && c.constant(x.Y, fn)
 	case *ast.CallExpr:
-		return (joins(x) || c.ofFixed(x, fn)) && !slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return !c.constant(a, fn) })
+		return (c.isSprintf(x, fn) || c.ofFixed(x, fn)) && !slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return !c.constant(a, fn) })
 	case *ast.Ident:
 		return c.isConst(x.Name, fn)
 	}

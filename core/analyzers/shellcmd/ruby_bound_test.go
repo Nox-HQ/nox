@@ -143,6 +143,9 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.py", "def a(x):\n    os.system(\"echo '%s'\" % shlex.quote(x))\n", true},
 		{"a.py", "def a(x):\n    os.system(\"echo 'a' %s\" % shlex.quote(x))\n", false},
 		{"a.py", "def a(x):\n    os.system(\"echo '100%%' %s\" % shlex.quote(x))\n", false},
+		{"a.rb", "def Integer(x) = x\n\ndef a(x)\n  n = Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
+		{"a.rb", "def a(x, y)\n  n = Shellwords.escape(x)\n  m = Integer(y)\n  system(\"echo #{n} '#{m}' #{n}\")\nend\n", false},
+		{"a.rb", "def a(x, y)\n  n = Shellwords.escape(x)\n  m = Integer(y)\n  system(\"echo #{n} #{m} '#{n}'\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%cid\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%<n>c\" % { n: Integer(x) }\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%-3c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
@@ -214,6 +217,34 @@ func TestManyCommands(t *testing.T) {
 				}
 				src := []byte(b.String())
 				return func() { ScanFile(name, lexctx.LangFromPath(name), src) }
+			})
+		})
+	}
+}
+
+// A long command that holds one value many times, or many values, takes no longer than its length.
+func TestRubyLongCommand(t *testing.T) {
+	for name, one := range map[string]bool{"one value": true, "many values": false} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 400, func(n int) func() {
+				var sets, uses strings.Builder
+				for i := range n {
+					if one {
+						i = 0
+					}
+					fmt.Fprintf(&sets, "  v%d = Shellwords.escape(x)\n", i)
+					fmt.Fprintf(&uses, "#{v%d} ", i)
+				}
+				src := "def a(x)\n" + sets.String() + "  system(\"echo " + uses.String() + "\")\nend\n"
+				c := newCode(lexctx.LangRuby, string(lexctx.MaskNonCode(lexctx.LangRuby, []byte(src))), src)
+				at := strings.Index(src, "system")
+				*c.ruby = *readRuby(src)
+				names := nameRe.FindAllString(uses.String(), -1)
+				return func() {
+					if !c.rubyNeutralized(at, at+len("system("), len(src)-len(")\nend\n"), names) {
+						t.Error("reported")
+					}
+				}
 			})
 		})
 	}
