@@ -135,6 +135,7 @@ func TestEscapeInQuotes(t *testing.T) {
 	}{
 		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo '#{名前}'\")\nend\n", true},
 		{"a.rb", "def a(x)\n  名前 = Shellwords.escape(x)\n  system(\"echo #{名前}\")\nend\n", false},
+		{"a.rb", "def a(x, y)\n  n = Integer(x)\n  /(?<=a)(?<n>.*)/ =~ y\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%cid\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%<n>c\" % { n: Integer(x) }\n  system(\"echo #{n}\")\nend\n", true},
 		{"a.rb", "def a(x)\n  n = \"%-3c\" % Integer(x)\n  system(\"echo #{n}\")\nend\n", true},

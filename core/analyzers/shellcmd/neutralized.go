@@ -191,10 +191,36 @@ var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})(?:22|27|60)|u\{0*(?
 // %<n>c, %(n)c.
 var characterRe = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*c`)
 
+// fillsIn reports whether a % in a masked expression may stand behind a text: behind a
+// quote or a bracket. Behind a number, a name or a call it is the rest of a division, or the
+// name is left to be judged.
+func fillsIn(expr string) bool {
+	var before byte
+	var calls []bool // for each open parenthesis, whether it is a call's
+	call := false    // whether the last one closed was
+	for i := range len(expr) {
+		switch b := expr[i]; b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '(':
+			calls = append(calls, isIdent(before))
+		case ')':
+			call = len(calls) > 0 && calls[len(calls)-1]
+			calls = calls[:max(len(calls)-1, 0)]
+		case '%':
+			if strings.IndexByte("\"'`]", before) >= 0 || before == ')' && !call {
+				return true
+			}
+		}
+		before = expr[i]
+	}
+	return false
+}
+
 // makesCharacter reports whether a text in the expression from from to to is a format that
 // makes a character of a number. Only the operator fills one in: a call stays as a name.
 func (c code) makesCharacter(from, to int) bool {
-	if !strings.Contains(c.mask[from:to], "%") {
+	if !fillsIn(c.mask[from:to]) {
 		return false
 	}
 	for i := from; i < to; i++ {

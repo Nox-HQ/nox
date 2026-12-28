@@ -193,7 +193,7 @@ func (f *rubyFile) isStatement(i, scope int32) bool {
 	return true
 }
 
-var rubyGroupRe = regexp.MustCompile(`\(\?[<']([^>'\s]+)[>']`)
+var rubyGroupRe = regexp.MustCompile(`\(\?[<']([\w\x{80}-\x{10ffff}]+)[>']`)
 
 // isNumber reports whether i is a conversion that returns a number, and nothing done with it.
 func (f *rubyFile) isNumber(text string, i int32) bool {
