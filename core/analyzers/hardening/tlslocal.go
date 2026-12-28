@@ -10,7 +10,7 @@ import (
 
 // HARDEN-001 warns about someone on the network who poses as the server. A
 // Python context that is only ever used to call this machine meets nobody on
-// the network (#1519). contextStaysLocal proves that for a setting on a
+// the network (#1519). staysLocal proves that for a setting on a
 // context, and gives up, which leaves the finding, on everything it does not
 // read:
 //
@@ -42,9 +42,32 @@ var (
 // than people write stays reported.
 const maxLocalFunction = 16 << 10
 
-// contextStaysLocal reports whether the setting at off is on such a context.
-// code is content with its comments blanked, at the same offsets.
-func contextStaysLocal(content []byte, code string, off int) bool {
+// pyFile is a file as staysLocal reads it. What concerns the whole file is read once,
+// for its first setting.
+type pyFile struct {
+	content []byte
+	code    string // content with its comments blanked, at the same offsets
+	read    bool
+	regions []lexctx.Region
+	tunnel  bool // a connection may go through to another host
+	setHost bool // a host is set on something
+	reads   int  // for the test
+}
+
+func (f *pyFile) readOnce() {
+	if f.read {
+		return
+	}
+	f.read = true
+	f.reads++
+	f.regions = lexctx.Classify(lexctx.LangPython, f.content)
+	f.tunnel = strings.Contains(f.code, "set_tunnel")
+	f.setHost = pyHostSetRe.MatchString(f.code)
+}
+
+// staysLocal reports whether the setting at off is on such a context.
+func (f *pyFile) staysLocal(off int) bool {
+	code := f.code
 	from := strings.LastIndexAny(code[:off], "\n;") + 1 // the statement off stands in
 	for from < off && (code[from] == ' ' || code[from] == '\t') {
 		from++
@@ -53,14 +76,14 @@ func contextStaysLocal(content []byte, code string, off int) bool {
 	if m == nil {
 		return false
 	}
-	regions := lexctx.Classify(lexctx.LangPython, content)
+	f.readOnce()
+	regions := f.regions
 	start, end, ok := pyFunctionAround(code, regions, off)
 	if !ok || end-start > maxLocalFunction {
 		return false
 	}
 	fn := pyFunction{code: code, start: start, end: end, regions: regions}
-	if fn.hasInner() || strings.Contains(code, "set_tunnel") ||
-		strings.Contains(code[start:end], "HTTPSConnection") && pyHostSetRe.MatchString(code) { // the connection ends at another host
+	if fn.hasInner() || f.tunnel || f.setHost && strings.Contains(code[start:end], "HTTPSConnection") { // the connection ends at another host
 		return false
 	}
 	made, calls := 0, 0

@@ -218,19 +218,16 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		// Chosen by an expression: what it can take the label from counts.
 		labels = append(labels, matrixValues(j, labels)...)
 		labels = append(labels, wf.neededOutputs(labels)...)
-		// A step of the job before can hand on what it was given.
-		throughStep := slices.ContainsFunc(labels, stepOutputRe.MatchString)
 		names := handedOn(inputNameRe, labels)
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			read := map[*yaml.Node]bool{}
 			for i := 1; i < len(inputs.Content); i += 2 {
-				direct := names[anyName] || names[strings.ToLower(inputs.Content[i-1].Value)]
-				if !direct && !throughStep {
+				if !names[anyName] && !names[strings.ToLower(inputs.Content[i-1].Value)] {
 					continue
 				}
 				input := resolved(inputs.Content[i])
 				options := mappingValue(input, "options")
-				if kind := scalar(mappingValue(input, "type")); direct && options == nil && (kind == "" || kind == "string") {
+				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") {
 					return "runs on a runner that whoever starts it can name"
 				}
 				labels = append(labels, texts(options, read)...)
@@ -245,19 +242,27 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 }
 
 var (
-	neededOutputRe = regexp.MustCompile(`(?i)\bneeds\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)\s*(==|!=|<|>|&&)?`)
+	neededOutputRe = regexp.MustCompile(`(?i)\bneeds` + memberRe + `\s*(?:\.\s*outputs|\[\s*'outputs'\s*\])` + memberRe + `\s*(==|!=|<|>|&&)?`)
 	stepOutputRe   = regexp.MustCompile(`(?i)\bsteps\b`)
 )
 
-// neededOutputs are the texts of the outputs of other jobs that labels read.
+// memberRe is a member by its written name: .name or ['name'].
+const memberRe = `\s*(?:\.\s*|\[\s*')([\w-]+)(?:'\s*\])?`
+
+// neededOutputs are the texts of the outputs of other jobs that labels read. Where a step
+// makes one, the texts of that job's steps count: it can hand on what it is given.
 func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 	var out []string
-	seen := map[string]bool{}
+	read := map[*yaml.Node]bool{} // each part once
 	for _, label := range labels {
 		for _, m := range neededOutputRe.FindAllStringSubmatch(label, -1) {
-			if m[3] == "" && !seen[m[0]] { // one only compared is no label
-				seen[m[0]] = true
-				out = append(out, scalars(mappingValue(resolved(mappingValue(wf.jobs[m[1]], "outputs")), m[2]))...)
+			if m[3] != "" { // one only compared is no label
+				continue
+			}
+			made := texts(mappingValue(resolved(mappingValue(wf.jobs[m[1]], "outputs")), m[2]), read)
+			out = append(out, made...)
+			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
+				out = append(out, texts(mappingValue(wf.jobs[m[1]], "steps"), read)...)
 			}
 		}
 	}
@@ -305,6 +310,8 @@ func matrixValues(j *yaml.Node, labels []string) []string {
 var (
 	inputNameRe = referenceRe("inputs")
 	matrixRe    = referenceRe("matrix")
+	// comparedRe ends in a comparison.
+	comparedRe = regexp.MustCompile(`(?:==|!=|<|>|<=|>=)\s*(?:github\s*\.\s*event\s*\.\s*)?$`)
 	// testsRe ends in a function that only tests its arguments.
 	testsRe = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*$`)
 )
@@ -328,7 +335,7 @@ func handedOn(re *regexp.Regexp, texts []string) map[string]bool {
 			for _, m := range re.FindAllStringSubmatchIndex(e, -1) {
 				before := e[max(0, m[0]-maxTest):m[0]]
 				switch {
-				case m[8] >= 0 || testsRe.MatchString(before):
+				case m[8] >= 0 || comparedRe.MatchString(before) || testsRe.MatchString(before):
 				case m[4] >= 0 || m[6] >= 0:
 					names[anyName] = true
 				default:

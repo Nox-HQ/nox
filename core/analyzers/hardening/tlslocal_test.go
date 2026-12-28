@@ -78,3 +78,24 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		}
 	}
 }
+
+// What concerns the whole file is read once, however many settings it has.
+func TestAFileIsReadOnceForAllItsSettings(t *testing.T) {
+	one := "def f():\n    ctx = ssl.create_default_context()\n    ctx.check_hostname = False\n    urlopen(\"https://127.0.0.1\", context=ctx)\n"
+	code := strings.Repeat(one, 50)
+	f := pyFile{content: []byte(code), code: code}
+	settings := 0
+	for at := 0; ; settings++ {
+		i := strings.Index(code[at:], "ctx.check_hostname")
+		if i < 0 {
+			break
+		}
+		if !f.staysLocal(at + i) {
+			t.Fatalf("the setting at %d is not local", at+i)
+		}
+		at += i + 1
+	}
+	if settings != 50 || f.reads != 1 {
+		t.Errorf("read the file %d times for %d settings", f.reads, settings)
+	}
+}

@@ -93,11 +93,19 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"the whole matrix", "on:\n  workflow_dispatch:\n    inputs:\n      x:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [self-hosted]\n    runs-on: ${{ fromJSON(toJSON(matrix)).os }}\n    steps:\n      - run: x\n", true},
 		{"an input handed on by the job before", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
-			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ inputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ inputs.runner }}\n    steps:\n      - id: x\n        run: pick ${{ inputs.runner }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"a choice handed on by a step of the job before", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
-			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: pick ${{ inputs.runner }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"an output of the job before that is only compared", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      mode: ${{ inputs.mode }}\n    steps:\n      - run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.mode == 'large' && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"a free input handed on by a step", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: pick ${{ inputs.runner }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"a step that is not given the choice", "on:\n  workflow_dispatch:\n    inputs:\n      where:\n        type: choice\n        options: [cloud, self-hosted]\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.x.outputs.runner }}\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", false},
+		{"a written output, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: self-hosted\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
+		{"an input on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ ('large' == inputs.runner) && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
