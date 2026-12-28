@@ -66,6 +66,7 @@ func TestRubyBound(t *testing.T) {
 		"def a(xs)\n  n = nil\n  xs.each { |v| n = Shellwords.escape(v); log(v) }\n  " + run + "end\n":            false,
 		"def a(x)\n  n = \"%c\" % Integer(x)\n  " + run + "end\n":                                                 true,
 		"def a(x)\n  n = Integer(x) << 1\n  " + run + "end\n":                                                     false,
+		"def a(x)\n  n = \"\" << 0 + Integer(x)\n  " + run + "end\n":                                              true,
 		"def a(x)\n  n = \"\" << Integer(x)\n  " + run + "end\n":                                                  true,
 		"def a(x)\n  n = \"%d\" % Integer(x)\n  " + run + "end\n":                                                 false,
 		"def a(x)\n  n = [Integer(x), x]\n  " + run + "end\n":                                                     true,
@@ -142,6 +143,8 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.py", "def a(x):\n    os.system(f'echo \"{int(x)}\"')\n", false},
 		{"a.rb", "def a(x)\n  n = \"#{Integer(x)}\"\n  system(\"echo '#{n}'\")\nend\n", false},
 		{"a.rb", "def a(x)\n  n = \"#{Shellwords.escape(x)}\"\n  system(\"echo '#{n}'\")\nend\n", true},
+		{"a.py", "def a(x):\n    os.system(f'echo \"$(echo \"{shlex.quote(x)}\")\"')\n", true},
+		{"a.py", "def a(x):\n    os.system(f'kill $(cat {shlex.quote(x)})')\n", false},
 		{"a.php", "<?php\nfunction a($x) {\n  exec(\"echo '\" . escapeshellarg($x) . \"'\");\n}\n", true},
 	} {
 		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))) > 0; got != c.want {

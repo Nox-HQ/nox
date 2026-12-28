@@ -66,6 +66,8 @@ func TestDeclaredNumbers(t *testing.T) {
 		"go, behind quotes":          {"a.go", goFn("n int", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"echo 'count' %v\", n)).Run()"), false},
 		"go, in open quotes":         {"a.go", goFn("a string", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"echo 'a %s\", shellescape(a))).Run()"), true},
 		"go, a written percent":      {"a.go", goFn("n int", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"echo %%c %d\", n)).Run()"), false},
+		"go, in quotes in quotes":    {"a.go", goFn("a string", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(`echo \"$(echo \"%s\")\"`, shellescape(a))).Run()"), true},
+		"go, a command in it":        {"a.go", goFn("a string", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"kill $(cat %s)\", shellescape(a))).Run()"), false},
 		"go, an escape in quotes":    {"a.go", goFn("a string", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"echo '%s'\", shellescape(a))).Run()"), true},
 		"go, a number in quotes":     {"a.go", goFn("n int", "exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"echo '%d'\", n)).Run()"), false},
 		"go, an escape cut off":      {"a.go", goFn("a, b string", `exec.Command("sh", "-c", fmt.Sprintf("echo %.5s %s", shellescape(a), shellescape(b))).Run()`), true},

@@ -131,9 +131,14 @@ func (c *code) writesNumbers(at int) bool {
 	if !strings.HasPrefix(after, ",") {
 		return false // more text
 	}
-	for format, verbs := c.text[at+1:at+1+end], goVerbRe; ; {
-		open := strings.IndexAny(format, "'\"`")
-		if open < 0 {
+	format, verbs := c.text[at+1:at+1+end], goVerbRe
+	nested := strings.ContainsAny(format, "'\"") && strings.Contains(format, "$(") || strings.Contains(format, "`")
+	if nested { // "$(echo "%s")": which quotes belong together takes more to tell
+		verbs = goNumberRe
+	}
+	for {
+		open := strings.IndexAny(format, "'\"")
+		if open < 0 || nested {
 			return !strings.Contains(verbs.ReplaceAllString(format, ""), "%")
 		}
 		if strings.Contains(verbs.ReplaceAllString(format[:open], ""), "%") {
@@ -154,8 +159,8 @@ func (c *code) writesNumbers(at int) bool {
 // characterRe is a place in a format that makes a character of a number.
 var characterRe = regexp.MustCompile(`(?:^|[^%])(?:%%)*%[-+0# ]*\d*c\b`)
 
-// appendsRe is Ruby's text << n; n << 1 is a number.
-var appendsRe = regexp.MustCompile(`<<\s*[^\s\d]`)
+// shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
+var shiftRe = regexp.MustCompile(`<<\s*\d+\s*(?:[;)}\],\n]|$)`)
 
 var (
 	goVerbRe   = regexp.MustCompile(`%[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%[-+0]?\d*[vs]|%%`)
@@ -171,9 +176,11 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 	if len(found) == 0 {
 		return false
 	}
-	var literal byte // the sign that closes the text of the program
-	var in byte      // the quote of the shell that is open
+	var literal byte    // the sign that closes the text of the program
+	var in byte         // the quote of the shell that is open
+	var some, runs bool // there was a quote, and a command in $(…): which quotes belong together takes more to tell
 	quote := func(b byte) {
+		some = true
 		switch in {
 		case 0:
 			in = b
@@ -193,6 +200,8 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 				quote(next)
 			}
 			end++
+		case b == '$' && i+1 < to && c.text[i+1] == '(':
+			runs = true
 		case b == '{' && c.mask[i] == '{': // a value filled in
 			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
 				end += closes
@@ -203,7 +212,7 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			quote(b)
 		}
 		for len(found) > 0 && from+found[0][1] <= end+1 {
-			if in != 0 {
+			if in != 0 || some && runs {
 				return true
 			}
 			found = found[1:]
@@ -236,7 +245,7 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 			}
 		}
 	}
-	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && appendsRe.MatchString(expr) {
+	if characterRe.MatchString(c.text[from:to]) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
 		return nil, false // "%c" % n and "" << n make a character of a number
 	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
