@@ -57,6 +57,8 @@ func TestTheImageIsJudgedOnItsFinalStage(t *testing.T) {
 		{"a heredoc that ends in a long word", "FROM alpine:3.19 AS base\n" + all + "FROM base\nCOPY <<" + strings.Repeat("E", 300) + " /f\nFROM alpine:3.19\n" + strings.Repeat("E", 300) + "\n", 0},
 		{"a variant that most platforms have not", "FROM alpine:3.19 AS alpine-arm\n" + all + "FROM alpine${TARGETVARIANT:+-arm}\nRUN true\n", 5},
 		{"a line that ends in two backslashes", "FROM alpine:3.19 AS build\n" + all + "RUN echo \\\\\nFROM alpine:3.19\nRUN true\n", 6},
+		{"a suffix that nothing sets", "ARG SUFFIX=$UNSET\nFROM alpine:3.19 AS alpine-tools\n" + all + "FROM alpine${SUFFIX}\nRUN true\n", 6},
+		{"a FROM over two lines", "FROM alpine:3.19 AS build\n" + all + "FR\\\nOM scratch\n", 5},
 		{"a comment inside a FROM", "FROM alpine:3.19 AS \\\n# the tools\nbase\n" + all + "FROM base\nRUN true\n", 0},
 		{"a brace that is never closed", "FROM alpine:3.19 AS build\n" + all + "FROM ${BASE\nRUN true\n", 5},
 		{"a word with an unknown part", "FROM alpine:3.19 AS base-amd64\n" + all + "FROM alpine:3.19 AS tools\nRUN true\n" +

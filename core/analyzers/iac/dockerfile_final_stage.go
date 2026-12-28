@@ -115,6 +115,9 @@ func finalImageTexts(content []byte) [][]byte {
 				continue
 			}
 			blank(l.line - 1)
+			if from && !fromRe.MatchString(raw[l.line-1]) { // the word goes over two lines
+				raw[l.line-1] = l.text
+			}
 			kept = l.end
 		}
 		blank(len(raw))
@@ -159,7 +162,7 @@ func finalStageChains(args, ungiven map[string]string, stages []*dockerStage) []
 		}
 		images := len(bases)
 		// The build can name an image too, or be given nothing: FROM alpine${SUFFIX}.
-		plain := strings.ToLower(expandArgs(stages[last].base, ungiven))
+		plain := strings.ToLower(expandUngiven(stages[last].base, ungiven))
 		elsewhere := guessed && (expandArgs(stages[last].base, args) == unknown || imageNameRe.MatchString(plain) && len(named[plain]) == 0)
 		if elsewhere {
 			images++
@@ -209,6 +212,7 @@ func earlierStages(named map[string][]int, before int, base string, args map[str
 
 var (
 	dockerArgRe  = regexp.MustCompile(`(?i)^ARG\s+(.*)$`)
+	fromRe       = regexp.MustCompile(`(?i)^\s*FROM\b`)
 	imageNameRe  = regexp.MustCompile(`^\w(?:[\w./:@-]*\w)?$`)
 	dockerNameRe = regexp.MustCompile(`^[A-Za-z_]\w*`)
 	// platformArgRe are the ARGs the build itself sets. A VARIANT can be empty.
@@ -257,13 +261,26 @@ func globalArgs(lines []logicalLine, firstFrom int, escape string) (args, ungive
 			if ok {
 				value = strings.Trim(value, `"'`)
 				args[name] = expandArgs(value, args)
-				ungiven[name] = expandArgs(value, ungiven)
+				ungiven[name] = expandUngiven(value, ungiven)
 			} else if !platformArgRe.MatchString(name) {
 				ungiven[name] = ""
 			}
 		}
 	}
 	return args, ungiven
+}
+
+var usedArgRe = regexp.MustCompile(`\$\{?([A-Za-z_]\w*)`)
+
+// expandUngiven is expandArgs for a build that is given no values: what the file
+// declares nowhere is empty then.
+func expandUngiven(s string, ungiven map[string]string) string {
+	for _, m := range usedArgRe.FindAllStringSubmatch(s, -1) {
+		if _, declared := ungiven[m[1]]; !declared && !platformArgRe.MatchString(m[1]) {
+			ungiven[m[1]] = ""
+		}
+	}
+	return expandArgs(s, ungiven)
 }
 
 const (

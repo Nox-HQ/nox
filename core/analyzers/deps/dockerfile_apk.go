@@ -153,28 +153,58 @@ func (a *Analyzer) applyFloors(dockerfile, ref string, contents *image.Contents,
 		}
 	}
 	asked := askedFor(*contents, steps)
-	named := map[string][]int{} // by source, those with a floor of their own
+	unchanged := func(run int) bool { // it reads the repositories the image came from
+		return !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
+	}
+	exactly := map[string]int{} // the packages with a floor of their own, by name=version
+	whole := map[string]int{}   // by source, the first whose RUN upgrades everything
 	for i, p := range apks {
-		if by[i] != nil {
-			named[p.Origin] = append(named[p.Origin], i)
+		if by[i] == nil {
+			continue
+		}
+		exactly[p.Name+"="+p.Version] = i
+		if _, ok := whole[p.Origin]; !ok && unchanged(by[i].run) && slices.Contains(steps.upgraded, by[i].run) {
+			whole[p.Origin] = i
 		}
 	}
+	holding := steps.holding(contents.ApkWorld)
+	firstAsk := map[int]int{} // for the packages in exactly, as far as asked
+	moved := slices.Clone(by)
 	for i, p := range apks {
 		if pin, ok := last[p.Name]; by[i] != nil || ok && pin.version == "" {
 			continue
 		}
-		for _, j := range named[p.Origin] {
-			q, run := apks[j], by[j].run
-			unchanged := !slices.Contains(steps.elsewhere, run) && (steps.repositories == 0 || steps.repositories > run)
-			exactly := q.Name + "=" + q.Version
-			free := unchanged && !steps.holdsApk(p.Name) && !slices.ContainsFunc(contents.ApkWorld, func(spec string) bool { return askedName(spec) == p.Name && canHold(spec) })
-			if slices.Contains(p.Depends, exactly) || free && slices.Contains(steps.upgraded, run) ||
-				free && slices.Contains(p.InstallIf, exactly) && asked.onlyWith(p, steps.firstAsk(by[j])) {
-				by[i] = by[j]
+		with := func(d string) (int, bool) {
+			j, ok := exactly[d]
+			return j, ok && apks[j].Origin == p.Origin
+		}
+		for _, d := range p.Depends {
+			if j, ok := with(d); ok {
+				moved[i] = by[j]
+			}
+		}
+		if moved[i] != nil || holding[p.Name] {
+			continue
+		}
+		if j, ok := whole[p.Origin]; ok {
+			moved[i] = by[j]
+			continue
+		}
+		for _, d := range p.InstallIf {
+			j, ok := with(d)
+			if !ok || !unchanged(by[j].run) {
+				continue
+			}
+			if _, known := firstAsk[j]; !known {
+				firstAsk[j] = steps.firstAsk(by[j])
+			}
+			if asked.onlyWith(p, firstAsk[j]) {
+				moved[i] = by[j]
 				break
 			}
 		}
 	}
+	by = moved
 	held := map[string][]string{} // by source, what stays behind
 	for i, p := range apks {
 		if by[i] == nil {
@@ -231,9 +261,19 @@ func canHold(spec string) bool {
 	return strings.ContainsAny(spec, "<=~") && !strings.Contains(spec, ">")
 }
 
-// holdsApk reports whether an apk add can keep that package at an older version.
-func (st stageSteps) holdsApk(name string) bool {
-	return slices.ContainsFunc(st.apkNames, func(p askedPackage) bool { return p.held && p.name == name })
+// holding are the packages that an apk add, or a line of the image's world file, can keep
+// at an older version.
+func (st stageSteps) holding(world []string) map[string]bool {
+	held := map[string]bool{}
+	for _, p := range st.apkNames {
+		held[p.name] = held[p.name] || p.held
+	}
+	for _, spec := range world {
+		if canHold(spec) {
+			held[askedName(spec)] = true
+		}
+	}
+	return held
 }
 
 // askedNames are the names packages are kept for, with the first command that gives them:

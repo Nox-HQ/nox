@@ -2,9 +2,11 @@ package deps
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox-hq/nox-core/degrade"
 
@@ -226,5 +228,24 @@ func TestAnApkFloorSaysWhatItLeaves(t *testing.T) {
 	}
 	if !degradationMentions(scanAlpine(t, alpineDatabase, "RUN apk add curl 'busybox>=1.38.0-r13'").deg, "without naming their versions") {
 		t.Error("curl has no version")
+	}
+}
+
+// Many packages of one source, each named and half of them with a floor, are read in one
+// pass: comparing each with each and with every name takes minutes.
+func TestManyApkFloorsAreReadOnce(t *testing.T) {
+	const n = 3000
+	var db, add, world strings.Builder
+	for i := range n {
+		fmt.Fprintf(&db, "P:part%d\nV:1.0-r0\no:whole\n\n", i)
+		fmt.Fprintf(&world, " other%d", i)
+		if i%2 == 0 {
+			fmt.Fprintf(&add, " 'part%d>=2.0-r0'", i)
+		}
+	}
+	start := time.Now()
+	scanAlpine(t, db.String()+"\nworld:"+world.String(), "RUN apk add"+add.String())
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
