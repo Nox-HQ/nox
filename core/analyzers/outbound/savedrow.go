@@ -42,10 +42,10 @@ var (
 // savedURL reports whether the expression, read at an offset, is the address column of a
 // row of the database.
 func savedURL(e string, up above) bool {
-	if len(up.text) != len(up.code) || up.at <= 0 || up.at > len(up.code) {
+	if up.later || len(up.text) != len(up.code) || up.at <= 0 || up.at > len(up.code) {
 		return false
 	}
-	r := &rowReader{lang: up.forms.lang, text: up.text, code: up.code, left: 12}
+	r := &rowReader{lang: up.forms.lang, text: up.text + up.next, code: up.code + up.nextCode, left: 12}
 	if identRe.MatchString(e) {
 		return r.unpacked(e, up.at)
 	}
@@ -114,7 +114,7 @@ func (r *rowReader) unpacked(name string, at int) bool {
 	m := all[len(all)-1]
 	names := strings.Split(r.code[m[2]:m[3]], ",")
 	object := strings.Contains(r.code[m[0]:m[2]], "{")
-	if last.at > m[3] || len(names) < 2 && !object || !r.visible(m[0], at) {
+	if last.at > m[3] || len(names) < 2 && r.lang == lexctx.LangPython || !r.visible(m[0], at) {
 		return false
 	}
 	cols, ok := r.columns(r.expression(m[1]), m[0])
@@ -180,7 +180,8 @@ func (r *rowReader) query(e span, at int) (string, bool) {
 	receiver := r.trim(span{e.from, e.from + m[0]})
 	receiver.to = max(receiver.from, strings.LastIndexByte(r.code[:receiver.to], '.'))
 	if first := r.trim(r.firstArgument(open + 1)); first.from < first.to && runs.MatchString(method) {
-		if sql, ok := r.literal(first, at); ok {
+		// stmt.get('abc') binds a value: the query is in the statement.
+		if sql, ok := r.literal(first, at); ok && selects.MatchString(sql) {
 			return sql, true
 		}
 	}
@@ -203,8 +204,12 @@ type binding struct {
 func (r *rowReader) bound(name string, at int) (last binding, ok bool) {
 	q := srcfile.Quote(name)
 	last.at = -1
+	sets := `(?:^|[^\w$.])`
+	if r.lang == lexctx.LangPython {
+		sets = `(?m)(?:^|;)[ \t]*` // audit(row=x) sets nothing
+	}
 	for i, pattern := range []string{
-		`(?:^|[^\w$.])` + q + `(?:\s*:\s*[A-Z][\w.<>?]*)?\s*=()[^=>]`,
+		sets + q + `(?:\s*:\s*[A-Z][\w.<>?]*)?\s*=()[^=>]`,
 		`\bfor\s*\(?\s*(?:(?:const|let|var|val|final)\s+)?(?:[\w.<>]+\s+)?` + q + `\s*(?:\bin\b|\bof\b|:)()`,
 		`(?:\(\s*(?:[\w.$]+\s*,\s*)?(?:[\w.]+\s+)?` + q + `\s*(?:,[^()]*)?\)|\b` + q + `(?:\s*,\s*\w+)?)()\s*(?:->|=>)`,
 		`[\[{]\s*` + q + `\s*[\]}]\s*=()[^=>]`,
@@ -314,7 +319,7 @@ func (r *rowReader) literal(e span, at int) (string, bool) {
 		}
 		return r.literal(span{e.from + open + 1, e.to - 1}, at)
 	}
-	out := ""
+	var out strings.Builder
 	for i := e.from; i < e.to; {
 		c := r.text[i]
 		if c != '"' && c != '\'' && c != '`' {
@@ -331,14 +336,17 @@ func (r *rowReader) literal(e span, at int) (string, bool) {
 		body := r.text[i+len(quote) : e.to]
 		end := strings.Index(body, quote)
 		if end < 0 || strings.ContainsAny(body[:end], "\\") ||
-			(c == '`' || r.lang == lexctx.LangKotlin) && strings.Contains(body[:end], "$") {
+			c == '`' && strings.Contains(body[:end], "${") || r.lang == lexctx.LangKotlin && kotlinValue.MatchString(body[:end]) {
 			return "", false
 		}
-		out += body[:end]
+		out.WriteString(body[:end])
 		i += end + 2*len(quote)
 	}
-	return out, out != ""
+	return out.String(), out.Len() > 0
 }
+
+// kotlinValue is a value in a text. $1 is a place of the query.
+var kotlinValue = regexp.MustCompile(`\$[{A-Za-z_]`)
 
 var (
 	selects  = regexp.MustCompile(`(?is)^\s*select\s+(?:(?:distinct|all)\s+)?`)
@@ -366,7 +374,7 @@ func selected(sql string) ([]string, bool) {
 			return false
 		}
 		name := ""
-		if m := column.FindStringSubmatch(item); m != nil {
+		if m := column.FindStringSubmatch(item); m != nil && fromColumn(item) {
 			name = m[1]
 		}
 		cols = append(cols, name)
@@ -375,8 +383,8 @@ func selected(sql string) ([]string, bool) {
 	}
 	for i := 0; i < len(rest); i++ {
 		switch c := rest[i]; {
-		case c == '\'':
-			end := strings.IndexByte(rest[i+1:], '\'')
+		case c == '\'' || c == '"' || c == '`': // a text, or a name
+			end := strings.IndexByte(rest[i+1:], c)
 			if end < 0 {
 				return nil, false
 			}
@@ -398,6 +406,17 @@ func selected(sql string) ([]string, bool) {
 		}
 	}
 	return nil, false
+}
+
+var (
+	sqlLiteral = regexp.MustCompile(`'[^']*'`)
+	sqlWords   = regexp.MustCompile(`(?i)\s+as\s+\S+$|\b(?:null|true|false|case|when|then|else|end|and|or|not|is)\b|\w+\s*\(`)
+	sqlName    = regexp.MustCompile(`[A-Za-z_]`)
+)
+
+// fromColumn reports an item that reads a column. 'https://example.com/' AS url doesn't.
+func fromColumn(item string) bool {
+	return sqlName.MatchString(sqlWords.ReplaceAllString(sqlLiteral.ReplaceAllString(item, ""), ""))
 }
 
 func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }

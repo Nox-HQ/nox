@@ -209,6 +209,10 @@ type above struct {
 	text, code string
 	forms      *formChecks
 	at         int // where the expression is read
+	// next and nextCode are what follows: the request may go on in the next line.
+	next, nextCode string
+	// later: the value was only found below the place that reads it.
+	later bool
 }
 
 // userURL reports whether the URL expression is one a user supplies: a
@@ -261,6 +265,13 @@ func userURL(expr string, up above, depth int) bool {
 		return false
 	}
 	last := as[len(as)-1]
+	up.later = up.later || as[0][0] >= up.at
+	for i := len(as) - 1; i >= 0; i-- {
+		if as[i][0] < up.at { // not what the name holds later
+			last = as[i]
+			break
+		}
+	}
 	up.at = last[2]
 	return userURL(window[last[2]:last[3]], up, depth+1)
 }
@@ -1516,7 +1527,8 @@ func linesAbove(mask []byte, text string, at int, forms *formChecks) above {
 	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
 		end = at + i
 	}
-	return above{w, string(mask[end-len(w) : end]), forms, at - (end - len(w))}
+	stop := min(len(text), end+1000)
+	return above{text: w, code: string(mask[end-len(w) : end]), forms: forms, at: at - (end - len(w)), next: text[end:stop], nextCode: string(mask[end:stop])}
 }
 
 // windowAbove is the n lines before at, and the line at holds.

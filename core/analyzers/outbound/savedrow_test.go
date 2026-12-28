@@ -45,6 +45,16 @@ func TestRequestToASavedRow(t *testing.T) {
 		{"javascript, a loop", "a.js", "async function z(db) {\n  const rows = await db.all('SELECT id, url FROM hooks');\n  for (const { url } of rows) {\n    await fetch(url);\n  }\n}\n", 1},
 		{"javascript, handed", "a.js", "db.each('SELECT id, url FROM hooks', (err, row) => {\n  fetch(row['url']);\n});\n", 1},
 
+		{"python, a later value", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    row = cur.fetchone()\n    target = value\n    value = row[1]\n    requests.post(target)\n", 0},
+		{"python, a quoted name", "a.py", "def z(cur, n):\n    cur.execute('SELECT \"last, first\", url FROM hooks')\n    row = cur.fetchone()\n    requests.post(row[1])\n", 1},
+		{"python, a fixed address", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT 'https://example.com/' AS url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[0])\n", 0},
+		{"python, or a fixed address", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT coalesce(w.url, 'https://example.com/') AS url FROM hooks w\")\n    row = cur.fetchone()\n    requests.post(row[0])\n", 1},
+		{"python, an argument of that name", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    row = cur.fetchone()\n    audit(row=n)\n    requests.post(row[1])\n", 1},
+		{"python, on the next line", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(\n        row[1])\n", 1},
+		{"javascript, a text as the key", "a.js", "async function z(db) {\n  const row = db.prepare('SELECT id, url FROM hooks WHERE id = ?').get('abc');\n  await fetch(row['url']);\n}\n", 1},
+		{"javascript, a numbered place", "a.js", "async function z(db, id) {\n  const { rows } = await db.query(`SELECT id, url FROM hooks WHERE id = $1`, [id]);\n  await fetch(rows[0]['url']);\n}\n", 1},
+		{"javascript, one of a list", "a.js", "async function z(db) {\n  const rows = await db.all('SELECT url FROM hooks');\n  for (const [url] of rows) {\n    await fetch(url);\n  }\n}\n", 1},
+
 		{"another column", "A.java", java(stmt + rs + strings.Replace(read, "2", "3", 1) + send), 0},
 		{"beyond the columns", "A.java", java(stmt + rs + strings.Replace(read, "2", "4", 1) + send), 0},
 		{"every column", "A.java", java("var p = c.prepareStatement(\"SELECT * FROM webhook\");\n" + rs + read + send), 0},
