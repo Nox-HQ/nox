@@ -170,14 +170,23 @@ func (s *pyShapes) setTo(i int32) int32 {
 	return -1
 }
 
-// onlyAsks reports a text in value that a method or an index is asked with, no part of what
-// comes out: v.rstrip("\n"), args["cmd"].
+// asksWith are the methods of which a text they are given is no part of what comes out, with
+// how many of them: args.get("cmd"), but not the default in args.get("x", "sh").
+var asksWith = map[string]int{"strip": 1, "lstrip": 1, "rstrip": 1, "split": 1, "rsplit": 1, "splitlines": 1, "removeprefix": 1, "removesuffix": 1, "get": 1, "getlist": 1}
+
+// onlyAsks reports a text in value that such a method or an index is asked with:
+// v.rstrip("\n"), args["cmd"].
 func (s *pyShapes) onlyAsks(i, value int32) bool {
 	for ; i != value; i = s.nodes[i].Parent {
 		p := s.nodes[i].Parent
-		if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" ||
-			s.kind(p) == "call" && s.nodes[i].Field == "arguments" && s.kind(s.child(p, "function")) == "attribute" {
+		if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" {
 			return true
+		}
+		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kind(s.child(call, "function")) == "attribute" {
+			method := s.str(s.child(s.child(call, "function"), "attribute"))
+			if at := slices.Index(s.kids[p], i); at >= 0 && at < asksWith[method] {
+				return true
+			}
 		}
 	}
 	return false
