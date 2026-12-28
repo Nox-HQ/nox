@@ -5972,6 +5972,21 @@
     "csharp": {
       "sources": [
         {
+          "call": "RequestBoundQuery",
+          "kind": "http_query",
+          "note": "sentinel: a parameter of a controller action bound from the route or the query, by [FromQuery], [FromRoute], or by name (core/taint/engine/csharp_params.go)"
+        },
+        {
+          "call": "RequestBoundHeader",
+          "kind": "http_header",
+          "note": "sentinel: a parameter bound by [FromHeader]; see RequestBoundQuery"
+        },
+        {
+          "call": "RequestBoundBody",
+          "kind": "http_body",
+          "note": "sentinel: a parameter bound by [FromBody] or [FromForm]; see RequestBoundQuery"
+        },
+        {
           "call": "Request.QueryString",
           "kind": "http_query"
         },
@@ -6037,6 +6052,384 @@
         }
       ],
       "sinks": [
+        {
+          "call": "GetStringAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "GetStreamAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "GetByteArrayAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "GetFromJsonAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "PostAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "PostAsJsonAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "PutAsJsonAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "PatchAsJsonAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "httpClient.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "httpClient.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "httpClient.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_httpClient.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_httpClient.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_httpClient.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "client.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "client.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "client.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_client.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_client.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_client.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "http.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "http.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "http.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_http.PutAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_http.PatchAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "_http.DeleteAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "DownloadData",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "DownloadFile",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "DownloadStringTaskAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "DownloadDataTaskAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "DownloadFileTaskAsync",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "WebRequest.CreateHttp",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "HttpRequestMessage",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006"
+        },
+        {
+          "call": "RedirectPermanent",
+          "vuln_class": "open_redirect",
+          "cwe": "CWE-601",
+          "rule_id": "TAINT-007"
+        },
+        {
+          "call": "RedirectPreserveMethod",
+          "vuln_class": "open_redirect",
+          "cwe": "CWE-601",
+          "rule_id": "TAINT-007"
+        },
+        {
+          "call": "RedirectPermanentPreserveMethod",
+          "vuln_class": "open_redirect",
+          "cwe": "CWE-601",
+          "rule_id": "TAINT-007"
+        },
+        {
+          "call": "PhysicalFile",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "PhysicalFileResult",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "FilePathResult",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.ReadAllTextAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.ReadAllBytesAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.ReadAllLinesAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.ReadLines",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.ReadLinesAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.OpenText",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.Copy",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.Move",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.EnumerateFiles",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.GetDirectories",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.EnumerateDirectories",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.GetFileSystemEntries",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-22",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.OpenWrite",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.Create",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.WriteAllBytes",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.WriteAllBytesAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.WriteAllTextAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.WriteAllLines",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.WriteAllLinesAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.AppendAllText",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.AppendAllTextAsync",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "File.AppendAllLines",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.Delete",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
+        {
+          "call": "Directory.CreateDirectory",
+          "vuln_class": "path_traversal",
+          "cwe": "CWE-73",
+          "rule_id": "TAINT-004"
+        },
         {
           "call": "Process.Start",
           "vuln_class": "command_injection",
@@ -6150,7 +6543,14 @@
           "vuln_class": "unsafe_deserialization",
           "cwe": "CWE-502",
           "rule_id": "TAINT-005",
-          "note": "receiver-varies BinaryFormatter/JavaScriptSerializer/LosFormatter .Deserialize(tainted); the safe generic JsonSerializer.Deserialize<T>()/DeserializeObject<T>() forms carry a type argument between the chain and '(', so the line recognizer does not read them as a call and they never match this bare key"
+          "note": "receiver-varies BinaryFormatter/JavaScriptSerializer/LosFormatter .Deserialize(tainted); JsonSerializer.Deserialize has its own entry"
+        },
+        {
+          "call": "JsonSerializer.Deserialize",
+          "vuln_class": "unsafe_deserialization",
+          "cwe": "CWE-502",
+          "rule_id": "TAINT-005",
+          "note": "System.Text.Json: only a type chosen by the request is dangerous, see sinkValueSlot"
         },
         {
           "call": "JavaScriptSerializer.Deserialize",

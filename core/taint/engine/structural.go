@@ -101,6 +101,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
+	attachLocalRedirects(lang, units, content)
 	return units
 }
 
@@ -139,6 +140,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Returns:      append([]string(nil), d.returns...),
 		IsReturn:     d.isReturn,
 		FieldBinding: d.fieldBinding,
+		Lookup:       d.lookup,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
@@ -401,6 +403,9 @@ func (e *StructuralEngine) forwardPass(
 
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
+		if otherForm(st, summaries) {
+			continue
+		}
 
 		applyFixedValues(unit, fixed, st.Line, tainted)
 
@@ -455,6 +460,9 @@ func (e *StructuralEngine) forwardPass(
 			// more often once summaries carried a getter's source to its
 			// callers. Decided on the taint state, like firstArgTaintFromState.
 			valueSlot, slotted := sinkValueSlot[sink.Call]
+			if lang == "csharp" && slotted {
+				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
+			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
 			// on that argument alone. With every argument a keyword there is no
 			// positional slot, and the call fell back to "any argument", so a
@@ -531,6 +539,11 @@ func (e *StructuralEngine) forwardPass(
 					}
 				}
 				if !isTainted {
+					continue
+				}
+				if sink.VulnClass == taint.VulnOpenRedirect && unit.LocalRedirects[st.Line] {
+					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
+						"the target was checked to be on the site, or begins with a fixed path of it"))
 					continue
 				}
 				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
@@ -1351,6 +1364,10 @@ func htmlDecoded(st *taint.Statement) map[string]bool {
 func (e *StructuralEngine) resolveSink(lang, rawCall string) (taint.Sink, bool) {
 	for _, key := range suffixKeys(rawCall) {
 		if s, ok := e.cat.IsSink(lang, key); ok {
+			// Only the class itself: `this.JsonSerializer` is a member, which may be anything.
+			if key == jsonDeserialize && rawCall != key && rawCall != "System.Text.Json."+key {
+				continue
+			}
 			if receiverDisqualifies(lang, rawCall, key) || writesToConsole(lang, rawCall, s.VulnClass) {
 				return taint.Sink{}, false
 			}
@@ -2393,6 +2410,36 @@ func slotVars(info taint.SinkArgInfo, slots []int, inline map[string]inlineOpera
 	return out
 }
 
+// colonArgument is an argument given by the name of its parameter.
+var colonArgument = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
+
+// csharpValues are the names .NET gives the parameters that sinkValueSlot is about, by what
+// can go wrong: DownloadFile(address: a, fileName: b) requests a and writes b.
+var csharpValues = map[taint.VulnClass]map[string]bool{
+	taint.VulnSSRF:                  {"requestUri": true, "requestUriString": true, "address": true},
+	taint.VulnPathTraversal:         {"path": true, "physicalPath": true, "fileName": true},
+	taint.VulnUnsafeDeserialization: {"returnType": true},
+}
+
+// csharpValueSlot is where the argument for a slot stands, once some are given by name:
+// F(contents: a, path: b). ok is false if that can't be told.
+func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (at int, ok bool) {
+	named := false
+	for i, arg := range info.PositionalArgs {
+		if m := colonArgument.FindStringSubmatch(arg); m != nil {
+			if csharpValues[class][m[1]] {
+				return i, true
+			}
+			named = named || i <= slot
+		}
+	}
+	return slot, !named
+}
+
+// jsonDeserialize is System.Text.Json's static call. It builds the type the code names and
+// no other, so what matters is the second argument, the type, and not the text.
+const jsonDeserialize = "JsonSerializer.Deserialize"
+
 // sinkValueSlot is, for the sinks whose signatures are known, the positional
 // argument that carries the dangerous value: the URL of an HTTP client call,
 // the path of a file call. A tainted value elsewhere -- a header, the data
@@ -2400,12 +2447,17 @@ func slotVars(info taint.SinkArgInfo, slots []int, inline map[string]inlineOpera
 // downloaded body was reported as path traversal. A sink not listed keeps the
 // any-argument rule.
 var sinkValueSlot = map[string]int{
+	jsonDeserialize: 1,
 	// Paths: the first argument of the file calls.
 	"fs.writeFile": 0, "fs.writeFileSync": 0, "fs.appendFile": 0, "fs.appendFileSync": 0,
 	"fs.readFile": 0, "fs.readFileSync": 0, "fs.createReadStream": 0, "fs.createWriteStream": 0,
 	"fs.promises.readFile": 0, "fs.promises.writeFile": 0, "fs.unlink": 0, "fs.unlinkSync": 0,
 	"file_put_contents": 0, "file_get_contents": 0, "fopen": 0, "readfile": 0,
 	"File.WriteAllText": 0, "File.ReadAllText": 0, "File.ReadAllBytes": 0, "File.Open": 0,
+	"File.WriteAllTextAsync": 0, "File.WriteAllBytes": 0, "File.WriteAllBytesAsync": 0,
+	"File.WriteAllLines": 0, "File.WriteAllLinesAsync": 0,
+	"File.AppendAllText": 0, "File.AppendAllTextAsync": 0, "File.AppendAllLines": 0,
+	"File.ReadAllTextAsync": 0, "PhysicalFile": 0, "PhysicalFileResult": 0, "FilePathResult": 0,
 	"os.WriteFile": 0, "ioutil.WriteFile": 0, "os.OpenFile": 0, "os.Create": 0,
 	// Java NIO and java.io: the path is the first argument, the data after it.
 	"Files.write": 0, "Files.writeString": 0, "Files.newOutputStream": 0, "Files.newBufferedWriter": 0,
@@ -2416,6 +2468,14 @@ var sinkValueSlot = map[string]int{
 	"Velocity.evaluate": 3, "velocity_engine.evaluate": 3, "freemarker.template.Template": 1,
 	// Swift: createFile(atPath:contents:) -- the data written is not the path.
 	"createFile.atPath": 0,
+	// .NET: the address, not the content or the file name after it.
+	"GetStringAsync": 0, "GetStreamAsync": 0, "GetByteArrayAsync": 0, "GetFromJsonAsync": 0,
+	"PostAsync": 0, "PostAsJsonAsync": 0, "PutAsJsonAsync": 0, "PatchAsJsonAsync": 0,
+	"httpClient.PutAsync": 0, "httpClient.PatchAsync": 0, "httpClient.DeleteAsync": 0, "_httpClient.PutAsync": 0, "_httpClient.PatchAsync": 0, "_httpClient.DeleteAsync": 0,
+	"client.PutAsync": 0, "client.PatchAsync": 0, "client.DeleteAsync": 0, "_client.PutAsync": 0, "_client.PatchAsync": 0, "_client.DeleteAsync": 0,
+	"http.PutAsync": 0, "http.PatchAsync": 0, "http.DeleteAsync": 0, "_http.PutAsync": 0, "_http.PatchAsync": 0, "_http.DeleteAsync": 0,
+	"DownloadData": 0, "DownloadFile": 0, "DownloadStringTaskAsync": 0, "DownloadDataTaskAsync": 0, "DownloadFileTaskAsync": 0,
+	"WebRequest.CreateHttp": 0, "HttpRequestMessage": 1,
 	// Not a bare `open`: Python's takes the path first, Perl's third.
 	// URLs.
 	// Python

@@ -1,0 +1,285 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint"
+	"github.com/nox-hq/nox/core/treesitter"
+)
+
+// ASP.NET says whether a redirect target stays on the site: Url.IsLocalUrl(returnUrl).
+// Nothing is cleaned, so the value stays what the client sent, and only where the redirect
+// stands tells the checked one from the other. That is read from the syntax tree: in the
+// branch that holds for a local one, or behind an if that leaves with any other. A target
+// that begins with a fixed path of the site needs no check.
+
+type checkedRedirects struct {
+	src   []byte
+	nodes []treesitter.Node
+	kids  [][]int32
+	names map[string][]int32
+}
+
+var (
+	csharpRedirect = regexp.MustCompile(`^(?:this\.|base\.|\w+\.)?(?:Local)?Redirect(?:Permanent|PreserveMethod|PermanentPreserveMethod)?$`)
+	// csharpFixedPath is how a target on the site begins. After a lone slash the value
+	// could write a second one, and name a host.
+	csharpFixedPath = regexp.MustCompile(`^(?:\$?"~?/\w|Url\.Content\(\s*"~/[^"]*"\s*\)\s*\+\s*\$?"[#?\w])`)
+	isLocalURL      = regexp.MustCompile(`^(?:this\.|base\.)?Url\.IsLocalUrl$`)
+)
+
+// attachLocalRedirects notes the lines on which every redirect stays on the site.
+func attachLocalRedirects(lang lexctx.Lang, units []taint.Unit, content []byte) {
+	if lang != lexctx.LangCSharp || !strings.Contains(string(content), "Redirect") {
+		return
+	}
+	p := sharedTreeParser()
+	if p == nil {
+		return
+	}
+	tree, lim := p.ParseFile(context.Background(), "csharp", content, treesitter.Budget{})
+	if lim != nil || len(tree.Nodes) == 0 {
+		return
+	}
+	c := &checkedRedirects{src: content, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}}
+	var redirects []int32
+	for i := range c.nodes {
+		n := &c.nodes[i]
+		if i > 0 && n.Named && !n.Extra {
+			c.kids[n.Parent] = append(c.kids[n.Parent], int32(i))
+		}
+		switch n.Kind {
+		case "goto_statement":
+			return
+		case "identifier":
+			c.names[c.str(int32(i))] = append(c.names[c.str(int32(i))], int32(i))
+		case "invocation_expression":
+			redirects = append(redirects, int32(i))
+		}
+	}
+	starts := lineStartsOf(content)
+	line := func(at uint32) int {
+		i, exact := slices.BinarySearch(starts, int(at))
+		if exact {
+			i++
+		}
+		return i
+	}
+	local := map[int]bool{}
+	for _, call := range redirects {
+		if !csharpRedirect.MatchString(c.str(c.child(call, "function"))) {
+			continue
+		}
+		ok := c.stays(call)
+		for _, l := range []int{line(c.nodes[call].Start), line(c.nodes[c.statement(call)].Start)} {
+			before, seen := local[l]
+			local[l] = ok && (before || !seen)
+		}
+	}
+	for i := range units {
+		units[i].LocalRedirects = local
+	}
+}
+
+func (c *checkedRedirects) str(i int32) string {
+	if i < 0 {
+		return ""
+	}
+	return string(c.src[c.nodes[i].Start:c.nodes[i].End])
+}
+
+func (c *checkedRedirects) child(i int32, field string) int32 {
+	for _, k := range c.kids[i] {
+		if c.nodes[k].Field == field {
+			return k
+		}
+	}
+	return -1
+}
+
+func (c *checkedRedirects) statement(i int32) int32 {
+	for p := i; p > 0; p = c.nodes[p].Parent {
+		if strings.HasSuffix(c.nodes[p].Kind, "_statement") {
+			return p
+		}
+	}
+	return i
+}
+
+// stays reports whether a redirect goes to a checked target or a fixed path.
+func (c *checkedRedirects) stays(call int32) bool {
+	args := c.child(call, "arguments")
+	if args < 0 || len(c.kids[args]) != 1 {
+		return false
+	}
+	target := c.str(c.kids[args][0])
+	if csharpFixedPath.MatchString(target) {
+		return c.begins(c.kids[args][0])
+	}
+	if !dottedName.MatchString(target) {
+		return false
+	}
+	for i, p := call, c.nodes[call].Parent; p > 0; i, p = p, c.nodes[p].Parent {
+		field := c.nodes[i].Field
+		switch k := c.nodes[p].Kind; k {
+		case "lambda_expression", "anonymous_method_expression", "local_function_statement", "method_declaration":
+			return false // it runs whenever it is called
+		case "if_statement", "conditional_expression":
+			yes, no := c.checked(c.child(p, "condition"), target)
+			if (field == "consequence" && yes || field == "alternative" && no) && c.unset(target, c.nodes[p].Start, c.nodes[call].Start, call) {
+				return true
+			}
+		case "block":
+			for _, before := range c.kids[p] {
+				if before >= i {
+					break
+				}
+				if c.nodes[before].Kind != "if_statement" || !c.leaves(c.child(before, "consequence")) {
+					continue
+				}
+				if _, no := c.checked(c.child(before, "condition"), target); no && c.unset(target, c.nodes[before].Start, c.nodes[call].Start, call) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var dottedName = regexp.MustCompile(`^\w+(?:\.\w+)*$`)
+
+// begins reports an expression that keeps the literal it begins with: "/a" + b. Not
+// "/a"[2..] + b, "/a".Replace(…) or "/a" == b ? c : d.
+func (c *checkedRedirects) begins(i int32) bool {
+	for {
+		switch c.nodes[i].Kind {
+		case "binary_expression":
+			if c.operator(i) != "+" {
+				return false
+			}
+			i = c.child(i, "left")
+		case "parenthesized_expression", "argument":
+			i = c.kids[i][0]
+		case "string_literal", "interpolated_string_expression":
+			return true
+		case "invocation_expression":
+			// The text joined to it has to be a literal as well.
+			next := c.child(c.nodes[i].Parent, "right")
+			return strings.HasPrefix(c.str(i), "Url.Content(") && next >= 0 && (c.nodes[next].Kind == "string_literal" || c.nodes[next].Kind == "interpolated_string_expression")
+		default:
+			return false
+		}
+	}
+}
+
+func (c *checkedRedirects) operator(i int32) string {
+	left, right := c.child(i, "left"), c.child(i, "right")
+	if left < 0 || right < 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(c.src[c.nodes[left].End:c.nodes[right].Start]))
+}
+
+// checked reports whether target is a local address wherever a condition holds, and
+// whether it is one wherever the condition does not.
+func (c *checkedRedirects) checked(cond int32, target string) (yes, no bool) {
+	if cond < 0 {
+		return false, false
+	}
+	switch c.nodes[cond].Kind {
+	case "parenthesized_expression":
+		return c.checked(c.kids[cond][0], target)
+	case "prefix_unary_expression":
+		if strings.HasPrefix(c.str(cond), "!") {
+			no, yes = c.checked(c.kids[cond][0], target)
+		}
+	case "binary_expression":
+		op := c.operator(cond)
+		if op != "&&" && op != "||" {
+			return false, false
+		}
+		leftYes, leftNo := c.checked(c.child(cond, "left"), target)
+		rightYes, rightNo := c.checked(c.child(cond, "right"), target)
+		if op == "&&" {
+			return leftYes || rightYes, leftNo && rightNo
+		}
+		return leftYes && rightYes, leftNo || rightNo
+	case "invocation_expression":
+		args := c.child(cond, "arguments")
+		yes = isLocalURL.MatchString(c.str(c.child(cond, "function"))) && args >= 0 && len(c.kids[args]) == 1 && c.str(c.kids[args][0]) == target
+	}
+	return yes, no
+}
+
+// leaves reports a branch that always ends the method.
+func (c *checkedRedirects) leaves(i int32) bool {
+	if i < 0 {
+		return false
+	}
+	switch c.nodes[i].Kind {
+	case "return_statement", "throw_statement":
+		return true
+	case "block":
+		return len(c.kids[i]) > 0 && c.leaves(c.kids[i][len(c.kids[i])-1])
+	}
+	return false
+}
+
+// unset reports that target keeps its value between two offsets: it is a parameter or a
+// variable of the method, its name is only read there, no function sets it, and the object
+// it belongs to has no other name. A property of the class may be set by any other method,
+// and in a loop what stands below runs before the next round: there no check counts.
+func (c *checkedRedirects) unset(target string, from, to uint32, call int32) bool {
+	root, _, isMember := strings.Cut(target, ".")
+	method := c.function(call)
+	for p := c.nodes[call].Parent; p != method && p > 0; p = c.nodes[p].Parent {
+		switch c.nodes[p].Kind {
+		case "for_statement", "foreach_statement", "while_statement", "do_statement":
+			return false
+		}
+	}
+	own := false
+	all := c.names[root]
+	i, _ := slices.BinarySearchFunc(all, c.nodes[method].Start, func(u int32, at uint32) int { return cmp.Compare(c.nodes[u].Start, at) })
+	for ; i < len(all) && c.nodes[all[i]].Start < c.nodes[method].End; i++ {
+		at := c.nodes[all[i]].Start
+		p, field, whole := c.nodes[all[i]].Parent, c.nodes[all[i]].Field, true
+		for c.nodes[p].Kind == "member_access_expression" && field == "expression" {
+			p, field, whole = c.nodes[p].Parent, c.nodes[p].Field, false
+		}
+		sets := false
+		own = own || whole && field == "name" && (c.nodes[p].Kind == "parameter" || c.nodes[p].Kind == "variable_declarator")
+		if isMember && field == "function" && at >= from && at < to && c.str(c.child(c.child(p, "function"), "expression")) != target {
+			return false // m.SetUrl(v)
+		}
+		switch k := c.nodes[p].Kind; k {
+		case "assignment_expression":
+			sets = field == "left"
+		case "postfix_unary_expression", "declaration_pattern", "tuple_expression":
+			sets = true
+		case "argument":
+			sets = strings.HasPrefix(c.str(p), "ref ") || strings.HasPrefix(c.str(p), "out ")
+		}
+		if sets && (at >= from && at < to || c.function(all[i]) != method) ||
+			isMember && whole && field != "name" && at < to {
+			return false
+		}
+	}
+	return own
+}
+
+// function is what i stands in: a method, a local function or a function value.
+func (c *checkedRedirects) function(i int32) int32 {
+	for p := c.nodes[i].Parent; p > 0; p = c.nodes[p].Parent {
+		switch c.nodes[p].Kind {
+		case "method_declaration", "local_function_statement", "lambda_expression", "anonymous_method_expression", "constructor_declaration", "accessor_declaration":
+			return p
+		}
+	}
+	return 0
+}

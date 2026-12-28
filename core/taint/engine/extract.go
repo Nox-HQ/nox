@@ -85,6 +85,7 @@ type stmtDraft struct {
 	returns []string
 	// fieldBinding: see taint.Statement.FieldBinding.
 	fieldBinding bool
+	lookup       taint.LookupForm
 	// isReturn marks a return statement; see taint.Statement.IsReturn.
 	isReturn bool
 	// textless is the type the statement declares its target with, if it holds no
