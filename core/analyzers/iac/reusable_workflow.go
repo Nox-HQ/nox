@@ -113,11 +113,14 @@ func calledWorkflow(line string, at int, open bool) string {
 		value, _, _ = strings.Cut(value[1:], value[:1])
 	default:
 		ends := " \t"
-		if open || strings.ContainsAny(line[:at], "{[") {
+		if strings.ContainsAny(line[:at], "{[") {
 			ends += ",{}[]"
 		}
 		if end := strings.IndexAny(value, ends); end >= 0 {
 			value = value[:end]
+		}
+		if open { // read from the line before, so only what can't be part of a tag goes
+			value = strings.TrimRight(value, ",{}[]")
 		}
 	}
 	if !reusableRefRe.MatchString(value) {

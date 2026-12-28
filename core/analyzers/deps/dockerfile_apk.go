@@ -93,6 +93,9 @@ func addApk(st *stageSteps, args []shellWord, line, seq int, sc shellCmd) {
 		named := len(specs) == 0
 		for _, s := range specs {
 			asked := askedPackage{name: askedName(s.text), run: st.run}
+			if s.splits {
+				asked.name = "" // more names can come out of it
+			}
 			asked.held = strings.ContainsAny(s.text, "<=~") && !strings.Contains(s.text, ">")
 			st.apkNames = append(st.apkNames, asked)
 			m := apkSpec.FindStringSubmatch(s.text)
