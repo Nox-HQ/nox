@@ -1,0 +1,47 @@
+package iac
+
+import (
+	"strings"
+	"testing"
+)
+
+// #1552: a schema property named metrics is no autoscaler.
+func TestAutoscalerMetricRulesNeedAnAutoscaler(t *testing.T) {
+	const schema = "openapi: 3.0.3\ncomponents:\n  schemas:\n    Metrics:\n      type: object\n      properties:\n        metrics:\n          type: object\n"
+	hpa := func(metric string) string {
+		return "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: web\nspec:\n  metrics:\n    - type: " + metric + "\n"
+	}
+	for id, metric := range map[string]string{"IAC-406": "Object", "IAC-407": "Pods", "IAC-408": "ContainerResource"} {
+		other := strings.ReplaceAll(schema, "type: object", "type: "+metric)
+		if n := countRule(t, "openapi.yaml", other, id); n != 0 {
+			t.Errorf("%s fired %d times on a schema", id, n)
+		}
+		if n := countRule(t, "hpa.yaml", hpa(metric), id); n != 1 {
+			t.Errorf("%s fired %d times on an autoscaler, want 1", id, n)
+		}
+		if n := countRule(t, "all.yaml", other+"---\n"+hpa(metric), id); n != 1 {
+			t.Errorf("%s fired %d times on a schema beside an autoscaler, want 1", id, n)
+		}
+		beside := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec: {}\n  - kind: Report\n    metrics:\n      type: " + metric + "\n"
+		if n := countRule(t, "report.yaml", beside, id); n != 0 {
+			t.Errorf("%s fired %d times on another item of the list", id, n)
+		}
+		if n := countRule(t, "anchor.yaml", strings.Replace(hpa(metric), "kind: ", "kind: &k ", 1), id); n != 1 {
+			t.Errorf("%s fired %d times on a kind with an anchor, want 1", id, n)
+		}
+		if n := countRule(t, "templates/hpa.yaml", "{{- if .Values.hpa }}\n"+hpa(metric)+"{{- end }}\n", id); n != 1 {
+			t.Errorf("%s fired %d times in a template, want 1", id, n)
+		}
+		held := "kind: ConfigMap\napiVersion: v1\ndata:\n  hpa.yaml: |\n    " + strings.ReplaceAll(strings.TrimSpace(hpa(metric)), "\n", "\n    ") + "\n"
+		if n := countRule(t, "configmap.yaml", held, id); n != 1 {
+			t.Errorf("%s fired %d times on an autoscaler in a ConfigMap, want 1", id, n)
+		}
+		if n := countRule(t, "merged.yaml", strings.Replace(hpa(metric), "kind: HorizontalPodAutoscaler", "<<: {kind: HorizontalPodAutoscaler}", 1), id); n != 1 {
+			t.Errorf("%s fired %d times on a merged kind, want 1", id, n)
+		}
+		list := "kind: List\nitems:\n  - kind: HorizontalPodAutoscaler\n    spec:\n      metrics:\n        - type: " + metric + "\n"
+		if n := countRule(t, "list.yaml", list, id); n != 1 {
+			t.Errorf("%s fired %d times on an autoscaler in a list, want 1", id, n)
+		}
+	}
+}

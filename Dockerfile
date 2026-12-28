@@ -1,6 +1,4 @@
 # Build stage
-# nox:ignore IAC-121 -- nox is a one-shot CLI; a HEALTHCHECK has nothing to poll
-# nox:ignore IAC-124 -- maintainer is carried by the OCI labels on the runtime stage
 FROM golang:1.27-alpine@sha256:cf2fc05a29c7c40e7e14c6528ed5ca016d2b82daa1104c8004d9679589c7ed4d AS builder
 
 ARG VERSION=dev
@@ -20,6 +18,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o nox ./cmd/nox
 
 # Runtime stage — distroless for minimal attack surface
+# nox:ignore IAC-121 -- nox is a one-shot CLI; a HEALTHCHECK has nothing to poll
+# nox:ignore IAC-124 -- the OCI labels below name the vendor and the source instead of a person
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 LABEL org.opencontainers.image.title="nox" \

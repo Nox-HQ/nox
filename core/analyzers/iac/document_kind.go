@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/rules/structural"
+	"gopkg.in/yaml.v3"
 )
 
 // A filename is a discovery hint. It is not evidence that a rule applies.
@@ -693,4 +696,85 @@ func dropRulesOutsideTheirDocumentKind(path string, in []findings.Finding, conte
 		drop(f, strings.Join(why, "; and "))
 	}
 	return kept
+}
+
+// autoscalerMetricRules read `type:` right under `metrics:` as the metric of a
+// HorizontalPodAutoscaler. An OpenAPI schema with a property named metrics is
+// spelled the same way (#1552).
+var autoscalerMetricRules = []string{"IAC-406", "IAC-407", "IAC-408"}
+
+// autoscalerKind is the kind where the file does not parse, as a template does
+// not.
+var autoscalerKind = rules.MustCompilePlanned(`(?m)^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?["']?HorizontalPodAutoscaler\b`)
+
+// isAutoscaler reports whether n is a mapping of that kind, its own or one that a
+// merge key (<<) brings in.
+func isAutoscaler(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	if kind := mappingValue(n, "kind"); kind != nil {
+		return scalar(kind) == "HorizontalPodAutoscaler"
+	}
+	merged := mappingValue(n, "<<")
+	if merged != nil && merged.Kind == yaml.AliasNode {
+		merged = merged.Alias
+	}
+	return merged != nil && merged.Kind == yaml.MappingNode && scalar(mappingValue(merged, "kind")) == "HorizontalPodAutoscaler"
+}
+
+// autoscalerLines returns the lines, first and last, of each mapping below n
+// whose kind is an autoscaler: a document, or one item of a List.
+func autoscalerLines(n *yaml.Node) [][2]int {
+	if isAutoscaler(n) {
+		return [][2]int{{n.Line, maxLine(n)}}
+	}
+	var out [][2]int
+	for _, c := range n.Content {
+		out = append(out, autoscalerLines(c)...)
+	}
+	return out
+}
+
+// autoscalerSpans returns the lines of the autoscalers in content: all of it when
+// it does not parse and names one.
+func autoscalerSpans(content []byte) [][2]int {
+	docs, err := structural.Parse(content)
+	if err != nil {
+		if autoscalerKind.Match(content) {
+			return [][2]int{{1, bytes.Count(content, []byte("\n")) + 1}}
+		}
+		return nil
+	}
+	var spans [][2]int
+	for _, doc := range docs {
+		spans = append(spans, autoscalerLines(doc)...)
+	}
+	return spans
+}
+
+// dropAutoscalerMetricsElsewhere drops their findings outside an autoscaler,
+// also one written into a text of the file, as a ConfigMap holds it.
+func dropAutoscalerMetricsElsewhere(in []findings.Finding, content []byte, drop refuteFunc) []findings.Finding {
+	if !hasAnyRule(in, autoscalerMetricRules...) {
+		return in
+	}
+	spans := autoscalerSpans(content)
+	for _, m := range extractEmbeddedManifests(content) {
+		for _, s := range autoscalerSpans(m.content) {
+			spans = append(spans, [2]int{s[0] + m.lineOffset - 1, s[1] + m.lineOffset - 1})
+		}
+	}
+	declares := func(line int) bool {
+		return slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= line && line <= s[1] })
+	}
+	out := in[:0]
+	for _, f := range in {
+		if slices.Contains(autoscalerMetricRules, f.RuleID) && !declares(f.Location.StartLine) {
+			drop(f, "the metrics key is not one of a HorizontalPodAutoscaler")
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
