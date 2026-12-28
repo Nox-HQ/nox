@@ -3,6 +3,7 @@ package sqltext
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // runner is a method that runs SQL text and binds the arguments after it, up to its opening
@@ -19,7 +20,7 @@ var (
 		`if|elif|elsif|while|for|foreach|switch|return|await|yield|in|and|or|not)\s*$|(?:^|[^\w.$])Promise\.all\s*$`)
 	// placeholder is where a text takes a bound value: ?, $1, :name, @name, %s, %(name)s.
 	placeholder = regexp.MustCompile(`\?|\$\d+|(?:^|[^:\w]):[A-Za-z_]\w*|@[A-Za-z_]\w*|%s|%\([A-Za-z_]\w*`)
-	callee      = regexp.MustCompile(`(\w+)\s*(?:<[^<>()\n]*>)?\s*\(`)
+	callee      = regexp.MustCompile(`([\w\x{80}-\x{10ffff}]+)\s*(?:<[^<>()\n]*>)?\s*\(`)
 	// indirect is a call of something without a plain name: db["run"](q), db.run?.(q),
 	// db.run<Array<Row>>(q).
 	// db.run!(q)
@@ -73,7 +74,8 @@ func onlyValues(args string) bool {
 		}
 	}
 	code := quoted.ReplaceAllString(inText.ReplaceAllString(args, ""), `""`)
-	return !remark.MatchString(code) && !callsUnmarked(code)
+	// A name in other letters may be a call as well.
+	return !remark.MatchString(code) && !callsUnmarked(code) && !strings.ContainsFunc(code, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 var inText = regexp.MustCompile(`#\{([^{}]*)\}`)
@@ -208,7 +210,7 @@ var (
 )
 
 // behindWord is a call with a word right before it.
-var behindWord = regexp.MustCompile(`([\w!?]+)[ \t]+[\w.$@:>-]+$`)
+var behindWord = regexp.MustCompile(`([\w!?\x{80}-\x{10ffff}]+)[ \t]+[\w.$@:>\x{80}-\x{10ffff}-]+$`)
 
 // callsNothing are the words that may stand there and are no call without parentheses.
 var callsNothing = map[string]bool{"await": true, "return": true, "yield": true, "if": true, "elif": true, "elsif": true, "else": true, "unless": true,
