@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,8 @@ import (
 func extractPython(lines []logicalLine) []unitDraft {
 	// Literal-keyed containers become one variable per key; see keyed.go.
 	rewriteKeyedContainers(langPython, lines)
+	// enumerate counts, unless the file has one of its own.
+	counts := !slices.ContainsFunc(lines, func(l logicalLine) bool { return ownEnumerate(l.code) })
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
 	scopes := newScopeStack(module)
@@ -78,7 +81,7 @@ func extractPython(lines []logicalLine) []unitDraft {
 		}
 		// `for k, v in items:` binds each target name from the iterated value,
 		// on every iteration the body may run.
-		for _, b := range pyForBindings(ll) {
+		for _, b := range pyForBindings(ll, counts) {
 			if st, ok := recognizeStatement(langPython, b); ok {
 				st.conditional = true
 				st.fieldBinding = true
@@ -330,11 +333,23 @@ func pyConditionalHeader(trimmed string) bool {
 // pyForHeader is a for loop header: the target and the iterated expression.
 var pyForHeader = regexp.MustCompile(`^(\s*(?:async\s+)?for\s+)(.+?)\s+in\s+(.+):\s*$`)
 
+// enumerates is each use of the name enumerate, with what stands before and behind it.
+var enumerates = regexp.MustCompile(`(\bdef\s+)?\benumerate\b\s*(\(?)`)
+
+// ownEnumerate reports a line that does anything with the name but call it: the file may
+// have one of its own.
+func ownEnumerate(code string) bool {
+	return slices.ContainsFunc(enumerates.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "" || m[2] == "" })
+}
+
+// pyCounted is `enumerate(…)` as the whole of what a loop goes through.
+var pyCounted = regexp.MustCompile(`^\s*enumerate\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$`)
+
 // pyForBindings returns one assignment per target name of a `for` header,
 // each from the iterated expression: `for k, v in d.items():` binds k and v
 // from d.items(). The lines keep the header's offsets so a call in the
 // expression is read where it was written.
-func pyForBindings(ll logicalLine) []logicalLine {
+func pyForBindings(ll logicalLine, counts bool) []logicalLine {
 	m := pyForHeader.FindStringSubmatchIndex(ll.code)
 	if m == nil {
 		return nil
@@ -346,9 +361,15 @@ func pyForBindings(ll logicalLine) []logicalLine {
 		exprRaw = ll.raw[m[6]:m[7]]
 	}
 	var out []logicalLine
-	for _, t := range strings.Split(targets, ",") {
+	counted := pyCounted.FindStringSubmatchIndex(exprCode)
+	for i, t := range strings.Split(targets, ",") {
 		name := strings.Trim(strings.TrimSpace(t), "()[]* ")
 		if !isSimpleIdent(name) {
+			continue
+		}
+		if counts && counted != nil && i == 0 && strings.Contains(targets, ",") && !strings.Contains(t, "*") {
+			// `for number, name in enumerate(names)`: the counter is a number.
+			out = append(out, logicalLine{line: ll.line, code: name + " = 0", raw: name + " = 0"})
 			continue
 		}
 		out = append(out, logicalLine{line: ll.line, code: name + " = " + exprCode, raw: name + " = " + exprRaw})

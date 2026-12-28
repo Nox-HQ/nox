@@ -106,6 +106,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachLocalRedirects(lang, units, content)
 	attachFixedCallers(lang, units, content)
 	attachAddresses(lang, units, outerNames(lang, drafts), content)
+	if lang == lexctx.LangPython {
+		attachPyShapes(units, content)
+	}
 	return units
 }
 
@@ -283,6 +286,9 @@ type taintInfo struct {
 	// parsed: whole because it was parsed here from a string the client
 	// sent (parsesWhole), not because of what the caller passed.
 	parsed bool
+	// own: nothing went into the value but the program's own command line and fixed
+	// text (own_input.go). In a summary the parameter counts as such.
+	own bool
 }
 
 // passResult is the output of a forward pass: the flows found, the final taint
@@ -296,8 +302,11 @@ type passResult struct {
 	// They are the refutations this engine performs and used to discard — see
 	// taint.Suppression.
 	suppressed []taint.Suppression
-	state      map[string]taintInfo
-	returned   []string
+	argv       []ArgvCall // calls made harmless by the list they start a program from
+	// returnsOthers: a return gives back more than own input (own_input.go).
+	returnsOthers bool
+	state         map[string]taintInfo
+	returned      []string
 	// returnedAs is the state each entry of returned had at its return; the zero
 	// value if it carried no taint there.
 	returnedAs []taintInfo
@@ -394,6 +403,11 @@ func (e *StructuralEngine) forwardPass(
 	summaries map[string]*funcSummary,
 ) passResult {
 	tainted := map[string]taintInfo{}
+	facts := factsOf(unit)
+	given := false // the parameters are the caller's to judge
+	for _, ti := range seed {
+		given = given || ti.src.Kind == SourceParameter
+	}
 	for k, v := range seed {
 		tainted[k] = cloneTaintInfo(v)
 	}
@@ -401,6 +415,8 @@ func (e *StructuralEngine) forwardPass(
 	var returnedClean []map[taint.VulnClass]bool
 	var chains []*sinkWay
 	var suppressed []taint.Suppression
+	var argv []ArgvCall
+	returnsOthers := false
 	var returned []string
 	var returnedAs []taintInfo
 	var returnedParsed map[string]bool
@@ -455,6 +471,15 @@ func (e *StructuralEngine) forwardPass(
 			// In Kotlin only the requests to an address need it, the calls it shares with Java.
 			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
 				info = firstArgTaintFromState(info, tainted, inline)
+			}
+			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
+				continue // JSON, and sent as such
+			}
+			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(facts, st, info, summaries) {
+				info.FirstArgTainted, info.ShellProgram = false, false
+				if !info.ShellTrue && facts.startsPrograms(st.Line) == 1 { // a second one on the line may be another
+					argv = append(argv, ArgvCall{File: unit.FilePath, Sink: sink.Call, Line: st.Line})
+				}
 			}
 
 			// An HTTP client call is server-side request forgery when the URL
@@ -520,6 +545,9 @@ func (e *StructuralEngine) forwardPass(
 
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
+				if hasInfo && sink.VulnClass == taint.VulnSQLInjection && literalArgs[lang] {
+					continue // the text is a literal: who opened the database is not in it
+				}
 				argVars = st.Reads
 			}
 			if slotted {
@@ -531,6 +559,7 @@ func (e *StructuralEngine) forwardPass(
 			if byKeyword {
 				argVars = kwVars
 			}
+			argVars = environmentLast(lang, &sink, info, argVars)
 			for _, v := range argVars {
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
@@ -622,6 +651,9 @@ func (e *StructuralEngine) forwardPass(
 					SQLBuilt:    ti.sqlBuilt || slices.Contains(info.FirstArgSQLVars, v),
 					ThroughCall: ti.throughCall,
 					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
+					OwnInput:    e.ownArguments(lang, given, facts, st, info, tainted, summaries),
+
+					EnvironmentOnly: onlyEnvironment(lang, &sink, info, v),
 				})
 				break // one flow per sink call is enough
 			}
@@ -631,11 +663,15 @@ func (e *StructuralEngine) forwardPass(
 		//    summary says a tainted argument reaches a sink inside it emits a
 		//    cross-function flow. Only when summary resolution is enabled.
 		if summaries != nil {
-			through, how := e.interprocSinkFlows(lang, unit, st, tainted, summaries)
+			through, how := e.interprocSinkFlows(lang, given, facts, st, tainted, summaries)
 			if len(through) > 0 {
 				chains = append(append(chains, make([]*sinkWay, len(flows)-len(chains))...), how...)
 				flows = append(flows, through...)
 			}
+		}
+
+		if st.IsReturn && !e.ownStatement(lang, given, facts, st, tainted, summaries) {
+			returnsOthers = true
 		}
 
 		// 3) Record returned variables (for summary observation). A return never
@@ -682,6 +718,7 @@ func (e *StructuralEngine) forwardPass(
 		prev, hadPrev := tainted[st.Assigns]
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
+			ti.own = e.ownStatement(lang, given, facts, st, tainted, summaries)
 			if weak {
 				ti = weakMerge(prev, ti)
 			}
@@ -833,7 +870,7 @@ func (e *StructuralEngine) forwardPass(
 			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
 	}
 
-	return passResult{flows: flows, chains: chains, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
+	return passResult{flows: flows, chains: chains, suppressed: suppressed, argv: argv, returnsOthers: returnsOthers, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
 }
 
 // interprocSinkFlows returns cross-function flows for a statement's calls to
@@ -841,7 +878,8 @@ func (e *StructuralEngine) forwardPass(
 // inside the helper. It maps each positional argument to the callee parameter of
 // the same index, and suppresses the flow when the helper sanitized that
 // parameter for the sink's class.
-func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
+func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, facts *unitFacts, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
+	unit := facts.unit
 	var out []taint.Flow
 	var chains []*sinkWay
 	for _, rawCall := range sortedReads(st.Calls) {
@@ -853,6 +891,8 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 		if !ok {
 			continue
 		}
+		named := info.KeywordArgs
+		info = byParameter(lang, info, sum)
 		for argIdx := range info.PositionalVars {
 			sinks, has := sum.sinksArg[argIdx]
 			if !has {
@@ -883,6 +923,9 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 					}
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {
 						continue // the argument itself is wrapped: helper(escape(x))
+					}
+					if as.environment && handedByName(named, sum, argIdx) {
+						continue // execute(cmd, env=os.environ.copy()): not the command
 					}
 					if op.ti.src.Kind == SourceParameter && as.chain != nil && as.chain.calls >= maxWay {
 						continue
@@ -933,6 +976,9 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 						// caller's to report.
 						ThroughCall: op.ti.throughCall,
 						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
+						OwnInput:    !as.others && e.ownArguments(lang, given, facts, st, info, tainted, summaries),
+
+						EnvironmentOnly: as.environment,
 					})
 					reached[at] = true
 				}
@@ -1132,6 +1178,7 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 		if !ok {
 			continue
 		}
+		info = byParameter(lang, info, sum)
 		// The result carries every tainted argument it returns. It names the first, and is
 		// clean only of what all of them are.
 		var out taintInfo
@@ -1297,7 +1344,7 @@ func cloneTaintInfo(ti taintInfo) taintInfo {
 	for k, v := range ti.cleared {
 		cleared[k] = v
 	}
-	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
+	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed, own: ti.own}
 }
 
 // otherFile is file when it is not the reporting file, else empty: a flow
@@ -1544,6 +1591,64 @@ type inlineOperand struct {
 type argOperand struct {
 	ti        taintInfo
 	sourceVar string
+}
+
+// literalArgs are the languages in which a value inside a text counts as an argument's
+// variable, so that a call without one holds only literals.
+var literalArgs = map[string]bool{"python": true, "javascript": true, "java": true, "go": true}
+
+// namesArguments are the languages whose calls can name a parameter.
+var namesArguments = map[string]*regexp.Regexp{
+	"python": equalsArg, "kotlin": equalsArg, "scala": equalsArg,
+	"csharp": colonArg, "php": colonArg, "ruby": colonArg, "swift": colonArg, "dart": colonArg,
+}
+
+var (
+	equalsArg = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*=[^=>]`)
+	colonArg  = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
+)
+
+// byParameter returns the arguments of a call in the order of the parameters they are
+// given to: f(t=v, s="a") for `def f(s, t)`. An argument whose name is no parameter stays
+// where it is.
+func byParameter(lang string, info taint.SinkArgInfo, sum *funcSummary) taint.SinkArgInfo {
+	form := namesArguments[lang]
+	named := form != nil && (len(info.KeywordArgs) > 0 || slices.ContainsFunc(info.PositionalArgs, func(a string) bool { return form.MatchString(a) }))
+	if !named || len(sum.params) == 0 {
+		return info
+	}
+	vars := make([][]string, max(len(info.PositionalVars), len(sum.params)))
+	args := make([]string, len(vars))
+	put := func(at int, v []string, a string) {
+		vars[at] = append(slices.Clone(vars[at]), v...)
+		args[at] = strings.TrimPrefix(args[at]+", "+a, ", ")
+	}
+	for i, v := range info.PositionalVars {
+		a, at := "", i
+		if i < len(info.PositionalArgs) {
+			a = info.PositionalArgs[i]
+			if m := form.FindStringSubmatch(a); m != nil {
+				if p := slices.Index(sum.params, m[1]); p >= 0 {
+					at = p
+					a = strings.TrimLeft(a[strings.Index(a, m[1])+len(m[1]):], " \t\r\n=:")
+					if lang == "ruby" && strings.TrimSpace(a) == "" {
+						a = m[1] // Ruby's run(cmd:) hands over the variable cmd
+					}
+					if !containsWord(a, m[1]) { // the name is the parameter's, no variable
+						v = slices.DeleteFunc(slices.Clone(v), func(name string) bool { return name == m[1] })
+					}
+				}
+			}
+		}
+		put(at, v, a)
+	}
+	for name, value := range info.KeywordArgs { // written with =
+		if p := slices.Index(sum.params, name); p >= 0 && form == equalsArg {
+			put(p, info.KeywordVars[name], value)
+		}
+	}
+	info.PositionalVars, info.PositionalArgs = vars, args
+	return info
 }
 
 // argOperands returns every tainted value reaching positional slot argIdx of a
@@ -2356,6 +2461,7 @@ func suppression(lang string, unit *taint.Unit, st *taint.Statement, sink *taint
 // that may not have run neutralises nothing.
 func weakMerge(old, updated taintInfo) taintInfo {
 	merged := cloneTaintInfo(old)
+	merged.own = old.own && updated.own
 	cleared := map[taint.VulnClass]bool{}
 	for class, ok := range old.cleared {
 		if ok && updated.cleared[class] {

@@ -73,6 +73,17 @@ func (b *builder) limits() []string {
 	if b.in.SBOM == nil {
 		out = append(out, "No SBOM was provided, so data stores and services inferred from dependencies are not in the model. This is a gap, not an absence.")
 	}
+	if n := len(rep.UnreadRoutes); n > 0 {
+		var at []string
+		for _, r := range rep.UnreadRoutes[:min(n, 5)] {
+			at = append(at, loc(r.FilePath, r.Line))
+		}
+		more := ""
+		if n > len(at) {
+			more = " and more"
+		}
+		out = append(out, "Go code registers routes under a path that nox could not read, in "+strconv.Itoa(n)+" place(s): "+strings.Join(at, ", ")+more+". Each may stand for any number of routes that are missing here.")
+	}
 	if len(rep.Routes) == 0 && len(rep.LeadChecks) > 0 {
 		out = append(out, "This findings.json records authorization leads but no routes, so it was written before routes were recorded. Re-run `nox scan` to include them.")
 	}

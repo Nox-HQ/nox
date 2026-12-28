@@ -25,13 +25,19 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 			info.shellTrue = true
 		}
 	}
+	for _, p := range rawParts {
+		// Whatever the list says, this is the program that runs.
+		if name, value, ok := keywordParts(p); ok && name == "executable" && namesShellProgram(value) {
+			info.shellProgram = true
+		}
+	}
 	// The program is the first positional argument, read RAW so the string
 	// literal naming it survives.
 	for _, p := range rawParts {
 		if isKeywordArg(p) {
 			continue
 		}
-		info.shellProgram = namesShellProgram(p)
+		info.shellProgram = info.shellProgram || namesShellProgram(p)
 		break
 	}
 	// The SQL text of the first positional argument, read from the literal
@@ -353,6 +359,9 @@ var shellPrograms = map[string]bool{
 	"pwsh": true, "env": true,
 }
 
+// literalPrefix is what Python allows before a text: r'/bin/sh'.
+var literalPrefix = regexp.MustCompile(`^[rRbBuU]{1,2}(["'])`)
+
 // namesShellProgram reports whether a call's first positional argument names a
 // shell, either directly (`spawn("sh", …)`) or as the head of an argv vector
 // (`subprocess.run(["sh", "-c", …])`).
@@ -373,7 +382,7 @@ func namesShellProgram(raw string) bool {
 			arg = inner
 		}
 	}
-	return shellPrograms[shellBasename(unquoteLiteral(arg))]
+	return shellPrograms[shellBasename(unquoteLiteral(literalPrefix.ReplaceAllString(strings.TrimSpace(arg), "$1")))]
 }
 
 // unquoteLiteral strips one layer of surrounding quotes, returning "" when the

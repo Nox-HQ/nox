@@ -237,6 +237,17 @@ type Unit struct {
 	Addresses map[string]bool
 	// Unset are the variables that are declared without a value.
 	Unset []string
+	// JSONAnswers are the lines that write a JSON answer sent as such (see
+	// engine/py_json.go).
+	JSONAnswers map[int]bool
+	// ArgvVars are the variables that only ever hold a program's arguments as a list
+	// that begins with its fixed name, or what the functions named here return, if all
+	// of them return such a list. ReturnsArgv says that every return gives such a list
+	// (see engine/py_argv.go).
+	ArgvVars    map[string][]string
+	ReturnsArgv bool
+	// Rebound are the names the file calls and also gives another value.
+	Rebound map[string]bool
 }
 
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch
@@ -311,6 +322,12 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
+	// OwnInput records that nothing reached the sink but what the program was given on
+	// its own command line (or, in a summary, its parameter).
+	OwnInput bool
+	// EnvironmentOnly records that the value reaches a Python program start in env= and
+	// nowhere else (engine/py_environment.go).
+	EnvironmentOnly bool
 	// WholeParsed records that the value written to a mass-assignment sink
 	// is an object parsed, in the function reaching the sink, from text the
 	// client sent: whole whatever its caller passes (a cookie string). A

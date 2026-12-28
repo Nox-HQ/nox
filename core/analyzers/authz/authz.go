@@ -157,6 +157,7 @@ type Analyzer struct {
 	reasoning *reasoning.Store
 	leads     []Lead
 	routes    int
+	unread    []Route
 	routeList []Route
 	// authnEnabled: AUTHN-001 reports findings instead of leads.
 	authnEnabled bool
@@ -197,6 +198,10 @@ type Route struct {
 	// reader could not trace. An empty Authn on such a route is not evidence
 	// that it is unauthenticated, and it is never a lead (#1250).
 	AuthnUnseen bool
+	// Handler is the type of a handler that is served without a router. Loopback says that
+	// only this machine can reach the route.
+	Handler  string
+	Loopback bool
 }
 
 // The framework readers a Route can name.
@@ -344,6 +349,10 @@ func (a *Analyzer) RoutesRead() int { return a.routes }
 // Routes returns every route registration the last ScanArtifacts call read,
 // sorted by file, line, method and path. It is the same set RoutesRead counts.
 func (a *Analyzer) Routes() []Route { return a.routeList }
+
+// UnreadRoutes are the places, a file and a line each, where Go code registers a route whose
+// path the reader does not know.
+func (a *Analyzer) UnreadRoutes() []Route { return a.unread }
 
 // RecordReasoningTo directs this analyzer's refutations at store: every route
 // that met the proposition's antecedent (authenticated, identifier-keyed
@@ -585,7 +594,7 @@ var rlsRe = regexp.MustCompile(`(?i)\benable\s+row\s+level\s+security\b|\bcreate
 // read in path order and findings are sorted.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
-	a.leads, a.routes, a.routeList = nil, 0, nil
+	a.leads, a.routes, a.routeList, a.unread = nil, 0, nil, nil
 	ix := &index{files: map[string]*jsFile{}}
 	if a.enabled {
 		// Refutations are filed only when the rule reports: in lead mode no
@@ -729,6 +738,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		a.routeList = append(a.routeList, cRoutes...)
 		views = append(views, cViews...)
 		sortRoutes(a.routeList)
+	}
+	for _, at := range compiled.unread {
+		a.unread = append(a.unread, Route{FilePath: at.file, Line: at.line, Reader: ReaderGo})
 	}
 	if len(jvmFiles) > 0 {
 		jix := newJVMIndex(jvmFiles, jvmBuildDirs, jvmGuardFiles)
