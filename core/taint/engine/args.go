@@ -15,6 +15,7 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	rawParts := splitTopLevelArgs(c.rawArgs)
 	codeParts := splitTopLevelArgs(c.codeArgs)
 	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs}
+	info.addresses, info.namedAddresses = argumentStarts(c.codeArgs, c.rawArgs)
 
 	for _, p := range rawParts {
 		if isShellTrue(lang, p) {

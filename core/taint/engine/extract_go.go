@@ -42,6 +42,11 @@ func extractGo(content []byte) []unitDraft {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
 			u := &unitDraft{funcName: d.Name.Name, params: ex.funcParams(d), textless: goTextless(d)}
+			if d.Type.Results != nil {
+				for _, f := range d.Type.Results.List {
+					u.unset = append(u.unset, fieldNames(f)...)
+				}
+			}
 			ex.roles.enterFunc(d)
 			ex.consts = goFuncConsts(d.Body, fileConsts)
 			ex.body = d.Body
@@ -62,6 +67,14 @@ func extractGo(content []byte) []unitDraft {
 	out := make([]unitDraft, 0, len(units))
 	holds := goHoldsNoText(file)
 	for _, u := range units {
+		for name := range u.sets {
+			if !u.declares[name] {
+				u.unset = append(u.unset, name)
+			}
+		}
+		for i := range u.stmts {
+			u.stmts[i].declares = u.declares[u.stmts[i].assigns]
+		}
 		markTextless(langGo, u, holds)
 		out = append(out, *u)
 	}
@@ -214,6 +227,11 @@ func (ex *goExtractor) walkStmt(u *unitDraft, s ast.Stmt) {
 		}
 	case *ast.RangeStmt:
 		ex.cond++
+		for _, e := range []ast.Expr{st.Key, st.Value} {
+			if e != nil {
+				u.unset = append(u.unset, lhsAssignedName(e)) // anything the collection holds
+			}
+		}
 		// The element variable holds the ranged collection's values, so
 		// `for _, c := range r.Cookies()` binds c from the source. The key of a
 		// slice is an index and carries nothing, so only the value is bound.
@@ -255,19 +273,42 @@ func (ex *goExtractor) walkGenDecl(module *unitDraft, d *ast.GenDecl) {
 	}
 	for _, spec := range d.Specs {
 		vs, ok := spec.(*ast.ValueSpec)
-		if !ok || len(vs.Values) == 0 {
+		if !ok {
+			continue
+		}
+		if len(vs.Values) == 0 {
+			for _, n := range vs.Names {
+				module.unset = append(module.unset, n.Name)
+			}
 			continue
 		}
 		lhs := make([]ast.Expr, len(vs.Names))
 		for i, n := range vs.Names {
 			lhs[i] = n
 		}
+		noteSet(module, lhs, true)
 		ex.emitAssignExprs(module, lhs, vs.Values, ex.line(vs.Pos()))
+	}
+}
+
+// noteSet notes which names a function declares with a value, and which it only sets: those
+// belong to the package, and may be empty.
+func noteSet(u *unitDraft, targets []ast.Expr, declares bool) {
+	if u.sets == nil {
+		u.declares, u.sets = map[string]bool{}, map[string]bool{}
+	}
+	for _, t := range targets {
+		if name := lhsAssignedName(t); declares {
+			u.declares[name] = true
+		} else {
+			u.sets[name] = true
+		}
 	}
 }
 
 // emitAssign turns an *ast.AssignStmt (both `:=` and `=`) into a stmtDraft.
 func (ex *goExtractor) emitAssign(u *unitDraft, st *ast.AssignStmt) {
+	noteSet(u, st.Lhs, st.Tok == token.DEFINE)
 	ex.emitAssignExprs(u, st.Lhs, st.Rhs, ex.line(st.Pos()))
 }
 
@@ -288,6 +329,13 @@ func (ex *goExtractor) emitAssignExprs(u *unitDraft, lhs, rhs []ast.Expr, line i
 	if texts := textsWithCalls(rhs); texts != nil {
 		st.text = strings.Join(texts, ", ")
 		st.fixedHost = slices.ContainsFunc(rhs, func(e ast.Expr) bool { return fixedHostRe.MatchString(types.ExprString(e)) })
+	}
+
+	if len(lhs) == 1 && len(rhs) == 1 {
+		st.address = goAddressStart(rhs[0])
+	}
+	for _, t := range lhs[1:] {
+		st.alsoSets = append(st.alsoSets, lhsAssignedName(t))
 	}
 
 	ex.collectExprs(&st, rhs)
@@ -614,7 +662,11 @@ func (ex *goExtractor) collectExpr(st *stmtDraft, e ast.Expr) {
 		if callee != "" && (!isGoRawWriteSink(callee) || xssWriteArgIsHTML(x)) &&
 			(!isGoWriterSink(callee) || ex.writesResponse(x)) {
 			st.calls = appendUnique(st.calls, callee)
-			st.sinkArgs[callee] = ex.callArgInfo(x)
+			info := ex.callArgInfo(x)
+			if _, twice := st.sinkArgs[callee]; twice {
+				info.addresses = nil // it holds for one of the calls only
+			}
+			st.sinkArgs[callee] = info
 		}
 		// Reads/chains from the callee receiver (e.g. db in db.Query, the package
 		// path in template.New.Parse) and from every argument.
@@ -679,6 +731,7 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 		info.argCount++
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
+		info.addresses = append(info.addresses, goAddressStart(arg))
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))
 		for _, v := range vars {
 			number = number || ex.textless[v] != ""

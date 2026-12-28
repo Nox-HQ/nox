@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **TAINT-006 no longer reports a request whose host the code fixes** ([#1526](https://github.com/Nox-HQ/nox/issues/1526)): in `https://api.example.com/v1?key=${k}` the value chooses a query, not the server. The fixed text has to go up to the first `/`, `?` or `#` behind the host, and a variable counts only if every assignment to it gives such an address. In Python, JavaScript, Go, Java, Kotlin, Scala, C#, Ruby, Rust, Swift, Dart, Perl, Elixir and Lua; not for a PHP `curl` handle, whose address can still be set later.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
