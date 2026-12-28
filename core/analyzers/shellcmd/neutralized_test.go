@@ -474,18 +474,19 @@ func TestNeutralizedLoops(t *testing.T) {
 	}
 }
 
-// Where a block ends with a word, as in Ruby and in PHP's if: ... endif, only a
-// conversion in the command itself counts, and no value that was bound before.
+// Where a block ends with a word, as in PHP's if: ... endif, only a conversion in the
+// command itself counts, and no value that was bound before. In Ruby, every binding of the
+// name has to be one (TestRubyBound).
 func TestNeutralizedWordBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		path, src string
 		reported  bool
 	}{
-		{"a.rb", "n = Integer(x)\nsystem(\"kill #{n}\")\n", true},
-		{"a.rb", "n = x.to_i\nsystem(\"kill #{n}\")\n", true},
-		{"a.rb", "n = Shellwords.escape(x)\nsystem(\"kill #{n}\")\n", true},
-		{"a.rb", "n = Integer(x); system(\"kill #{n}\")\n", true},
-		{"a.rb", "if ok\n  n = Integer(x)\nend\nsystem(\"kill #{n}\")\n", true},
+		{"a.rb", "n = Integer(x)\nsystem(\"kill #{n}\")\n", false},
+		{"a.rb", "n = x.to_i\nsystem(\"kill #{n}\")\n", false},
+		{"a.rb", "n = Shellwords.escape(x)\nsystem(\"kill #{n}\")\n", false},
+		{"a.rb", "n = Integer(x); system(\"kill #{n}\")\n", false},
+		{"a.rb", "if ok\n  n = Integer(x)\nend\nsystem(\"kill #{n}\")\n", false},
 		{"a.rb", "n = Integer(x)\nhs.each do |h|\n  system(\"kill #{n}\")\n  n = h\nend\n", true},
 		{"a.rb", "system(\"kill #{Integer(x)}\")\n", false},
 		{"a.rb", "system(\"kill #{x.to_i}\")\n", false},

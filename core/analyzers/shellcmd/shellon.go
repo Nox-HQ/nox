@@ -9,8 +9,8 @@ import (
 )
 
 // Whether the options of a call switch the shell on: shell=True, { shell: true }, or the
-// same in a dict or an object that is written in the call (#1423). Options that stand
-// elsewhere, such as in a variable (#1554), switch nothing on as far as this can tell.
+// same in a dict or an object that is written in the call (#1423) or kept in a variable
+// (option_names.go).
 
 var (
 	pyShellArg   = regexp.MustCompile(`^shell\s*=[^=]`)
@@ -19,7 +19,46 @@ var (
 )
 
 // options reads the options of a call.
-type options struct{ lang lexctx.Lang }
+type options struct {
+	lang lexctx.Lang
+	// at is where the call stands, and where the object does that is read. held gives the
+	// object or dict a name holds there.
+	at   int
+	held func(name string, at int) (object string, start int, ok bool)
+	// known holds the answers so far, by where the object is set.
+	known map[int]bool
+}
+
+// named reports whether the options kept under a name switch the shell on. Only a yes
+// counts: what else might have changed them is too much to know for a no.
+func (o options) named(name string) bool {
+	if o.lang != lexctx.LangPython && strings.Contains(name, "/") {
+		name = string(lexctx.WithoutComments(lexctx.LangJavaScript, []byte(name)))
+	}
+	name = strings.TrimSpace(name)
+	if o.held == nil || !isName(name) {
+		return false
+	}
+	object, start, ok := o.held(name, o.at)
+	if !ok {
+		return false
+	}
+	if on, seen := o.known[start]; seen {
+		return on
+	}
+	known := start
+	o.at = start // what it spreads was set above it
+	on := false
+	if o.lang == lexctx.LangPython {
+		on, _ = o.pyDict(object)
+	} else {
+		on, _ = o.jsObject(object)
+	}
+	if o.known != nil {
+		o.known[known] = on
+	}
+	return on
+}
 
 // on reports whether any of the arguments behind the command switches the shell on.
 func (o options) on(args []string) bool {
@@ -31,6 +70,9 @@ func (o options) on(args []string) bool {
 		if on, _ := o.jsObject(a); on {
 			return true
 		}
+		if o.named(a) {
+			return true
+		}
 	}
 	return false
 }
@@ -38,6 +80,7 @@ func (o options) on(args []string) bool {
 // pyArgs reads keyword arguments; the last one that says something about the shell counts.
 func (o options) pyArgs(args []string) (on, set bool) {
 	for _, a := range args {
+		a = string(lexctx.WithoutComments(lexctx.LangPython, []byte(a)))
 		mask := lexctx.MaskNonCode(lexctx.LangPython, []byte(a))
 		start := len(mask) - len(bytes.TrimLeft(mask, " \t\r\n"))
 		code := string(mask[start:])
@@ -50,7 +93,12 @@ func (o options) pyArgs(args []string) (on, set bool) {
 			}
 			on, set = !pyShellOff[value], true
 		case strings.HasPrefix(code, "**"):
-			if dictOn, dictSet := o.pyDict(strings.TrimSpace(a[start+2:])); dictSet {
+			dict := strings.TrimSpace(a[start+2:])
+			dictOn, dictSet := o.pyDict(dict)
+			if o.named(dict) {
+				dictOn, dictSet = true, true
+			}
+			if dictSet {
 				on, set = dictOn, true
 			}
 		}
@@ -64,13 +112,21 @@ func (o options) pyDict(dict string) (on, set bool) {
 	if open < 0 || len(dict) < open+2 {
 		return false, false
 	}
+	dict = string(lexctx.WithoutComments(lexctx.LangPython, []byte(dict)))
 	entries := splitTop(lexctx.MaskNonCode(lexctx.LangPython, []byte(dict)), dict, open+1, len(dict)-1)
 	if dict[open] == '(' {
+		if strings.TrimSpace(dict[:open]) != "dict" {
+			o.held = nil // what another call makes of them is not known
+		}
 		return o.pyArgs(entries)
 	}
 	for _, e := range entries {
 		if m := pyShellEntry.FindStringSubmatch(strings.TrimSpace(e)); m != nil {
 			on, set = !pyShellOff[strings.TrimSpace(m[1])], true
+		} else if spread, ok := strings.CutPrefix(strings.TrimSpace(e), "**"); ok {
+			if o.named(spread) {
+				on, set = true, true
+			}
 		}
 	}
 	return on, set
@@ -98,6 +154,9 @@ func (o options) jsObject(object string) (on, set bool) {
 		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
 			on, set = !jsShellOff[m[1]], true
 		} else if strings.HasPrefix(entry, "...") {
+			if o.named(entry[len("..."):]) {
+				set = true
+			}
 			on = on || set
 		}
 	}

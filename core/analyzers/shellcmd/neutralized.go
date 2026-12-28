@@ -4,10 +4,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/srcfile"
+	"github.com/nox-hq/nox/core/taint/engine"
 )
 
 // A value that went through a conversion to a number, or was escaped for the
@@ -23,11 +25,21 @@ const (
 )
 
 var (
-	// numberRe and escapeRe: a call that coerces a value to a number, or escapes
-	// it for the shell, by its whole name. It ends at the opening parenthesis.
-	numberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:parseInt|parseFloat|Number|int|float|Integer|Float|intval|floatval|` +
-		`(?:Number|Integer|Long|Double)\.(?:parseInt|parseFloat|parseLong|parseDouble|valueOf)|UUID\.fromString|` +
-		`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat))\s*\(`)
+	// numberCalls and escapeRe: a call that coerces a value to a number, or escapes
+	// it for the shell, by its whole name. It ends at the opening parenthesis. A number's
+	// is one of the language: in another, Number(s) is a function of the project.
+	numberCalls = map[lexctx.Lang]*regexp.Regexp{
+		lexctx.LangJavaScript: numberCall(`(?:Number\.)?parse(?:Int|Float)|Number`),
+		lexctx.LangPython:     numberCall(`int|float`),
+		lexctx.LangRuby:       numberCall(`Integer|Float`),
+		lexctx.LangPHP:        numberCall(`intval|floatval`),
+		lexctx.LangGo:         numberCall(`int|strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat)`),
+		lexctx.LangJava:       numberCall(javaNumbers),
+		lexctx.LangKotlin:     numberCall(javaNumbers),
+		lexctx.LangCSharp:     numberCall(`(?:int|long|double|decimal|Guid)\.Parse|Convert\.To(?:Int|UInt)\d+`),
+	}
+	// escapeRe goes by the name, in "echo " + shellEscape(x) as in fmt.Sprintf("echo %s", shellEscape(x)):
+	// a function of the project with one of these names is trusted, even if it escapes nothing.
 	escapeRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|` +
 		`Shellwords\.escape|shellescape|shell_escape|shellEscape|shellQuote)\s*\(`)
 	// escapePyRe: Python's quote, where code.shellQuote says it is the shell's.
@@ -79,9 +91,15 @@ var (
 	literalRe = regexp.MustCompile(`(?:[=(,\[:?&|]|\breturn)\s*$`)
 )
 
+const javaNumbers = `(?:Integer|Long|Double)\.(?:parseInt|parseLong|parseDouble|valueOf)|UUID\.fromString`
+
+func numberCall(names string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:` + names + `)\s*\(`)
+}
+
 // neutralized reports whether every value in the command from cmdAt to cmdEnd, in
 // the call at at, is converted or escaped, inline or where it is bound.
-func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
+func (c *code) neutralized(at, cmdAt, cmdEnd int) bool {
 	names, converted := c.unconverted(cmdAt, cmdEnd)
 	if len(names) == 0 && !converted {
 		return false
@@ -89,19 +107,228 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 	if len(names) > 0 && c.wordBlocks() {
 		return false
 	}
+	if c.lang == lexctx.LangRuby {
+		return c.rubyNeutralized(at, cmdAt, cmdEnd, names)
+	}
 	for _, name := range names {
-		if !c.boundToConversion(at, name) {
+		name, called := strings.CutSuffix(name, "(") // n() is no n
+		if !c.boundToConversion(at, name) && (called || !c.declaredNumber(at, name)) {
 			return false
 		}
 	}
 	return true
 }
 
-// wordBlocks reports whether blocks may end with a word, as in Ruby and in PHP's
-// if: ... endif. Neither braces nor indentation then show whether a binding ran
+// declaredNumber reports whether name is declared as a number, a date or a UUID where the
+// call at at stands: `long id`. The taint rules trust the same names.
+func (c *code) declaredNumber(at int, name string) bool {
+	if c.declared == nil {
+		c.declared = engine.TextlessNames(c.lang, []byte(c.text))
+	}
+	if len(c.declared) == 0 {
+		return false
+	}
+	if c.lines == nil {
+		c.lines = []int{0}
+		for i := range len(c.text) {
+			if c.text[i] == '\n' {
+				c.lines = append(c.lines, i+1)
+			}
+		}
+	}
+	line, exact := slices.BinarySearch(c.lines, at)
+	if exact {
+		line++
+	}
+	return c.declared[line][name]
+}
+
+// rubyNeutralized reports whether each of the names in a command only ever holds what a
+// conversion returned, and none that holds an escaped text stands in quotes.
+func (c *code) rubyNeutralized(at, cmdAt, cmdEnd int, names []string) bool {
+	escaped := map[string]bool{} // by name, each once
+	for _, name := range names {
+		if _, seen := escaped[name]; seen {
+			continue
+		}
+		ok, text := c.alwaysConverted(at, name)
+		if !ok || strings.HasSuffix(name, "(") {
+			return false
+		}
+		escaped[name] = text
+	}
+	return !c.quoted(cmdAt, cmdEnd, c.places(cmdAt, cmdEnd, escaped))
+}
+
+// places are the places in the command where one of the names stands.
+func (c code) places(from, to int, names map[string]bool) [][]int {
+	return slices.DeleteFunc(nameRe.FindAllStringIndex(c.mask[from:to], -1), func(m []int) bool { return !names[c.mask[from+m[0]:from+m[1]]] })
+}
+
+// goFormatRe: Go's call that fills in a text.
+var goFormatRe = regexp.MustCompile("\\bfmt\\.Sprintf\\s*\\(\\s*[\"`]")
+
+// writesNumbers reports whether the text that opens at at fills in its values as they are
+// written out. %c makes any character of a number.
+func (c *code) writesNumbers(at int) bool {
+	end := strings.IndexByte(c.text[at+1:], c.text[at])
+	if end < 0 || strings.Contains(c.text[at+1:at+1+end], `\`) {
+		return false
+	}
+	after := strings.TrimLeft(c.text[at+2+end:], " \t\r\n")
+	if !strings.HasPrefix(after, ",") {
+		return false // more text
+	}
+	format := c.text[at+1 : at+1+end]
+	var q quoting
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			q.read(format[i], format[min(i+1, len(format)-1)])
+			continue
+		}
+		verb := goVerbRe
+		if q.in != 0 {
+			verb = goNumberRe // in quotes of the shell an escape protects nothing
+		}
+		m := verb.FindString(format[i:])
+		if m == "" {
+			return false
+		}
+		i += len(m) - 1
+	}
+	return true
+}
+
+// encodedQuote is a quote or a backtick by its number: \x22, \u0027, \140.
+var encodedQuote = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})(?:22|27|60)|u\{0*(?:22|27|60)\}|0?4[27]|140)`)
+
+// characterRe is a place in a format that makes a character of a number: %c, %-5c, %1$c,
+// %<n>c, %(n)c. The letter can be written by its number, and so can the percent sign.
+var (
+	characterRe      = regexp.MustCompile(`^%(?:[-+# *.$\d]|<\w+>|\(\w+\))*(?:c|\\[xuU0-7])`)
+	encodedPercentRe = regexp.MustCompile(`^\\(?:(?:x|u00|U0{6})25|u\{0*25\}|0?45)`)
+)
+
+// wholeNumberRe is the name of a conversion where a % can fill in a format: in Python and Ruby.
+var wholeNumberRe = regexp.MustCompile(`(?:^|[^\w$.\x{80}-\x{10ffff}])(?:int|float|len|Integer|Float)\s*$`)
+
+// fillsIn reports whether a % in a masked expression may stand behind a text: behind a
+// quote or a bracket, also that of a call. Behind a number or a conversion to one it is the
+// rest of a division, and a name is left to be judged.
+func fillsIn(expr string) bool {
+	var before byte
+	var numbers []bool // for each open parenthesis, whether it is that of a conversion
+	number := false    // whether the last one closed was
+	last := 0          // behind the last sign that is no space
+	for i := range len(expr) {
+		switch b := expr[i]; b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '(':
+			numbers = append(numbers, wholeNumberRe.MatchString(expr[max(0, last-16):last]))
+		case ')':
+			number = len(numbers) > 0 && numbers[len(numbers)-1]
+			numbers = numbers[:max(len(numbers)-1, 0)]
+		case '%':
+			if strings.IndexByte("\"'`]", before) >= 0 || before == ')' && !number {
+				return true
+			}
+		}
+		before, last = expr[i], i+1
+	}
+	return false
+}
+
+// makesCharacter reports whether a text in the expression from from to to is a format that
+// makes a character of a number. Only the operator fills one in: a call stays as a name.
+func (c code) makesCharacter(from, to int) bool {
+	if !fillsIn(c.mask[from:to]) {
+		return false
+	}
+	for i := from; i < to; i++ {
+		if c.text[i] == '\\' && c.mask[i] != '\\' && encodedPercentRe.MatchString(c.text[i:min(i+11, to)]) {
+			return true
+		}
+		if c.text[i] != '%' || c.mask[i] == '%' {
+			continue
+		}
+		if i+1 < to && c.text[i+1] == '%' {
+			i++
+		} else if characterRe.MatchString(c.text[i:to]) {
+			return true
+		}
+	}
+	return false
+}
+
+// shiftRe is n << 1, a number. Any other << may add a character to a text in Ruby.
+var shiftRe = regexp.MustCompile(`(?:<<\s*\d+\s*)+(?:[;)}\],\n]|$)`)
+
+var (
+	goVerbRe   = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|[-+0]?\d*[vs]|%)`)
+	goNumberRe = regexp.MustCompile(`^%(?:[-+0]?\d*(?:\.\d+)?[dfgetbxX]|%)`)
+	goFmtRe    = regexp.MustCompile(`\bfmt\b\s*(?:[^.\s]|$)`)
+)
+
+// quoted reports whether one of the places found in the command stands in quotes of the
+// shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
+// quotes around the value are plain text, so $(…) in it runs.
+func (c code) quoted(from, to int, found [][]int) bool {
+	if len(found) == 0 {
+		return false
+	}
+	var literal byte // the sign that closes the text of the program
+	var q quoting
+	unclear, fills := false, fillsIn(c.mask[from:to]) // the value may go where a %s stands
+	for i := from; i < to && len(found) > 0; i++ {
+		b, end := c.text[i], i
+		switch {
+		case literal == 0:
+			if b == '"' || b == '\'' || b == '`' {
+				literal = b
+			}
+		case b == '\\' && i+1 < to:
+			// What a backslash leaves of the next sign depends on the kind of text, and then
+			// on the shell. Only a quote of the program's text and a line end are plain.
+			switch next := c.text[i+1]; next {
+			case '\'', '"':
+				q.read(next, 0)
+			case 'n', 'r', 't', '\n':
+			default:
+				unclear = true
+				q.some = q.some || next == '`' || encodedQuote.MatchString(c.text[i:min(i+11, to)])
+			}
+			end++
+		case b == '{' && c.mask[i] == '{': // a value filled in
+			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
+				end += closes
+			}
+		case b == literal:
+			literal = 0
+		case b == '%' && fills:
+			if c.text[i+1] == '%' {
+				end++ // a written percent
+			} else if q.in != 0 || unclear && q.some {
+				return true
+			}
+		default:
+			q.read(b, c.text[min(i+1, len(c.text)-1)])
+		}
+		for len(found) > 0 && from+found[0][1] <= end+1 {
+			if q.in != 0 || unclear && q.some {
+				return true
+			}
+			found = found[1:]
+		}
+		i = end
+	}
+	return false
+}
+
+// wordBlocks reports whether blocks may end with a word, as in PHP's if: ... endif. Neither braces nor indentation then show whether a binding ran
 // before the call, so only a conversion in the command itself counts.
 func (c code) wordBlocks() bool {
-	return c.lang == lexctx.LangRuby || c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
+	return c.lang == lexctx.LangPHP && phpEndRe.MatchString(c.mask)
 }
 
 // unconverted takes the conversions out of the expression from from to to. On the
@@ -110,12 +337,35 @@ func (c code) wordBlocks() bool {
 // cannot read.
 func (c code) unconverted(from, to int) (names []string, converted bool) {
 	expr := c.mask[from:to]
-	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
-	rest, numbers, ok := takeOut(numberRe, rest)
-	if !ok {
+	if c.quoted(from, to, escapeRe.FindAllStringIndex(expr, -1)) || c.shellQuote && c.quoted(from, to, escapePyRe.FindAllStringIndex(expr, -1)) {
 		return nil, false
 	}
+	if c.goFmt {
+		blank := []byte(expr)
+		for _, m := range goFormatRe.FindAllIndex(blank, -1) {
+			if c.writesNumbers(from + m[1] - 1) {
+				for i := m[0]; blank[i] != '('; i++ {
+					blank[i] = ' '
+				}
+			}
+		}
+		expr = string(blank)
+	}
+	if c.makesCharacter(from, to) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
+		return nil, false // "%c" % n and "" << n make a character of a number
+	}
+	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
+	numbers := false
+	if re := numberCalls[c.lang]; re != nil {
+		var ok bool
+		if rest, numbers, ok = takeOut(re, rest); !ok {
+			return nil, false
+		}
+	}
 	rest, escapes, ok := takeOut(escapeRe, rest)
+	if c.lang == lexctx.LangCSharp {
+		ok = ok && !escapes // .NET has no such function
+	}
 	if !ok {
 		return nil, false
 	}
@@ -130,34 +380,58 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		rest, numbers = re.ReplaceAllString(rest, "0"), true
 	}
 	rest = formatRe.ReplaceAllStringFunc(rest, func(m string) string {
+		// A bare name writes numbers out in one language, and is anything in another.
+		if name := strings.TrimFunc(m, func(r rune) bool { return !unicode.IsLetter(r) }); c.ownWriter[name] ||
+			!strings.Contains(name, ".") && !slices.Contains(writers[name], c.lang) {
+			return m
+		}
 		if isIdent(m[0]) {
 			return "("
 		}
 		return m[:1] + "("
 	})
-	names = nameRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
+	names = nameOrCallRe.FindAllString(textRe.ReplaceAllString(rest, ""), -1)
 	if (escapes || len(names) > 0) && indexRe.MatchString(rest) {
 		return nil, false
 	}
 	return names, numbers || escapes
 }
 
+// writers are the languages that have such a function without a type before it.
+var writers = map[string][]lexctx.Lang{
+	"str": {lexctx.LangPython}, "strval": {lexctx.LangPHP},
+	"String": {lexctx.LangJavaScript, lexctx.LangRuby, lexctx.LangSwift},
+}
+
+// ownWriterRe: a file that has another function under the name of one that writes a number
+// out.
+var ownWriterRe = regexp.MustCompile(`\b(?:def|func|function|fun|class|import|as)\s+(str|String|strval)\b|\b(str|String|strval)\s*=[^=]|` +
+	`\b(?:def|function)\b[^()]*\((?:[^()]*,)?\s*\*{0,2}(str|String)\s*[,:)=]|\b(str|String)\s*=>|\b(?:for|lambda)\s+(str)\b`)
+
+// nameOrCallRe: a name, with the parenthesis behind it that calls it.
+var nameOrCallRe = regexp.MustCompile(nameRe.String() + `(?:\s*\()?`)
+
 // takeOut replaces the calls re finds with a constant. It is not ok when a call does not end.
 func takeOut(re *regexp.Regexp, expr string) (rest string, found, ok bool) {
+	left := []byte(expr)
+	var out strings.Builder
 	for {
-		loc := re.FindStringIndex(expr)
+		loc := re.FindIndex(left)
 		if loc == nil {
-			return expr, found, true
+			out.Write(left)
+			return out.String(), found, true
 		}
-		end := matchClose([]byte(expr), loc[1]-1)
+		end := matchClose(left, loc[1]-1)
 		if end < 0 {
 			return "", false, false
 		}
 		start := loc[0]
-		if !isIdent(expr[start]) {
+		if !isIdent(left[start]) {
 			start++
 		}
-		expr, found = expr[:start]+"0"+expr[end+1:], true
+		out.Write(left[:start])
+		out.WriteByte('0')
+		left, found = left[end+1:], true
 	}
 }
 

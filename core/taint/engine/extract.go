@@ -43,6 +43,7 @@ type unitDraft struct {
 	textless map[string]string
 	// headerLine is the line the function's header starts on.
 	headerLine int
+	clean      map[string]bool // see taint.Unit.Textless
 	stmts      []stmtDraft
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
