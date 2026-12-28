@@ -37,6 +37,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    environment: ${{ inputs.target }}\n", true},
 		{"a written environment for a manual start, an input for others", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\npermissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || inputs.target }}\n", false},
+		{"a number as the environment", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: number\n        required: true\npermissions: write-all\n" + job +
+			"    environment: ${{ inputs.target }}\n", true},
+		{"an environment that begins with a written word, from the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\n        required: true\npermissions: write-all\n" + job +
+			"    strategy:\n      matrix:\n        target: ['${{ inputs.target }}']\n    environment: deploy-${{ matrix.target }}\n", true},
+		{"a written environment with an input behind it", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: string\n        required: true\npermissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}-${{ inputs.target }}\n", true},
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
@@ -126,6 +132,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ steps.p.outputs.r }}\n    steps:\n      - id: p\n        run: if [[ $m == 'self-hosted' ]]; then echo r=$m; fi\n  a:\n    needs: one\n    runs-on: ${{ needs.one.outputs.r }}\n    steps:\n      - run: x\n", true},
 		{"an output on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        type: string\n" + readOnly +
 			"jobs:\n  one:\n    runs-on: ubuntu-latest\n    outputs:\n      mode: ${{ inputs.mode }}\n    steps:\n      - run: x\n  a:\n    needs: one\n    runs-on: ${{ 'large' == needs.one.outputs.mode && 'ubuntu-24.04' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"an input that a step takes from its matrix", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  one:\n    strategy:\n      matrix:\n        runner: ['${{ inputs.runner }}']\n    runs-on: ubuntu-latest\n    outputs:\n      r: ${{ steps.p.outputs.r }}\n    steps:\n      - id: p\n        run: echo r=${{ matrix.runner }}\n  a:\n    needs: one\n    runs-on: ${{ needs.one.outputs.r }}\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +

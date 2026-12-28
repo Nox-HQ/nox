@@ -175,10 +175,10 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		n = mappingValue(n, "name")
 	}
 	name := scalar(n)
-	if namedFirstRe.MatchString(name) {
+	if namedFirstRe.MatchString(name) && strings.Count(name, "${{") == 1 && strings.HasSuffix(name, "}}") {
 		return true
 	}
-	if wf.isFreelyNamed(name) {
+	if wf.isFreelyNamed(append(matrixValues(j, []string{name}), name)) {
 		return false
 	}
 	if m := inputRe.FindStringSubmatch(name); len(m) == 2 {
@@ -193,10 +193,10 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	return strings.TrimSpace(before) != "" || expression && !strings.HasSuffix(strings.TrimSpace(name), "}}")
 }
 
-// isFreelyNamed reports whether whoever starts the workflow can write any name into the
-// expression. GitHub makes an environment that doesn't exist, without a reviewer.
-func (wf dispatchWorkflow) isFreelyNamed(name string) bool {
-	names := handedOn(inputNameRe, []string{name})
+// isFreelyNamed reports whether whoever starts the workflow can write any name into one of
+// the texts. GitHub makes an environment that doesn't exist, without a reviewer.
+func (wf dispatchWorkflow) isFreelyNamed(name []string) bool {
+	names := handedOn(inputNameRe, name)
 	if wf.inputs == nil || wf.inputs.Kind != yaml.MappingNode {
 		return false
 	}
@@ -208,10 +208,13 @@ func (wf dispatchWorkflow) isFreelyNamed(name string) bool {
 	return false
 }
 
-// isFreeText: an input is a text of one's own unless it says otherwise.
+// isFreeText: an input is a text of one's own, unless its type leaves only given values.
 func isFreeText(input *yaml.Node) bool {
-	kind := scalar(mappingValue(input, "type"))
-	return mappingValue(input, "options") == nil && (kind == "" || kind == "string")
+	switch scalar(mappingValue(input, "type")) {
+	case "choice", "environment", "boolean":
+		return false
+	}
+	return true
 }
 
 var (
@@ -293,7 +296,8 @@ func (wf dispatchWorkflow) neededOutputs(labels []string) []string {
 			made := texts(mappingValue(resolved(mappingValue(j, "outputs")), s[m[4]:m[5]]), read)
 			todo = append(append(todo, made...), matrixValues(j, made)...)
 			if slices.ContainsFunc(made, stepOutputRe.MatchString) {
-				todo = append(todo, texts(mappingValue(j, "steps"), read)...)
+				steps := texts(mappingValue(j, "steps"), read)
+				todo = append(append(todo, steps...), matrixValues(j, steps)...)
 				todo = append(todo, texts(mappingValue(j, "env"), read)...)
 				todo = append(todo, texts(wf.env, read)...)
 			}
