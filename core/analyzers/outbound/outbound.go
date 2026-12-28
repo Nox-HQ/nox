@@ -208,6 +208,7 @@ func unwrap(e string) string {
 type above struct {
 	text, code string
 	forms      *formChecks
+	at         int // where the expression is read
 }
 
 // userURL reports whether the URL expression is one a user supplies: a
@@ -236,7 +237,7 @@ func userURL(expr string, up above, depth int) bool {
 	if configured.MatchString(e) && !configRecord(e, up.code) {
 		return false
 	}
-	if urlField.MatchString(e) || requestKeyed(e, window) {
+	if urlField.MatchString(e) || requestKeyed(e, window) || savedURL(e, up) {
 		return true
 	}
 	// What follows a literal scheme, or leads an f-string or a template, is
@@ -260,6 +261,7 @@ func userURL(expr string, up above, depth int) bool {
 		return false
 	}
 	last := as[len(as)-1]
+	up.at = last[2]
 	return userURL(window[last[2]:last[3]], up, depth+1)
 }
 
@@ -1514,7 +1516,7 @@ func linesAbove(mask []byte, text string, at int, forms *formChecks) above {
 	if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
 		end = at + i
 	}
-	return above{w, string(mask[end-len(w) : end]), forms}
+	return above{w, string(mask[end-len(w) : end]), forms, at - (end - len(w))}
 }
 
 // windowAbove is the n lines before at, and the line at holds.

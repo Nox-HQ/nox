@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SSRF-001 sees an address that is read back from a database row** ([#1439](https://github.com/Nox-HQ/nox/issues/1439)): `r.getString(2)`, `row["url"]`, `for id, url in rows`. The row has to come from one literal `SELECT` in the lines above, and the column at that place has to be called `url`, `uri`, `…_url` or `…_uri`. Not reported: `SELECT *`, a query put together of parts, a table of settings. In Java, Kotlin, Python and JavaScript.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 

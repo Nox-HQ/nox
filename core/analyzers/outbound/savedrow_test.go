@@ -1,0 +1,98 @@
+package outbound
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// An address read back from a row counts when the query says that it is one (#1439).
+func TestRequestToASavedRow(t *testing.T) {
+	java := func(body string) string {
+		return "class A {\n  void z(Connection c, long id) throws Exception {\n    " + strings.ReplaceAll(body, "\n", "\n    ") + "\n  }\n}\n"
+	}
+	const (
+		stmt  = "var p = c.prepareStatement(\"SELECT d.id, w.url, d.event_type FROM delivery d JOIN webhook w ON w.id = d.w\");\n"
+		rs    = "var r = p.executeQuery();\n"
+		read  = "String url = r.getString(2);\n"
+		send  = "HttpRequest.newBuilder(URI.create(url)).build();"
+		pyRun = "cur.execute(\"SELECT id, target_url FROM hooks WHERE id = %s\", (n,))\n"
+	)
+	for _, c := range []struct {
+		name, path, src string
+		want            int
+	}{
+		{"by position", "A.java", java(stmt + rs + read + send), 1},
+		{"in a loop", "A.java", java(stmt + rs + "while (r.next()) {\n  " + read + "  " + send + "\n}"), 1},
+		{"in a try", "A.java", java("try (var p = c.prepareStatement(\"SELECT url FROM webhook\"); var r = p.executeQuery()) {\n  String url = r.getString(\"url\");\n  " + send + "\n}"), 1},
+		{"at once", "A.java", java(stmt + rs + "HttpRequest.newBuilder(URI.create(r.getString(2))).build();"), 1},
+		{"by name", "A.java", java(strings.Replace(stmt, "w.url", "w.url AS target_url", 1) + rs + "String url = r.getString(\"target_url\");\n" + send), 1},
+		{"text in a variable", "A.java", java("String sql = \"SELECT id, \" +\n    \"url FROM webhook\";\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 1},
+		{"a text block", "A.java", java("var p = c.prepareStatement(\"\"\"\n    SELECT id, url\n    FROM webhook\n    \"\"\");\n" + rs + read + send), 1},
+		{"a function counted past", "A.java", java(strings.Replace(stmt, "d.id", "coalesce(d.id, 0)", 1) + rs + read + send), 1},
+		{"handed to a function value", "A.java", java("jdbc.query(\"SELECT id, url FROM webhook\", (r, n) -> {\n  " + read + "  " + send + "\n  return null;\n});"), 1},
+		{"handed, alone", "A.java", java("jdbc.query(\"SELECT id, url FROM webhook\", r -> {\n  " + read + "  " + send + "\n});"), 1},
+		{"kotlin", "a.kt", "fun z(c: Connection) {\n  val p = c.prepareStatement(\"SELECT id, url FROM webhook\")\n  val r = p.executeQuery()\n  val url = r.getString(2)\n  HttpRequest.newBuilder(URI.create(url)).build()\n}\n", 1},
+		{"kotlin, use", "a.kt", "fun z(c: Connection) {\n  c.prepareStatement(\"SELECT id, url FROM webhook\").use { p ->\n    p.executeQuery().use { r ->\n      val url = r.getString(\"url\")\n      HttpRequest.newBuilder(URI.create(url)).build()\n    }\n  }\n}\n", 1},
+		{"kotlin, a template", "a.kt", "fun z() {\n  jdbc.query(\"SELECT id, url FROM webhook\") { r, _ ->\n    val url = r.getString(2)\n    HttpRequest.newBuilder(URI.create(url)).build()\n  }\n}\n", 1},
+		{"python, by position", "a.py", "def z(cur, n):\n    " + strings.ReplaceAll(pyRun, "\n", "\n    ") + "row = cur.fetchone()\n    requests.post(row[1])\n", 1},
+		{"python, by name", "a.py", "def z(cur, n):\n    " + strings.ReplaceAll(pyRun, "\n", "\n    ") + "row = cur.fetchone()\n    requests.post(row['target_url'])\n", 1},
+		{"python, taken apart", "a.py", "def z(db):\n    rows = db.execute(\"SELECT id, url FROM hooks\").fetchall()\n    for id, url in rows:\n        requests.post(url)\n", 1},
+		{"python, from the cursor", "a.py", "def z(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    for id, url in cur:\n        requests.post(url)\n", 1},
+		{"python, behind a with", "a.py", "def z(db):\n    with db.cursor() as cur:\n        cur.execute(\"\"\"\n            SELECT id, url\n            FROM hooks\n        \"\"\")\n        row = cur.fetchone()\n    requests.post(row[1])\n", 1},
+		{"javascript, taken apart", "a.js", "async function z(db) {\n  const { rows } = await db.query('SELECT id, url FROM hooks');\n  const { url } = rows[0];\n  await fetch(url);\n}\n", 1},
+		{"javascript, by name", "a.js", "async function z(db) {\n  const row = db.prepare('SELECT id, url FROM hooks WHERE id = ?').get(id);\n  await fetch(row['url']);\n}\n", 1},
+		{"javascript, a loop", "a.js", "async function z(db) {\n  const rows = await db.all('SELECT id, url FROM hooks');\n  for (const { url } of rows) {\n    await fetch(url);\n  }\n}\n", 1},
+		{"javascript, handed", "a.js", "db.each('SELECT id, url FROM hooks', (err, row) => {\n  fetch(row['url']);\n});\n", 1},
+
+		{"another column", "A.java", java(stmt + rs + strings.Replace(read, "2", "3", 1) + send), 0},
+		{"beyond the columns", "A.java", java(stmt + rs + strings.Replace(read, "2", "4", 1) + send), 0},
+		{"every column", "A.java", java("var p = c.prepareStatement(\"SELECT * FROM webhook\");\n" + rs + read + send), 0},
+		{"every column, by name", "A.java", java("var p = c.prepareStatement(\"SELECT * FROM webhook\");\n" + rs + "String url = r.getString(\"url\");\n" + send), 0},
+		{"a query in it", "A.java", java("var p = c.prepareStatement(\"SELECT (SELECT 1 FROM a), url FROM webhook\");\n" + rs + read + send), 0},
+		{"a query of parts", "A.java", java("var p = c.prepareStatement(\"SELECT id, url FROM \" + table);\n" + rs + read + send), 0},
+		{"the operator's table", "A.java", java("var p = c.prepareStatement(\"SELECT id, url FROM app_settings\");\n" + rs + read + send), 0},
+		{"the operator's column", "A.java", java("var p = c.prepareStatement(\"SELECT id, base_url FROM webhook\");\n" + rs + read + send), 0},
+		{"other columns, all of them", "A.java", java("var p = c.prepareStatement(\"SELECT d.*, w.url FROM delivery d, webhook w\");\n" + rs + read + send), 0},
+		{"this query at times", "A.java", java("String sql = other;\nif (x) {\n  sql = \"SELECT id, url FROM webhook\";\n}\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 0},
+		{"javascript, the first two", "a.js", "async function z(db) {\n  const rows = await db.all('SELECT id, url, name FROM hooks');\n  for (const [id, url] of rows) {\n    await fetch(url);\n  }\n}\n", 1},
+		{"a json object", "A.java", java(stmt + "var r = new JSONObject(body);\nString url = r.getString(\"url\");\n" + send), 0},
+		{"another row", "A.java", java(stmt + "var r = p.executeQuery();\nif (x) {\n  r = other(c);\n}\n" + read + send), 0},
+		{"another query at times", "A.java", java("String sql = \"SELECT id, url FROM webhook\";\nif (x) {\n  sql = other;\n}\nvar p = c.prepareStatement(sql);\n" + rs + read + send), 0},
+		{"a row of the method above", "A.java", "class A {\n  void a(Connection c) {\n    " + stmt + "    " + rs + "  }\n  void z(ResultSet r) {\n    " + read + "    " + send + "\n  }\n}\n", 0},
+		{"a link", "A.java", java("var p = c.prepareStatement(\"SELECT id, link FROM webhook\");\n" + rs + read + send), 0},
+		{"checked", "A.java", java(stmt + rs + read + "if (!ALLOWED_HOSTS.contains(URI.create(url).getHost())) throw new X();\n" + send), 0},
+		{"python, another cursor's", "a.py", "def z(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    cur.execute(q)\n    row = cur.fetchone()\n    requests.post(row[1])\n", 0},
+		{"python, put together", "a.py", "def z(cur):\n    cur.execute(f\"SELECT id, {col} FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[1])\n", 0},
+		{"python, too many names", "a.py", "def z(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    for a, id, url in cur:\n        requests.post(url)\n", 0},
+		{"python, of the function above", "a.py", "def a(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n\ndef z(cur):\n    row = cur.fetchone()\n    requests.post(row[1])\n", 0},
+		{"python, set in a branch", "a.py", "def z(cur):\n    if x:\n        cur.execute(\"SELECT id, url FROM hooks\")\n    row = cur.fetchone()\n    requests.post(row[1])\n", 0},
+		{"javascript, a value in it", "a.js", "async function z(db) {\n  const rows = await db.all(`SELECT id, url FROM ${t}`);\n  for (const { url } of rows) {\n    await fetch(url);\n  }\n}\n", 0},
+	} {
+		if got := count(c.path, c.src); got != c.want {
+			t.Errorf("%s: %d findings, want %d\n%s", c.name, got, c.want, c.src)
+		}
+	}
+}
+
+// Broken code ends the reading, and long lines don't slow it down.
+func TestSavedRowOfOddCode(t *testing.T) {
+	src := "def z(cur):\n    cur.execute(\"SELECT id, url FROM hooks\")\n    for id, url in cur:\n        requests.post(url)\n"
+	for i := range src {
+		count("a.py", src[:i])
+		count("a.py", src[i:])
+		count("a.js", "fetch(row['url']);\n"+src[i:]+"\nfetch(row['url']);\n")
+	}
+	for name, line := range map[string]string{
+		"bindings": strings.Repeat("r = r; ", 20000), "brackets": strings.Repeat("(", 60000), "lists": strings.Repeat("a, ", 40000),
+		"columns": "r = db.all('SELECT " + strings.Repeat("a, ", 40000) + "url FROM t');", "calls": "r = db" + strings.Repeat(".all()", 20000) + ";",
+	} {
+		start := time.Now()
+		count("a.js", line+"\nfetch(r['url']);\n")
+		took := time.Since(start)
+		t.Logf("%s: %v", name, took)
+		if took > 10*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+	}
+}
