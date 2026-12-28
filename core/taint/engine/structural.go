@@ -467,7 +467,7 @@ func (e *StructuralEngine) forwardPass(
 			}
 			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(unit, st, info, summaries) {
 				info.FirstArgTainted, info.ShellProgram = false, false
-				if !info.ShellTrue {
+				if !info.ShellTrue && startsPrograms(st) == 1 { // a second one on the line may be another
 					argv = append(argv, ArgvCall{File: unit.FilePath, Sink: sink.Call, Line: st.Line})
 				}
 			}

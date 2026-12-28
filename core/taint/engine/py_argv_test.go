@@ -19,6 +19,10 @@ func TestArgvLists(t *testing.T) {
 		"kept, then run":        {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    subprocess.run(c)", false},
 		"kept, then changed":    {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    c = v\n    subprocess.run(c)", true},
 		"kept, a text":          {"def cmd(v):\n    return v\n", "c = cmd(v)\n    subprocess.run(c)", true},
+		"through find":          {"", "c = ['find', '.', '-exec', v, '{}', ';']\n    subprocess.run(c)", true},
+		"through an option":     {"", "c = ['tar', 'xf', 'a.tar', '--to-command', v]\n    subprocess.run(c)", true},
+		"set with a star":       {"", "c = ['tool', v]\n    *c, last = [v, 'x']\n    subprocess.run(c)", true},
+		"spread":                {"", "c = ['tool', v]\n    print([*c, 1])\n    subprocess.run(c)", false},
 		"in a local":            {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
 		"more lists":            {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
 		"with a shell":          {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
@@ -100,5 +104,15 @@ func TestEnumerateCounter(t *testing.T) {
 	src = "def enumerate(x):\n    return [(x, 0)]\n\n" + pyRequest + "    for n, x in enumerate(v):\n        os.system(n)\n"
 	if !reports(t, lexctx.LangPython, src, "TAINT-002") {
 		t.Error("a function enumerate: not reported")
+	}
+}
+
+// In `d = c = cmd(v)` d is the same list, and can change what it begins with.
+func TestArgvUnderTwoNames(t *testing.T) {
+	for set, want := range map[string]bool{"c = cmd(v)": true, "d = c = cmd(v)": false} {
+		_, got := ExtractUnits("a.py", lexctx.LangPython, []byte("import subprocess\n"+set+"\nsubprocess.run(c)\n"))[0].ArgvVars["c"]
+		if got != want {
+			t.Errorf("%s: counts as such a list: %v, want %v", set, got, want)
+		}
 	}
 }

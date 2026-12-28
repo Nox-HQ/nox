@@ -83,6 +83,8 @@ var version = regexp.MustCompile(`[-.\d]+$`)
 
 // startsOthers are programs whose arguments name another one to start, or a script.
 var startsOthers = map[string]bool{
+	"find": true, "env": true, "awk": true, "gawk": true, "mawk": true, "parallel": true, "flock": true, "entr": true, "make": true, "gdb": true, "tmux": true, "screen": true,
+	"script": true, "busybox": true, "systemd-run": true, "taskset": true, "fakeroot": true, "rsh": true, "expect": true, "lua": true, "Rscript": true, "java": true,
 	"sudo": true, "doas": true, "su": true, "runuser": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "xargs": true,
 	"time": true, "setsid": true, "stdbuf": true, "strace": true, "watch": true, "chroot": true, "unshare": true, "nsenter": true, "exec": true,
 	"docker": true, "podman": true, "kubectl": true, "npx": true, "bunx": true, "uvx": true, "pipx": true, "uv": true, "poetry": true,
@@ -92,6 +94,9 @@ var startsOthers = map[string]bool{
 // runsText are words that make a program, or one it starts in turn, run a text.
 var runsText = map[string]bool{"ssh": true, "eval": true, "-c": true, "-lc": true, "-ic": true, "-e": true, "/c": true, "/k": true, "-command": true, "--command": true, "--eval": true}
 
+// startsMore is an option that names a program or a script: -exec, --to-command, --rsh.
+var startsMore = regexp.MustCompile(`(?i)^-+[\w-]*(?:exec|command|cmd|shell|script|rsh|hook|action|program|pager|editor|plugin|load)|^-ok(?:dir)?$`)
+
 // noShell reports that no text written out in i names a shell, or tells a program to run
 // a text: ["sudo", "sh", "-c", x].
 func (s *pyShapes) noShell(i int32) bool {
@@ -100,7 +105,7 @@ func (s *pyShapes) noShell(i int32) bool {
 			continue
 		}
 		word, plain := s.literal(k)
-		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || runsText[shellBasename(word)]) {
+		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) || runsText[shellBasename(word)]) {
 			return false
 		}
 	}
@@ -152,7 +157,7 @@ func (s *pyShapes) argvVars(fn int32, names map[string][]int32) map[string][]str
 // madeBy is the function in `name = function(…)` for the name at i.
 func (s *pyShapes) madeBy(i int32) string {
 	p := s.nodes[i].Parent
-	if s.kind(p) != "assignment" || s.nodes[i].Field != "left" {
+	if s.kind(p) != "assignment" || s.nodes[i].Field != "left" || s.kind(s.nodes[p].Parent) != "expression_statement" { // in d = c = f() d is the same list
 		return ""
 	}
 	name, _ := s.call(s.child(p, "right"))
@@ -186,8 +191,13 @@ func (s *pyShapes) keepsArgv(i int32, names map[string][]int32) bool {
 		}
 		method := s.child(p, "attribute")
 		return s.kind(call) == "call" && s.child(call, "function") == p && s.noShell(call) && method >= 0 && (s.str(method) == "append" || s.str(method) == "extend" || s.str(method) == "copy")
-	case "return_statement", "interpolation", "list_splat", "keyword_argument":
-		return s.kind(p) != "keyword_argument" || n.Field == "name"
+	case "return_statement", "interpolation":
+		return true
+	case "list_splat": // run(*c), [*c, x], but *c, x = v sets it
+		k := s.kind(s.nodes[p].Parent)
+		return k == "argument_list" || k == "list"
+	case "keyword_argument":
+		return n.Field == "name"
 	}
 	return false
 }
@@ -265,4 +275,15 @@ func givesArgv(unit *taint.Unit, st *taint.Statement, function string, summaries
 // argvExec are the calls that take a program as a list.
 var argvExec = map[string]bool{
 	"subprocess.run": true, "subprocess.call": true, "subprocess.Popen": true, "subprocess.check_output": true, "subprocess.check_call": true,
+}
+
+// startsPrograms is how many calls that start a program a statement holds.
+func startsPrograms(st *taint.Statement) int {
+	n := 0
+	for call := range st.SinkArgs {
+		if argvExec[canonicalSuffix(call)] {
+			n++
+		}
+	}
+	return n
 }

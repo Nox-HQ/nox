@@ -342,7 +342,8 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 
 var (
 	goServeRe   = regexp.MustCompile(`\bhttp\s*\.\s*Serve(?:TLS)?\s*\(`)
-	goServesOn  = regexp.MustCompile(`\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
+	goServesOn  = regexp.MustCompile(`(\w*)\s*\.\s*Serve(?:TLS)?\s*\(([^(),]*)`)
+	goAddrSet   = regexp.MustCompile(`\.\s*Addr\s*=[^=]`)
 	goServerRe  = regexp.MustCompile(`\bhttp\s*\.\s*Server\s*\{`)
 	goServerVar = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=\s*&?\s*http\s*\.\s*Server\s*$`)
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
@@ -416,15 +417,18 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 		return e.localAddr(addr)
 	}
 	code := e.file.code[e.fn.body.start:e.fn.body.end]
-	for _, m := range goServesOn.FindAllStringSubmatch(code, -1) {
-		if !e.listensHere(strings.TrimSpace(m[1])) {
+	m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)])
+	for _, on := range goServesOn.FindAllStringSubmatch(code, -1) {
+		if (len(m) == 0 || on[1] == m[1]) && !e.listensHere(strings.TrimSpace(on[2])) {
 			return false
 		}
+	}
+	if goAddrSet.MatchString(code) {
+		return false // it may be public
 	}
 	if addr.end > addr.start {
 		return e.localAddr(addr)
 	}
-	m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)])
 	if m == nil {
 		return false
 	}
@@ -459,7 +463,7 @@ func (e *goExec) listensHere(name string) bool {
 		if code[e.fn.body.start+l[2]:e.fn.body.start+l[3]] != name {
 			continue
 		}
-		if before := code[e.fn.body.start+1 : e.fn.body.start+l[2]]; strings.Count(before, "{") != strings.Count(before, "}") {
+		if before := code[e.fn.body.start : e.fn.body.start+l[2]]; strings.Count(before, "{") != strings.Count(before, "}") {
 			return false // in a block of its own
 		}
 		open := e.fn.body.start + l[1] - 1

@@ -582,11 +582,11 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 	}
 	if site != nil {
 		for _, name := range fn.params {
-			if text, ok := texts[name]; ok {
-				key += "|" + strconv.Quote(text)
-			} else {
-				key += "|?" + site.caller.file.path + ":" + strconv.Itoa(site.start) // each one is named
-			}
+			text, ok := texts[name]
+			key += "|" + strconv.FormatBool(ok) + strconv.Quote(text)
+		}
+		if fn.builder || strings.Contains(key, "|false") { // each one is a router, or a place, of its own
+			key += "|" + site.caller.file.path + ":" + strconv.Itoa(site.start)
 		}
 	}
 	if r, done := p.memo[key]; done {
