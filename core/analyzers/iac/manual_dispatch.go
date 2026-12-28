@@ -230,15 +230,19 @@ func (wf dispatchWorkflow) isGiven(name string) bool {
 	return false
 }
 
-// valueText is a value by its name: github.ref, matrix['os'], inputs[vars.KEY].
-const valueText = `(?:[\w.-]|\[[^\]]*\])+`
+const (
+	// valueText is a value by its name: github.ref, matrix['os'], inputs[vars.KEY].
+	valueText = `(?:[\w.-]|\[[^\]]*\])+`
+	// writtenText is one written into the expression.
+	writtenText = `(?:'[^']*'|\b(?:true|false|null|\d+)\b)`
+)
 
 var (
 	// comparisonRe is a value compared with a written text, or one that only decides whether
 	// what follows it counts (inputs.production && …); testRe is a function that only tests.
-	comparisonRe = regexp.MustCompile(valueText + `\s*(?:==|!=)\s*'[^']*'|'[^']*'\s*(?:==|!=)\s*` + valueText + `|` + valueText + `\s*&&`)
+	comparisonRe = regexp.MustCompile(valueText + `\s*(?:==|!=)\s*` + writtenText + `|` + writtenText + `\s*(?:==|!=)\s*` + valueText + `|` + valueText + `\s*&&`)
 	testRe       = regexp.MustCompile(`(?i)\b(?:contains|startsWith|endsWith)\s*\([^()]*\)`)
-	inputValueRe = regexp.MustCompile(`(?i)\b(?:github\.event\.)?inputs\.([\w-]+)`)
+	inputValueRe = regexp.MustCompile(`(?i)\b(?:github\.event\.)?inputs(?:\.|\[\s*')([\w-]+)(?:'\s*\])?`)
 	wordRe       = regexp.MustCompile(`\w`)
 	writtenRe    = regexp.MustCompile(`^'[^']+'$`)
 )
