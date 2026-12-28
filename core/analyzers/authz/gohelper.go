@@ -321,6 +321,28 @@ func (e *goExec) setsParam(name string) bool {
 	return e.fn.sets[name]
 }
 
+// goEvidence is what evidenceOf returns.
+type goEvidence struct {
+	authn, authz string
+	ref          goBodyRef
+}
+
+// toldOf is evidenceOf for an argument of the call that is being followed. Each one is read
+// once, and counts as a call that is followed.
+func (e *goExec) toldOf(arg span) goEvidence {
+	out, seen := e.told[arg]
+	if seen || e.ix.forwards >= maxForwards {
+		return out
+	}
+	e.ix.forwards += 1 + (arg.end-arg.start)/piece
+	out.authn, out.authz, out.ref = e.evidenceOf(arg)
+	if e.told == nil {
+		e.told = map[span]goEvidence{}
+	}
+	e.told[arg] = out
+	return out
+}
+
 // evidenceOf is handlerEvidence, which also looks at what the call hands over as the handler.
 func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 	authn, authz, _, ref = e.handlerEvidence(h)
@@ -331,10 +353,10 @@ func (e *goExec) evidenceOf(h span) (authn, authz string, ref goBodyRef) {
 		if i >= len(e.site.args) || name == "" || isGoString(e.fn.types[i]) || e.setsParam(name) || !namesIt(e.file.code[h.start:h.end], name) {
 			continue
 		}
-		n, z, r := e.site.caller.evidenceOf(e.site.args[i])
-		authn, authz = firstNonEmpty(authn, n), firstNonEmpty(authz, z)
+		told := e.site.caller.toldOf(e.site.args[i])
+		authn, authz = firstNonEmpty(authn, told.authn), firstNonEmpty(authz, told.authz)
 		if ref.file == nil {
-			ref = r
+			ref = told.ref
 		}
 	}
 	return authn, authz, ref
@@ -348,6 +370,9 @@ var (
 	goServerVar = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=\s*&?\s*http\s*\.\s*Server\s*$`)
 	goListens   = regexp.MustCompile(`([A-Za-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*net\s*\.\s*Listen\s*\(`)
 )
+
+// maxServers is how many servers written out in one function are looked at.
+const maxServers = 64
 
 // bindHandler records a value with its own ServeHTTP that is served, locally or not. A
 // server that is written out counts as one that runs.
@@ -416,6 +441,10 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 	if e.fn == nil {
 		return e.localAddr(addr)
 	}
+	e.servers++
+	if e.servers > maxServers {
+		return false // each one reads the whole function
+	}
 	code := e.file.code[e.fn.body.start:e.fn.body.end]
 	name, serves, alone, others := "", false, 0, false
 	if m := goServerVar.FindStringSubmatch(e.file.code[e.fn.body.start:max(open, e.fn.body.start)]); len(m) > 1 {
@@ -439,8 +468,8 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 	}
 	// What is done to another one is done to this one, if it can go by another name.
 	own := func(of string) bool { return alone != 1 || of == name }
-	for _, on := range goServesOn.FindAllStringSubmatch(code, -1) {
-		if own(on[1]) && !e.listensHere(strings.TrimSpace(on[2])) {
+	for _, on := range goServesOn.FindAllStringSubmatchIndex(code, -1) {
+		if own(code[on[2]:on[3]]) && !e.listensHere(strings.TrimSpace(code[on[4]:on[5]]), e.fn.body.start+on[0]) {
 			return false
 		}
 	}
@@ -455,40 +484,49 @@ func (e *goExec) serverLocal(addr span, open int) bool {
 	return serves && alone == 1 && !others
 }
 
-// listensHere reports a listener that the function opens at a loopback address, and sets
-// nowhere else.
-func (e *goExec) listensHere(name string) bool {
+// listensHere reports a listener that the function has opened at a loopback address before
+// at, and sets nowhere else.
+func (e *goExec) listensHere(name string, at int) bool {
 	if !identOnly.MatchString(name) || slices.Contains(e.fn.params, name) {
 		return false
 	}
-	code, sets, opens := e.file.code, 0, 0
-	for _, set := range setNames(code[e.fn.body.start:e.fn.body.end]) {
-		if set == name {
-			sets++
-		}
+	if e.listeners == nil {
+		e.listeners = e.localListeners()
 	}
-	for _, l := range goListens.FindAllStringSubmatchIndex(code[e.fn.body.start:e.fn.body.end], -1) {
-		if code[e.fn.body.start+l[2]:e.fn.body.start+l[3]] != name {
+	opened, ok := e.listeners[name]
+	return ok && opened < at
+}
+
+// localListeners are the listeners that the function opens at a loopback address in no
+// block of its own, and sets nowhere else, with the place of the last one.
+func (e *goExec) localListeners() map[string]int {
+	code, from := e.file.code, e.fn.body.start
+	body := code[from:e.fn.body.end]
+	left, out := map[string]int{}, map[string]int{}
+	for _, set := range setNames(body) {
+		left[set]++
+	}
+	depth, seen := 0, 0
+	for _, l := range goListens.FindAllStringSubmatchIndex(body, -1) {
+		depth += strings.Count(body[seen:l[2]], "{") - strings.Count(body[seen:l[2]], "}")
+		seen = l[2]
+		open := from + l[1] - 1
+		end := matchClose(code, open)
+		if end < 0 || depth != 0 {
 			continue
 		}
-		if before := code[e.fn.body.start : e.fn.body.start+l[2]]; strings.Count(before, "{") != strings.Count(before, "}") {
-			return false // in a block of its own
+		if args := splitArgs(code, open+1, end); len(args) == 2 && e.localAddr(args[1]) {
+			name := body[l[2]:l[3]]
+			left[name]--
+			out[name] = open
 		}
-		open := e.fn.body.start + l[1] - 1
-		end := matchClose(code, open)
-		if end < 0 {
-			return false
-		}
-		args := splitArgs(code, open+1, end)
-		if len(args) != 2 {
-			return false
-		}
-		if text, ok := e.literal(args[1]); !ok || !isLoopbackAddr(text) {
-			return false
-		}
-		opens++
 	}
-	return opens > 0 && opens == sets
+	for name := range out {
+		if left[name] != 0 {
+			delete(out, name)
+		}
+	}
+	return out
 }
 
 var goName = regexp.MustCompile(`[A-Za-z_]\w*`)

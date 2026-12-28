@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A program started from a list that begins with its fixed name, held in a variable or
@@ -64,6 +65,14 @@ func TestArgvLists(t *testing.T) {
 		"another of the name":   {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
 		"returned, two names":   {"def cmd(v):\n    d = c = ['tool', v]\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
 		"a python of a version": {"", "c = ['/usr/bin/python3.11', v]\n    subprocess.run(c)", true},
+		"a python on Windows":   {"", "c = ['C:/Python/python.exe', v]\n    subprocess.run(c)", true},
+		"one of a version":      {"", "c = ['python3.11.exe', v]\n    subprocess.run(c)", true},
+		"a shell on Windows":    {"", "c = ['tool', 'bash.exe', v]\n    subprocess.run(c)", true},
+		"a batch file":          {"", "c = ['tool.bat', v]\n    subprocess.run(c)", true},
+		"a tool on Windows":     {"", "c = ['tool.exe', v]\n    subprocess.run(c)", false},
+		"a script of R":         {"", "c = ['Rscript', v]\n    subprocess.run(c)", true},
+		"one library of it":     {"", "c = ['rundll32.exe', v]\n    subprocess.run(c)", true},
+		"imported over it":      {"def cmd(v):\n    return ['tool', v]\n\nfrom builtins import str as cmd\n", "subprocess.run(cmd(v))", true},
 		"another machine":       {"", "c = ['/usr/bin/ssh', 'host', v]\n    subprocess.run(c)", true},
 		"decorated":             {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
 		"with a value in name":  {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
@@ -116,5 +125,22 @@ func TestArgvUnderTwoNames(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: counts as such a list: %v, want %v", set, got, want)
 		}
+	}
+}
+
+// One list used by many calls, and one joined of many parts, take no longer than their length.
+func TestManyArgvUses(t *testing.T) {
+	for name, src := range map[string]func(int) string{
+		"uses": func(n int) string {
+			return "import subprocess\nc = ['tool', 'x']\n" + strings.Repeat("subprocess.run(c)\n", n)
+		},
+		"parts": func(n int) string { return "c = ['tool']" + strings.Repeat(" + ['x']", n/4) + "\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 1000, func(n int) func() {
+				text := []byte(src(n))
+				return func() { ExtractUnits("a.py", lexctx.LangPython, text) }
+			})
+		})
 	}
 }

@@ -67,7 +67,7 @@ func (e *goExec) bindListeners(s span) {
 		if c := matchClose(code, open); c >= 0 {
 			if args := splitArgs(code, open+1, c); len(args) >= 2 {
 				on := trimSpan(code, args[0])
-				e.bindServe(e.fn != nil && e.listensHere(code[on.start:on.end]), args[1])
+				e.bindServe(e.fn != nil && e.listensHere(code[on.start:on.end], on.start), args[1])
 			}
 		}
 	}

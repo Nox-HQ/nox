@@ -21,6 +21,7 @@ type pyShapes struct {
 	kids  [][]int32
 	line  func(uint32) int
 	kinds map[string][]int32 // calls by kind
+	known map[string]bool    // what meant has said about a name
 }
 
 // attachPyShapes records on each unit the lines that write such an answer, and the lists
@@ -142,7 +143,13 @@ func (s *pyShapes) literal(i int32) (string, bool) {
 // the file only calls it, or hands it on.
 func (s *pyShapes) meant(name string, names map[string][]int32) bool {
 	name, _, _ = strings.Cut(name, ".")
-	return !slices.ContainsFunc(names[name], func(i int32) bool {
+	if ok, seen := s.known[name]; seen {
+		return ok
+	}
+	if s.known == nil {
+		s.known = map[string]bool{}
+	}
+	s.known[name] = !slices.ContainsFunc(names[name], func(i int32) bool {
 		n := s.nodes[i]
 		switch p := s.kind(n.Parent); {
 		case p == "call" && n.Field == "function", p == "attribute", p == "argument_list", p == "keyword_argument":
@@ -152,6 +159,7 @@ func (s *pyShapes) meant(name string, names map[string][]int32) bool {
 		}
 		return true
 	})
+	return s.known[name]
 }
 
 // jsonAnswers are the lines of fn that write a JSON answer. From where the function starts

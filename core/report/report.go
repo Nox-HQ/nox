@@ -270,7 +270,7 @@ type Route struct {
 	// is served, so an empty Authn says nothing either way.
 	AuthnUnseen bool `json:"authn_unseen,omitempty"`
 	// Handler is the type of a handler that is served without a router, which answers every
-	// path. Loopback: only this machine can reach it.
+	// path. Loopback: only this machine can reach the route.
 	Handler  string `json:"handler,omitempty"`
 	Loopback bool   `json:"loopback,omitempty"`
 }

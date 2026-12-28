@@ -20,14 +20,16 @@ var writtenList = regexp.MustCompile(`(?:=|\breturn)\s*\(?\s*\[\s*[rRbBuU]?["']`
 func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[string][]int32) {
 	rebound := map[string]bool{}
 	for name, uses := range names {
-		called, set := false, false
+		called, set, imported, defined := false, false, false, false
 		for _, i := range uses {
 			n := s.nodes[i]
 			p := s.kind(n.Parent)
 			called = called || p == "call" && n.Field == "function"
+			imported = imported || p == "dotted_name" || p == "aliased_import"
+			defined = defined || p == "function_definition"
 			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
 		}
-		if called && set {
+		if called && (set || imported && defined) {
 			rebound[name] = true
 		}
 	}
@@ -62,29 +64,43 @@ func (s *pyShapes) in(i, outer int32) bool {
 }
 
 // argv reports a list that begins with the fixed name of a program which is no shell.
-func (s *pyShapes) argv(i int32) bool {
+func (s *pyShapes) argv(i int32) bool { return s.startsFixed(i) && s.noShell(i) }
+
+func (s *pyShapes) startsFixed(i int32) bool {
 	switch s.kind(i) {
 	case "parenthesized_expression":
-		return len(s.kids[i]) == 1 && s.argv(s.kids[i][0])
+		return len(s.kids[i]) == 1 && s.startsFixed(s.kids[i][0])
 	case "binary_operator": // ["ls"] + more
-		return s.argv(s.child(i, "left")) && strings.Contains(s.between(i), "+") && s.noShell(i)
+		return strings.Contains(s.between(i), "+") && s.startsFixed(s.child(i, "left"))
 	case "list":
 		if len(s.kids[i]) == 0 {
 			return false
 		}
 		program, ok := s.literal(s.kids[i][0])
-		return ok && !startsOthers[version.ReplaceAllString(shellBasename(program), "")] && s.noShell(i)
+		return ok && !startsOthers[programName(program)] && !batchFile.MatchString(program)
 	}
 	return false
 }
 
-// version is what stands behind a program's name: python3.11.
-var version = regexp.MustCompile(`[-.\d]+$`)
+var (
+	// version is what stands behind a program's name: python3.11.
+	version    = regexp.MustCompile(`[-.\d]+$`)
+	windowsExe = regexp.MustCompile(`\.(?:exe|com)$`)
+	// batchFile is one that Windows hands to its shell, with the arguments.
+	batchFile = regexp.MustCompile(`(?i)\.(?:bat|cmd)\s*$`)
+)
+
+// programName is the name of a program without its directory, version and extension.
+func programName(word string) string {
+	return version.ReplaceAllString(windowsExe.ReplaceAllString(shellBasename(word), ""), "")
+}
 
 // startsOthers are programs whose arguments name another one to start, or a script.
 var startsOthers = map[string]bool{
 	"find": true, "env": true, "awk": true, "gawk": true, "mawk": true, "parallel": true, "flock": true, "entr": true, "make": true, "gdb": true, "tmux": true, "screen": true,
-	"script": true, "busybox": true, "systemd-run": true, "taskset": true, "fakeroot": true, "rsh": true, "expect": true, "lua": true, "Rscript": true, "java": true,
+	"script": true, "busybox": true, "systemd-run": true, "taskset": true, "fakeroot": true, "rsh": true, "expect": true, "lua": true, "rscript": true, "java": true,
+	"tclsh": true, "wish": true, "julia": true, "groovy": true, "scala": true, "swift": true, "dotnet": true, "mono": true, "sed": true, "m4": true,
+	"cscript": true, "wscript": true, "mshta": true, "rundll": true, "regsvr": true, "npm": true, "yarn": true, "pnpm": true, "pip": true, "cargo": true, "go": true,
 	"sudo": true, "doas": true, "su": true, "runuser": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "xargs": true,
 	"time": true, "setsid": true, "stdbuf": true, "strace": true, "watch": true, "chroot": true, "unshare": true, "nsenter": true, "exec": true,
 	"docker": true, "podman": true, "kubectl": true, "npx": true, "bunx": true, "uvx": true, "pipx": true, "uv": true, "poetry": true,
@@ -105,7 +121,7 @@ func (s *pyShapes) noShell(i int32) bool {
 			continue
 		}
 		word, plain := s.literal(k)
-		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) && !strings.HasPrefix(word, "--no-") || runsText[shellBasename(word)]) {
+		if plain && (strings.Contains(word, "\\") || shellPrograms[shellBasename(word)] || shellPrograms[programName(word)] || runsText[strings.ToLower(word)] || startsMore.MatchString(word) && !strings.HasPrefix(word, "--no-") || runsText[programName(word)]) {
 			return false
 		}
 	}

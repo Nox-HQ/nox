@@ -74,6 +74,8 @@ func guarded(w http.ResponseWriter, r *http.Request) {
 			[]string{"ALL /a/users a/a.go:12", "ALL /b/users a/a.go:13"}, nil},
 		"another handler, in second": {map[string]string{"api/table.go": table, "api/routes.go": "package api\n\nimport \"net/http\"\n\nfunc public(mux *http.ServeMux, path string, h http.HandlerFunc) {\n\t_, h = choose()\n\tmux.HandleFunc(path, h)\n}\n\nfunc New() http.Handler {\n\tmux := http.NewServeMux()\n\tpublic(mux, \"/a\", guarded)\n\treturn mux\n}\n"},
 			[]string{"ALL /a api/routes.go:12"}, []string{"api/table.go:14"}},
+		"one builder by way of another": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc inner(path string, h http.HandlerFunc) *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(path, h)\n\treturn mux\n}\n\nfunc build(path string, h http.HandlerFunc) *http.ServeMux {\n\treturn inner(path, h)\n}\n\nfunc main() {\n\tgo http.ListenAndServe(\":80\", build(\"/a\", one))\n\thttp.ListenAndServe(\":81\", build(\"/a\", two))\n}\n"},
+			[]string{"ALL /a a/a.go:16", "ALL /a a/a.go:17"}, nil},
 		"one path, two routers": {map[string]string{"a/a.go": "package a\n\nimport \"net/http\"\n\nfunc build(path string) *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(path, nil)\n\treturn mux\n}\n\nfunc main() {\n\tgo http.ListenAndServe(\"127.0.0.1:80\", build(\"/a\"))\n\thttp.ListenAndServe(\":80\", build(\"/a\"))\n}\n"},
 			[]string{"ALL /a a/a.go:12", "ALL /a a/a.go:13"}, nil},
 		"all on one line": {map[string]string{"a/a.go": "package a\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\nfunc main(){ln, _ := net.Listen(\"tcp\", \"127.0.0.1:0\"); mux := http.NewServeMux(); mux.HandleFunc(\"/a\", nil); http.Serve(ln, mux)}\n"},
@@ -139,6 +141,8 @@ func TestGoHandlerWithoutARouter(t *testing.T) {
 		"an address set later":        {"\tsrv := &http.Server{Addr: \"127.0.0.1:80\", Handler: &receiver{}}\n\tsrv.Addr = \":80\"\n\tsrv.ListenAndServe()\n", true, false},
 		"its method, on its own":      {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tsrv := &http.Server{Handler: &receiver{}}\n\tserve := srv.Serve\n\tserve(public)\n\tuse(ln, err)\n", true, false},
 		"a method value, then public": {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tsrv := &http.Server{Handler: &receiver{}}\n\tgo srv.Serve(ln)\n\tstop := srv.Close\n\tsrv.ListenAndServe()\n\tuse(stop, err)\n", true, false},
+		"opened after it":             {"\tgo http.Serve(ln, &receiver{})\n\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln, err)\n", true, false},
+		"a server, opened after it":   {"\tsrv := &http.Server{Handler: &receiver{}}\n\tgo srv.Serve(ln)\n\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln, err)\n", true, false},
 		"compared, only":              {"\tdebug := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\tif debug != nil {\n\t\tgo debug.ListenAndServe()\n\t}\n\tapi.Serve(public)\n", true, true},
 		"another one's address":       {"\tdebug := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\tapi.Addr = \":80\"\n\tdebug.ListenAndServe()\n", true, true},
 		"under another name":          {"\tsrv := &http.Server{Addr: \"127.0.0.1:81\", Handler: &receiver{}}\n\talias := srv\n\talias.Serve(public)\n", true, false},
@@ -196,5 +200,52 @@ func TestARouterOnTwoListeners(t *testing.T) {
 		if r.Loopback {
 			t.Errorf("%+v: only on this machine", r)
 		}
+	}
+}
+
+// A router that is only served on this machine says so in the report.
+func TestARouterOnThisMachine(t *testing.T) {
+	a, _ := scanFiles(t, goMain(httpHead, "\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/a\", nil)\n\thttp.ListenAndServe(\"127.0.0.1:80\", mux)\n"))
+	if r := a.Routes(); len(r) != 1 || !r[0].Loopback {
+		t.Errorf("got %+v, want one route on this machine", r)
+	}
+}
+
+// Neither many servers nor handlers that go through many hands make a function slow to read.
+func TestManyServers(t *testing.T) {
+	many := func(line string) func(int) string {
+		return func(n int) string {
+			return "package main\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tln, _ := net.Listen(\"tcp\", \"127.0.0.1:0\")\n" + strings.Repeat(line, n) + "}\n"
+		}
+	}
+	for name, src := range map[string]func(int) string{
+		"serve":   many("\tgo http.Serve(ln, h)\n"),
+		"servers": many("\tgo run(&http.Server{Handler: h})\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 1000, func(n int) func() {
+				files := map[string]string{"main.go": src(n)}
+				return func() { scanFiles(t, files) }
+			})
+		})
+	}
+	// Six functions that each hand on twelve times what they were handed.
+	const wide = 12
+	names, types := make([]string, wide), make([]string, wide)
+	for i := range names {
+		names[i], types[i] = fmt.Sprintf("h%d", i), fmt.Sprintf("h%d http.HandlerFunc", i)
+	}
+	all := "combine(" + strings.Join(names, ", ") + ")"
+	b := "package main\n\nimport \"net/http\"\n\n"
+	for f := range 6 {
+		call := fmt.Sprintf("f%d(mux, path, %s)", f+1, strings.TrimSuffix(strings.Repeat(all+", ", wide), ", "))
+		if f == 5 {
+			call = "mux.HandleFunc(path, " + all + ")"
+		}
+		b += fmt.Sprintf("func f%d(mux *http.ServeMux, path string, %s) {\n\t%s\n}\n\n", f, strings.Join(types, ", "), call)
+	}
+	b += "func main() {\n\tmux := http.NewServeMux()\n\tf0(mux, \"/a\"" + strings.Repeat(", nil", wide) + ")\n\thttp.ListenAndServe(\":80\", mux)\n}\n"
+	if a, _ := scanFiles(t, map[string]string{"main.go": b}); len(a.Routes()) != 1 {
+		t.Errorf("routes %+v, want one", a.Routes())
 	}
 }

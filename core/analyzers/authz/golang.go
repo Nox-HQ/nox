@@ -522,6 +522,12 @@ type goExec struct {
 	// texts are the parameters that a call hands a known text, and site is that call.
 	texts map[string]string
 	site  *goSite
+	// listeners are those the function opens on this machine, and where; servers is how
+	// many servers written out in it were looked at. told is what evidenceOf found out
+	// about the arguments of the call that is being followed.
+	listeners map[string]int
+	servers   int
+	told      map[span]goEvidence
 }
 
 // goLocal is one assignment of a handler local. held is false when the value
@@ -586,7 +592,9 @@ func (ix *goIndex) runFunc(p *goPkg, fn *goFunc, args []*goRouter, opaque bool, 
 			key += "|" + strconv.FormatBool(ok) + strconv.Quote(text)
 		}
 		if fn.builder || strings.Contains(key, "|false") { // each one is a router, or a place, of its own
-			key += "|" + site.caller.file.path + ":" + strconv.Itoa(site.start)
+			for x := site; x != nil; x = x.caller.site { // the same line can run for several calls
+				key += "|" + x.caller.file.path + ":" + strconv.Itoa(x.start)
+			}
 		}
 	}
 	if r, done := p.memo[key]; done {
@@ -1421,9 +1429,10 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		}
 		rt := Route{Method: rec.method, Path: p, FilePath: rec.place.file, Line: rec.place.line, Authn: authn, Authz: authz, Reader: reader,
 			AuthnUnseen: opaque && authn == ""}
-		routes = append(routes, rt)
 		root := rec.rt.root
-		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: root.loopback && !root.exposed, framework: "go",
+		rt.Loopback = root.loopback && !root.exposed
+		routes = append(routes, rt)
+		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: rt.Loopback, framework: "go",
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),
 			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }})
 	}

@@ -198,8 +198,8 @@ type Route struct {
 	// reader could not trace. An empty Authn on such a route is not evidence
 	// that it is unauthenticated, and it is never a lead (#1250).
 	AuthnUnseen bool
-	// Handler is the type of a handler that is served without a router, and Loopback says
-	// that only this machine can reach it.
+	// Handler is the type of a handler that is served without a router. Loopback says that
+	// only this machine can reach the route.
 	Handler  string
 	Loopback bool
 }
