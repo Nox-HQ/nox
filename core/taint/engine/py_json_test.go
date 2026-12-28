@@ -3,9 +3,9 @@ package engine
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 func reports(t *testing.T, lang lexctx.Lang, src, rule string) bool {
@@ -53,6 +53,9 @@ func TestJSONAnswers(t *testing.T) {
 		"one before it goes on":       {dump + in("if x:", start+html+end) + all, true},
 		"one before it returns":       {dump + in("if x:", start+html+end+"return\n") + all, false},
 		"one in the other branch":     {dump + in("if x:", start+html+end) + in("else:", all), false},
+		"an unpacked status":          {dump + "self.send_response(*(200, 'OK\\r\\n'))\n" + header + end + write, true},
+		"a status by name":            {dump + "self.send_response(HTTPStatus.OK)\n" + header + end + write, false},
+		"in a finally":                {dump + in("try:", start+html+end+"return\n") + "\n" + in("finally:", all), true},
 		"started in a loop":           {in("for x in y:", all), true},
 		"headers not sent":            {dump + start + header + write, true},
 		"headers sent at times":       {dump + start + header + in("if x:", end) + write, true},
@@ -165,13 +168,13 @@ func TestNamedArguments(t *testing.T) {
 func TestJSONAnswersOfOddFiles(t *testing.T) {
 	reports(t, lexctx.LangPython, "end_headers = 1\nx = lambda: end_headers\nself.wfile.write(x)\n", "TAINT-003")
 	for _, write := range []string{"a", "a.encode()"} {
-		src := pyRequest + "    a = json.dumps(v)\n    self.send_response(200)\n    self.send_header('Content-Type', 'application/json')\n    self.end_headers()\n" + strings.Repeat("    self.wfile.write("+write+")\n", 1000)
-		start := time.Now()
-		if reports(t, lexctx.LangPython, src, "TAINT-003") {
-			t.Error("reported")
-		}
-		if took := time.Since(start); took > 20*time.Second {
-			t.Errorf("%s: took %v", write, took)
-		}
+		testenv.Linear(t, 250, func(n int) func() {
+			src := pyRequest + "    a = json.dumps(v)\n    self.send_response(200)\n    self.send_header('Content-Type', 'application/json')\n    self.end_headers()\n" + strings.Repeat("    self.wfile.write("+write+")\n", n)
+			return func() {
+				if reports(t, lexctx.LangPython, src, "TAINT-003") {
+					t.Error("reported")
+				}
+			}
+		})
 	}
 }

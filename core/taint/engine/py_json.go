@@ -222,11 +222,15 @@ func (s *pyShapes) jsonAnswers(fn int32, names map[string][]int32) map[int]bool 
 // answered are the calls that send a part of an answer.
 var answered = regexp.MustCompile(`^self\.(?:send_\w+|end_headers|flush_headers|wfile\.\w+)$`)
 
+// plainStatus are the ways to write one status: 200, code, HTTPStatus.OK.
+var plainStatus = map[string]bool{"integer": true, "identifier": true, "attribute": true}
+
 // isFirst reports whether the answer that begins at start has a plain status and follows no
 // other one: each call before it stands in another branch, or in a block that returns.
 func (s *pyShapes) isFirst(start, fn int32, sent []int32, left *int) bool {
-	if _, args := s.call(start); len(args) != 1 {
-		return false // the text behind the status may hold a header
+	// The text behind the status may hold a header, and *a may be more than one argument.
+	if _, args := s.call(start); len(args) != 1 || !plainStatus[s.kind(args[0])] {
+		return false
 	}
 	for p := s.nodes[start].Parent; p > fn; p = s.nodes[p].Parent {
 		if k := s.kind(p); k == "for_statement" || k == "while_statement" {
@@ -237,7 +241,7 @@ func (s *pyShapes) isFirst(start, fn int32, sent []int32, left *int) bool {
 		if c >= start {
 			break
 		}
-		for p, ends := c, false; !ends; {
+		for p, returns := c, false; ; {
 			*left--
 			if *left < 0 {
 				return false
@@ -245,15 +249,18 @@ func (s *pyShapes) isFirst(start, fn int32, sent []int32, left *int) bool {
 			from := p
 			p = s.nodes[p].Parent
 			switch k := s.kind(p); {
-			case s.nodes[p].End > s.nodes[start].Start: // around both
-				if k != "if_statement" || s.kind(from) == "call" {
-					return false
+			case s.nodes[p].End <= s.nodes[start].Start:
+				if k == "block" {
+					last := s.kids[p][len(s.kids[p])-1]
+					returns = returns || s.kind(last) == "return_statement"
 				}
-				ends = true
-			case k == "block":
-				last := s.kids[p][len(s.kids[p])-1]
-				ends = s.kind(last) == "return_statement"
+				continue
+			case k == "if_statement" && s.kind(from) != "call": // in two branches
+			case returns && k != "try_statement": // what stands in finally runs all the same
+			default:
+				return false
 			}
+			break
 		}
 	}
 	return true
