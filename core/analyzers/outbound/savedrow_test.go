@@ -3,7 +3,8 @@ package outbound
 import (
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // An address read back from a row counts when the query says that it is one (#1439).
@@ -101,16 +102,21 @@ func TestSavedRowOfOddCode(t *testing.T) {
 		count("a.py", src[i:])
 		count("a.js", "fetch(row['url']);\n"+src[i:]+"\nfetch(row['url']);\n")
 	}
-	for name, line := range map[string]string{
-		"bindings": strings.Repeat("r = r; ", 20000), "brackets": strings.Repeat("(", 60000), "lists": strings.Repeat("a, ", 40000),
-		"columns": "r = db.all('SELECT " + strings.Repeat("a, ", 40000) + "url FROM t');", "enclosed": "r = " + strings.Repeat("(", 60000) + "db.all('SELECT url FROM t')" + strings.Repeat(")", 60000) + ";", "calls": "r = db" + strings.Repeat(".all()", 20000) + ";",
+	for name, line := range map[string]func(n int) string{
+		"bindings": func(n int) string { return strings.Repeat("r = r; ", n) },
+		"brackets": func(n int) string { return strings.Repeat("(", 3*n) },
+		"lists":    func(n int) string { return strings.Repeat("a, ", 2*n) },
+		"columns":  func(n int) string { return "r = db.all('SELECT " + strings.Repeat("a, ", 2*n) + "url FROM t');" },
+		"enclosed": func(n int) string {
+			return "r = " + strings.Repeat("(", 3*n) + "db.all('SELECT url FROM t')" + strings.Repeat(")", 3*n) + ";"
+		},
+		"calls": func(n int) string { return "r = db" + strings.Repeat(".all()", n) + ";" },
 	} {
-		start := time.Now()
-		count("a.js", line+"\nfetch(r['url']);\n")
-		took := time.Since(start)
-		t.Logf("%s: %v", name, took)
-		if took > 10*time.Second {
-			t.Errorf("%s: took %v", name, took)
-		}
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 4000, func(n int) func() {
+				src := line(n) + "\nfetch(r['url']);\n"
+				return func() { count("a.js", src) }
+			})
+		})
 	}
 }
