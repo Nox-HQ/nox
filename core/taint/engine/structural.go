@@ -2020,10 +2020,6 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 			return false
 		}
 		return true
-	case "restTemplate.exchange":
-		// exchange(url, method, entity, type). exchange(entity, type) sends what RequestEntity
-		// was made for, a sink of its own; a tainted body is no target.
-		return info.ArgCount > 2 && info.FirstArgTainted
 	case "prepareStatement", "prepareCall", "addBatch", "executeUpdate",
 		"queryForObject", "queryForList", "queryForMap", "queryForRowSet", "batchUpdate",
 		// JPA's createNativeQuery(sql, resultClass) and JdbcTemplate.query(sql,
@@ -2037,7 +2033,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		"get.uri", "post.uri", "put.uri", "patch.uri", "delete.uri", "head.uri",
 		"options.uri", "method.uri", "newBuilder.uri", "HttpRequest.newBuilder",
 		"getForEntity", "getForObject", "postForEntity", "postForObject", "postForLocation",
-		"patchForObject", "headForHeaders", "optionsForAllow",
+		"patchForObject", "headForHeaders", "optionsForAllow", "restTemplate.exchange",
 		"restTemplate.execute", "restTemplate.put", "restTemplate.delete",
 		"RequestEntity.get", "RequestEntity.head", "RequestEntity.options", "RequestEntity.delete",
 		"RequestEntity.post", "RequestEntity.put", "RequestEntity.patch", "Request.Builder.url",

@@ -145,38 +145,49 @@ var (
 // the name.
 var (
 	jvmClientTypes = map[string]string{"RestTemplate": "restTemplate", "Request.Builder": "Request.Builder", "Client": "client"}
-	javaClientDecl = regexp.MustCompile(`(?:^|[^\w.])(RestTemplate|Request\.Builder|Client)\s+([A-Za-z_]\w*)\s*[=;,)]`)
-	javaClientVar  = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?(RestTemplate|Request\.Builder)\s*\(\s*\)\s*[;\n]`)
-	kotlinDecl     = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*(RestTemplate|Request\.Builder|Client)\s*[=,)\n]`)
-	// jvmDecl is any declaration, Type name or name: Type.
-	jvmDecl = regexp.MustCompile(`(?:^|[^\w.])(?:([A-Za-z_][\w.]*)(?:<[^;(){}=]*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]|([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*))`)
+	// javaDecl and kotlinOther are any declaration, madeHere one whose type is what it is
+	// made of.
+	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^;(){}=]*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
+	kotlinOther = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)`)
+	madeHere    = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?([\w.]*)`)
 	// notTypes are the words that may stand there and are no type.
 	notTypes    = wordSet("return var val new throw final case else assert yield")
 	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
 )
 
-// bindClients adds the HTTP clients a Java or Kotlin file declares to out.
-func bindClients(content []byte, out map[string]string) {
-	others := map[string]bool{} // the names that some class declares as something else
-	for _, m := range jvmDecl.FindAllSubmatch(content, -1) {
-		if name, typ := string(m[2])+string(m[3]), string(m[1])+string(m[4]); jvmClientTypes[typ] == "" && !notTypes[typ] {
-			others[name] = true
-		}
-	}
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out. A name that is
+// something else anywhere in the file is none.
+func bindClients(kotlin bool, content []byte, out map[string]string) {
+	jaxrs := jaxrsClient.Match(content)
+	bind := map[string]string{}
 	add := func(name, typ []byte) {
-		if others[string(name)] {
+		if notTypes[string(typ)] {
 			return
 		}
-		if string(typ) != "Client" || jaxrsClient.Match(content) {
-			out[string(name)] = jvmClientTypes[string(typ)]
+		kind := jvmClientTypes[string(typ)]
+		if string(typ) == "Client" && !jaxrs {
+			kind = ""
+		}
+		if before, known := bind[string(name)]; known && before != kind {
+			kind = ""
+		}
+		bind[string(name)] = kind
+	}
+	if kotlin {
+		for _, m := range kotlinOther.FindAllSubmatch(content, -1) {
+			add(m[1], m[2])
+		}
+	} else {
+		for _, m := range javaDecl.FindAllSubmatch(content, -1) {
+			add(m[2], m[1])
 		}
 	}
-	for _, m := range javaClientDecl.FindAllSubmatch(content, -1) {
-		add(m[2], m[1])
+	for _, m := range madeHere.FindAllSubmatch(content, -1) {
+		add(m[1], m[2])
 	}
-	for _, re := range []*regexp.Regexp{javaClientVar, kotlinDecl} {
-		for _, m := range re.FindAllSubmatch(content, -1) {
-			add(m[1], m[2])
+	for name, kind := range bind {
+		if kind != "" {
+			out[name] = kind
 		}
 	}
 }
@@ -225,7 +236,7 @@ func javaReceiverBindings(content []byte) map[string]string {
 			out["log"] = "app_logger"
 		}
 	}
-	bindClients(content, out)
+	bindClients(false, content, out)
 	// XML parsers from a factory nobody hardened: see xxe_java.go.
 	for name, kind := range javaXMLParserBindings(content) {
 		out[name] = kind

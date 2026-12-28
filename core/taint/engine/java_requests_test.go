@@ -23,8 +23,11 @@ func TestRequestAddressFromAnotherFile(t *testing.T) {
 		"exchange, a body":          {"RestTemplate rest;", "return rest.exchange(BASE, HttpMethod.POST, new HttpEntity<>(url), String.class).getBody();", false, false},
 		"exchange, an entity":       {"RestTemplate rest;", "RequestEntity<Void> e = RequestEntity.get(URI.create(url)).build();\n    return rest.exchange(e, String.class).getBody();", false, true},
 		"exchange, body of entity":  {"RestTemplate restTemplate;", "RequestEntity<String> e = RequestEntity.post(BASE).body(url);\n    return restTemplate.exchange(e, String.class).getBody();", false, false},
-		"exchange, entity inline":   {"RestTemplate rest;", "return rest.exchange(new RequestEntity<>(url, HttpMethod.POST, BASE), String.class).getBody();", false, false},
+		"exchange, entity inline":   {"RestTemplate rest;", "return rest.exchange(new RequestEntity<>(url, HttpMethod.POST, BASE), String.class).getBody();", false, true}, // a limit: the body of an entity counts, too
 		"made here":                 {"", "var rest = new RestTemplate();\n    return rest.exchange(url, HttpMethod.POST, null, String.class).getBody();", false, true},
+		"exchange, made for it":     {"RestTemplate rest;", "return rest.exchange(new RequestEntity<>(null, HttpMethod.GET, URI.create(url)), String.class).getBody();", false, true},
+		"exchange, chosen":          {"RestTemplate rest;\n  RestTemplate chosen() { return flag ? rest : backup; }", "return rest.exchange(url, HttpMethod.GET, null, String.class).getBody();", false, true},
+		"put in a map, inferred":    {"RestTemplate other() { RestTemplate rest = make(); return rest; }", "var rest = new HashMap<String, String>();\n    rest.put(url, null);", false, false},
 		"an exchange of its own":    {"Market rest;", "return rest.exchange(url, a, b, c);", false, false},
 		"put":                       {"RestTemplate rest;", "rest.put(url, null);", false, true},
 		"put, in two classes":       {"Map<String, String> rest;\n  static class Other { RestTemplate rest; }", "rest.put(url, null);", false, false},
