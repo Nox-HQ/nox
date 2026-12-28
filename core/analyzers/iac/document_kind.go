@@ -757,8 +757,8 @@ func unaliased(n *yaml.Node) *yaml.Node {
 // List.
 func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
 	if n.Kind == yaml.MappingNode {
-		kind := scalar(k.of(n))
-		if kind == "HorizontalPodAutoscaler" || kind == "HorizontalPodAutoscalerList" || strings.Contains(kind, "{{") {
+		kind := k.of(n)
+		if name := scalar(kind); name == "HorizontalPodAutoscaler" || name == "HorizontalPodAutoscalerList" || strings.Contains(name, "{{") || isTemplateValue(kind) {
 			return k.lines(n)
 		}
 	}
@@ -767,6 +767,12 @@ func (k *mergedKinds) autoscalerLines(n *yaml.Node) [][2]int {
 		out = append(out, k.autoscalerLines(c)...)
 	}
 	return out
+}
+
+// isTemplateValue reports whether n is `{{ .Values.kind }}` without quotes, which YAML
+// reads as a mapping whose key is a mapping.
+func isTemplateValue(n *yaml.Node) bool {
+	return n != nil && n.Kind == yaml.MappingNode && len(n.Content) > 0 && n.Content[0].Kind == yaml.MappingNode
 }
 
 // lines are those of n, and of the parts of it that an alias takes from elsewhere.
