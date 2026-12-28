@@ -242,7 +242,8 @@ func quotedFields(s, escape string) []string {
 // ones a FROM can use, and the values when the build is given none: an ARG without a
 // default is empty then.
 func globalArgs(lines []logicalLine, firstFrom int, escape string) (args, ungiven map[string]string) {
-	args, ungiven = map[string]string{}, map[string]string{}
+	args = map[string]string{}
+	ungiven = map[string]string{"BUILDVARIANT": "", "TARGETVARIANT": ""} // most platforms have none
 	for _, l := range lines {
 		if l.line >= firstFrom {
 			break

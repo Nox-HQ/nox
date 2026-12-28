@@ -109,6 +109,7 @@ func calledWorkflows(content []byte) map[[2]int]string {
 		return nil
 	}
 	called := map[[2]int]string{}
+	read := map[*yaml.Node]bool{} // a job many aliases name is read once
 	for _, doc := range docs {
 		jobs := unaliased(mappingValue(doc, "jobs"))
 		if jobs == nil || jobs.Kind != yaml.MappingNode {
@@ -116,9 +117,10 @@ func calledWorkflows(content []byte) map[[2]int]string {
 		}
 		for i := 1; i < len(jobs.Content); i += 2 {
 			job := unaliased(jobs.Content[i])
-			if job.Kind != yaml.MappingNode {
+			if job.Kind != yaml.MappingNode || read[job] {
 				continue
 			}
+			read[job] = true
 			for k := 0; k+1 < len(job.Content); k += 2 {
 				key, value := job.Content[k], scalar(job.Content[k+1])
 				if key.Value == "uses" && reusableRefRe.MatchString(value) {

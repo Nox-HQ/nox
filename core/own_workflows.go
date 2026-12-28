@@ -53,6 +53,6 @@ func rateOwnWorkflows(fs *findings.FindingSet, owner, source string) {
 		fs.SetMetadata(i, "owner_source", source)
 		fs.SetSeverity(i, findings.SeverityMedium)
 		fs.SetMessage(i, "Reusable workflow of the same organisation called at a branch or tag that can move ("+called+"). "+
-			"Medium, not high: only people the organisation already trusts can move it. That "+owner+" owns this repository is taken from "+source+". Pin it to a commit so that one compromised repository doesn't reach the others.")
+			"Medium by default, not high: only people the organisation already trusts can move it. That "+owner+" owns this repository is taken from "+source+". Pin it to a commit so that one compromised repository doesn't reach the others.")
 	}
 }
