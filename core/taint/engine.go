@@ -113,6 +113,9 @@ type SinkArgInfo struct {
 	AfterMinus map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
+	// Text is the arguments as they are written, with their literals; empty if there are
+	// none, if the extractor doesn't say, or if the call may get more than them.
+	Text string
 	// Earlier are the calls of the same function before this one, in the same statement.
 	// Each is judged by its own arguments.
 	Earlier []SinkArgInfo

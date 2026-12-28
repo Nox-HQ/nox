@@ -423,8 +423,22 @@ type callChain struct {
 	callee   string
 	codeArgs string
 	rawArgs  string
+	// alone says that what the call gives goes nowhere else in its statement, see standsAlone.
+	alone bool
 	// start and end are where the call stands, from topLevelCalls.
 	start, end int
+}
+
+// standsAlone reports a call that is an argument, an entry, a value that is set or returned, or
+// the end of the statement. Behind any other one may stand what it gets: run(a).arg(v), run(a) << v.
+func standsAlone(code string, start, end int) bool {
+	before, behind := strings.TrimRight(code[:start], " \t\n"), strings.TrimLeft(code[end:], " \t\n;")
+	if before != "" {
+		if c := before[len(before)-1]; !isIdentPart(c) && !strings.ContainsRune("(,=[;", rune(c)) {
+			return false
+		}
+	}
+	return behind == "" || behind[0] == ','
 }
 
 // extractCalls finds every `chain(args)` in code and returns the normalized
@@ -468,14 +482,19 @@ func extractCalls(_ langKind, code, raw string) []callChain {
 			rawArgs = raw[j+1 : end-1]
 		}
 		callee := normalizeCallee(chain)
+		alone := prefix == "" && standsAlone(code, start, end)
 		if callee != "" {
-			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: rawArgs})
+			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: rawArgs, alone: alone})
 		}
 		// Recurse into the argument text so NESTED calls are also captured —
 		// e.g. the inner shlex.quote in os.system(shlex.quote(user)). Both views
 		// stay aligned (same span slice), so nested arg counting still works.
 		if codeArgs != "" {
-			calls = append(calls, extractCalls(langPython, codeArgs, rawArgs)...)
+			nested := extractCalls(langPython, codeArgs, rawArgs)
+			for k := range nested {
+				nested[k].alone = nested[k].alone && alone // as in wrap(run(a)).arg(v)
+			}
+			calls = append(calls, nested...)
 		}
 		i = end
 		lastEnd, lastCallee = end, callee

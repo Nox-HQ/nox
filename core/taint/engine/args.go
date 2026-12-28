@@ -17,7 +17,7 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	// the CODE args (literals blanked) so identifiers inside strings never leak.
 	rawParts := splitTopLevelArgs(c.rawArgs)
 	codeParts := splitTopLevelArgs(c.codeArgs)
-	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs}
+	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs, alone: c.alone}
 
 	for _, p := range rawParts {
 		if isShellTrue(lang, p) {

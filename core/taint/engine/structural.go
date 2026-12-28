@@ -179,6 +179,9 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 		PromptRoles:           copyRoles(a.promptRoles),
 		PromptHasStaticSystem: a.promptStaticSystem,
 	}
+	if a.alone {
+		info.Text = a.argsRaw
+	}
 	for i := range a.earlier {
 		info.Earlier = append(info.Earlier, toArgInfo(&a.earlier[i]))
 	}
@@ -529,7 +532,7 @@ func (e *StructuralEngine) forwardPass(
 
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 && !call.earlier { // an earlier call without a name in it is harmless
-				argVars = st.Reads
+				argVars = namedIn(rawCall, info.Text, st.Reads)
 			}
 			if slotted {
 				// The finding names what reached the dangerous argument, not
@@ -2410,6 +2413,23 @@ func firstArgIsFunctionLiteral(info taint.SinkArgInfo) bool {
 }
 
 var jsArrowHeadRe = regexp.MustCompile(`^(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>`)
+
+// namedIn are the names that a call can have to do with, for one that hands over no variable
+// as far as nox can tell: those in its receiver, or anywhere in its arguments, also within a
+// text. What else the statement reads doesn't matter to it (#1582). A call that
+// may get more than its arguments, popen("sh").write(v), can have to do with all of them.
+func namedIn(call, text string, names []string) []string {
+	if strings.TrimSpace(text) == "" {
+		return names // nothing is known, or the receiver holds it all
+	}
+	var out []string
+	for _, name := range names {
+		if containsWord(text, name) || containsWord(call, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
 
 // statementCall is one call of a statement. earlier says that another one of the same
 // function stands behind it.

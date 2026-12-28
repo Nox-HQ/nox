@@ -105,6 +105,7 @@ type sinkArgDraft struct {
 	// argsCode and argsRaw are the text of all arguments, without and with the
 	// text of literals, for textless.
 	argsCode, argsRaw string
+	alone             bool // see callChain
 	argCount          int
 	shellTrue         bool
 	firstArgTainted   bool
