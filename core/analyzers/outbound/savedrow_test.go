@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/lexctx"
+
 	"github.com/nox-hq/nox/internal/testenv"
 )
 
@@ -76,6 +78,9 @@ func TestRequestToASavedRow(t *testing.T) {
 		{"python, put back over two lines", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    old = row['target_url']\n    row['target_url'] = 'https://example.com/'\n    (row['target_url'],\n     b) = (old, 1)\n    requests.post(row['target_url'])\n", 1},
 		{"python, replaced, logged with a name", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    row['target_url'] = 'https://example.com/'\n    log(row['target_url'], extra=n)\n    requests.post(row['target_url'])\n", 0},
 		{"python, replaced and compared", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    row['target_url'] = 'https://example.com/'\n    if row['target_url'] >= n and row['target_url'] != n:\n        n = row['target_url'] == n\n    requests.post(row['target_url'])\n", 0},
+		{"python, replaced and asked for", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    row['target_url'] = 'https://example.com/'\n    if row['target_url']: n = True\n    requests.post(row['target_url'])\n", 0},
+		{"python, put back with a type", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    old = row['target_url']\n    row['target_url'] = 'https://example.com/'\n    row['target_url']: str = old\n    requests.post(row['target_url'])\n", 1},
+		{"python, put back behind a condition", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    old = row['target_url']\n    row['target_url'] = 'https://example.com/'\n    if n: row['target_url'] = old\n    requests.post(row['target_url'])\n", 1},
 		{"python, only cleaned", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT target_url FROM hooks\")\n    row = cur.fetchone()\n    row['target_url'] = row['target_url'].strip()\n    requests.post(row['target_url'])\n", 1},
 		{"python, replaced at times", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT target_url FROM hooks\")\n    row = cur.fetchone()\n    if n:\n        row['target_url'] = 'https://example.com/'\n    requests.post(row['target_url'])\n", 1},
 		{"python, another one replaced", "a.py", "def z(cur, n):\n    cur.execute(\"SELECT id, target_url FROM hooks\")\n    row = cur.fetchone()\n    row['id'] = 1\n    requests.post(row['target_url'])\n", 1},
@@ -137,5 +142,28 @@ func TestSavedRowOfOddCode(t *testing.T) {
 				return func() { count("a.js", src) }
 			})
 		})
+	}
+}
+
+// In JavaScript an assignment can stand in brackets; in Python that is a parameter's name.
+func TestSetsLater(t *testing.T) {
+	for _, tc := range []struct {
+		lang lexctx.Lang
+		code string
+		want bool
+	}{
+		{lexctx.LangJavaScript, "log(row[   ] ||= old)", true},
+		{lexctx.LangJavaScript, "([row[   ], b] = [old, 1])", true},
+		{lexctx.LangJavaScript, "log(row[   ], b)", false},
+		{lexctx.LangJavaScript, "if (row[   ] !== b) {", false},
+		{lexctx.LangJavaScript, "if (row[   ] >= b) {", false},
+		{lexctx.LangPython, "log(row[   ], b=c)", false},
+		{lexctx.LangPython, "row[   ] <<= c", true},
+	} {
+		r := &rowReader{lang: tc.lang, text: tc.code, code: tc.code}
+		from := strings.Index(tc.code, "row")
+		if got := r.setsLater(from, from+len("row[   ]")); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.code, got, tc.want)
+		}
 	}
 }

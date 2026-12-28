@@ -86,6 +86,10 @@ var (
 	oneColumn = regexp.MustCompile(`^\s*\[\s*(?:["']([^"'\n]*)["']|(\d+))\s*\]`)
 	// setTo is what follows a column that is given a value.
 	setTo = regexp.MustCompile(`^\s*=(?:[^=>~]|$)`)
+	// changedTo is what follows one that is changed, a comparison is not.
+	changedTo = regexp.MustCompile(`^\s*(?:[-+*/%&|^.?@]{1,2}|<<|>>>?)=(?:[^=]|$)`)
+	// pyCondition begins a line of Python that can go on with a statement behind its colon.
+	pyCondition = regexp.MustCompile(`^\s*(?:if|elif|while)\b`)
 )
 
 // replaced reports that the program has given the column of a row a fixed text before:
@@ -128,12 +132,17 @@ const maxStatement = 400
 // another way than plainly: a += b, a, c = d, (a, c) = d. A statement that goes on beyond
 // its line, or is too long, may do so.
 func (r *rowReader) setsLater(from, end int) bool {
+	if changedTo.MatchString(r.code[end:min(end+maxStatement, len(r.code))]) {
+		return true
+	}
 	start := max(0, from-maxStatement)
 	before := r.code[start:from]
 	first := strings.LastIndexAny(before, "\n;") + 1
 	if first == 0 && start > 0 {
 		return true
 	}
+	condition := r.lang == lexctx.LangPython && pyCondition.MatchString(before[first:])
+	named := r.lang == lexctx.LangPython || r.lang == lexctx.LangKotlin // f(a, b = c) sets nothing
 	depth := 0
 	step := func(b byte) {
 		switch b {
@@ -151,7 +160,10 @@ func (r *rowReader) setsLater(from, end int) bool {
 			return true
 		}
 		step(r.code[i])
-		if r.code[i] != '=' || depth > 0 {
+		if r.code[i] == ':' && depth == 0 && condition {
+			return false
+		}
+		if r.code[i] != '=' || depth > 0 && named {
 			continue
 		}
 		if i+1 < len(r.code) && (r.code[i+1] == '=' || r.code[i+1] == '>') {
