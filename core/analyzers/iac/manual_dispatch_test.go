@@ -106,6 +106,12 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: self-hosted\n    steps:\n      - id: x\n        run: x\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs['runner'] }}\n    steps:\n      - run: x\n", true},
 		{"an input on the right of a comparison", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ ('large' == inputs.runner) && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
+		{"an input given to another step", "on:\n  workflow_dispatch:\n    inputs:\n      message:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    steps:\n      - id: pick\n        run: x\n      - run: echo ${{ inputs.message }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", false},
+		{"an input given to the step in a variable of the job", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    env:\n      RUNNER: ${{ inputs.runner }}\n    steps:\n      - id: pick\n        run: echo runner=$RUNNER\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
+		{"an input handed on by two steps", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: string\n" + readOnly +
+			"jobs:\n  prepare:\n    runs-on: ubuntu-latest\n    outputs:\n      runner: ${{ steps.pick.outputs.runner }}\n    steps:\n      - id: a\n        run: echo x=${{ inputs.runner }}\n      - id: pick\n        run: echo runner=${{ steps.a.outputs.x }}\n  a:\n    needs: prepare\n    runs-on: ${{ needs.prepare.outputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"another value of the matrix, in brackets", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        go: ['${{ inputs.go }}']\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix['os'] }}\n    steps:\n      - run: x\n", false},
 		{"an input for something else in the matrix", "on:\n  workflow_dispatch:\n    inputs:\n      go:\n        type: string\n" + readOnly +
