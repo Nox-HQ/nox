@@ -144,12 +144,12 @@ var (
 // client. `Client` counts only in a file that imports JAX-RS. Kotlin writes the type behind
 // the name.
 var (
-	jvmClientTypes = map[string]string{"RestTemplate": "restTemplate", "Request.Builder": "Request.Builder", "Client": "client",
-		"org.springframework.web.client.RestTemplate": "restTemplate", "okhttp3.Request.Builder": "Request.Builder",
+	jvmClientTypes = map[string]string{"RestTemplate": "spring_rest_client", "Request.Builder": "Request.Builder", "Client": "client",
+		"org.springframework.web.client.RestTemplate": "spring_rest_client", "okhttp3.Request.Builder": "Request.Builder",
 		"javax.ws.rs.client.Client": "client", "jakarta.ws.rs.client.Client": "client"}
 	// javaDecl and kotlinOther are any declaration, madeHere one whose type is what it is
 	// made of.
-	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^;(){}=]*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
+	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*>[^<>;(){}=]*)*>[^<>;(){}=]*)*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
 	kotlinOther = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)`)
 	madeHere    = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?([\w.]*)`)
 	// notTypes are the words that may stand there and are no type.
@@ -157,8 +157,8 @@ var (
 	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
 )
 
-// bindClients adds the HTTP clients a Java or Kotlin file declares to out. A name that is
-// something else anywhere in the file is none.
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out. Where a name is
+// one in a part of the file, it counts as one in all of it.
 func bindClients(kotlin bool, content []byte, out map[string]string) {
 	jaxrs := jaxrsClient.Match(content)
 	bind := map[string]string{}
@@ -170,10 +170,9 @@ func bindClients(kotlin bool, content []byte, out map[string]string) {
 		if string(typ) == "Client" && !jaxrs {
 			kind = ""
 		}
-		if before, known := bind[string(name)]; known && before != kind {
-			kind = ""
+		if kind != "" || bind[string(name)] == "" {
+			bind[string(name)] = kind
 		}
-		bind[string(name)] = kind
 	}
 	if kotlin {
 		for _, m := range kotlinOther.FindAllSubmatch(content, -1) {

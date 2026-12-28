@@ -2034,7 +2034,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		"options.uri", "method.uri", "newBuilder.uri", "HttpRequest.newBuilder",
 		"getForEntity", "getForObject", "postForEntity", "postForObject", "postForLocation",
 		"patchForObject", "headForHeaders", "optionsForAllow", "restTemplate.exchange",
-		"restTemplate.execute", "restTemplate.put", "restTemplate.delete",
+		"spring_rest_client.exchange", "spring_rest_client.execute", "spring_rest_client.put", "spring_rest_client.delete",
 		"RequestEntity.get", "RequestEntity.head", "RequestEntity.options", "RequestEntity.delete",
 		"RequestEntity.post", "RequestEntity.put", "RequestEntity.patch", "Request.Builder.url",
 		"client.target", "newClient.target", "HttpClient.create", "Jsoup.connect",

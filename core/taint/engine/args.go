@@ -121,7 +121,7 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 }
 
 // hostTemplate is an address with a value to fill in before its path.
-var hostTemplate = regexp.MustCompile(`^\s*"\w+://[^/"]*\{`)
+var hostTemplate = regexp.MustCompile(`^\s*"\w+://[^/?#"]*\{`)
 
 // firstArgViews returns the first top-level argument of a call in both its
 // code view and its raw text, cut at the same offset. It needs the two views

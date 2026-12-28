@@ -4794,21 +4794,28 @@
           "note": "Apache HttpClient `new HttpHead(url)`: the request object carries its target."
         },
         {
-          "call": "restTemplate.execute",
+          "call": "spring_rest_client.exchange",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006",
+          "note": "Spring RestTemplate `exchange(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
+        },
+        {
+          "call": "spring_rest_client.execute",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
           "note": "Spring RestTemplate `execute(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
         },
         {
-          "call": "restTemplate.put",
+          "call": "spring_rest_client.put",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
           "note": "Spring RestTemplate `put(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
         },
         {
-          "call": "restTemplate.delete",
+          "call": "spring_rest_client.delete",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
@@ -7690,21 +7697,28 @@
           "note": "Apache HttpClient `HttpHead(url)`: the request object carries its target."
         },
         {
-          "call": "restTemplate.execute",
+          "call": "spring_rest_client.exchange",
+          "vuln_class": "ssrf",
+          "cwe": "CWE-918",
+          "rule_id": "TAINT-006",
+          "note": "Spring RestTemplate `exchange(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
+        },
+        {
+          "call": "spring_rest_client.execute",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
           "note": "Spring RestTemplate `execute(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
         },
         {
-          "call": "restTemplate.put",
+          "call": "spring_rest_client.put",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
           "note": "Spring RestTemplate `put(url, ...)`: the first argument is the target; later ones are the body or URI template variables. The receiver is known by its declared type (receivers.go)."
         },
         {
-          "call": "restTemplate.delete",
+          "call": "spring_rest_client.delete",
           "vuln_class": "ssrf",
           "cwe": "CWE-918",
           "rule_id": "TAINT-006",
