@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -277,13 +278,16 @@ func (l *localFunctions) operator(i int32) string {
 	return strings.TrimSpace(string(l.src[l.nodes[l.child(i, "left")].End:l.nodes[l.child(i, "right")].Start]))
 }
 
+// commandTypes run their first argument. A command of the project may do anything with it.
+var commandTypes = regexp.MustCompile(`^(?:\w+\.)*(?:Sql|Sqlite|SQLite|MySql|Npgsql|Oracle|OleDb|Odbc|Firebird|Fb)Command$`)
+
 // created reports the n-th argument of a command that is made.
 func (l *localFunctions) created(i int32, n int) bool {
 	arg := l.nodes[i].Parent
 	list := l.nodes[arg].Parent
 	made := l.nodes[max(list, 0)].Parent
 	return l.kind(arg) == "argument" && l.nodes[arg].Start == l.nodes[i].Start && len(l.kids[arg]) == 1 && l.kind(made) == "object_creation_expression" &&
-		strings.HasSuffix(l.str(l.child(made, "type")), "Command") && slices.Index(l.kids[list], arg) == n
+		commandTypes.MatchString(l.str(l.child(made, "type"))) && slices.Index(l.kids[list], arg) == n
 }
 
 // connects reports the use of a connection: c.CreateCommand(), new SqlCommand(text, c).
