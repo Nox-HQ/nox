@@ -91,8 +91,8 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 	}
 	for _, name := range names {
 		if c.lang == lexctx.LangRuby {
-			ok, text := c.alwaysConverted(at, name)
-			if !ok || text && c.quoted(cmdAt, cmdEnd, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`)) {
+			ok, escaped := c.alwaysConverted(at, name)
+			if !ok || escaped && c.quoted(cmdAt, cmdEnd, regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`)) {
 				return false
 			}
 			continue
@@ -104,15 +104,24 @@ func (c code) neutralized(at, cmdAt, cmdEnd int) bool {
 	return true
 }
 
-// quoted reports whether something that re finds in the command stands in single quotes of
-// the shell. There an escape protects nothing: a quote in the value ends them.
+// quoted reports whether something that re finds in the command stands in quotes of the
+// shell. There an escape protects nothing: a quote in the value ends '…', and in "…" the
+// quotes around the value are plain text, so $(…) in it runs.
 func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 	found := re.FindAllStringIndex(c.mask[from:to], -1)
 	if len(found) == 0 {
 		return false
 	}
 	var literal byte // the sign that closes the text of the program
-	in := false
+	var in byte      // the quote of the shell that is open
+	quote := func(b byte) {
+		switch in {
+		case 0:
+			in = b
+		case b:
+			in = 0
+		}
+	}
 	for i := from; i < to && len(found) > 0; i++ {
 		b, end := c.text[i], i
 		switch {
@@ -121,7 +130,9 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 				literal = b
 			}
 		case b == '\\' && i+1 < to:
-			in = in != (c.text[i+1] == '\'')
+			if next := c.text[i+1]; next == '\'' || next == '"' {
+				quote(next)
+			}
 			end++
 		case b == '{' && c.mask[i] == '{': // a value filled in
 			if closes := matchClose([]byte(c.mask[i:to]), 0); closes > 0 {
@@ -129,11 +140,11 @@ func (c code) quoted(from, to int, re *regexp.Regexp) bool {
 			}
 		case b == literal:
 			literal = 0
-		case b == '\'':
-			in = !in
+		case b == '\'' || b == '"':
+			quote(b)
 		}
 		for len(found) > 0 && from+found[0][1] <= end+1 {
-			if in {
+			if in != 0 {
 				return true
 			}
 			found = found[1:]

@@ -17,14 +17,14 @@ import (
 
 // rubyFile is the syntax tree of one Ruby file.
 type rubyFile struct {
-	nodes []treesitter.Node
-	kids  [][]int32
-	names map[string][]int32
-	uses  map[rubyName][]int32
-	scope []int32              // of each node
-	sets  map[rubyBlock]uint32 // where a block first sets a variable
-	known map[rubyName]bool
-	texts map[rubyName]bool // the variables that hold an escaped text at times
+	nodes   []treesitter.Node
+	kids    [][]int32
+	names   map[string][]int32
+	uses    map[rubyName][]int32
+	scope   []int32              // of each node
+	sets    map[rubyBlock]uint32 // where a block first sets a variable
+	known   map[rubyName]bool
+	escaped map[rubyName]bool // the variables that hold an escaped text at times
 }
 
 // rubyBlock is a variable in a block, or outside every block of its scope.
@@ -40,7 +40,7 @@ type rubyName struct {
 }
 
 func readRuby(text string) *rubyFile {
-	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, texts: map[rubyName]bool{}}
+	f := &rubyFile{names: map[string][]int32{}, uses: map[rubyName][]int32{}, sets: map[rubyBlock]uint32{}, known: map[rubyName]bool{}, escaped: map[rubyName]bool{}}
 	tree := engine.RubyTree([]byte(text))
 	if tree == nil {
 		return f
@@ -99,8 +99,8 @@ func words(all ...string) map[string]bool {
 }
 
 // alwaysConverted reports whether name, in the call at at, only ever holds what a
-// conversion returned.
-func (c code) alwaysConverted(at int, name string) (ok, text bool) {
+// conversion returned, and whether one of them is an escape.
+func (c code) alwaysConverted(at int, name string) (ok, escaped bool) {
 	if c.ruby.names == nil { // also after a parse that failed
 		*c.ruby = *readRuby(c.text)
 	}
@@ -116,7 +116,7 @@ func (c code) alwaysConverted(at int, name string) (ok, text bool) {
 	for block := f.block(uses[i]); ; block = f.block(block) {
 		if from, set := f.sets[rubyBlock{block, key}]; set && int(from) < at {
 			ok = c.onlyConversions(key)
-			return ok, f.texts[key]
+			return ok, f.escaped[key]
 		}
 		if block <= key.scope {
 			return false, false
@@ -138,7 +138,7 @@ func (c code) onlyConversions(key rubyName) bool {
 	}
 	// =~ binds the groups of a pattern.
 	ok = ok && !strings.Contains(c.text, "(?<"+key.name+">") && !strings.Contains(c.text, "(?'"+key.name+"'")
-	texts, changes := false, false
+	texts, escaped, changes := false, false, false
 	for _, u := range f.uses[key] {
 		if !ok {
 			break
@@ -150,6 +150,7 @@ func (c code) onlyConversions(key rubyName) bool {
 			names, converted := c.unconverted(int(value.Start), int(value.End))
 			ok = value.Kind == "nil" || value.Kind == "integer" || converted && len(names) == 0
 			texts = texts || value.Kind != "nil" && value.Kind != "integer" && !rubyNumber.MatchString(c.mask[value.Start:value.End])
+			escaped = escaped || escapeRe.MatchString(c.mask[value.Start:value.End])
 			changes = changes || !f.isStatement(p, key.scope) // m = (n = v)
 		case kind == "interpolation": // copied
 		case kind == "assignment", rubyReads[kind]:
@@ -165,7 +166,7 @@ func (c code) onlyConversions(key rubyName) bool {
 	}
 	// A number can't be changed, only replaced.
 	ok = ok && (!texts || !changes)
-	f.known[key], f.texts[key] = ok, texts
+	f.known[key], f.escaped[key] = ok, escaped
 	return ok
 }
 

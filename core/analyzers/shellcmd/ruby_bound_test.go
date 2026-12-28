@@ -130,6 +130,12 @@ func TestEscapeInQuotes(t *testing.T) {
 		{"a.py", "def a(x):\n    os.system(f\"echo {shlex.quote(x)}\")\n", false},
 		{"a.py", "def a(x):\n    os.system('echo ' + shlex.quote(x))\n", false},
 		{"a.py", "def a(x):\n    os.system(f\"echo '{int(x)}'\")\n", false},
+		{"a.py", "def a(x):\n    os.system(f\"echo \\\"don't\\\" {shlex.quote(x)}\")\n", false},
+		{"a.py", "def a(x):\n    os.system(f\"echo \\\"{shlex.quote(x)}\\\"\")\n", true},
+		{"a.py", "def a(x):\n    os.system(f'echo \"{shlex.quote(x)}\"')\n", true},
+		{"a.py", "def a(x):\n    os.system(f'echo \"{int(x)}\"')\n", false},
+		{"a.rb", "def a(x)\n  n = \"#{Integer(x)}\"\n  system(\"echo '#{n}'\")\nend\n", false},
+		{"a.rb", "def a(x)\n  n = \"#{Shellwords.escape(x)}\"\n  system(\"echo '#{n}'\")\nend\n", true},
 		{"a.php", "<?php\nfunction a($x) {\n  exec(\"echo '\" . escapeshellarg($x) . \"'\");\n}\n", true},
 	} {
 		if got := len(ScanFile(c.path, lexctx.LangFromPath(c.path), []byte(c.src))) > 0; got != c.want {
