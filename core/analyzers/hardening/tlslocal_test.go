@@ -40,6 +40,8 @@ func TestAContextThatStaysOnThisMachine(t *testing.T) {
 		{"set by a with statement", fn("(p)", "CTX    url = \"https://127.0.0.1\"\n    with opened(p) as url:\n        urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"one of three names set together", fn("(v)", "CTX    url = \"https://127.0.0.1\"\n    a, url, b = v\n    urllib.request.urlopen(url, context=ctx)\n"), 2},
 		{"set in a condition", fn("(u)", "CTX    url = \"https://127.0.0.1\"\n    if (url := u):\n        urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"the name of an argument on its own line", fn("()", "CTX    configure(\n        url=\"https://127.0.0.1\"\n    )\n    urllib.request.urlopen(url, context=ctx)\n"), 2},
+		{"another address after a line that goes on", fn("(u)", "CTX    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n    x = 1 + \\\n2\n    urllib.request.urlopen(u, context=ctx)\n"), 2},
 		{"a tunnel through it", fn("()", "CTX    c = http.client.HTTPSConnection(\"127.0.0.1\", 8443, context=ctx)\n    c.set_tunnel(\"example.org\", 443)\n    return c\n"), 2},
 		{"a function too long to read", fn("()", "CTX    x = 1\n"+strings.Repeat("    x += 1\n", 2000)+"    urllib.request.urlopen(\"https://127.0.0.1\", context=ctx)\n"), 2},
 		{"host from a parameter", fn("(host)", "CTX    return urllib.request.urlopen(f\"https://{host}/\", context=ctx)\n"), 2},

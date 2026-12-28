@@ -106,8 +106,11 @@ func (fn pyFunction) uses(name string) []int {
 }
 
 // startsStatement reports whether nothing but blanks stands before at on its
-// line, or after the last `;`.
+// line, or after the last `;`, and no bracket is open.
 func (fn pyFunction) startsStatement(at int) bool {
+	if fn.openBracket(at) >= 0 {
+		return false
+	}
 	line := fn.code[strings.LastIndexByte(fn.code[:at], '\n')+1 : at]
 	return strings.TrimSpace(line[strings.LastIndexByte(line, ';')+1:]) == ""
 }
@@ -250,7 +253,11 @@ func (fn pyFunction) isLoopbackURL(expr string) bool {
 		}
 		rest := fn.code[at+len(expr) : fn.end]
 		trimmed := strings.TrimLeft(rest, " \t")
-		if fn.startsStatement(at) && strings.HasPrefix(trimmed, "=") && !strings.HasPrefix(trimmed, "==") {
+		assigns := strings.HasPrefix(trimmed, "=") && !strings.HasPrefix(trimmed, "==")
+		if assigns && fn.openBracket(at) >= 0 {
+			continue // the name of an argument, f(url=…), and no variable
+		}
+		if fn.startsStatement(at) && assigns {
 			if set >= 0 {
 				return false
 			}
@@ -332,7 +339,8 @@ func pyFunctionAround(code string, regions []lexctx.Region, off int) (start, end
 		end = at + len(line)
 		for count(at, end); end < len(code) && end-at <= maxLocalFunction; {
 			next := lineAt(end + 1)
-			if depth <= 0 && !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level {
+			goesOn := strings.HasSuffix(strings.TrimRight(code[:end], "\r"), "\\")
+			if depth <= 0 && !goesOn && !inString(end+1) && strings.TrimSpace(next) != "" && indent(next) <= level {
 				break
 			}
 			count(end+1, end+1+len(next))

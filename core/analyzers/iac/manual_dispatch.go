@@ -221,7 +221,11 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		if inputs := wf.inputs; inputs != nil && inputs.Kind == yaml.MappingNode {
 			for i := 1; i < len(inputs.Content); i += 2 {
 				input := resolved(inputs.Content[i])
-				labels = append(labels, texts(mappingValue(input, "options"), read)...)
+				options := mappingValue(input, "options")
+				if kind := scalar(mappingValue(input, "type")); options == nil && (kind == "" || kind == "string") && usesInput(runsOn, inputs.Content[i-1].Value) {
+					return "runs on a runner that whoever starts it can name"
+				}
+				labels = append(labels, texts(options, read)...)
 				labels = append(labels, texts(mappingValue(input, "default"), read)...)
 			}
 		}
@@ -230,6 +234,12 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 		return "runs on a self-hosted runner"
 	}
 	return ""
+}
+
+// usesInput reports whether an expression of n reads that input.
+func usesInput(n *yaml.Node, name string) bool {
+	re := regexp.MustCompile(`(?i)\binputs\s*(?:\.\s*|\[\s*')` + regexp.QuoteMeta(name) + `(?:[^\w-]|$)`)
+	return slices.ContainsFunc(scalars(n), func(s string) bool { return slices.ContainsFunc(expressions(s), re.MatchString) })
 }
 
 func permissionHarm(perms *yaml.Node) string {

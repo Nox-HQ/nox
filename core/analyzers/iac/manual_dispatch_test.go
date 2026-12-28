@@ -38,6 +38,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
 		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
 			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
+		{"an input that only chooses between runners", "on:\n  workflow_dispatch:\n    inputs:\n      big:\n        type: boolean\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.big && 'ubuntu-24.04-large' || 'ubuntu-latest' }}\n    steps:\n      - run: x\n", false},
 		{"the word in an input's description", "on:\n  workflow_dispatch:\n    inputs:\n      skip:\n        description: Skip self-hosted tests\n" + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", false},
 		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
@@ -54,6 +56,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", true},
 		{"waits for the approved job, by success()", dispatch + readOnly +
 			"jobs:\n  ask:\n    environment: release\n" + steps + "  a:\n    needs: ask\n    if: success() && inputs.go\n    permissions: write-all\n" + steps, true},
+		{"an input that names the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        default: ubuntu-latest\n" + readOnly +
+			"jobs:\n  a:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"an input chosen as the runner", "on:\n  workflow_dispatch:\n    inputs:\n      runner:\n        type: choice\n        options: [ubuntu-latest, self-hosted]\n" + readOnly +
 			"jobs:\n  a:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: x\n", true},
 		{"operators in a text", dispatch + readOnly +

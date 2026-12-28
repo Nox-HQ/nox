@@ -37,6 +37,7 @@ func TestUnverifiedTokenReadForItsKeyID(t *testing.T) {
 		{"how it is checked", fn(str, "PARSE\treturn tok.Header[\"alg\"].(string)"), true},
 		{"new of claims that are kept", fn(str, "claims := jwt.MapClaims{}\n\ttok, _, err := p.ParseUnverified(token, new(claims))\n\t_, _ = err, tok.Header[\"kid\"]\n\treturn claims[\"sub\"].(string)"), true},
 		{"another one in its receiver", fn(str, "tok, _, err := choose(p.ParseUnverified(token, claims)).ParseUnverified(other, jwt.MapClaims{})\n\t_ = err\n\treturn tok.Header[\"kid\"].(string)"), true},
+		{"only whether there is a token", fn("(token string) bool", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n\treturn err == nil && tok != nil"), true},
 		{"the whole header", fn(str, "PARSE\treturn keyFor(tok.Header)"), true},
 		{"does not parse", "tok, _, err := p.ParseUnverified(token, jwt.MapClaims{})\n_ = tok.Header[\"kid\"]\n", true},
 	} {

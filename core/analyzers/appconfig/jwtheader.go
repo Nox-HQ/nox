@@ -117,7 +117,7 @@ func isResult(fn *ast.FuncDecl, name string) (found bool) {
 }
 
 // onlyHeaderFields reports whether fn uses name only where it is defined, for a
-// field of the header, and beside nil.
+// field of the header, at least once, and beside nil.
 func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 	allowed := map[*ast.Ident]bool{}
 	allow := func(e ast.Expr) {
@@ -125,7 +125,7 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 			allowed[id] = true
 		}
 	}
-	ok := true
+	ok, reads := true, false
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch v := n.(type) {
 		case *ast.AssignStmt:
@@ -135,6 +135,9 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 		case *ast.IndexExpr:
 			if sel, isSel := v.X.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Header" && isHarmlessField(v.Index) {
 				allow(sel.X)
+				if id, isID := sel.X.(*ast.Ident); isID && id.Name == name {
+					reads = true
+				}
 			}
 		case *ast.BinaryExpr:
 			if id, isID := v.Y.(*ast.Ident); isID && id.Name == "nil" {
@@ -147,7 +150,7 @@ func onlyHeaderFields(fn *ast.FuncDecl, name string) bool {
 		}
 		return ok
 	})
-	return ok
+	return ok && reads
 }
 
 func isHarmlessField(e ast.Expr) bool {
