@@ -236,9 +236,10 @@ func (wf dispatchWorkflow) harm(j *yaml.Node, secretForAll bool) string {
 	return ""
 }
 
-// usesInput reports whether an expression of n reads that input.
+// usesInput reports whether an expression of n can end in the text of that input. One
+// that is only compared (inputs.size == 'large' && …) chooses and is no value itself.
 func usesInput(n *yaml.Node, name string) bool {
-	re := regexp.MustCompile(`(?i)\binputs\s*(?:\.\s*|\[\s*')` + regexp.QuoteMeta(name) + `(?:[^\w-]|$)`)
+	re := regexp.MustCompile(`(?i)\binputs\s*(?:\.\s*|\[\s*')` + regexp.QuoteMeta(name) + `(?:'\s*\])?\s*(?:\|\||[),\]]|$)`)
 	return slices.ContainsFunc(scalars(n), func(s string) bool { return slices.ContainsFunc(expressions(s), re.MatchString) })
 }
 
