@@ -72,6 +72,7 @@ func TestOptionsInAVariable(t *testing.T) {
 		"used where it is set":       {"a.js", "let options = { shell: true };\noptions = { child: spawn('ls ' + x, [], options), shell: false };\n", true},
 		"off under another name":     {"a.js", on + "const alias = options;\nalias.shell = false;\n" + call, false},
 		"of a class, below it":       {"a.py", "options = {'shell': True}\nclass A:\n    options = {}\nsubprocess.run('ls ' + x, **options)\n", true},
+		"changed in another block":   {"a.js", on + "{ let options = {}; options.shell = false; }\n" + call, true},
 		"used twice":                 {"a.js", on + "spawn('ls', [], options);\n" + call, true},
 		"deleted":                    {"a.js", on + "delete options.shell;\n" + call, false},
 		"read":                       {"a.js", on + "console.log(options.shell, options);\n" + call, true},

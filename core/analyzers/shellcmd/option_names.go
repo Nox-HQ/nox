@@ -163,7 +163,7 @@ func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, fo
 	value = -1
 	inner := o.around(at, fn)
 	for _, u := range set {
-		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || o.ofClass(u, fn, at, inner) {
+		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || inner != fn && o.ofClass(u, fn) {
 			continue
 		}
 		// What was set last before the call counts. What a branch or a function sets may
@@ -221,12 +221,11 @@ func (o *optionNames) within(i, fn int32, blocks map[int32]bool) bool {
 	return false
 }
 
-// ofClass reports a name set in the body of a class in fn, which neither its methods see
-// nor the code around it. inner is the function the call at at is in.
-func (o *optionNames) ofClass(u, fn int32, at uint32, inner int32) bool {
+// ofClass reports a name set in the body of a class in fn, which its methods do not see.
+func (o *optionNames) ofClass(u, fn int32) bool {
 	for p := o.parent(u); p > fn; p = o.parent(p) {
 		if o.kind(p) == "class_definition" {
-			return inner != fn || !o.holds(p, at)
+			return true
 		}
 	}
 	return false
