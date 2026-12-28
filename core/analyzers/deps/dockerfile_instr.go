@@ -66,17 +66,18 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 		keyword := strings.Fields(trimmed)[0]
 		ins := dockerInstruction{keyword: strings.ToUpper(keyword), line: i + 1}
 		first := strings.TrimSpace(trimmed[len(keyword):])
-		cont := strings.HasSuffix(first, esc)
-		ins.segs = append(ins.segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, esc)})
-		parts := []string{strings.TrimSuffix(trimmed, esc)}
+		first, cont := cutContinuation(first, esc)
+		ins.segs = append(ins.segs, shellSeg{line: i + 1, text: first})
+		whole, _ := cutContinuation(trimmed, esc)
+		parts := []string{whole}
 		for cont && i+1 < len(lines) {
 			i++
 			next := strings.TrimSpace(lines[i])
 			if next == "" || strings.HasPrefix(next, "#") {
 				continue
 			}
-			cont = strings.HasSuffix(next, esc)
-			t := strings.TrimSuffix(next, esc)
+			var t string
+			t, cont = cutContinuation(next, esc)
 			ins.segs = append(ins.segs, shellSeg{line: i + 1, text: t})
 			parts = append(parts, t)
 		}
@@ -103,6 +104,15 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 		out = append(out, ins)
 	}
 	return out, open
+}
+
+// cutContinuation returns line without the escape character that continues it. Two of
+// them at the end are one written out, and the line ends there.
+func cutContinuation(line, esc string) (string, bool) {
+	if strings.HasSuffix(line, esc+esc) {
+		return line, false
+	}
+	return strings.CutSuffix(line, esc)
 }
 
 // reParserDirective is a parser directive line: # name=value.

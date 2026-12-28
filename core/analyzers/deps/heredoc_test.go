@@ -241,6 +241,13 @@ func TestEscapeDirective(t *testing.T) {
 	if got := dockerfileFromLines([]byte(df)); len(got) != 2 || got[0] != 2 || got[1] != 4 {
 		t.Errorf("FROM lines = %v, want [2 4]", got)
 	}
+	// Two at the end are one written out, and the line ends there.
+	if got := imageNames(t, "FROM redis:7\nRUN echo \\\\\nFROM alpine:3.19\n"); len(got) != 2 || got[1] != "alpine" {
+		t.Errorf("images = %v, want redis and alpine", got)
+	}
+	if got := imageNames(t, "FROM redis:7\nRUN echo \\\nFROM alpine:3.19\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only", got)
+	}
 	// Not a directive once an instruction, a comment or a blank line came first.
 	late := "FROM redis:7\n# escape=`\nWORKDIR C:\\app\\\nFROM folded\n"
 	if got := imageNames(t, late); len(got) != 1 {

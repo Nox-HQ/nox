@@ -249,7 +249,7 @@ func logicalLines(src string) []logicalLine {
 		} else if raw[i] != "" && (raw[i][0] == ' ' || raw[i][0] == '\t') {
 			leading = " " // what stood before the text keeps the words apart
 		}
-		if strings.HasSuffix(trimmed, escape) {
+		if strings.HasSuffix(trimmed, escape) && !strings.HasSuffix(trimmed, escape+escape) { // two are one written out
 			buf.WriteString(strings.TrimSuffix(leading+trimmed, escape)) // joined as the build does
 			continue
 		}
