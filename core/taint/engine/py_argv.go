@@ -170,36 +170,25 @@ func (s *pyShapes) setTo(i int32) int32 {
 	return -1
 }
 
-// asksWith are the methods of which a text they are given is no part of what comes out, with
-// how many of them: args.get("cmd"), but not the default in args.get("x", "sh").
-var asksWith = map[string]int{"strip": 1, "lstrip": 1, "rstrip": 1, "split": 1, "rsplit": 1, "splitlines": 1, "removeprefix": 1, "removesuffix": 1, "get": 1, "getlist": 1}
+// separates is a text of nothing but punctuation and line breaks: v.rstrip("\n"). It names
+// no program, whatever is done with it.
+var separates = regexp.MustCompile(`^(?:\\[nrt]|[^\w\\])*$`)
 
-// onlyAsks reports a text in value that such a method or an index is asked with:
-// v.rstrip("\n"), args["cmd"].
+// onlyAsks reports a text in value that something is looked up by, args["cmd"] or
+// args.get("cmd"), but not the default in args.get("x", "sh").
 func (s *pyShapes) onlyAsks(i, value int32) bool {
 	for ; i != value; i = s.nodes[i].Parent {
 		p := s.nodes[i].Parent
 		if s.kind(p) == "subscript" && s.nodes[i].Field == "subscript" {
 			return true
 		}
-		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kind(s.child(call, "function")) == "attribute" {
-			method := s.str(s.child(s.child(call, "function"), "attribute"))
-			if at := slices.Index(s.kids[p], i); at >= 0 && at < asksWith[method] && s.ofValue(s.child(s.child(call, "function"), "object")) {
+		if call := s.nodes[p].Parent; s.kind(p) == "argument_list" && s.kind(call) == "call" && s.kids[p][0] == i && s.kind(s.child(call, "function")) == "attribute" {
+			if method := s.str(s.child(s.child(call, "function"), "attribute")); method == "get" || method == "getlist" {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// ofValue reports that what a method is called on is no module and no type. Those are given
-// the value: shlex.split("sh"), str.strip("sh").
-func (s *pyShapes) ofValue(i int32) bool {
-	if s.kind(i) != "identifier" {
-		return i >= 0
-	}
-	name := s.str(i)
-	return name != "str" && name != "bytes" && name != "bytearray" && !slices.ContainsFunc(s.names[name], s.importedAs)
 }
 
 // noShellText is noShell for the texts written out in i; names says it of a name.
@@ -220,6 +209,9 @@ func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
 		}
 		words := []string{word}
 		if names == nil { // a value may be split before it gets into the list
+			if separates.MatchString(word) {
+				continue
+			}
 			words = append(words, strings.Fields(word)...)
 		}
 		if slices.ContainsFunc(words, namesShell) {
