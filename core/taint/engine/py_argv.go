@@ -33,7 +33,7 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 			called = called || p == "call" && n.Field == "function"
 			imported = imported || s.importedAs(i)
 			defined = defined || p == "function_definition"
-			set = set || p == "function_definition" && n.Start < star
+			set = set || p == "function_definition" && n.Start < star && s.function(n.Parent) == 0
 			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
 		}
 		if called && (set || imported && defined) {
