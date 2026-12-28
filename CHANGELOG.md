@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SQLI-001 no longer reports an optional clause in Go** ([#1559](https://github.com/Nox-HQ/nox/issues/1559), first part). A variable that only ever gets fixed text, such as `more := ""` and `more = " AND id < ?"` in an `if`, is fixed text. One value from outside is enough to report the query.
 
 - **`nox --version` no longer says "commit: none, built: unknown"** ([#1449](https://github.com/Nox-HQ/nox/issues/1449)). A build from a checkout and `go install …@main` name their commit and when it was made. `go install …@v1.75.2` records only the version, and nox says so. Release builds are unchanged.
 
