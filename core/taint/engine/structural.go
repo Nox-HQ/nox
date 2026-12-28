@@ -394,6 +394,7 @@ func (e *StructuralEngine) forwardPass(
 	summaries map[string]*funcSummary,
 ) passResult {
 	tainted := map[string]taintInfo{}
+	facts := factsOf(unit)
 	given := false // the parameters are the caller's to judge
 	for _, ti := range seed {
 		given = given || ti.src.Kind == SourceParameter
@@ -465,9 +466,9 @@ func (e *StructuralEngine) forwardPass(
 			if sink.VulnClass == taint.VulnXSS && unit.JSONAnswers[st.Line] && strings.HasSuffix(rawCall, "wfile.write") {
 				continue // JSON, and sent as such
 			}
-			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(unit, st, info, summaries) {
+			if hasInfo && lang == "python" && argvExec[canonicalSuffix(sink.Call)] && holdsArgv(facts, st, info, summaries) {
 				info.FirstArgTainted, info.ShellProgram = false, false
-				if !info.ShellTrue && startsPrograms(st) == 1 { // a second one on the line may be another
+				if !info.ShellTrue && facts.startsPrograms(st.Line) == 1 { // a second one on the line may be another
 					argv = append(argv, ArgvCall{File: unit.FilePath, Sink: sink.Call, Line: st.Line})
 				}
 			}
@@ -620,7 +621,7 @@ func (e *StructuralEngine) forwardPass(
 					SQLBuilt:    ti.sqlBuilt || slices.Contains(info.FirstArgSQLVars, v),
 					ThroughCall: ti.throughCall,
 					WholeParsed: ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
-					OwnInput:    e.ownArguments(lang, given, unit, st, info, tainted, summaries),
+					OwnInput:    e.ownArguments(lang, given, facts, st, info, tainted, summaries),
 
 					EnvironmentOnly: onlyEnvironment(lang, &sink, info, v),
 				})
@@ -632,14 +633,14 @@ func (e *StructuralEngine) forwardPass(
 		//    summary says a tainted argument reaches a sink inside it emits a
 		//    cross-function flow. Only when summary resolution is enabled.
 		if summaries != nil {
-			through, how := e.interprocSinkFlows(lang, given, unit, st, tainted, summaries)
+			through, how := e.interprocSinkFlows(lang, given, facts, st, tainted, summaries)
 			if len(through) > 0 {
 				chains = append(append(chains, make([]*sinkWay, len(flows)-len(chains))...), how...)
 				flows = append(flows, through...)
 			}
 		}
 
-		if st.IsReturn && !e.ownStatement(lang, given, unit, st, tainted, summaries) {
+		if st.IsReturn && !e.ownStatement(lang, given, facts, st, tainted, summaries) {
 			returnsOthers = true
 		}
 
@@ -687,7 +688,7 @@ func (e *StructuralEngine) forwardPass(
 		prev, hadPrev := tainted[st.Assigns]
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
-			ti.own = e.ownStatement(lang, given, unit, st, tainted, summaries)
+			ti.own = e.ownStatement(lang, given, facts, st, tainted, summaries)
 			if weak {
 				ti = weakMerge(prev, ti)
 			}
@@ -847,7 +848,8 @@ func (e *StructuralEngine) forwardPass(
 // inside the helper. It maps each positional argument to the callee parameter of
 // the same index, and suppresses the flow when the helper sanitized that
 // parameter for the sink's class.
-func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
+func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, facts *unitFacts, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) ([]taint.Flow, []*sinkWay) {
+	unit := facts.unit
 	var out []taint.Flow
 	var chains []*sinkWay
 	for _, rawCall := range sortedReads(st.Calls) {
@@ -944,7 +946,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, given bool, unit *tai
 						// caller's to report.
 						ThroughCall: op.ti.throughCall,
 						WholeParsed: as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
-						OwnInput:    !as.others && e.ownArguments(lang, given, unit, st, info, tainted, summaries),
+						OwnInput:    !as.others && e.ownArguments(lang, given, facts, st, info, tainted, summaries),
 
 						EnvironmentOnly: as.environment,
 					})

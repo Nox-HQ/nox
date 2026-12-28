@@ -18,7 +18,8 @@ var writtenList = regexp.MustCompile(`(?:=|\breturn)\s*\(?\s*\[\s*[rRbBuU]?["']`
 
 // attachArgv records on each unit the lists it holds. at are the functions by line.
 func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[string][]int32) {
-	rebound := map[string]bool{}
+	s.names = names
+	rebound, replaced := map[string]bool{}, map[string]bool{}
 	star := uint32(0) // where the last from x import * stands: it can replace each function above it. Calls are resolved by name, so one
 	// within another function counts, too
 	for i := range s.nodes {
@@ -37,9 +38,9 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 			set = set || p == "function_definition" && n.Start < star
 			set = set || p != "call" && p != "attribute" && p != "argument_list" && p != "keyword_argument" && p != "dotted_name" && p != "aliased_import" && p != "function_definition"
 		}
-		if called && (set || imported && defined) {
-			rebound[name] = true
-		}
+		// What another file imports is the last one of the name, called here or not.
+		replaced[name] = set || imported && defined
+		rebound[name] = called && replaced[name]
 	}
 	returns, other := map[string]bool{}, map[string]bool{}
 	for i := range units {
@@ -62,7 +63,7 @@ func (s *pyShapes) attachArgv(units []taint.Unit, at map[int]int32, names map[st
 	}
 	for i := range units {
 		// Calls are resolved by name: every function of it has to return such a list.
-		units[i].ReturnsArgv = returns[units[i].FuncName] && !other[units[i].FuncName]
+		units[i].ReturnsArgv = returns[units[i].FuncName] && !other[units[i].FuncName] && !replaced[units[i].FuncName]
 	}
 }
 
@@ -129,7 +130,7 @@ var startsOthers = map[string]bool{
 	"sudo": true, "doas": true, "su": true, "runuser": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "xargs": true,
 	"time": true, "setsid": true, "stdbuf": true, "strace": true, "watch": true, "chroot": true, "unshare": true, "nsenter": true, "exec": true,
 	"docker": true, "podman": true, "kubectl": true, "npx": true, "bunx": true, "uvx": true, "pipx": true, "uv": true, "poetry": true,
-	"python": true, "pythonw": true, "pypy": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true, "osascript": true, "wine": true,
+	"python": true, "pythonw": true, "py": true, "pyw": true, "ipython": true, "pypy": true, "node": true, "deno": true, "bun": true, "ruby": true, "perl": true, "php": true, "osascript": true, "wine": true,
 }
 
 // runsText are words that make a program, or one it starts in turn, run a text.
@@ -139,10 +140,46 @@ var runsText = map[string]bool{"ssh": true, "eval": true, "-c": true, "-lc": tru
 var startsMore = regexp.MustCompile(`(?i)^-+[\w-]*(?:exec|command|cmd|shell|script|rsh|hook|action|program|pager|editor|plugin|load)|^-ok(?:dir)?$`)
 
 // noShell reports that no text written out in i names a shell, or tells a program to run
-// a text: ["sudo", "sh", "-c", x].
+// a text: ["sudo", "sh", "-c", x]. A name in it stands for all it is set to in the file.
 func (s *pyShapes) noShell(i int32) bool {
+	return s.noShellText(i, func(name string) bool {
+		fine, known := s.plain[name]
+		if !known {
+			fine = !slices.ContainsFunc(s.names[name], func(use int32) bool {
+				value := s.setTo(use)
+				return value >= 0 && !s.noShellText(value, nil)
+			})
+			if s.plain == nil {
+				s.plain = map[string]bool{}
+			}
+			s.plain[name] = fine
+		}
+		return fine
+	})
+}
+
+// setTo is the value that the name at i is given, or has as a parameter; -1 for none.
+func (s *pyShapes) setTo(i int32) int32 {
+	n := s.nodes[i]
+	switch k := s.kind(n.Parent); {
+	case (k == "assignment" || k == "augmented_assignment") && n.Field == "left":
+		return s.child(n.Parent, "right")
+	case (k == "default_parameter" || k == "typed_default_parameter" || k == "named_expression") && n.Field == "name":
+		return s.child(n.Parent, "value")
+	}
+	return -1
+}
+
+// noShellText is noShell for the texts written out in i; names says it of a name.
+func (s *pyShapes) noShellText(i int32, names func(string) bool) bool {
 	for k := i; int(k) < len(s.nodes) && s.nodes[k].Start < s.nodes[i].End; k++ {
-		if s.kind(k) != "string" || !s.in(k, i) {
+		if !s.in(k, i) {
+			continue
+		}
+		if s.kind(k) == "identifier" && names != nil && !names(s.str(k)) {
+			return false
+		}
+		if s.kind(k) != "string" {
 			continue
 		}
 		word, plain := s.literal(k)
@@ -268,7 +305,7 @@ func (s *pyShapes) returnsArgv(fn int32, vars map[string][]string) bool {
 // holdsArgv reports whether the first argument of a call is a list that begins with the
 // fixed name of a program: a variable that only holds one, or what a function of the
 // project returns.
-func holdsArgv(unit *taint.Unit, st *taint.Statement, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
+func holdsArgv(facts *unitFacts, st *taint.Statement, info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
 	if len(info.PositionalArgs) != 1 || strings.Contains(info.PositionalArgs[0], "*") {
 		return false // the third one can name another program
 	}
@@ -278,15 +315,11 @@ func holdsArgv(unit *taint.Unit, st *taint.Statement, info taint.SinkArgInfo, su
 		}
 	}
 	arg := strings.TrimSpace(info.PositionalArgs[0])
-	if from, ok := unit.ArgvVars[arg]; ok {
-		return !slices.ContainsFunc(from, func(f string) bool {
-			return slices.ContainsFunc(unit.Stmts, func(s taint.Statement) bool {
-				return s.Assigns == arg && slices.Contains(s.Calls, f) && !givesArgv(unit, &s, f, summaries)
-			}) || !slices.ContainsFunc(unit.Stmts, func(s taint.Statement) bool { return s.Assigns == arg && slices.Contains(s.Calls, f) })
-		})
+	if from, ok := facts.unit.ArgvVars[arg]; ok {
+		return facts.listFrom(arg, from, summaries)
 	}
 	calls, rest := topLevelCallsRest(arg)
-	return len(calls) == 1 && strings.TrimSpace(rest) == "" && givesArgv(unit, st, calls[0].callee, summaries)
+	return len(calls) == 1 && strings.TrimSpace(rest) == "" && givesArgv(facts.unit, st, calls[0].callee, summaries)
 }
 
 // givesArgv reports whether function, called in st, returns such a list.
@@ -316,15 +349,4 @@ func givesArgv(unit *taint.Unit, st *taint.Statement, function string, summaries
 // argvExec are the calls that take a program as a list.
 var argvExec = map[string]bool{
 	"subprocess.run": true, "subprocess.call": true, "subprocess.Popen": true, "subprocess.check_output": true, "subprocess.check_call": true,
-}
-
-// startsPrograms is how many calls that start a program a statement holds.
-func startsPrograms(st *taint.Statement) int {
-	n := 0
-	for call := range st.SinkArgs {
-		if argvExec[canonicalSuffix(call)] {
-			n++
-		}
-	}
-	return n
 }

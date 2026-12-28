@@ -513,7 +513,9 @@ func (e *goExec) localListeners() map[string]int {
 		seen = l[2]
 		open := from + l[1] - 1
 		end := matchClose(code, open)
-		if end < 0 || depth != 0 {
+		// if ln, err := net.Listen(…); err == nil { ends with its block.
+		first := strings.TrimSpace(body[strings.LastIndexAny(body[:l[2]], "\n;{}")+1 : l[2]])
+		if end < 0 || depth != 0 || first != "" && first != "var" {
 			continue
 		}
 		if args := splitArgs(code, open+1, end); len(args) == 2 && e.localAddr(args[1]) {

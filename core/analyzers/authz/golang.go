@@ -1408,7 +1408,7 @@ func (e *goExec) serve(r *goRouter, label string) {
 func (ix *goIndex) routes() ([]Route, []routeView) {
 	var routes []Route
 	var views []routeView
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, rec := range ix.recs {
 		cov, opaque := rec.rt.covered()
 		opaque = opaque || rec.rt.unlinked()
@@ -1419,18 +1419,22 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 			p += "/"
 		}
 		key := rec.place.file + ":" + strconv.Itoa(rec.place.line) + " " + rec.method + " " + p
-		if seen[key] {
+		root := rec.rt.root
+		loopback := root.loopback && !root.exposed
+		if at, again := seen[key]; again {
+			// A function that builds routers registers it on each: one public one counts.
+			routes[at].Loopback = routes[at].Loopback && loopback
+			views[at].route.Loopback, views[at].loopbackOnly = routes[at].Loopback, routes[at].Loopback
 			continue
 		}
-		seen[key] = true
+		seen[key] = len(routes)
 		reader := ReaderGo
 		if rec.rt.kind == goMux {
 			reader = ReaderGorillaMux
 		}
 		rt := Route{Method: rec.method, Path: p, FilePath: rec.place.file, Line: rec.place.line, Authn: authn, Authz: authz, Reader: reader,
 			AuthnUnseen: opaque && authn == ""}
-		root := rec.rt.root
-		rt.Loopback = root.loopback && !root.exposed
+		rt.Loopback = loopback
 		routes = append(routes, rt)
 		views = append(views, routeView{route: rt, guardUnseen: opaque, loopbackOnly: rt.Loopback, framework: "go",
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),

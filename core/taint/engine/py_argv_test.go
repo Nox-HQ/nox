@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,78 +16,84 @@ func TestArgvLists(t *testing.T) {
 		defs, call string
 		want       bool
 	}{
-		"returned":                     {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", false},
-		"returned in a local":          {"def cmd(v):\n    c = ['tool', '--x']\n    c.append(v)\n    return c\n", "subprocess.run(cmd(v))", false},
-		"kept, then run":               {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    subprocess.run(c)", false},
-		"kept, then changed":           {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    c = v\n    subprocess.run(c)", true},
-		"kept, a text":                 {"def cmd(v):\n    return v\n", "c = cmd(v)\n    subprocess.run(c)", true},
-		"through find":                 {"", "c = ['find', '.', '-exec', v, '{}', ';']\n    subprocess.run(c)", true},
-		"through an option":            {"", "c = ['tar', 'xf', 'a.tar', '--to-command', v]\n    subprocess.run(c)", true},
-		"set with a star":              {"", "c = ['tool', v]\n    *c, last = [v, 'x']\n    subprocess.run(c)", true},
-		"an option like it":            {"", "c = ['tool', '--notify-command', v]\n    subprocess.run(c)", true},
-		"without a pager":              {"", "c = ['git', '--no-pager', 'log', '--', v]\n    subprocess.run(c)", false},
-		"spread":                       {"", "c = ['tool', v]\n    print([*c, 1])\n    subprocess.run(c)", false},
-		"in a local":                   {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
-		"more lists":                   {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
-		"with a shell":                 {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
-		"a shell":                      {"def cmd(v):\n    return ['sh', '-c', v]\n", "subprocess.run(cmd(v))", true},
-		"the program":                  {"def cmd(v):\n    return [v, 'x']\n", "subprocess.run(cmd(v))", true},
-		"a text":                       {"def cmd(v):\n    return 'tool ' + v\n", "subprocess.run(cmd(v))", true},
-		"a text at times":              {"def cmd(v):\n    if v:\n        return v\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
-		"nothing at times":             {"def cmd(v):\n    if v:\n        return\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
-		"two of the name":              {"class A:\n    def cmd(self, v):\n        return v\n\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
-		"another variable's":           {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(v + str(cmd(v)))", true},
-		"set to it later":              {"", "c = ['tool', v]\n    c = v\n    subprocess.run(c)", true},
-		"set in a loop":                {"", "c = ['tool', v]\n    for x in v:\n        subprocess.run(c)\n        c = x", true},
-		"put in front":                 {"def cmd(v):\n    c = ['tool']\n    c.insert(0, v)\n    return c\n", "subprocess.run(cmd(v))", true},
-		"first one replaced":           {"def cmd(v):\n    c = ['tool']\n    c[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
-		"handed on":                    {"def cmd(v):\n    c = ['tool']\n    change(c, v)\n    return c\n", "subprocess.run(cmd(v))", true},
-		"under another name":           {"def cmd(v):\n    c = ['tool']\n    d = c\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
-		"unpacked":                     {"def cmd(v):\n    c = ['tool']\n    c, d = v, 1\n    return c\n", "subprocess.run(cmd(v))", true},
-		"a parameter":                  {"def run(c):\n    if not c:\n        c = ['tool']\n    subprocess.run(c)\n", "run(v)", true},
-		"another program":              {"", "c = ['tool', v]\n    subprocess.run(c, executable='/bin/sh')", true},
-		"another one, written":         {"", "subprocess.run(['tool', '-c', v], executable='/bin/sh')", true},
-		"another one, by place":        {"", "c = ['tool', v]\n    subprocess.Popen(c, -1, '/bin/sh')", true},
-		"a shell at times":             {"", "c = ['tool', v]\n    subprocess.run(c, shell=bool(v))", true},
-		"no shell, said so":            {"", "c = ['tool', v]\n    subprocess.run(c, shell=False)", false},
-		"a shell's script":             {"", "c = ['bash', v]\n    subprocess.run(c)", true},
-		"a shell, spelled out":         {"", "c = ['\\x73h', v]\n    subprocess.run(c)", true},
-		"a parameter's name":           {"def cmd(v):\n    return ['tool', v]\n\ndef go(cmd, v):\n    subprocess.run(cmd(v))\n", "go(other, v)", true},
-		"a raw shell":                  {"", "c = [r'/bin/sh', '-c', v]\n    subprocess.run(c)", true},
-		"a raw shell, written":         {"", "subprocess.run([r'/bin/sh', '-c', v])", true},
-		"a shell behind":               {"", "c = ['sudo', 'bash', '-c', v]\n    subprocess.run(c)", true},
-		"a shell put behind":           {"", "c = ['sudo']\n    c += ['bash', '-c', v]\n    subprocess.run(c)", true},
-		"a shell put behind 2":         {"", "c = ['sudo']\n    c.extend(['bash', '-c', v])\n    subprocess.run(c)", true},
-		"a text to run":                {"", "c = ['python3', '-c', v]\n    subprocess.run(c)", true},
-		"another print":                {"def print(c):\n    c[0] = X\n", "c = ['tool', v]\n    print(c)\n    subprocess.run(c)", true},
-		"a shell added":                {"", "c = ['tool'] + ['bash', '-c', v]\n    subprocess.run(c)", true},
-		"a program behind":             {"", "c = ['sudo', v]\n    subprocess.run(c)", true},
-		"a script behind":              {"", "c = ['/usr/bin/python3', v]\n    subprocess.run(c)", true},
-		"another of the name":          {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
-		"returned, two names":          {"def cmd(v):\n    d = c = ['tool', v]\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
-		"a python of a version":        {"", "c = ['/usr/bin/python3.11', v]\n    subprocess.run(c)", true},
-		"a python on Windows":          {"", "c = ['C:/Python/python.exe', v]\n    subprocess.run(c)", true},
-		"one of a version":             {"", "c = ['python3.11.exe', v]\n    subprocess.run(c)", true},
-		"a shell on Windows":           {"", "c = ['tool', 'bash.exe', v]\n    subprocess.run(c)", true},
-		"a batch file":                 {"", "c = ['tool.bat', v]\n    subprocess.run(c)", true},
-		"a tool on Windows":            {"", "c = ['tool.exe', v]\n    subprocess.run(c)", false},
-		"a script of R":                {"", "c = ['Rscript', v]\n    subprocess.run(c)", true},
-		"one library of it":            {"", "c = ['rundll32.exe', v]\n    subprocess.run(c)", true},
-		"imported over it":             {"def cmd(v):\n    return ['tool', v]\n\nfrom builtins import str as cmd\n", "subprocess.run(cmd(v))", true},
-		"a module of the name":         {"def cmd(v):\n    return ['tool', v]\n\nimport package.cmd\n", "subprocess.run(cmd(v))", false},
-		"imported from one":            {"def cmd(v):\n    return ['tool', v]\n\nfrom cmd import other\n", "subprocess.run(cmd(v))", false},
-		"imported as another":          {"def cmd(v):\n    return ['tool', v]\n\nfrom m import cmd as other\n", "subprocess.run(cmd(v))", false},
-		"a module over it":             {"def cmd(v):\n    return ['tool', v]\n\nimport cmd.other\n", "subprocess.run(cmd(v))", true},
-		"the same, imported":           {"def cmd(v):\n    return ['tool', v]\n\nfrom m import cmd\n", "subprocess.run(cmd(v))", true},
-		"a module as it":               {"def cmd(v):\n    return ['tool', v]\n\nimport m as cmd\n", "subprocess.run(cmd(v))", true},
-		"all of a module over it":      {"def cmd(v):\n    return ['tool', v]\n\nfrom cmd import *\n", "subprocess.run(cmd(v))", true},
-		"all of a module, not in it":   {"def g(v):\n    def cmd(v):\n        return ['tool', v]\n    return cmd(v)\n\nfrom cmd import *\n", "subprocess.run(g(v))", true},
-		"all of a module over another": {"def g(v):\n    def cmd(v):\n        return ['tool', v]\n    return g\n\nfrom helpers import *\n", "subprocess.run(cmd(v))", true},
-		"all of a module above it":     {"from cmd import *\n\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", false},
-		"another machine":              {"", "c = ['/usr/bin/ssh', 'host', v]\n    subprocess.run(c)", true},
-		"decorated":                    {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
-		"with a value in name":         {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
-		"os.system":                    {"", "c = ['tool', v]\n    os.system(' '.join(c))", true},
+		"returned":                        {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", false},
+		"returned in a local":             {"def cmd(v):\n    c = ['tool', '--x']\n    c.append(v)\n    return c\n", "subprocess.run(cmd(v))", false},
+		"kept, then run":                  {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    subprocess.run(c)", false},
+		"kept, then changed":              {"def cmd(v):\n    return ['tool', v]\n", "c = cmd(v)\n    c = v\n    subprocess.run(c)", true},
+		"kept, a text":                    {"def cmd(v):\n    return v\n", "c = cmd(v)\n    subprocess.run(c)", true},
+		"through find":                    {"", "c = ['find', '.', '-exec', v, '{}', ';']\n    subprocess.run(c)", true},
+		"through an option":               {"", "c = ['tar', 'xf', 'a.tar', '--to-command', v]\n    subprocess.run(c)", true},
+		"set with a star":                 {"", "c = ['tool', v]\n    *c, last = [v, 'x']\n    subprocess.run(c)", true},
+		"an option like it":               {"", "c = ['tool', '--notify-command', v]\n    subprocess.run(c)", true},
+		"without a pager":                 {"", "c = ['git', '--no-pager', 'log', '--', v]\n    subprocess.run(c)", false},
+		"spread":                          {"", "c = ['tool', v]\n    print([*c, 1])\n    subprocess.run(c)", false},
+		"in a local":                      {"", "c = ['tool', v]\n    c += ['-v']\n    print(c)\n    subprocess.check_output(c, text=True)", false},
+		"more lists":                      {"", "c = ['tool'] + [v]\n    subprocess.run(c)", false},
+		"with a shell":                    {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v), shell=True)", true},
+		"a shell":                         {"def cmd(v):\n    return ['sh', '-c', v]\n", "subprocess.run(cmd(v))", true},
+		"the program":                     {"def cmd(v):\n    return [v, 'x']\n", "subprocess.run(cmd(v))", true},
+		"a text":                          {"def cmd(v):\n    return 'tool ' + v\n", "subprocess.run(cmd(v))", true},
+		"a text at times":                 {"def cmd(v):\n    if v:\n        return v\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"nothing at times":                {"def cmd(v):\n    if v:\n        return\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"two of the name":                 {"class A:\n    def cmd(self, v):\n        return v\n\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"another variable's":              {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(v + str(cmd(v)))", true},
+		"set to it later":                 {"", "c = ['tool', v]\n    c = v\n    subprocess.run(c)", true},
+		"set in a loop":                   {"", "c = ['tool', v]\n    for x in v:\n        subprocess.run(c)\n        c = x", true},
+		"put in front":                    {"def cmd(v):\n    c = ['tool']\n    c.insert(0, v)\n    return c\n", "subprocess.run(cmd(v))", true},
+		"first one replaced":              {"def cmd(v):\n    c = ['tool']\n    c[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"handed on":                       {"def cmd(v):\n    c = ['tool']\n    change(c, v)\n    return c\n", "subprocess.run(cmd(v))", true},
+		"under another name":              {"def cmd(v):\n    c = ['tool']\n    d = c\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"unpacked":                        {"def cmd(v):\n    c = ['tool']\n    c, d = v, 1\n    return c\n", "subprocess.run(cmd(v))", true},
+		"a parameter":                     {"def run(c):\n    if not c:\n        c = ['tool']\n    subprocess.run(c)\n", "run(v)", true},
+		"another program":                 {"", "c = ['tool', v]\n    subprocess.run(c, executable='/bin/sh')", true},
+		"another one, written":            {"", "subprocess.run(['tool', '-c', v], executable='/bin/sh')", true},
+		"another one, by place":           {"", "c = ['tool', v]\n    subprocess.Popen(c, -1, '/bin/sh')", true},
+		"a shell at times":                {"", "c = ['tool', v]\n    subprocess.run(c, shell=bool(v))", true},
+		"no shell, said so":               {"", "c = ['tool', v]\n    subprocess.run(c, shell=False)", false},
+		"a shell's script":                {"", "c = ['bash', v]\n    subprocess.run(c)", true},
+		"a shell, spelled out":            {"", "c = ['\\x73h', v]\n    subprocess.run(c)", true},
+		"a parameter's name":              {"def cmd(v):\n    return ['tool', v]\n\ndef go(cmd, v):\n    subprocess.run(cmd(v))\n", "go(other, v)", true},
+		"a raw shell":                     {"", "c = [r'/bin/sh', '-c', v]\n    subprocess.run(c)", true},
+		"a raw shell, written":            {"", "subprocess.run([r'/bin/sh', '-c', v])", true},
+		"a shell behind":                  {"", "c = ['sudo', 'bash', '-c', v]\n    subprocess.run(c)", true},
+		"a shell put behind":              {"", "c = ['sudo']\n    c += ['bash', '-c', v]\n    subprocess.run(c)", true},
+		"a shell put behind 2":            {"", "c = ['sudo']\n    c.extend(['bash', '-c', v])\n    subprocess.run(c)", true},
+		"a script for py.exe":             {"", "c = ['py.exe', v]\n    subprocess.run(c)", true},
+		"an option in a variable":         {"", "o = '--to-command'\n    c = ['tar', 'xf', 'a.tar', o, v]\n    subprocess.run(c)", true},
+		"an option of the file":           {"OPTION = '--to-command'\n", "c = ['tar', 'xf', 'a.tar', OPTION, v]\n    subprocess.run(c)", true},
+		"a harmless option in a variable": {"", "o = '--verbose'\n    c = ['tar', 'xf', 'a.tar', o, v]\n    subprocess.run(c)", false},
+		"two sources of a list":           {"def cmd(v):\n    return ['tool', v]\n\ndef text(v):\n    return v\n", "c = cmd(v)\n    if v:\n        c = text(v)\n    subprocess.run(c)", true},
+		"a second call on the line":       {"def cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v)); subprocess.run(v)", true},
+		"a text to run":                   {"", "c = ['python3', '-c', v]\n    subprocess.run(c)", true},
+		"another print":                   {"def print(c):\n    c[0] = X\n", "c = ['tool', v]\n    print(c)\n    subprocess.run(c)", true},
+		"a shell added":                   {"", "c = ['tool'] + ['bash', '-c', v]\n    subprocess.run(c)", true},
+		"a program behind":                {"", "c = ['sudo', v]\n    subprocess.run(c)", true},
+		"a script behind":                 {"", "c = ['/usr/bin/python3', v]\n    subprocess.run(c)", true},
+		"another of the name":             {"def cmd(v):\n    return ['tool', v]\n", "cmd = str\n    subprocess.run(cmd(v))", true},
+		"returned, two names":             {"def cmd(v):\n    d = c = ['tool', v]\n    d[0] = v\n    return c\n", "subprocess.run(cmd(v))", true},
+		"a python of a version":           {"", "c = ['/usr/bin/python3.11', v]\n    subprocess.run(c)", true},
+		"a python on Windows":             {"", "c = ['C:/Python/python.exe', v]\n    subprocess.run(c)", true},
+		"one of a version":                {"", "c = ['python3.11.exe', v]\n    subprocess.run(c)", true},
+		"a shell on Windows":              {"", "c = ['tool', 'bash.exe', v]\n    subprocess.run(c)", true},
+		"a batch file":                    {"", "c = ['tool.bat', v]\n    subprocess.run(c)", true},
+		"a tool on Windows":               {"", "c = ['tool.exe', v]\n    subprocess.run(c)", false},
+		"a script of R":                   {"", "c = ['Rscript', v]\n    subprocess.run(c)", true},
+		"one library of it":               {"", "c = ['rundll32.exe', v]\n    subprocess.run(c)", true},
+		"imported over it":                {"def cmd(v):\n    return ['tool', v]\n\nfrom builtins import str as cmd\n", "subprocess.run(cmd(v))", true},
+		"a module of the name":            {"def cmd(v):\n    return ['tool', v]\n\nimport package.cmd\n", "subprocess.run(cmd(v))", false},
+		"imported from one":               {"def cmd(v):\n    return ['tool', v]\n\nfrom cmd import other\n", "subprocess.run(cmd(v))", false},
+		"imported as another":             {"def cmd(v):\n    return ['tool', v]\n\nfrom m import cmd as other\n", "subprocess.run(cmd(v))", false},
+		"a module over it":                {"def cmd(v):\n    return ['tool', v]\n\nimport cmd.other\n", "subprocess.run(cmd(v))", true},
+		"the same, imported":              {"def cmd(v):\n    return ['tool', v]\n\nfrom m import cmd\n", "subprocess.run(cmd(v))", true},
+		"a module as it":                  {"def cmd(v):\n    return ['tool', v]\n\nimport m as cmd\n", "subprocess.run(cmd(v))", true},
+		"all of a module over it":         {"def cmd(v):\n    return ['tool', v]\n\nfrom cmd import *\n", "subprocess.run(cmd(v))", true},
+		"all of a module, not in it":      {"def g(v):\n    def cmd(v):\n        return ['tool', v]\n    return cmd(v)\n\nfrom cmd import *\n", "subprocess.run(g(v))", true},
+		"all of a module over another":    {"def g(v):\n    def cmd(v):\n        return ['tool', v]\n    return g\n\nfrom helpers import *\n", "subprocess.run(cmd(v))", true},
+		"all of a module above it":        {"from cmd import *\n\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", false},
+		"another machine":                 {"", "c = ['/usr/bin/ssh', 'host', v]\n    subprocess.run(c)", true},
+		"decorated":                       {"@first\ndef cmd(v):\n    return ['tool', v]\n", "subprocess.run(cmd(v))", true},
+		"with a value in name":            {"def cmd(v):\n    return [f'{v}', 'x']\n", "subprocess.run(cmd(v))", true},
+		"os.system":                       {"", "c = ['tool', v]\n    os.system(' '.join(c))", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := strings.Replace(pyRequest, "def handler", tc.defs+"\ndef handler", 1) + "    " + tc.call + "\n"
@@ -152,5 +159,42 @@ func TestManyArgvUses(t *testing.T) {
 				return func() { ExtractUnits("a.py", lexctx.LangPython, text) }
 			})
 		})
+	}
+}
+
+// What a pass asks for about a variable, it looks up once.
+func TestArgvPassCost(t *testing.T) {
+	const head = "import subprocess\nfrom flask import request\n\ndef cmd(v):\n    return ['tool', v]\n\ndef f():\n    v = request.args['v']\n"
+	for name, body := range map[string]func(i int) string{
+		"one list, many starts":  func(i int) string { return "    c = cmd(v)\n    subprocess.run(c)\n" },
+		"many lists":             func(i int) string { return fmt.Sprintf("    c%d = cmd(v)\n    subprocess.run(c%d)\n", i, i) },
+		"one fixed value":        func(i int) string { return fmt.Sprintf("    k = 'a'\n    x%d = k + v\n", i) },
+		"many fixed values":      func(i int) string { return fmt.Sprintf("    k%d = 'a'\n    x%d = k%d + v\n", i, i, i) },
+		"one option, many lists": func(i int) string { return "    o = '-v'\n    c = ['tool', o, v]\n    subprocess.run(c)\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 100, func(n int) func() {
+				var b strings.Builder
+				b.WriteString(head)
+				for i := range n {
+					b.WriteString(body(i))
+				}
+				units := ExtractUnits("a.py", lexctx.LangPython, []byte(b.String()))
+				eng := NewStructuralEngine(nil)
+				return func() { eng.AnalyzeFile(units) }
+			})
+		})
+	}
+}
+
+// What another file imports is the last thing that has the name.
+func TestArgvOfAnotherFile(t *testing.T) {
+	for after, want := range map[string]bool{"": true, "command = str\n": false, "from other import *\n": false, "print(command)\n": true} {
+		src := "def command(v):\n    return ['tool', v]\n\n" + after
+		for _, u := range ExtractUnits("m.py", lexctx.LangPython, []byte(src)) {
+			if u.FuncName == "command" && u.ReturnsArgv != want {
+				t.Errorf("followed by %q: counts as such a list: %v, want %v", after, u.ReturnsArgv, want)
+			}
+		}
 	}
 }

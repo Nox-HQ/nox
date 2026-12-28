@@ -36,6 +36,9 @@ func TestRunActionsFix_VersionInput(t *testing.T) {
 		"the latest":            {step("nox-hq/nox", older, "v1.70.0", "version: latest"), step("nox-hq/nox", newer, "v1.75.2", "version: latest"), "", 1},
 		"an expression":         {step("nox-hq/nox", older, "v1.70.0", "version: ${{ env.NOX }}"), step("nox-hq/nox", newer, "v1.75.2", "version: ${{ env.NOX }}"), "", 1},
 		"a newer one":           {step("nox-hq/nox", newer, "v1.75.2", "version: 1.76.0"), "", "", 0},
+		"another major":         {step("nox-hq/nox", newer, "v1.75.2", "version: 0.9.0"), "", "", 0},
+		"behind an old comment": {step("nox-hq/nox", newer, "v1.70.0", "version: 1.70.0"), step("nox-hq/nox", newer, "v1.70.0", "version: 1.75.2"), "", 1},
+		"no name of an input":   {step("o/tool", older, "v2.3.0", `"a\n::notice::x-version": v2.3.0`), step("o/tool", newer, "v2.4.0", `"a\n::notice::x-version": v2.3.0`), "", 1},
 		"the same":              {step("nox-hq/nox", newer, "v1.75.2", "version: 1.75.2"), "", "", 0},
 		"another one's":         {step("o/tool", older, "v2.3.0", "tool-version: v2.3.0"), step("o/tool", newer, "v2.4.0", "tool-version: v2.3.0"), "note: o/tool goes to v2.4.0, but its input tool-version stays at v2.3.0", 1},
 		"another one, current":  {step("o/tool", newer, "v2.4.0", "version: v2.3.0"), "", "", 0},
@@ -132,5 +135,22 @@ func TestRunActionsFix_LinkThenUp(t *testing.T) {
 		if got, _ := os.ReadFile(file); (string(got) != pinned) != want {
 			t.Errorf("%s changed: %v, want %v", file, string(got) != pinned, want)
 		}
+	}
+}
+
+// A workflow with two names is one file.
+func TestRunActionsFix_TwoNames(t *testing.T) {
+	root := t.TempDir()
+	const pinned = "steps:\n  - uses: nox-hq/nox@v1.70.0\n    with:\n      version: 1.70.0\n"
+	own := writeWFPin(t, root, "own.yml", pinned)
+	testlink.Symlink(t, own, filepath.Join(filepath.Dir(own), "linked.yml"))
+	res := fakeResolver{"nox-hq/nox": {"v1.75.2", strings.Repeat("b", 40)}}
+	var dry, applied, failed int
+	captureStdout(t, func() {
+		dry, _, _ = runActionsFix(root, true, false, res)
+		applied, _, failed = runActionsFix(root, false, false, res)
+	})
+	if got, _ := os.ReadFile(own); dry != 1 || applied != 1 || failed != 0 || !strings.Contains(string(got), "version: 1.75.2") {
+		t.Errorf("in the dry run %d, applied %d, failed %d\n%s", dry, applied, failed, got)
 	}
 }

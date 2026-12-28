@@ -22,6 +22,8 @@ type pyShapes struct {
 	line  func(uint32) int
 	kinds map[string][]int32 // calls by kind
 	known map[string]bool    // what meant has said about a name
+	names map[string][]int32 // the uses of each name
+	plain map[string]bool    // what noShell has said about a name
 }
 
 // attachPyShapes records on each unit the lines that write such an answer, and the lists

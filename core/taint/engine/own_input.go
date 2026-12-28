@@ -23,13 +23,13 @@ var keepsOwn = map[string]bool{
 }
 
 // ownStatement reports whether a statement works on nothing but own input.
-func (e *StructuralEngine) ownStatement(lang string, given bool, unit *taint.Unit, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
-	return e.ownSources(lang, st) && e.ownNames(lang, given, unit, st, st.Reads, tainted) &&
+func (e *StructuralEngine) ownStatement(lang string, given bool, facts *unitFacts, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+	return e.ownSources(lang, st) && e.ownNames(lang, given, facts, st, st.Reads, tainted) &&
 		!slices.ContainsFunc(st.Calls, func(c string) bool { return !e.ownCall(lang, c, summaries) })
 }
 
 // ownArguments reports the same of what a call in the statement is given.
-func (e *StructuralEngine) ownArguments(lang string, given bool, unit *taint.Unit, st *taint.Statement, info taint.SinkArgInfo, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+func (e *StructuralEngine) ownArguments(lang string, given bool, facts *unitFacts, st *taint.Statement, info taint.SinkArgInfo, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
 	names := info.TaintedArgVars
 	if len(names) == 0 {
 		names = st.Reads
@@ -39,7 +39,7 @@ func (e *StructuralEngine) ownArguments(lang string, given bool, unit *taint.Uni
 		texts = append(texts, a)
 	}
 	// The call can be a source too: open(p) also gives what the file holds.
-	return (len(texts) > 0 || e.ownSources(lang, st)) && e.ownNames(lang, given, unit, st, names, tainted) &&
+	return (len(texts) > 0 || e.ownSources(lang, st)) && e.ownNames(lang, given, facts, st, names, tainted) &&
 		!slices.ContainsFunc(texts, func(t string) bool { return !e.ownText(lang, t, summaries) })
 }
 
@@ -66,27 +66,13 @@ func (e *StructuralEngine) ownSources(lang string, st *taint.Statement) bool {
 // ownNames reports that each of names is own input, or fixed by the function itself. What
 // nothing is known about, such as a name out of an archive, is neither. given says that the
 // caller judges the parameters.
-func (e *StructuralEngine) ownNames(lang string, given bool, unit *taint.Unit, st *taint.Statement, names []string, tainted map[string]taintInfo) bool {
+func (e *StructuralEngine) ownNames(lang string, given bool, facts *unitFacts, st *taint.Statement, names []string, tainted map[string]taintInfo) bool {
 	return !slices.ContainsFunc(names, func(v string) bool {
 		if ti, ok := tainted[v]; ok {
 			return !ti.own
 		}
-		return (!given || !slices.Contains(unit.Params, v)) && !fixedHere(unit, v) && !e.onlyLeads(lang, st, v)
+		return (!given || !slices.Contains(facts.unit.Params, v)) && !facts.fixedHere(v) && !e.onlyLeads(lang, st, v)
 	})
-}
-
-// fixedHere reports a variable that the function only gives values without a name in them.
-func fixedHere(unit *taint.Unit, name string) bool {
-	set := false
-	for i := range unit.Stmts {
-		if st := &unit.Stmts[i]; st.Assigns == name {
-			if len(st.Reads)+len(st.Calls)+len(st.Chains) > 0 || st.FieldBinding {
-				return false
-			}
-			set = true
-		}
-	}
-	return set
 }
 
 func (e *StructuralEngine) ownCall(lang, call string, summaries map[string]*funcSummary) bool {

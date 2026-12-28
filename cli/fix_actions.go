@@ -263,11 +263,15 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 				continue
 			}
 		default:
-			// Already SHA-pinned and up to date. An earlier run may have raised the
-			// pin alone. Only the commit says what is pinned, the comment may be wrong.
+			sha = p.ref // already SHA-pinned and up to date
+		}
+
+		if sha == p.ref {
+			// An earlier run may have raised the pin alone. Only the commit says what is
+			// pinned, the comment may be wrong.
 			var edits []inputEdit
 			if p.ref == l.sha {
-				edits = p.versionEdits(l.tag, false)
+				edits = p.versionEdits(l.tag, false, includeMajor)
 			}
 			if len(edits) > 0 {
 				perFile[p.file] = append(perFile[p.file], rewrite{lineNo: -1, inputs: edits})
@@ -276,13 +280,8 @@ func runActionsFix(root string, dryRun, includeMajor bool, r actionResolver) (ap
 			}
 			continue
 		}
-
-		if sha == p.ref {
-			skipped++ // already pinned to this exact SHA
-			continue
-		}
 		newLine := fmt.Sprintf("%s@%s # %s%s", p.full, sha, tag, commentTail(p.comment))
-		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine, inputs: p.versionEdits(tag, tag != p.ref && outdated)})
+		perFile[p.file] = append(perFile[p.file], rewrite{lineNo: p.lineNo, prefix: p.prefix, newRest: newLine, inputs: p.versionEdits(tag, tag != p.ref && outdated, includeMajor)})
 		fmt.Printf("plan: %s %s (%s)\n", p.full, why, short(sha))
 	}
 
@@ -318,10 +317,10 @@ type inputEdit struct {
 
 // versionEdits returns the inputs beside a pin that go with it to tag, and says what
 // happens to each one: nox knows that only of its own action.
-func (p *actionPin) versionEdits(tag string, raised bool) []inputEdit {
+func (p *actionPin) versionEdits(tag string, raised, major bool) []inputEdit {
 	var out []inputEdit
 	for _, in := range p.inputs {
-		if to := in.raisedBy(p.full, tag); to != "" {
+		if to := in.raisedBy(p.full, tag, major); to != "" {
 			fmt.Printf("plan: %s %s: %s -> %s\n", p.full, in.name, in.value, to)
 			out = append(out, inputEdit{in, to})
 		} else if raised && (!ownActions[strings.ToLower(p.full)] || cmpVersion(in.value, tag) != 0) {
@@ -347,6 +346,15 @@ func collectActionPins(root string) []actionPin {
 		root = resolved
 	}
 	var pins []actionPin
+	seen := map[string]bool{} // a file with two names, one of them a link, is one file
+	read := func(path string) {
+		target, err := realPath(path)
+		if err != nil || seen[target] {
+			return
+		}
+		seen[target] = true
+		pins = append(pins, parsePins(root, path)...)
+	}
 	dirs := []string{filepath.Join(root, ".github", "workflows")}
 	// composite actions live under .github/actions/*/action.yml
 	dirs = append(dirs, filepath.Join(root, ".github", "actions"))
@@ -358,7 +366,7 @@ func collectActionPins(root string) []actionPin {
 			if ext := filepath.Ext(path); ext != ".yml" && ext != ".yaml" {
 				return nil
 			}
-			pins = append(pins, parsePins(root, path)...)
+			read(path)
 			return nil
 		})
 	}
@@ -380,7 +388,7 @@ func collectActionPins(root string) []actionPin {
 			return nil
 		}
 		if name := d.Name(); name == "action.yml" || name == "action.yaml" {
-			pins = append(pins, parsePins(root, path)...)
+			read(path)
 		}
 		return nil
 	})

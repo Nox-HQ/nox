@@ -133,6 +133,7 @@ func TestGoHandlerWithoutARouter(t *testing.T) {
 		"for everyone, listener":      {"\tln, err := net.Listen(\"tcp\", addr)\n\trecv := &receiver{}\n\thttp.Serve(ln, recv)\n", true, false},
 		"a listener handed in":        {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\thttp.Serve(public, &receiver{})\n", true, false},
 		"a listener set again":        {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tln = public\n\thttp.Serve(ln, &receiver{})\n", true, false},
+		"a listener of an if":         {"\tif ln, err := net.Listen(\"tcp\", \"127.0.0.1:0\"); err == nil {\n\t\tln.Close()\n\t}\n\thttp.Serve(ln, &receiver{})\n", true, false},
 		"one of two listeners":        {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tm, err := net.Listen(\"tcp\", \":80\")\n\trecv := &receiver{}\n\thttp.Serve(m, recv)\n", true, false},
 		"a listener for another":      {"\tln, err := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\tuse(ln)\n\trecv := &receiver{}\n\thttp.ListenAndServe(addr, recv)\n", true, false},
 		"a public listener, too":      {"\tsrv := &http.Server{Addr: \"localhost:80\", Handler: &receiver{}}\n\tsrv.Serve(public)\n", true, false},
@@ -202,6 +203,21 @@ func TestARouterOnTwoListeners(t *testing.T) {
 	for _, r := range a.Routes() {
 		if r.Loopback {
 			t.Errorf("%+v: only on this machine", r)
+		}
+	}
+}
+
+// A function that builds routers, one for this machine and one for everyone.
+func TestOneRouteOnTwoRouters(t *testing.T) {
+	const build = "func build(h http.Handler) *http.ServeMux {\n\tmux := http.NewServeMux()\n\tmux.Handle(\"/health\", h)\n\treturn mux\n}\n\n"
+	local, public := "\tgo http.ListenAndServe(\"127.0.0.1:80\", build(a))\n", "\tgo http.ListenAndServe(\":80\", build(b))\n"
+	for name, c := range map[string]struct {
+		body     string
+		loopback bool
+	}{"local first": {local + public, false}, "public first": {public + local, false}, "both local": {local + local, true}} {
+		a, _ := scanFiles(t, goMain(httpHead+build, c.body))
+		if r := a.Routes(); len(r) != 1 || r[0].Loopback != c.loopback {
+			t.Errorf("%s: got %+v, want one route, on this machine only: %v", name, r, c.loopback)
 		}
 	}
 }

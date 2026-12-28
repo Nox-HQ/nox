@@ -25,6 +25,9 @@ var ownActions = map[string]bool{"nox-hq/nox": true, "nox-hq/nox/actions/remedia
 // writtenVersion is a version as people write it into a workflow: 1.75.2, v1.75.2.
 var writtenVersion = regexp.MustCompile(`^v?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.+-]+)?$`)
 
+// inputName is the name of an input as an action can have it. It is printed.
+var inputName = regexp.MustCompile(`^[A-Za-z_][\w-]*$`)
+
 // fullVersion is one that names a release: a bare 1.75 is none.
 var fullVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 
@@ -65,7 +68,7 @@ func versionsOf(uses string, with *yaml.Node, lines []string) []versionInput {
 	var out []versionInput
 	for i := 0; i+1 < len(with.Content); i += 2 {
 		name, v := with.Content[i].Value, with.Content[i+1]
-		if name != "version" && !strings.HasSuffix(name, "-version") || v.Kind != yaml.ScalarNode || !writtenVersion.MatchString(v.Value) {
+		if !inputName.MatchString(name) || name != "version" && !strings.HasSuffix(name, "-version") || v.Kind != yaml.ScalarNode || !writtenVersion.MatchString(v.Value) {
 			continue
 		}
 		// setup-go is there to install the Go that go-version names.
@@ -81,8 +84,11 @@ func versionsOf(uses string, with *yaml.Node, lines []string) []versionInput {
 }
 
 // raisedBy returns what an input of nox's own action becomes with a pin at tag, "" if it
-// stays as it is.
-func (in *versionInput) raisedBy(full, tag string) string {
+// stays as it is. It goes to another major version only if major says so.
+func (in *versionInput) raisedBy(full, tag string, major bool) string {
+	if !major && majorComponent(in.value) != majorComponent(tag) {
+		return ""
+	}
 	if in.fixed || !ownActions[strings.ToLower(full)] || in.name != "version" || !fullVersion.MatchString(in.value) || !fullVersion.MatchString(tag) || !versionLess(in.value, tag) {
 		return ""
 	}
