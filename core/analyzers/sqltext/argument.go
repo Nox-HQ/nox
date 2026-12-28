@@ -170,6 +170,9 @@ func sqlArgument(stmt string) string {
 			opened = append(opened[:len(open)], i)
 			before := stmt[max(0, i-60):i]
 			runs := c == '(' && i < loc[0] && runner.MatchString(before)
+			if runs && handedUnmarked(before) {
+				return stmt // conn.run b.query("…", n), in Ruby
+			}
 			if runs && taken < len(open) && !ownStatement(stmt, opened[len(open)-1], before) {
 				return stmt // conn.run(b.query("…", n)): what the inner one makes may be run
 			}
@@ -203,6 +206,20 @@ var (
 	bodyStarts      = regexp.MustCompile(`(?:=>|\))\s*$`)
 	statementStarts = regexp.MustCompile(`[;{}]\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?[\w$.]+$`)
 )
+
+// behindWord is a call with a word right before it.
+var behindWord = regexp.MustCompile(`([\w!?]+)[ \t]+[\w.$@:>-]+$`)
+
+// callsNothing are the words that may stand there and are no call without parentheses.
+var callsNothing = map[string]bool{"await": true, "return": true, "yield": true, "if": true, "elif": true, "elsif": true, "else": true, "unless": true,
+	"while": true, "until": true, "for": true, "foreach": true, "in": true, "of": true, "and": true, "or": true, "not": true, "when": true, "case": true, "switch": true,
+	"then": true, "do": true, "begin": true, "with": true, "from": true, "new": true, "go": true, "defer": true, "throw": true, "raise": true, "by": true, "using": true, "async": true, "try": true}
+
+// handedUnmarked reports that the result of a query goes to a call without parentheses.
+func handedUnmarked(before string) bool {
+	m := behindWord.FindStringSubmatch(before)
+	return len(m) > 1 && !callsNothing[m[1]]
+}
 
 // ownStatement reports a query that is a statement of a function's body, not what the
 // function returns: use(() => { db.query(…); }). at is the bracket it stands in.

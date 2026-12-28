@@ -133,6 +133,10 @@ func TestBoundValues(t *testing.T) {
 		{"A.kt", `db.query("t", null, "WHERE a = 1", null, null, "name " + other)`, true},
 		{"a.php", `$db->query("SELECT a FROM t WHERE b = ?", ["%" . $b]);`, false},
 		{"a.rb", `db.execute("SELECT a FROM t WHERE b = ?", "%" + b)`, false},
+		{"a.rb", `rows = db.execute("SELECT a FROM t WHERE b = ?", "%" + b) if b`, false},
+		{"a.rb", `return db.execute("SELECT a FROM t WHERE b = ?", "%" + b)`, false},
+		{"a.rb", `db.execute builder.query("SELECT a FROM t ORDER BY %s", "col_" + n)`, true},
+		{"a.js", `const rows = await db.query("SELECT a FROM t WHERE b = ?", "%" + b);`, false},
 		{"A.cs", `db.Query("SELECT a FROM t WHERE b = @b", "%" + b);`, false},
 	} {
 		if got := len(lines(tc.path, tc.src+"\n")) > 0; got != tc.reported {
