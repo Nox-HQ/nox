@@ -36,6 +36,8 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 		{"an environment from a choice", "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [dev, prod]\npermissions: write-all\n" + job +
 			"    environment: ${{ inputs.target }}\n", false},
 		{"an environment with a written fallback", dispatch + "permissions: write-all\n" + job + "    environment: ${{ inputs.target || 'staging' }}\n", false},
+		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
+			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", false},
 		{"an environment with text beside an input", dispatch + "permissions: write-all\n" + job + "    environment: deploy-${{ inputs.target }}\n", false},
 		{"an input named secrets", dispatch + readOnly + job + "        env:\n          K: ${{ inputs.secrets }}\n", false},
 		{"the word secrets in a text", dispatch + readOnly + job + "        env:\n          K: ${{ contains(github.ref, 'secrets') }}\n", false},
@@ -46,8 +48,6 @@ func TestAManualTriggerIsReportedForWhatItsJobsCanDo(t *testing.T) {
 			"jobs:\n  a:\n    if: github.event_name == 'push' || github.event_name == 'release'\n    permissions: write-all\n" + steps, true},
 		{"self-hosted is another value of the matrix", dispatch + readOnly +
 			"jobs:\n  a:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        kind: [self-hosted]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: x\n", true},
-		{"an environment chosen for a manual start", dispatch + "permissions: write-all\n" + job +
-			"    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}\n", true},
 		{"an environment from the matrix", dispatch + "permissions: write-all\n" + job +
 			"    strategy:\n      matrix:\n        target: [dev, prod]\n    environment: ${{ matrix.target }}\n", true},
 		{"waits for the approved job, by success()", dispatch + readOnly +

@@ -166,8 +166,9 @@ func waitsForNeeds(cond string) bool { return !statusFunctionRe.MatchString(cond
 
 // hasEnvironment: `environment: name`, or a mapping with a name. An expression can
 // end in an empty text, and then the job has none. It counts with text beside it,
-// when it falls back to a written name (`… || 'staging'`), or when it is an input
-// that is required or a choice between written names.
+// when it falls back to a written name (`… || 'staging'`), when it begins with one
+// for a manual start, or when it is an input that is required or a choice between
+// written names.
 func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 	n := resolved(mappingValue(j, "environment"))
 	if n != nil && n.Kind == yaml.MappingNode {
@@ -179,7 +180,7 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 		return scalar(mappingValue(input, "required")) == "true" ||
 			scalar(mappingValue(input, "type")) == "choice" && allNamed(scalars(mappingValue(input, "options")))
 	}
-	if fallbackRe.MatchString(name) {
+	if namedRe.MatchString(name) {
 		return true
 	}
 	before, _, expression := strings.Cut(name, "${{")
@@ -187,8 +188,9 @@ func (wf dispatchWorkflow) hasEnvironment(j *yaml.Node) bool {
 }
 
 var (
-	inputRe    = regexp.MustCompile(`^\$\{\{\s*(?:github\.event\.)?inputs\.([\w-]+)\s*\}\}$`)
-	fallbackRe = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$`)
+	inputRe = regexp.MustCompile(`^\$\{\{\s*(?:github\.event\.)?inputs\.([\w-]+)\s*\}\}$`)
+	namedRe = regexp.MustCompile(`\|\|\s*'[^']+'\s*\}\}$|` +
+		`^\$\{\{\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*'[^']+'\s*(?:\|\||\}\})`)
 )
 
 func allNamed(texts []string) bool {
