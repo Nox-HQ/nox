@@ -2,7 +2,6 @@ package shellcmd
 
 import (
 	"cmp"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -164,19 +163,13 @@ func (o *optionNames) valueIn(fn int32, all []int32, at uint32) (value int32, fo
 	value = -1
 	inner := o.around(at, fn)
 	for _, u := range set {
-		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || inner != fn && o.ofClass(u, fn) {
+		if o.isHidden(u, fn, hidden) || o.within(u, fn, others) || o.ofClass(u, fn, at, inner) {
 			continue
 		}
-		// What was set last before the call counts, if it always runs.
+		// What was set last before the call counts. What a branch or a function sets may
+		// not: a shell that was on stays on.
 		before := o.nodes[u].Start < at
-		switch {
-		case o.function(u) != fn: // whenever that function is called
-			return -1, true
-		case !o.holds(o.block(u), at):
-			if before {
-				value = -1
-			}
-		case before:
+		if before && o.holds(o.block(u), at) && !o.holds(o.parent(u), at) {
 			value = o.object(u)
 		}
 		if !before && fn != inner {
@@ -228,11 +221,12 @@ func (o *optionNames) within(i, fn int32, blocks map[int32]bool) bool {
 	return false
 }
 
-// ofClass reports a name set in the body of a class in fn, which its methods do not see.
-func (o *optionNames) ofClass(u, fn int32) bool {
+// ofClass reports a name set in the body of a class in fn, which neither its methods see
+// nor the code around it. inner is the function the call at at is in.
+func (o *optionNames) ofClass(u, fn int32, at uint32, inner int32) bool {
 	for p := o.parent(u); p > fn; p = o.parent(p) {
 		if o.kind(p) == "class_definition" {
-			return true
+			return inner != fn || !o.holds(p, at)
 		}
 	}
 	return false
@@ -243,7 +237,10 @@ func (o *optionNames) block(u int32) int32 {
 	for p := o.parent(u); p > 0; p = o.parent(p) {
 		switch o.kind(p) {
 		case "lexical_declaration", "variable_declaration", "expression_statement":
-			return o.parent(p)
+			if p = o.parent(p); o.kind(p) == "export_statement" {
+				p = o.parent(p)
+			}
+			return p
 		}
 	}
 	return 0
@@ -275,10 +272,6 @@ func (o *optionNames) object(u int32) int32 {
 	return -1
 }
 
-// readsOptions are functions that leave the options they get as they are. Any other one,
-// such as Object.assign, may change them.
-var readsOptions = regexp.MustCompile(`^console\.\w+$|^print$|(?:^|\.)(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|run|call|check_call|check_output|Popen)$`)
-
 type use int
 
 const (
@@ -292,11 +285,7 @@ func (o *optionNames) use(u int32) use {
 	n := &o.nodes[u]
 	p := o.parent(u)
 	switch o.kind(p) {
-	case "arguments", "argument_list":
-		if f := o.child(o.parent(p), "function"); f >= 0 && readsOptions.MatchString(o.text[o.nodes[f].Start:o.nodes[f].End]) {
-			return useRead
-		}
-	case "spread_element", "dictionary_splat", "return_statement", "ternary_expression",
+	case "arguments", "argument_list", "spread_element", "dictionary_splat", "return_statement", "ternary_expression",
 		"conditional_expression", "binary_expression", "boolean_operator", "comparison_operator", "if_statement", "pair", "array", "list", "object",
 		"tuple", "call", "call_expression", "template_substitution", "interpolation", "await_expression", "await", "list_comprehension", "not_operator":
 		return useRead
@@ -318,7 +307,7 @@ func (o *optionNames) use(u int32) use {
 		if n.Field == "name" {
 			return useDeclares
 		}
-		return useRead
+		return useOther // another name for it
 	case "assignment":
 		if n.Field == "right" {
 			return useRead

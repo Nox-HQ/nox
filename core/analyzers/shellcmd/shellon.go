@@ -25,6 +25,8 @@ type options struct {
 	// object or dict a name holds there.
 	at   int
 	held func(name string, at int) (object string, start int, ok bool)
+	// known holds the answers so far, by where the object is set.
+	known map[int]bool
 }
 
 // named reports whether the options kept under a name switch the shell on. Only a yes
@@ -38,12 +40,19 @@ func (o options) named(name string) bool {
 	if !ok {
 		return false
 	}
+	if on, seen := o.known[start]; seen {
+		return on
+	}
+	known := start
 	o.at = start // what it spreads was set above it
 	on := false
 	if o.lang == lexctx.LangPython {
 		on, _ = o.pyDict(object)
 	} else {
 		on, _ = o.jsObject(object)
+	}
+	if o.known != nil {
+		o.known[known] = on
 	}
 	return on
 }
