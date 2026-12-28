@@ -139,6 +139,65 @@ var (
 	javaLombokLogger = regexp.MustCompile(`(?m)^\s*@(?:lombok\s*\.\s*(?:extern\s*\.\s*\w+\s*\.\s*)?)?(?:Slf4j|XSlf4j|Log4j2?|Log|CommonsLog|JBossLog|Flogger|CustomLog)\b`)
 )
 
+// HTTP clients: exchange, put, delete and target are names many types have, so a name
+// counts that is declared as Spring's RestTemplate or its interface, a request builder of OkHttp or a JAX-RS
+// client. `Client` counts only in a file that imports JAX-RS. Kotlin writes the type behind
+// the name.
+var (
+	jvmClientTypes = map[string]string{"RestTemplate": "spring_rest_client", "RestOperations": "spring_rest_client", "Request.Builder": "Request.Builder", "Client": "client",
+		"org.springframework.web.client.RestTemplate": "spring_rest_client", "org.springframework.web.client.RestOperations": "spring_rest_client", "okhttp3.Request.Builder": "Request.Builder",
+		"javax.ws.rs.client.Client": "client", "jakarta.ws.rs.client.Client": "client"}
+	// javaDecl and kotlinOther are any declaration, madeHere one whose type is what it is
+	// made of.
+	javaDecl    = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_][\w.]*)(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*(?:<[^<>;(){}=]*>[^<>;(){}=]*)*>[^<>;(){}=]*)*>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*[=;,)]`)
+	kotlinOther = regexp.MustCompile(`(?:^|[^\w.])([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)`)
+	madeHere    = regexp.MustCompile(`(?:^|[^\w.])va[rl]\s+([A-Za-z_]\w*)\s*=\s*(?:new\s+)?([\w.]*)`)
+	// notTypes are the words that may stand there and are no type.
+	notTypes    = wordSet("return var val new throw final case else assert yield")
+	jaxrsClient = regexp.MustCompile(`(?m)^\s*import\s+(?:javax|jakarta)\.ws\.rs\.client\.(?:Client|\*)\s*;?\s*$`)
+)
+
+// bindClients adds the HTTP clients a Java or Kotlin file declares to out. Where a name is
+// one in a part of the file, it counts as one in all of it.
+func bindClients(kotlin bool, content []byte, out map[string]string) {
+	jaxrs := jaxrsClient.Match(content)
+	bind := map[string]string{}
+	add := func(name, typ []byte) {
+		if notTypes[string(typ)] {
+			return
+		}
+		kind := jvmClientTypes[string(typ)]
+		if string(typ) == "Client" && !jaxrs {
+			kind = ""
+		}
+		if kind != "" || bind[string(name)] == "" {
+			bind[string(name)] = kind
+		}
+	}
+	if kotlin {
+		for _, m := range kotlinOther.FindAllSubmatch(content, -1) {
+			add(m[1], m[2])
+		}
+	} else {
+		for at := 0; ; {
+			m := javaDecl.FindSubmatchIndex(content[at:])
+			if m == nil {
+				break
+			}
+			add(content[at+m[4]:at+m[5]], content[at+m[2]:at+m[3]])
+			at += m[1] - 1 // its comma stands before the next one
+		}
+	}
+	for _, m := range madeHere.FindAllSubmatch(content, -1) {
+		add(m[1], m[2])
+	}
+	for name, kind := range bind {
+		if kind != "" {
+			out[name] = kind
+		}
+	}
+}
+
 // javaReceiverBindings maps each local declared as an XPath or an LDAP
 // directory context to the receiver name the catalog uses for it.
 func javaReceiverBindings(content []byte) map[string]string {
@@ -183,6 +242,7 @@ func javaReceiverBindings(content []byte) map[string]string {
 			out["log"] = "app_logger"
 		}
 	}
+	bindClients(false, content, out)
 	// XML parsers from a factory nobody hardened: see xxe_java.go.
 	for name, kind := range javaXMLParserBindings(content) {
 		out[name] = kind
