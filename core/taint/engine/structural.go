@@ -2782,7 +2782,7 @@ var sinkValueKeyword = map[string][]string{
 }
 
 // boundNames are the names under which a driver takes the values that it binds.
-var boundNames = wordSet("params parameters seq_of_params seq_of_parameters vars vars_list")
+var boundNames = wordSet("args params parameters seq_of_params seq_of_parameters values vars vars_list")
 
 var sqlTextNames = []string{"operation", "query", "sql", "statement"}
 
