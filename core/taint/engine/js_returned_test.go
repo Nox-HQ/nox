@@ -67,6 +67,8 @@ func TestJavaScriptArrowSinkOnce(t *testing.T) {
 		"const h = (req, res) => db.query('a ' + req.query.c);\n":                                           1,
 		"const run = (c) => db.query('a ' + c);\napp.get('/a', (req, res) => {\n  run(req.query.c);\n});\n": 1,
 		"const run = (c) => db.query('a ' + c);\napp.get('/a', (req, res) => {\n  run('b');\n});\n":         0,
+		// A local one of the same name takes nothing from the function that has the sink.
+		"function run(c) {\n  db.query('a ' + c);\n}\napp.get('/a', (req, res) => {\n  run(req.query.c);\n});\nfunction g() {\n  const run = (k) => cache[k];\n}\n": 1,
 	} {
 		n := 0
 		for _, id := range analyzeRuleIDs(t, "a.js", lexctx.LangJavaScript, src) {

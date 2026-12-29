@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -34,6 +35,7 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 	}
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
+	var arrows []*unitDraft // without braces
 
 	// frame tracks an open function body: its unit and the brace depth OUTSIDE the
 	// body (the depth to which the running count must return for the body to close).
@@ -111,7 +113,7 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		// const f = (a) => x: a function that returns x.
 		if m := jsArrowReturn.FindStringSubmatchIndex(ll.code); m != nil && !isHeader {
 			if st, ok := jsReturned(blankLine(ll, m[6])); ok {
-				units = append(units, &unitDraft{funcName: ll.code[m[2]:m[3]], params: jsArrowParams(ll.code[m[4]:m[5]]), headerLine: ll.line, stmts: []stmtDraft{st}})
+				arrows = append(arrows, &unitDraft{funcName: ll.code[m[2]:m[3]], params: jsArrowParams(ll.code[m[4]:m[5]]), headerLine: ll.line, stmts: []stmtDraft{st}})
 			}
 		}
 
@@ -146,6 +148,18 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		// level). The module frame (openDepth 0, the stack base) is never popped.
 		for len(stack) > 1 && depth <= stack[len(stack)-1].openDepth {
 			stack = stack[:len(stack)-1]
+		}
+	}
+
+	// Of two functions of one name only the last is known to a caller, so such an arrow
+	// counts only if it is the one function of its name.
+	named := map[string]int{}
+	for _, u := range slices.Concat(units, arrows) {
+		named[u.funcName]++
+	}
+	for _, u := range arrows {
+		if named[u.funcName] == 1 {
+			units = append(units, u)
 		}
 	}
 
