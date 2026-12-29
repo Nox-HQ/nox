@@ -15,7 +15,7 @@
     "written against: if it does not match the tag rule-diff resolved, the ledger",
     "is stale as a whole and says so rather than silently passing."
   ],
-  "nox_release": "v1.75.2",
+  "nox_release": "v1.76.0",
   "classifications": {
     "duplicate-retired": "a second rule reported the same condition; one ID was retired into the other, which carries the alias",
     "applicability-narrowed": "the rule does not apply to this subject or resource kind, and now says so",
@@ -31,30 +31,5 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": [
-    {
-      "rule": "AI-006",
-      "pr": 1572,
-      "classification": "refined-away",
-      "reason": "#1574: a program without a model logs no prompt of one. certbot 3 -> 0 was read: display/ops.py 302 and 315 log a question asked at a terminal, and _internal/eff.py 103 the answer of an HTTP request. The file has to show which of the two it is and name no model, agent or provider; a prompt that is sent as {\"prompt\": text} keeps the finding."
-    },
-    {
-      "rule": "IAC-155",
-      "pr": 1572,
-      "classification": "applicability-narrowed",
-      "reason": "A manual trigger is reported only when a job behind it can write to contents, packages or id-token, deploy, use a self-hosted runner or read a secret, without waiting for an environment named in the file. The six findings that went (chronos integration.yml, podinfo cve-scan.yml, certbot pr-test-suite.yml, rerun.yml and stale.yml, hackathon-starter build.yml) were read one by one: tests, scans, and jobs that write only checks, actions or issues."
-    },
-    {
-      "rule": "IAC-308",
-      "pr": 1572,
-      "classification": "duplicate-retired",
-      "reason": "It reported the workflow_dispatch line that IAC-155 reports. IAC-155 keeps the finding, and waivers and baselines for IAC-308 count for it."
-    },
-    {
-      "rule": "TAINT-006",
-      "pr": 1602,
-      "classification": "refined-away",
-      "reason": "#1526: a value behind a server that the code names does not choose where a request goes. The seven findings that went (hackathon-starter config/passport.js 663, controllers/api.js 97, 121, 271, 629 and 668, controllers/contact.js 15) were read one by one: each address starts with https:// or http://, a host written there and a slash, in the call or in a constant that the call is the first to use."
-    }
-  ]
+  "entries": []
 }
