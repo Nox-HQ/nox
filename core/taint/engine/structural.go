@@ -138,6 +138,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Chains:       append([]string(nil), d.chains...),
 		Returns:      append([]string(nil), d.returns...),
 		IsReturn:     d.isReturn,
+		ReturnsArgv:  d.returnsArgv,
 		FieldBinding: d.fieldBinding,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
@@ -468,6 +469,9 @@ func (e *StructuralEngine) forwardPass(
 			// In Kotlin only the requests to an address need it, the calls it shares with Java.
 			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
 				info = firstArgTaintFromState(info, tainted, inline)
+			}
+			if info.FirstArgTainted && strings.HasPrefix(sink.Call, "subprocess.") && getsArgv(info, summaries) {
+				info.FirstArgTainted = false // a list, as if it stood in the call
 			}
 
 			// An HTTP client call is server-side request forgery when the URL
@@ -2447,6 +2451,21 @@ func namedIn(call, text string, names []string) []string {
 		}
 	}
 	return out
+}
+
+// getsArgv reports a call whose command is what a function of the project returns, if that is
+// always a list which starts a fixed program (#1567).
+func getsArgv(info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
+	if shell, given := info.KeywordArgs["shell"]; len(info.PositionalArgs) == 0 || given && strings.TrimSpace(shell) != "False" {
+		return false
+	}
+	code := strings.TrimSpace(info.PositionalArgs[0])
+	calls := topLevelCalls(code)
+	if len(calls) != 1 || calls[0].start != 0 || calls[0].end != len(code) {
+		return false
+	}
+	sum := ownFunction("", calls[0].callee, summaries)
+	return sum != nil && sum.returnsArgv
 }
 
 // fixedQuery reports a query of Python whose text is a literal. The connection it runs on is

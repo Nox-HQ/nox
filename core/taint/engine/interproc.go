@@ -107,6 +107,8 @@ type funcSummary struct {
 	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
 	// an argument, the result is not clean of them.
 	returnsRaw map[taint.VulnClass]bool
+	// returnsArgv says that every return is a list which starts a fixed program.
+	returnsArgv bool
 }
 
 // sinkWay is the way from a function to a sink through the calls between: a list in
@@ -502,6 +504,13 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 	// and literals otherwise) is not a getter, and summarizing it as one
 	// tainted every call. The first source in line order names the summary.
 	sum.returnsSource = e.getterSource(lang, u, summaries)
+	for i := range u.Stmts {
+		if st := &u.Stmts[i]; st.IsReturn {
+			if sum.returnsArgv = st.ReturnsArgv; !sum.returnsArgv {
+				break
+			}
+		}
+	}
 	var pass *passResult // any of them shows the function's own sources
 	for idx, param := range u.Params {
 		// Seed: parameter `param` is tainted by a synthetic "parameter" source.
@@ -658,6 +667,9 @@ type sinkSeen struct {
 func summaryEqual(a, b *funcSummary) bool {
 	if a == nil || b == nil {
 		return a == b
+	}
+	if a.returnsArgv != b.returnsArgv {
+		return false
 	}
 	if (a.returnsSource == nil) != (b.returnsSource == nil) {
 		return false

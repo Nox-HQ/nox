@@ -196,7 +196,7 @@ func matchParen(s string, open int) int {
 // Reports ok=false for any line that is not a return.
 func pyReturnStatement(lang langKind, ll logicalLine) (stmtDraft, bool) {
 	trimmed := strings.TrimSpace(ll.code)
-	if trimmed != "return" && !strings.HasPrefix(trimmed, "return ") {
+	if rest, ok := strings.CutPrefix(trimmed, "return"); !ok || rest != "" && isIdentPart(rest[0]) {
 		return stmtDraft{}, false
 	}
 	// Build the expression logical line by blanking the leading `return` keyword
@@ -215,15 +215,49 @@ func pyReturnStatement(lang langKind, ll logicalLine) (stmtDraft, bool) {
 	if !ok {
 		// A bare `return` still needs a statement so the analyzer sees the line;
 		// it carries no reads and no returns.
-		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true}, true
+		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true, returnsArgv: pyArgv(inner)}, true
 	}
 	// The returned variables are exactly the free identifiers of the expression
 	// (its Reads already collects them). A return never assigns.
 	st.assigns = ""
 	st.returns = append([]string(nil), st.reads...)
 	st.isReturn = true
+	st.returnsArgv = pyArgv(inner)
 	return st, true
 }
+
+// pyArgv reports a line that is a list whose first element is a literal and names no shell.
+func pyArgv(ll logicalLine) bool {
+	if len(ll.code) != len(ll.raw) {
+		return false
+	}
+	code := strings.TrimRight(ll.code, " \t\n;")
+	raw := strings.TrimLeft(ll.raw[:len(code)], " \t\n")
+	code = code[len(code)-len(raw):]
+	if !strings.HasPrefix(code, "[") {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		}
+		if depth == 0 && i < len(code)-1 {
+			return false // something is done with the list
+		}
+	}
+	if depth != 0 {
+		return false
+	}
+	_, program, ok := firstArgViews(code[1:len(code)-1], raw[1:len(raw)-1])
+	return ok && oneLiteral.MatchString(program) && !namesShellProgram(program)
+}
+
+// oneLiteral is a text and nothing else: no comment, no second part, no f-string.
+var oneLiteral = regexp.MustCompile(`^\s*(?:"[^"\\]+"|'[^'\\]+')\s*$`)
 
 // blankRange returns s with bytes [start,end) replaced by spaces, preserving
 // length and offsets so aligned code/raw views stay aligned.
