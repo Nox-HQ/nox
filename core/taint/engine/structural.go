@@ -104,6 +104,12 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
+	if lang == lexctx.LangJavaScript {
+		elsewhere := readsElsewhere(lang, content)
+		for i := range units {
+			units[i].Elsewhere = elsewhere
+		}
+	}
 	return units
 }
 
@@ -596,6 +602,9 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if !isTainted {
 					continue
+				}
+				if e.ownEnvironment(unit, &sink, info, v, ti.src) {
+					continue // the environment of a program
 				}
 				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
 					// Sanitized for this exact class by a prior assignment, or a

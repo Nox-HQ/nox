@@ -232,6 +232,9 @@ type Unit struct {
 	// FixedValues are checks against a list of literals that leave when the value
 	// is anything else (see engine/fixed_list.go).
 	FixedValues []FixedValue
+	// Elsewhere says that the file may read from a request, the network or the command
+	// line (JavaScript).
+	Elsewhere bool
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
