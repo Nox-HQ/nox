@@ -537,6 +537,10 @@ func (e *StructuralEngine) forwardPass(
 				continue
 			}
 
+			if lang == "python" && sink.Call == "wfile.write" && answersJSON(unit, info) {
+				continue
+			}
+
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
 				argVars = st.Reads
