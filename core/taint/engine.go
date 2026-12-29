@@ -211,6 +211,8 @@ type Unit struct {
 	// unit and for functions with no parameters. The intraprocedural engine
 	// ignores it.
 	Params []string
+	// Connections are the parameters declared as a database connection (C#).
+	Connections map[string]bool
 	// Guards are the branch conditions of this function (`if !strings.HasPrefix(p,
 	// base)`), kept apart from Stmts because a condition is evidence of a CHECK,
 	// not a data flow: nothing is assigned or sunk by it. The StructuralEngine
@@ -258,6 +260,9 @@ type HostAllowlist struct {
 	// counting; 0 when it counts to the end of the function.
 	Until int
 	Var   string
+	// Folder is set for a check that the path Var holds stays in the folder that this
+	// variable holds (see engine/folder_check.go). It clears path traversal instead.
+	Folder string
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.

@@ -269,8 +269,9 @@ using (var conn = new SqlConnection(cs)) { }
 		t.Errorf(`Sb → %q, want "StringBuilder"`, got["Sb"])
 	}
 	// `using static`, a using DECLARATION and a using STATEMENT share the
-	// keyword but not the shape; binding any of them would invent a chain.
-	if len(got) != 2 {
+	// keyword but not the shape; binding any of them would invent a chain. conn is
+	// bound by what made it (receivers.go).
+	if len(got) != 3 || got["conn"] != "DbConnection" {
 		t.Errorf("unexpected aliases: %v", got)
 	}
 }

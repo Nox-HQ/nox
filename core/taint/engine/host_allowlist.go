@@ -243,11 +243,18 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 	for i := range now {
 		g, n := &unit.HostAllowlists[i], &now[i]
 		over := g.Until > 0 && line > g.Until
+		class := taint.VulnSSRF
+		if g.Folder != "" {
+			class = taint.VulnPathTraversal
+		}
 		if !n.begun && !over && line > g.Line {
 			n.begun = true
+			if _, chosen := tainted[g.Folder]; chosen {
+				continue // by the request
+			}
 			for _, v := range hostAllowlistClears(unit, *g) {
-				if ti, ok := tainted[v]; ok && !ti.cleared[taint.VulnSSRF] {
-					tainted[v] = withSSRF(ti, true)
+				if ti, ok := tainted[v]; ok && !ti.cleared[class] {
+					tainted[v] = withClass(ti, class, true)
 					n.cleared = append(n.cleared, v)
 				}
 			}
@@ -255,7 +262,7 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 		if over {
 			for _, v := range n.cleared {
 				if ti, ok := tainted[v]; ok {
-					tainted[v] = withSSRF(ti, false)
+					tainted[v] = withClass(ti, class, false)
 				}
 			}
 			n.cleared = nil
@@ -263,11 +270,11 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 	}
 }
 
-func withSSRF(ti taintInfo, cleared bool) taintInfo {
+func withClass(ti taintInfo, class taint.VulnClass, cleared bool) taintInfo {
 	c := cloneTaintInfo(ti)
 	if c.cleared == nil {
 		c.cleared = map[taint.VulnClass]bool{}
 	}
-	c.cleared[taint.VulnSSRF] = cleared
+	c.cleared[class] = cleared
 	return c
 }

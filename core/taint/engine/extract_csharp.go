@@ -84,7 +84,7 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 				if slices.Contains(attrs, "NonAction") {
 					bound = nil // no request gets here
 				}
-				u := &unitDraft{funcName: name, params: params, headerLine: ll.line, requestBound: bound,
+				u := &unitDraft{funcName: name, params: params, headerLine: ll.line, requestBound: bound, connections: csharpConnections(header),
 					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(header))), boundTypes: textlessParams(langCSharp, slots)}
 				units = append(units, u)
 				if isExpression {

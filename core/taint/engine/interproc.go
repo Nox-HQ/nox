@@ -324,6 +324,9 @@ func (e *StructuralEngine) paramSQLFlows(lang string, units []taint.Unit, summar
 			continue
 		}
 		for _, param := range u.Params {
+			if u.Connections[param] {
+				continue // no text
+			}
 			seed := map[string]taintInfo{param: {
 				src:     taint.Source{Call: u.FuncName + ":" + param, Kind: SourceParameter},
 				cleared: map[taint.VulnClass]bool{},

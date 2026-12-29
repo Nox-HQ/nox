@@ -63,6 +63,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	// NoSQL injection: calls on a Mongo handle. See nosql.go.
 	applyMongoCollections(drafts, lang, content)
 	applyFirstArg(drafts, lang, content)
+	applyDapperTexts(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	for i := range drafts {
 		d := drafts[i]
@@ -88,16 +89,18 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			})
 		}
 		units = append(units, taint.Unit{
-			FilePath: filePath,
-			FuncName: d.funcName,
-			Line:     d.headerLine,
-			Language: lang.String(),
-			Stmts:    stmts,
-			Params:   append([]string(nil), d.params...),
-			Guards:   guards,
+			FilePath:    filePath,
+			FuncName:    d.funcName,
+			Line:        d.headerLine,
+			Language:    lang.String(),
+			Stmts:       stmts,
+			Params:      append([]string(nil), d.params...),
+			Connections: d.connections,
+			Guards:      guards,
 		})
 	}
-	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
+	attachHostAllowlists(units, append(hostAllowlistsFor(lang, content), folderChecks(lang, content)...))
+	dropUnprovenFolders(lang, units, content)
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
@@ -495,6 +498,9 @@ func (e *StructuralEngine) forwardPass(
 				// Where the value stands by its name, and where it would without one.
 				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
 				valueSlots = append(valueSlots, valueSlot)
+				if sink.Call == "DbConnection.Query" && typeFirst(info) {
+					valueSlots = append(valueSlots, 1) // as well: the first may be a text called sqlByType
+				}
 			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
 			// on that argument alone. With every argument a keyword there is no
@@ -551,6 +557,8 @@ func (e *StructuralEngine) forwardPass(
 				argVars = st.Reads
 				if fixedQuery(lang, &sink, info) {
 					argVars = nil
+				} else if given, ok := givenToURI(&sink, st, rawCall); ok {
+					argVars = given
 				} else if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
 					argVars = namedIn(rawCall, info.Text, st.Reads)
 				}
@@ -1417,6 +1425,9 @@ func htmlDecoded(st *taint.Statement) map[string]bool {
 // resolveSink resolves a raw extracted call chain to a catalog Sink by trying
 // its dotted suffixes longest-first. Returns the sink with its canonical Call.
 func (e *StructuralEngine) resolveSink(lang, rawCall string) (taint.Sink, bool) {
+	if lang == "csharp" && dapperCall.MatchString(rawCall) {
+		return e.cat.IsSink(lang, "DbConnection.Query")
+	}
 	for _, key := range suffixKeys(rawCall) {
 		if s, ok := e.cat.IsSink(lang, key); ok {
 			if receiverDisqualifies(lang, rawCall, key) || writesToConsole(lang, rawCall, s.VulnClass) {
@@ -2696,6 +2707,7 @@ var colonArgument = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
 var csharpValues = map[taint.VulnClass]map[string]bool{
 	taint.VulnSSRF:          {"requestUri": true, "requestUriString": true, "address": true},
 	taint.VulnPathTraversal: {"path": true, "physicalPath": true, "fileName": true},
+	taint.VulnSQLInjection:  {"sql": true, "commandText": true},
 }
 
 // csharpValueSlot is where the argument for a slot stands, once some are given by name:
@@ -2713,8 +2725,17 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 	return slot, !named
 }
 
-// ofExtensions is a call of an extension by its class: the client comes first.
-var ofExtensions = regexp.MustCompile(`(?:^|\.)HttpClientJsonExtensions\.`)
+// ofExtensions is a call of an extension by its class: the client or the database comes first.
+var ofExtensions = regexp.MustCompile(`(?:^|\.)(?:HttpClientJson|RelationalDatabaseFacade|RelationalQueryable)Extensions\.`)
+
+// typeNamed is a type written as an argument: typeof(Order), rowType, o.GetType().
+var typeNamed = regexp.MustCompile(`^\s*(?:typeof\s*\(.*|[\w.]*(?i:type)(?:\(\s*\))?)\s*$`)
+
+// typeFirst reports whether the first argument may be the type of the rows: Query(typeof(Order), sql).
+func typeFirst(info taint.SinkArgInfo) bool {
+	args := info.PositionalArgs
+	return len(args) > 1 && info.FirstArg != taint.FirstArgSQL && typeNamed.MatchString(args[0]) && !boundValues.MatchString(args[1])
+}
 
 // cacheNamed is a call on what is called a cache.
 var cacheNamed = regexp.MustCompile(`(?i)cache\.\w+$`)
@@ -2754,6 +2775,10 @@ var sinkValueSlot = map[string]int{
 	"http.PutAsync": 0, "http.PatchAsync": 0, "http.DeleteAsync": 0, "_http.PutAsync": 0, "_http.PatchAsync": 0, "_http.DeleteAsync": 0,
 	"DownloadData": 0, "DownloadFile": 0, "DownloadStringTaskAsync": 0, "DownloadDataTaskAsync": 0, "DownloadFileTaskAsync": 0,
 	"WebRequest.CreateHttp": 0, "HttpRequestMessage": 1,
+	// Entity Framework Core: the text, not the values it binds.
+	"ExecuteSqlRaw": 0, "ExecuteSqlRawAsync": 0, "FromSqlRaw": 0, "SqlQueryRaw": 0,
+	// And Dapper.
+	"DbConnection.Query": 0, "CommandDefinition": 0,
 	// Not a bare `open`: Python's takes the path first, Perl's third.
 	// URLs.
 	// Python

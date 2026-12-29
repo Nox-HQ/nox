@@ -249,7 +249,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			severity := findings.SeverityHigh
 			message := "Shell command built from a value that is not a constant: " + clip(cmd, 80) +
 				" is run through a shell, so shell syntax in the value runs as commands (CWE-78)"
-			if passedWhole(cmd, text[aboveStart(text, m[0]):m[0]]) {
+			if (lang != lexctx.LangCSharp || len(args) != 2) && passedWhole(cmd, text[aboveStart(text, m[0]):m[0]]) {
 				severity = findings.SeverityMedium
 				message = "Shell command passed in whole: " + clip(cmd, 80) + " is run through a shell. A command the program's user " +
 					"configured (a task runner's step) runs this way by design; if the value can come from a request, shell syntax in it " +
@@ -445,8 +445,12 @@ func listElements(a string) []string {
 }
 
 // cmdIndex is the argument that holds the command: the third of
-// ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd).
+// ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd), the second of
+// C#'s Process.Start("cmd.exe", "/c " + cmd).
 func cmdIndex(sp callSpec, lang lexctx.Lang, args []string) int {
+	if lang == lexctx.LangCSharp && len(args) == 2 {
+		return 1
+	}
 	if sp.kind != shellArgv || sp.argvArray || len(args) < 3 {
 		return 0
 	}
