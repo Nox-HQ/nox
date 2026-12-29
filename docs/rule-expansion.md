@@ -3,7 +3,6 @@
 ## Completed ✅
 - **Nox: 938 secrets rules** (target achieved!)
 - Gitleaks: 200+ secret patterns imported
-- TruffleHog: competitive coverage (~900)
 
 ## Current State
 - SEC rules: 938 (was 160)

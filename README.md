@@ -16,7 +16,7 @@
 
 If you're shipping LLM features — `chat.completions.create`, RAG ingest into a vector DB, agents with tool calls, MCP servers — nox is the static analyzer that knows how those break. Plus the boring stuff: secrets, dep CVEs, IaC, container scans.
 
-**What nox catches that other scanners don't:**
+**What nox checks in AI applications:**
 
 - **Prompt injection** at the call site (AI-PI-*, OWASP LLM01)
 - **Embedding leakage** when secrets / PII land in vector stores (AI-EMBED-*, LLM06)
@@ -31,7 +31,7 @@ If you're shipping LLM features — `chat.completions.create`, RAG ingest into a
 - **Polyglot AIBOM** — Python ingest + Go service + TS frontend produce one inventory naming every model invocation, auth env var, and endpoint
 - **Verified plugin marketplace** — extension scanners (reachability, container, dependency confusion, k8s-runtime, DAST, GRC across 13 frameworks incl. EU AI Act / ISO 42001 / NIST AI RMF) install with one command, signed end-to-end via Sigstore
 
-Built so you can keep your source local, your CI green, and your CISO answered without paying a per-seat SaaS bill or sending code to a vendor.
+Built so you can keep your source local, your CI green, and your CISO answered.
 
 > **The MCP scanner that never sees your code.** No token. No telemetry. Deterministic. Run `nox scan --offline` and the scan path makes zero outbound connections — enforced by a test, not a promise (`TestOSVDisabled_NoNetworkEgress`). Online, a scan sends the dependency list (ecosystem, package, version) to the advisory source — [NOX Intelligence](docs/intelligence.md) by default, every answer verified against OSV.dev, or OSV.dev directly with `scan.intelligence.disabled: true`. It also pulls digest-pinned base images named in Dockerfiles from their registries, and lets the go command fetch modules its cache lacks. Each of these prints a `[network]` line naming where it went and how to turn it off; [the full account](docs/intelligence.md#what-leaves-the-machine) lists every request. Source code never leaves; findings leave only if you turn contribution on.
 
@@ -167,7 +167,7 @@ Nox ships with **1562 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
-Detects hardcoded secrets, API keys, tokens, and credentials across **25+ categories** (competitive with TruffleHog):
+Detects hardcoded secrets, API keys, tokens, and credentials across **25+ categories**:
 
 | Category | Rules | Examples |
 |----------|-------|---------|
@@ -268,8 +268,8 @@ Detects personally identifiable information (PII) and sensitive data patterns in
 |------|-------------|
 | MEMSAFE-001 | Integer truncation reaching a `make()` size or a slice bound — a narrowed or sign-flipped length that wraps (CWE-190) |
 
-Deliberately much narrower than gosec's `G115`, which reports every narrowing
-conversion: measured across sixteen Go repositories, that produced 96 findings
+Deliberately narrow. Reporting every narrowing conversion does not pay:
+measured across sixteen Go repositories, that produced 96 findings
 and no real bugs. This rule reports only truncation that sizes memory, and
 suppresses masks, modulo, unsigned shifts, guarded values and length-derived
 values. Conversions whose operand type is not provable from the enclosing
