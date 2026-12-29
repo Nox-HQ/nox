@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **JavaScript: TAINT-006 knows a host that is checked against a list** ([#1604](https://github.com/Nox-HQ/nox/issues/1604)): `if (!HOSTS.has(u.hostname)) { throw … }`, also with `includes` and `indexOf`, if `u` is a `new URL(…)` and the list holds only fixed text. The list has to stand in the same file, which may only ask or copy it. One that is exported, handed over or filled doesn't count.
 - **TAINT-001 no longer reports the values in a hash that Rails binds** ([#1605](https://github.com/Nox-HQ/nox/issues/1605)): `where(id: params[:ids])`, and the same with `delete_by`, `destroy_by` and `update_all`, if every name in the hash stands in the code. `Sequel.lit`, which takes SQL as text, is reported by itself now, **so new findings can show up**.
 - **TAINT-001 judges a SQL call in Ruby by its own arguments** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)). `scope.where("a = 1").to_a` and `scope.order(Arel.sql("a DESC")).to_a` were blamed for the relation they run on, and `where(CLAUSE, id: v)` for the value that Rails binds.
+- **The taint rules follow a Ruby call that goes on in the next line** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)): `Open3` with `.capture3(v)` below it, and `q = base(1)` with `.concat(v)`, **so new findings can show up**. Each stands on the line of its call.
 
 ## [1.76.0] - 2026-12-29
 
