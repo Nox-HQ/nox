@@ -48,6 +48,8 @@ var (
 	functionName = regexp.MustCompile(`([\w$]+)\s*(?:[=:]\s*(?:async\b\s*)?(?:function\b\s*\*?\s*)?)?$`)
 	functionHead = regexp.MustCompile(`\bfunction\b\s*\*?\s*[\w$]*\s*$`)
 	returnType   = regexp.MustCompile(`\)\s*(:[\w.$|\[\]<>, \t]+)$`)
+	partMoved    = regexp.MustCompile(`(?:\.\s*([\w$]+)|[\])])\s*\.\s*(?:host|hostname|href)\s*(?:=[^=]|[-+|&?]+=)`) // s.url.host = v, s[0].host = v
+	keptBy       = regexp.MustCompile(`\.\s*(?:push|unshift|add|set)\s*$`)
 	givenTo      = regexp.MustCompile(`([\w$]+)\s*=\s*$`) // v = u
 	declaredAs   = regexp.MustCompile(`(?:,|\b(?:const|let|var))\s*$`)
 	isChoice     = regexp.MustCompile(`\?[^.?:;{}][^;{}]*$`) // ok ? f(u) : null
@@ -84,14 +86,15 @@ func addressesOf(lang lexctx.Lang, content []byte) addresses {
 }
 
 type jsAddresses struct {
-	names  literalLists // of the code, texts blanked
-	near   glance
-	blocks bracketPairs
-	ownURL bool             // URL may be something else here
-	set    map[string]bool  // names that something gives another host
-	moved  map[string]bool  // addresses that get another host in any way
-	others []bracketPair    // functions with a parameter named URL
-	movers map[string][]int // functions of the file that change the host of a parameter, and of which
+	names     literalLists // of the code, texts blanked
+	near      glance
+	blocks    bracketPairs
+	ownURL    bool             // URL may be something else here
+	set       map[string]bool  // names that something gives another host
+	moved     map[string]bool  // addresses that get another host in any way
+	others    []bracketPair    // functions with a parameter named URL
+	movers    map[string][]int // functions of the file that change the host of a parameter, and of which
+	partMoves bool             // a part of something is given another host
 }
 
 func newJSAddresses(content []byte) *jsAddresses {
@@ -119,6 +122,9 @@ func newJSAddresses(content []byte) *jsAddresses {
 	a.ownURL = a.ownURL || a.isParameter("URL") || a.isSet("URL")
 	a.ownURL = a.ownURL || len(a.others) > maxAddressNames
 	a.movers = a.functionsThatMove()
+	a.partMoves = slices.ContainsFunc(partMoved.FindAllStringSubmatch(code, -1), func(m []string) bool {
+		return m[1] != "location" // the page goes elsewhere
+	})
 	return a
 }
 
@@ -146,6 +152,9 @@ func (a *jsAddresses) hostChanged(name string) bool {
 		}
 		if k := a.blocks.around(end - len(name)); k >= 0 {
 			p := a.blocks.all[k].at
+			if a.partMoves && a.isKept(p, tail) {
+				return true
+			}
 			if a.names.text[p] == '(' {
 				which := a.movers[lastWord.FindString(strings.TrimRight(a.near.before(p), " "))]
 				if len(which) == 0 {
@@ -159,6 +168,18 @@ func (a *jsAddresses) hostChanged(name string) bool {
 		}
 	}
 	return false
+}
+
+// isKept reports whether what stands in the bracket at p, with this text behind it, goes into
+// a list or an object.
+func (a *jsAddresses) isKept(p int, tail string) bool {
+	switch a.names.text[p] {
+	case '[':
+		return !a.near.isSubscript(p)
+	case '{':
+		return tail != "" && (tail[0] == ',' || tail[0] == '}')
+	}
+	return keptBy.MatchString(a.near.before(p))
 }
 
 // functionsThatMove returns the functions of the file, by name, that give one of their
