@@ -265,9 +265,9 @@ type HostAllowlist struct {
 	// Folder is set for a check that the path Var holds stays in the folder that this
 	// variable holds (see engine/folder_check.go). It clears path traversal instead.
 	Folder string
-	// Listed is set for a check against a list (see engine/listed_host.go). It counts only
-	// for a parsed address.
-	Listed bool
+	// Parsed is set for a check of a parsed address (see engine/parsed_address.go), which
+	// says as much about the text it was parsed from.
+	Parsed bool
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.

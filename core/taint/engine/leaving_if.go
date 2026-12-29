@@ -21,7 +21,7 @@ type leavingIf struct {
 	// set is what the branch does instead of leaving, or empty.
 	set   literalSet
 	line  int // 1-based line the branch ends on
-	pos   int // where the if stands in the file, for one with braces
+	pos   int // where the if stands in the file, not known in Ruby
 	until int // 1-based last line of the block the guard stands in
 	// For allIfs: the line it begins on, its branch, whether an else
 	// follows, and the header of the block it stands in with its line.
@@ -444,7 +444,7 @@ func (b *branches) pythonIf(text, mask string, starts []int, l, indent int) (lea
 	if colon < 0 {
 		return leavingIf{}, false
 	}
-	g := leavingIf{cond: text[at+2 : colon], or: " or ", and: " and "}
+	g := leavingIf{cond: text[at+2 : colon], or: " or ", and: " and ", pos: at}
 	var ok bool
 	g.line, g.set, ok = b.indentedBranch(text, mask, starts, l, indent, colon+1)
 	if b.all && g.line > 0 {
