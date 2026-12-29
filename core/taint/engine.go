@@ -116,6 +116,8 @@ type SinkArgInfo struct {
 	// Text is the arguments as they are written, with their literals; empty if there are
 	// none, if the extractor doesn't say, or if the call may get more than them.
 	Text string
+	// FirstLiteral says that the first argument is nothing but a literal.
+	FirstLiteral bool
 	// Earlier are the calls of the same function before this one, in the same statement.
 	// Each is judged by its own arguments.
 	Earlier []SinkArgInfo

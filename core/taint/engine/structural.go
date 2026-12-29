@@ -182,6 +182,9 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 	if a.alone {
 		info.Text = a.argsRaw
 	}
+	if code, raw, ok := firstArgViews(a.argsCode, a.argsRaw); ok {
+		info.FirstLiteral = strings.TrimSpace(code) == "" && strings.TrimSpace(raw) != ""
+	}
 	for i := range a.earlier {
 		info.Earlier = append(info.Earlier, toArgInfo(&a.earlier[i]))
 	}
@@ -533,7 +536,9 @@ func (e *StructuralEngine) forwardPass(
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
 				argVars = st.Reads
-				if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
+				if fixedQuery(lang, &sink, info) {
+					argVars = nil
+				} else if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
 					argVars = namedIn(rawCall, info.Text, st.Reads)
 				}
 			}
@@ -2442,6 +2447,13 @@ func namedIn(call, text string, names []string) []string {
 		}
 	}
 	return out
+}
+
+// fixedQuery reports a query of Python whose text is a literal. The connection it runs on is
+// no part of the text, whoever chose the database (#1566). In other languages the text can
+// hang on the object: cmd.CommandText = q.
+func fixedQuery(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
+	return lang == "python" && sink.VulnClass == taint.VulnSQLInjection && info.FirstLiteral && strings.HasSuffix(sink.Call, ".execute")
 }
 
 // statementCall is one call of a statement. earlier says that another one of the same
