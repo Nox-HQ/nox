@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,7 @@ import (
 func extractPython(lines []logicalLine) []unitDraft {
 	// Literal-keyed containers become one variable per key; see keyed.go.
 	rewriteKeyedContainers(langPython, lines)
+	counts := !slices.ContainsFunc(lines, mayOwnEnumerate)
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
 	scopes := newScopeStack(module)
@@ -78,7 +80,7 @@ func extractPython(lines []logicalLine) []unitDraft {
 		}
 		// `for k, v in items:` binds each target name from the iterated value,
 		// on every iteration the body may run.
-		for _, b := range pyForBindings(ll) {
+		for _, b := range pyForBindings(ll, counts) {
 			if st, ok := recognizeStatement(langPython, b); ok {
 				st.conditional = true
 				st.fieldBinding = true
@@ -364,11 +366,34 @@ func pyConditionalHeader(trimmed string) bool {
 // pyForHeader is a for loop header: the target and the iterated expression.
 var pyForHeader = regexp.MustCompile(`^(\s*(?:async\s+)?for\s+)(.+?)\s+in\s+(.+):\s*$`)
 
+var (
+	enumerateRe  = regexp.MustCompile(`(\b(?:def|class)\s+)?\benumerate\b\s*(\(?)`)
+	importsAll   = regexp.MustCompile(`\bimport\s*\*`)
+	enumerateStr = regexp.MustCompile(`["']enumerate["']`)
+)
+
+// mayOwnEnumerate reports a line that may give the file an enumerate of its own. Python can
+// bind a name only where no bracket follows it, or behind def and class.
+func mayOwnEnumerate(ll logicalLine) bool {
+	return importsAll.MatchString(ll.code) || enumerateStr.MatchString(ll.raw) ||
+		slices.ContainsFunc(enumerateRe.FindAllStringSubmatch(ll.code, -1), func(m []string) bool { return m[1] != "" || m[2] == "" })
+}
+
+// countsFirst reports `n, x` in `enumerate(…)`, where the first name alone holds the number.
+func countsFirst(targets, expr string) bool {
+	if strings.HasPrefix(targets, "(") && matchParen(targets, 0) == len(targets)-1 {
+		targets = targets[1 : len(targets)-1]
+	}
+	first, _, several := strings.Cut(targets, ",")
+	return several && isSimpleIdent(strings.TrimSpace(first)) && strings.HasPrefix(expr, "enumerate(") && matchParen(expr, len("enumerate")) == len(expr)-1
+}
+
 // pyForBindings returns one assignment per target name of a `for` header,
 // each from the iterated expression: `for k, v in d.items():` binds k and v
 // from d.items(). The lines keep the header's offsets so a call in the
-// expression is read where it was written.
-func pyForBindings(ll logicalLine) []logicalLine {
+// expression is read where it was written. The number that enumerate counts with, if counts
+// says that it is Python's own, gets none: it keeps what the name held before (#1521).
+func pyForBindings(ll logicalLine, counts bool) []logicalLine {
 	m := pyForHeader.FindStringSubmatchIndex(ll.code)
 	if m == nil {
 		return nil
@@ -380,7 +405,10 @@ func pyForBindings(ll logicalLine) []logicalLine {
 		exprRaw = ll.raw[m[6]:m[7]]
 	}
 	var out []logicalLine
-	for _, t := range strings.Split(targets, ",") {
+	for i, t := range strings.Split(targets, ",") {
+		if i == 0 && counts && countsFirst(strings.TrimSpace(ll.code[m[4]:m[5]]), strings.TrimSpace(exprCode)) {
+			continue
+		}
 		name := strings.Trim(strings.TrimSpace(t), "()[]* ")
 		if !isSimpleIdent(name) {
 			continue
