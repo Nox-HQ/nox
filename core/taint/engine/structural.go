@@ -531,8 +531,11 @@ func (e *StructuralEngine) forwardPass(
 			}
 
 			argVars := info.TaintedArgVars
-			if len(argVars) == 0 && !call.earlier { // an earlier call without a name in it is harmless
-				argVars = namedIn(rawCall, info.Text, st.Reads)
+			if len(argVars) == 0 {
+				argVars = st.Reads
+				if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
+					argVars = namedIn(rawCall, info.Text, st.Reads)
+				}
 			}
 			if slotted {
 				// The finding names what reached the dangerous argument, not
@@ -2416,8 +2419,8 @@ var jsArrowHeadRe = regexp.MustCompile(`^(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>`)
 
 // namedIn are the names that a call can have to do with, for one that hands over no variable
 // as far as nox can tell: those in its receiver, or anywhere in its arguments, also within a
-// text. What else the statement reads doesn't matter to it (#1582). A call that
-// may get more than its arguments, popen("sh").write(v), can have to do with all of them.
+// text. What else the statement reads doesn't matter to it (#1582). A call that something is
+// chained to, pool("a").query(v), can have to do with all of them.
 func namedIn(call, text string, names []string) []string {
 	if strings.TrimSpace(text) == "" {
 		return names // nothing is known, or the receiver holds it all

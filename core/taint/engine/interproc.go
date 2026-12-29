@@ -725,7 +725,7 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		var found *taintInfo
 		if src, ok := e.resolveSource(lang, st); ok {
 			cleared := map[taint.VulnClass]bool{}
-			if e.onlyWrapped(lang, st.Returned) {
+			if e.onlyWrapped(lang, st.Returned, st.Returns) {
 				maps.Copy(cleared, e.bindingCleared(lang, st.Returned))
 			}
 			found = &taintInfo{src: src, srcLine: st.Line, cleared: cleared}
@@ -759,8 +759,8 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 
 // onlyWrapped reports an expression that is one source with nothing but calls of one argument
 // around it: str(int(request.args["a"])). Whatever stands beside a source could be raw, so a
-// return with more in it counts as raw.
-func (e *StructuralEngine) onlyWrapped(lang, code string) bool {
+// return with more in it counts as raw, and so does x.format(int(request.args["a"])).
+func (e *StructuralEngine) onlyWrapped(lang, code string, reads []string) bool {
 	for {
 		code = strings.TrimSpace(code)
 		at := 0
@@ -783,6 +783,9 @@ func (e *StructuralEngine) onlyWrapped(lang, code string) bool {
 		}
 		if _, ok := e.sourceForChain(lang, code[:at]); ok {
 			return true
+		}
+		if root, _, ok := strings.Cut(code[:at], "."); ok && slices.Contains(reads, root) {
+			return false
 		}
 		if len(splitTopLevelArgs(args)) != 1 {
 			return false

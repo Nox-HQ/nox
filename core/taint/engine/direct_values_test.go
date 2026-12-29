@@ -11,7 +11,7 @@ import (
 // its parameter's name (#1584).
 func TestValuesRightInTheCall(t *testing.T) {
 	const (
-		python = "import os, requests, shlex\nfrom flask import request\n\ndef q(n=1):\n    return 'a ' + request.args['c']\n\ndef fixed():\n    return 'a'\n\ndef number():\n    return int(request.args['c'])\n\ndef both():\n    return str(int(request.args['c'])) + request.args['d']\n\ndef either(x):\n    if x:\n        return int(request.args['c'])\n    return request.args['d']\n\ndef mixed():\n    x = request.args['d']\n    return str(int(request.args['c'])) + x\n\ndef beside(p):\n    return str(int(request.args['c'])) + p\n\ndef start(p):\n    open(p)\n\ndef h(cursor, db, session, rows):\n    v = request.args['c']\n    "
+		python = "import os, requests, shlex\nfrom flask import request\n\ndef q(n=1):\n    return 'a ' + request.args['c']\n\ndef fixed():\n    return 'a'\n\ndef number():\n    return int(request.args['c'])\n\ndef both():\n    return str(int(request.args['c'])) + request.args['d']\n\ndef either(x):\n    if x:\n        return int(request.args['c'])\n    return request.args['d']\n\ndef mixed():\n    x = request.args['d']\n    return str(int(request.args['c'])) + x\n\ndef beside(p):\n    return str(int(request.args['c'])) + p\n\ndef onto():\n    x = request.args['d']\n    return x.format(int(request.args['c']))\n\ndef start(p):\n    open(p)\n\ndef h(cursor, db, session, rows):\n    v = request.args['c']\n    "
 		php    = "<?php\nfunction q() {\n  return 'a ' . $_GET['c'];\n}\nfunction h($db) {\n  "
 		ruby   = "def q\n  return 'a ' + params[:c]\nend\n\ndef h\n  "
 		java   = "class A {\n  String q(HttpServletRequest request) { return \"a \" + request.getParameter(\"c\"); }\n  void a(HttpServletRequest request, Statement st) throws Exception {\n    "
@@ -35,6 +35,7 @@ func TestValuesRightInTheCall(t *testing.T) {
 		{lexctx.LangPython, python, "cursor.execute(mixed())", "\n", "TAINT-001", true},
 		{lexctx.LangPython, python, "x = beside(request.args['d'])\n    cursor.execute(x)", "\n", "TAINT-001", true},
 		{lexctx.LangPython, python, "x = beside(v)\n    cursor.execute(x)", "\n", "TAINT-001", true},
+		{lexctx.LangPython, python, "cursor.execute(onto())", "\n", "TAINT-001", true},
 		{lexctx.LangPython, python, "cursor.execute(either(1))", "\n", "TAINT-001", true},
 		{lexctx.LangPython, python, "x = either(1)\n    cursor.execute(x)", "\n", "TAINT-001", true},
 		{lexctx.LangPython, python, "cursor.execute('a' + number() + q())", "\n", "TAINT-001", true},
