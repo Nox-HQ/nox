@@ -28,6 +28,7 @@ func TestPythonInlineOptionSpreads(t *testing.T) {
 		{"{**base, **{'shell': False, 'cwd': workdir}}", "True", false},
 		{"{**{'shell': False}, **base}", "True", true},
 		{"dict(base, **{'env': {'shell': False}})", "True", true},
+		{"dict({'shell': True} | {'shell': False})", "True", false},
 	} {
 		for _, named := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/assigned=%t", c.expr, named), func(t *testing.T) {

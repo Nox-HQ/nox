@@ -135,8 +135,8 @@ func (o options) pyDict(text string) (on, set bool) {
 		literal := text[start] == '{'
 		switch entry.kind {
 		case pyCopyBase:
-			if !literal && !dictCall {
-				continue
+			if !literal && !dictCall || !paired {
+				continue // a | b and the like: its value is unknown
 			}
 		case pyLiteralSpread:
 			if !literal || !paired {
