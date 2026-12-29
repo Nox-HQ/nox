@@ -264,7 +264,7 @@ var jsPromisify = regexp.MustCompile(`(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=
 // The clause is either a destructuring pattern (`{ exec, spawn: run }`), a
 // namespace form (`* as cp`), or a single name bound to the module itself.
 func addJSBinding(out map[string]string, clause, module string) {
-	clause = strings.TrimSpace(clause)
+	clause, module = strings.TrimSpace(clause), strings.TrimPrefix(module, "node:") // node:fs is fs
 	switch {
 	case strings.HasPrefix(clause, "{"):
 		inner := strings.Trim(clause, "{}")
