@@ -10,14 +10,13 @@ We take the security of Nox seriously. If you discover a security vulnerability,
 
 1. Go to [Security Advisories](https://github.com/nox-hq/nox/security/advisories/new)
 2. Click "Report a vulnerability"
-3. Provide a detailed description of the vulnerability
+3. Fill in the form, with:
+   - Description of the vulnerability
+   - Steps to reproduce
+   - Potential impact
+   - Suggested fix (if any)
 
-Alternatively, email security@nox-hq.dev with:
-
-- Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (if any)
+The report is private: only you and the maintainers can read it.
 
 ### What to Expect
 
