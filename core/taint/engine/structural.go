@@ -175,6 +175,8 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 		PositionalVars:        copyPositional(a.positionalVars),
 		PositionalArgs:        append([]string(nil), a.positionalArgs...),
 		ArgTexts:              a.argTexts,
+		FixedServer:           a.fixedServer,
+		FixedServerNames:      a.fixedServerNames,
 		KeywordVars:           copyKeywordVars(a.keywordVars),
 		KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 		PromptRoles:           copyRoles(a.promptRoles),
@@ -473,6 +475,9 @@ func (e *StructuralEngine) forwardPass(
 			if info.FirstArgTainted && strings.HasPrefix(sink.Call, "subprocess.") && getsArgv(info, summaries) {
 				info.FirstArgTainted = false // a list, as if it stood in the call
 			}
+			if sink.VulnClass == taint.VulnSSRF && slices.Contains(info.FixedServer, 0) {
+				info.FirstArgTainted = false // for the clients whose first argument is the address
+			}
 
 			// An HTTP client call is server-side request forgery when the URL
 			// is tainted. Any argument used to count, so `requests.get(url,
@@ -510,7 +515,7 @@ func (e *StructuralEngine) forwardPass(
 					info.FirstArgTainted = true
 				}
 			}
-			if slotted && !slotTaintedInState(info, valueSlots, tainted, inline) {
+			if inFixedServer(&sink, info, valueSlots, slotted) || slotted && !slotTaintedInState(info, valueSlots, tainted, inline) {
 				continue
 			}
 
@@ -1763,6 +1768,9 @@ func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.Sin
 		}
 		info.PositionalArgs = append(slices.Clone(info.PositionalArgs), value)
 		info.PositionalVars = append(slices.Clone(info.PositionalVars), info.KeywordVars[name])
+		if slices.Contains(info.FixedServerNames, name) {
+			info.FixedServer = append(slices.Clone(info.FixedServer), slot)
+		}
 		info.ArgCount++
 		if slot == 0 {
 			info.FirstArgTainted = len(info.KeywordVars[name]) > 0

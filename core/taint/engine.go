@@ -119,6 +119,10 @@ type SinkArgInfo struct {
 	// Text is the arguments as they are written, with their literals; empty if there are
 	// none, if the extractor doesn't say, or if the call may get more than them.
 	Text string
+	// FixedServer lists the positional arguments that are an address with the server written
+	// in the code, and FixedServerNames those given by name.
+	FixedServer      []int
+	FixedServerNames []string
 	// FirstLiteral says that the first argument is nothing but a literal.
 	FirstLiteral bool
 	// Earlier are the calls of the same function before this one, in the same statement.

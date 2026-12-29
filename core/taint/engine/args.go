@@ -49,7 +49,19 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	}
 
 	seen := map[string]struct{}{}
+	next := len(c.codeArgs) - len(strings.TrimLeft(c.codeArgs, " \t\r\n")) // where the next argument starts
+	fixedServer := func(idx, from, to int) bool {
+		if idx == 0 {
+			from = 0 // a text at the very beginning is blank
+		}
+		if idx == len(codeParts)-1 {
+			to = len(c.codeArgs)
+		}
+		return len(c.codeArgs) == len(c.rawArgs) && goesToFixedServer(lang, c.codeArgs[from:to], c.rawArgs[from:to])
+	}
 	for idx, p := range codeParts {
+		from, to := next, next+len(p)
+		next = to + 1
 		if strings.TrimSpace(p) == "" {
 			// A string literal is blank in the code view. It still occupies
 			// its position: skipping it shifted every later slot down by one,
@@ -95,8 +107,14 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 			}
 			info.keywordArgs[name] = value
 			info.keywordVars[name] = freeIdentifiers(lang, value)
+			if fixedServer(-1, to-len(value), to) {
+				info.fixedServerNames = append(info.fixedServerNames, name)
+			}
 		}
 		if !isKeywordArg(p) {
+			if fixedServer(idx, from, to) {
+				info.fixedServer = append(info.fixedServer, len(info.positionalVars))
+			}
 			info.positionalVars = append(info.positionalVars, append([]string(nil), slotVars...))
 			// Record the slot's code text (literals already blanked) so the engine
 			// can detect a source used directly as this argument — sink(source()).
