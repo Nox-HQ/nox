@@ -421,7 +421,12 @@ func (a *jsAddresses) typedSet(at, end int) int {
 			inner++
 		case '>':
 			inner--
-		case ',', ';', ')', ']', '}', '\n':
+		case '\n': // the type may go on in the next line
+			last, next := code[a.near.last[i]-1], a.near.behind(i)
+			if inner <= 0 && strings.IndexByte("|&", last) < 0 && (next == "" || strings.IndexByte("|&=", next[0]) < 0) {
+				return -1
+			}
+		case ',', ';', ')', ']', '}':
 			if code[i] != ',' || inner <= 0 { // else it is Map<A, B>
 				return -1
 			}
