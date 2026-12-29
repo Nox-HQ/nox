@@ -318,7 +318,38 @@ func csharpReceiverBindings(content []byte) map[string]string {
 			}
 		}
 	}
+	for _, re := range []*regexp.Regexp{dbConnectionType, dbConnectionMade, dbConnectionName} {
+		if re == dbConnectionName && !usesDapper.Match(content) {
+			continue
+		}
+		for _, m := range re.FindAllSubmatch(content, -1) {
+			out[string(m[1])] = "DbConnection"
+		}
+	}
 	return out
+}
+
+// dbConnections ends the type of a database connection: IDbConnection, NpgsqlConnection.
+const dbConnections = `(?i:db|sql|sqlite|oracle|odbc|oledb|firebird|fb)Connection`
+
+// Dapper adds Query and Execute, with many endings, to a database connection. Those names
+// are common, so the receiver has to be one: by its type, by what made it, or, in a file
+// that uses Dapper, by its name.
+var (
+	dapperCall       = regexp.MustCompile(`(?:^|\.)(?:Get)?DbConnection\.(?:Query|Execute)\w*$`)
+	usesDapper       = regexp.MustCompile(`(?m)^\s*(?:global\s+)?using\s+Dapper\s*;`)
+	dbConnectionType = regexp.MustCompile(dbConnections + `\??\s+([A-Za-z_]\w*)\s*[,)=;{]`)
+	dbConnectionMade = regexp.MustCompile(`([A-Za-z_]\w*)\s*=\s*new\s+[\w.]*` + dbConnections + `\s*\(`)
+	dbConnectionName = regexp.MustCompile(`\b((?i:\w*connection|\w*conn|_?db))\s*\.\s*(?:Query|Execute)`)
+)
+
+// csharpConnections are the parameters of a header that are database connections.
+func csharpConnections(header string) map[string]bool {
+	names := map[string]bool{}
+	for _, m := range dbConnectionType.FindAllStringSubmatch(header, -1) {
+		names[m[1]] = true
+	}
+	return names
 }
 
 // JavaScript receiver bindings, from what made the value. The catalog names

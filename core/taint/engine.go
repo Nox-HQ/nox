@@ -207,6 +207,8 @@ type Unit struct {
 	// unit and for functions with no parameters. The intraprocedural engine
 	// ignores it.
 	Params []string
+	// Connections are the parameters declared as a database connection (C#).
+	Connections map[string]bool
 	// Guards are the branch conditions of this function (`if !strings.HasPrefix(p,
 	// base)`), kept apart from Stmts because a condition is evidence of a CHECK,
 	// not a data flow: nothing is assigned or sunk by it. The StructuralEngine

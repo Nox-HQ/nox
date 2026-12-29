@@ -45,7 +45,9 @@ type unitDraft struct {
 	headerLine int
 	// boundTypes are the types of C# parameters without their attributes.
 	boundTypes map[string]string
-	stmts      []stmtDraft
+	// connections: see taint.Unit.Connections.
+	connections map[string]bool
+	stmts       []stmtDraft
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
 	guards []stmtDraft

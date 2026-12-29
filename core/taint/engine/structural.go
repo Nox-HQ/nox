@@ -88,13 +88,14 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			})
 		}
 		units = append(units, taint.Unit{
-			FilePath: filePath,
-			FuncName: d.funcName,
-			Line:     d.headerLine,
-			Language: lang.String(),
-			Stmts:    stmts,
-			Params:   append([]string(nil), d.params...),
-			Guards:   guards,
+			FilePath:    filePath,
+			FuncName:    d.funcName,
+			Line:        d.headerLine,
+			Language:    lang.String(),
+			Stmts:       stmts,
+			Params:      append([]string(nil), d.params...),
+			Connections: d.connections,
+			Guards:      guards,
 		})
 	}
 	attachHostAllowlists(units, hostAllowlistsFor(lang, content))
@@ -490,6 +491,9 @@ func (e *StructuralEngine) forwardPass(
 				// Where the value stands by its name, and where it would without one.
 				valueSlot, slotted = csharpValueSlot(sink.VulnClass, info, valueSlot)
 				valueSlots = append(valueSlots, valueSlot)
+				if sink.Call == "DbConnection.Query" && typeFirst(info) {
+					valueSlots = append(valueSlots, 1) // as well: the first may be a text called sqlByType
+				}
 			}
 			// The value slot passed by name (`requests.post(url=…)`) is judged
 			// on that argument alone. With every argument a keyword there is no
@@ -1412,6 +1416,9 @@ func htmlDecoded(st *taint.Statement) map[string]bool {
 // resolveSink resolves a raw extracted call chain to a catalog Sink by trying
 // its dotted suffixes longest-first. Returns the sink with its canonical Call.
 func (e *StructuralEngine) resolveSink(lang, rawCall string) (taint.Sink, bool) {
+	if lang == "csharp" && dapperCall.MatchString(rawCall) {
+		return e.cat.IsSink(lang, "DbConnection.Query")
+	}
 	for _, key := range suffixKeys(rawCall) {
 		if s, ok := e.cat.IsSink(lang, key); ok {
 			if receiverDisqualifies(lang, rawCall, key) || writesToConsole(lang, rawCall, s.VulnClass) {
@@ -2688,7 +2695,7 @@ var colonArgument = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
 var csharpValues = map[taint.VulnClass]map[string]bool{
 	taint.VulnSSRF:          {"requestUri": true, "requestUriString": true, "address": true},
 	taint.VulnPathTraversal: {"path": true, "physicalPath": true, "fileName": true},
-	taint.VulnSQLInjection:  {"sql": true},
+	taint.VulnSQLInjection:  {"sql": true, "commandText": true},
 }
 
 // csharpValueSlot is where the argument for a slot stands, once some are given by name:
@@ -2708,6 +2715,14 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 
 // ofExtensions is a call of an extension by its class: the client or the database comes first.
 var ofExtensions = regexp.MustCompile(`(?:^|\.)(?:HttpClientJson|RelationalDatabaseFacade|RelationalQueryable)Extensions\.`)
+
+// typeNamed is a type written as an argument: typeof(Order), rowType, o.GetType().
+var typeNamed = regexp.MustCompile(`^\s*(?:typeof\s*\(.*|[\w.]*(?i:type)(?:\(\s*\))?)\s*$`)
+
+// typeFirst reports whether the first argument may be the type of the rows: Query(typeof(Order), sql).
+func typeFirst(info taint.SinkArgInfo) bool {
+	return len(info.PositionalArgs) > 0 && typeNamed.MatchString(info.PositionalArgs[0])
+}
 
 // cacheNamed is a call on what is called a cache.
 var cacheNamed = regexp.MustCompile(`(?i)cache\.\w+$`)
@@ -2749,6 +2764,8 @@ var sinkValueSlot = map[string]int{
 	"WebRequest.CreateHttp": 0, "HttpRequestMessage": 1,
 	// Entity Framework Core: the text, not the values it binds.
 	"ExecuteSqlRaw": 0, "ExecuteSqlRawAsync": 0, "FromSqlRaw": 0, "SqlQueryRaw": 0,
+	// And Dapper.
+	"DbConnection.Query": 0, "CommandDefinition": 0,
 	// Not a bare `open`: Python's takes the path first, Perl's third.
 	// URLs.
 	// Python
