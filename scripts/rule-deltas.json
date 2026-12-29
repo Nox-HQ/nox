@@ -31,5 +31,12 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": []
+  "entries": [
+    {
+      "rule": "CMDI-001",
+      "pr": 1618,
+      "classification": "refined-away",
+      "reason": "#1618: opts[shell] sets a different property when the only binding is a const holding a plain string such as windowsHide. Unknown or reassigned keys still count. #1616 also reads parenthesized options such as ({shell: false}) as objects, so the literal false keeps the shell off."
+    }
+  ]
 }

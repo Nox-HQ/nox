@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CMDI-001 follows shell options through parentheses and Python `dict` copies** ([#1616](https://github.com/Nox-HQ/nox/issues/1616)). `spawn(cmd, [], (opts))`, `subprocess.run(cmd, **(opts))` and `dict(base, cwd=workdir)` now carry the shell setting, **so new findings can show up**.
+- **CMDI-001 knows when a JavaScript computed key names another option** ([#1618](https://github.com/Nox-HQ/nox/issues/1618)). With `const shell = "windowsHide"`, `opts[shell] = true` sets `windowsHide`. If the key might still be `shell`, the finding stays.
 - **JavaScript: TAINT-006 knows a host that is checked against a list** ([#1604](https://github.com/Nox-HQ/nox/issues/1604)): `if (!HOSTS.has(u.hostname)) { throw … }`, also with `includes` and `indexOf`, if the list holds only fixed text and `u` is a `const` or `let` that is never given anything but a `new URL(…)`. The list has to stand in the same file, which may only ask or copy it. One that is exported, handed over or filled doesn't count.
 - **TAINT-001 no longer reports the values in a hash that Rails binds** ([#1605](https://github.com/Nox-HQ/nox/issues/1605)): `where(id: params[:ids])`, and the same with `delete_by`, `destroy_by` and `update_all`, if every name in the hash stands in the code. `Sequel.lit`, which takes SQL as text, is reported by itself now, **so new findings can show up**.
 - **TAINT-001 judges a SQL call in Ruby by its own arguments** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)). `scope.where("a = 1").to_a` and `scope.order(Arel.sql("a DESC")).to_a` were blamed for the relation they run on, and `where(CLAUSE, id: v)` for the value that Rails binds.

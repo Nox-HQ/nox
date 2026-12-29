@@ -8,6 +8,56 @@ import (
 	"github.com/nox-hq/nox/internal/testenv"
 )
 
+func TestWrappedShellOptions(t *testing.T) {
+	const (
+		jsCall = "spawn(cmd, [], "
+		pyCall = "    subprocess.run(cmd, **"
+		pyFunc = "import subprocess\n\ndef run(cmd, workdir, unknown):\n"
+		pyBase = "    base = {'shell': True}\n"
+	)
+	for name, c := range map[string]struct {
+		lang lexctx.Lang
+		src  string
+		want bool
+	}{
+		"JS name in parentheses":            {lexctx.LangJavaScript, "const opts = {shell: true};\nfunction run(cmd) {\n  " + jsCall + "(opts));\n}\n", true},
+		"JS double quotes and comments":     {lexctx.LangJavaScript, "const opts = {\"shell\": true};\n" + jsCall + "((/* options */ opts)));", true},
+		"JS spread in the call":             {lexctx.LangJavaScript, "const opts = {'shell': true};\n" + jsCall + "{ ...(opts) });", true},
+		"JS spread in a variable":           {lexctx.LangJavaScript, "const base = {shell: true};\nconst opts = {...(base)};\n" + jsCall + "opts);", true},
+		"JS wrapped object off":             {lexctx.LangJavaScript, jsCall + "({shell: false}));", false},
+		"JS wrapped false value":            {lexctx.LangJavaScript, jsCall + "({shell: (false)}));", false},
+		"JS wrapped computed override":      {lexctx.LangJavaScript, jsCall + `({shell: false, ["shell"]: true}));`, true},
+		"JS wrapped literal spread":         {lexctx.LangJavaScript, jsCall + "({...{shell: true}}));", true},
+		"JS wrapped name off":               {lexctx.LangJavaScript, "const opts = {shell: false};\n" + jsCall + "(opts));", false},
+		"JS wrapped name unset":             {lexctx.LangJavaScript, "const opts = {cwd: dir};\n" + jsCall + "(opts));", false},
+		"JS wrapped name unknown":           {lexctx.LangJavaScript, "function run(cmd, opts) { " + jsCall + "(opts)); }", false},
+		"JS wrapped spread explicitly off":  {lexctx.LangJavaScript, "const opts = {shell: true};\n" + jsCall + "({...(opts), 'shell': false}));", false},
+		"Python name in parentheses":        {lexctx.LangPython, pyFunc + "    opts = {\"shell\": True}\n" + pyCall + "(opts))\n", true},
+		"Python dict copy in a variable":    {lexctx.LangPython, pyFunc + pyBase + "    opts = dict(base, cwd=workdir)\n" + pyCall + "opts)\n", true},
+		"Python dict copy in the call":      {lexctx.LangPython, pyFunc + pyBase + pyCall + "dict((base), cwd=workdir))\n", true},
+		"Python wrapped dict spread":        {lexctx.LangPython, pyFunc + pyBase + pyCall + "({**((base)), 'cwd': workdir}))\n", true},
+		"Python nested dict copy":           {lexctx.LangPython, pyFunc + "    opts = dict(dict({\"shell\": True}), cwd=workdir)\n" + pyCall + "opts)\n", true},
+		"Python wrapped name off":           {lexctx.LangPython, pyFunc + "    opts = {'shell': False}\n" + pyCall + "(opts))\n", false},
+		"Python copied name off":            {lexctx.LangPython, pyFunc + "    base = {'shell': False}\n    opts = dict(base, cwd=workdir)\n" + pyCall + "opts)\n", false},
+		"Python copied name unset":          {lexctx.LangPython, pyFunc + "    base = {'cwd': workdir}\n" + pyCall + "dict(base))\n", false},
+		"Python copied name unknown":        {lexctx.LangPython, pyFunc + "    opts = dict(unknown, cwd=workdir)\n" + pyCall + "(opts))\n", false},
+		"Python wrapped factory unknown":    {lexctx.LangPython, pyFunc + pyCall + "(make_options(shell=True)))\n", false},
+		"Python copy explicitly off":        {lexctx.LangPython, pyFunc + pyBase + "    opts = dict(base, shell=False)\n" + pyCall + "opts)\n", false},
+		"Python inline copy explicitly off": {lexctx.LangPython, pyFunc + pyBase + pyCall + "dict(base, shell=False))\n", false},
+		"Python nested unrelated dict":      {lexctx.LangPython, pyFunc + pyCall + "dict(env={'shell': True}))\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := "a.js"
+			if c.lang == lexctx.LangPython {
+				file = "a.py"
+			}
+			if got := len(ScanFile(file, c.lang, []byte(c.src))) > 0; got != c.want {
+				t.Errorf("CMDI-001 reported = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // The ways to switch the shell on (#1423).
 func TestShellSwitchedOn(t *testing.T) {
 	for name, c := range map[string]struct {

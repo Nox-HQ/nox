@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint/engine"
+	"github.com/nox-hq/nox/core/treesitter"
 )
 
 // Options that a file keeps in a variable (#1554):
@@ -70,9 +71,18 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 		binds   = make([]int32, len(nodes)) // the scope it declares its names in, -1 for none
 		target  = make([]int32, len(nodes)) // the child that is set, or the key
 		objects = map[int32]*optionValue{}  // by the node that holds the entries
+		copies  = map[int32]bool{}          // dict argument lists awaiting their first argument
 		known   = map[scoped]bool{}         // the variables found
 		values  []*optionValue
 	)
+	var keyFrom, keyTo uint32
+	if !python && strings.Contains(text, "[") {
+		keyFrom, keyTo = fixedNonShellKey(nodes, text)
+	}
+	objectKind := func(i int32) bool {
+		k := nodes[i].Kind
+		return k == "object" || k == "dictionary" || python && k == "call" && pyDictCall(str(i))
+	}
 	declare := func(name string, in int32) {
 		if v := (scoped{in, name}); !known[v] {
 			known[v] = true
@@ -127,27 +137,38 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 			binds[i] = binds[p]
 		}
 		object := objects[p]
+		if copies[p] {
+			delete(copies, p)
+			base := optionHolder(nodes, i)
+			if nodes[base].Kind == "identifier" {
+				object.spreads = append(object.spreads, optionName{str(base), nodes[base].Start})
+			} else if objectKind(base) {
+				objects[base] = object
+			}
+		}
 		switch n.Kind {
 		case "identifier", "shorthand_property_identifier_pattern":
 			if binds[i] >= 0 {
 				declare(str(i), binds[i])
 			}
-			if parent == "spread_element" || parent == "dictionary_splat" {
-				if object = objects[nodes[p].Parent]; object != nil {
-					object.spreads = append(object.spreads, optionName{str(i), n.Start})
-				}
-			}
 		case "shorthand_property_identifier":
 			if object != nil && str(i) == "shell" {
 				object.on, object.set, object.spreads = true, true, nil
 			}
-		case "spread_element":
-			if object != nil && object.set {
-				object.on = true // it may turn the shell on, as in options written in the call
+		case "spread_element", "dictionary_splat":
+			if object != nil {
+				if n.Kind == "spread_element" && object.set {
+					object.on = true // it may turn the shell on, as in options written in the call
+				}
+				base := optionHolder(nodes, optionChild(nodes, i))
+				if nodes[base].Kind == "identifier" {
+					object.spreads = append(object.spreads, optionName{str(base), nodes[base].Start})
+				}
 			}
 		case "argument_list":
 			if d := objects[p]; d != nil { // dict(shell=True)
 				objects[i] = d
+				copies[i] = true
 			}
 		}
 		if n.Field != "value" && n.Field != "right" {
@@ -166,26 +187,93 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 		if !optionSets[parent] || target[p] == 0 {
 			continue
 		}
-		set, holder := target[p], i
-		for optionWraps[nodes[holder].Kind] && int(holder)+1 < len(nodes) { // { … } as const
-			holder++
-			for int(holder)+1 < len(nodes) && !nodes[holder].Named {
-				holder++
-			}
-		}
+		set, holder := target[p], optionHolder(nodes, i)
 		switch kind := nodes[set].Kind; {
 		case kind == "identifier" || kind == "shorthand_property_identifier_pattern":
-			if k := nodes[holder].Kind; k == "object" || k == "dictionary" || python && k == "call" && strings.HasPrefix(str(holder), "dict(") {
+			if objectKind(holder) {
 				objects[holder] = value(set)
 			}
 		case strings.HasPrefix(kind, "subscript") || kind == "member_expression": // an entry
-			if rest := strings.Trim(text[nodes[set+1].End:nodes[set].End], `[]'". `); !off && rest == "shell" && nodes[set+1].Kind == "identifier" {
+			rest := text[nodes[set+1].End:nodes[set].End]
+			if kind == "subscript_expression" && strings.Trim(rest, "[] ") == "shell" && keyFrom <= nodes[set].Start && nodes[set].End <= keyTo {
+				continue
+			}
+			if !off && strings.Trim(rest, `[]'". `) == "shell" && nodes[set+1].Kind == "identifier" {
 				value(set + 1).on = true
 			}
 		}
 	}
 	vars.link(values)
 	return vars
+}
+
+// optionChild returns the first named child, or the node itself if it has none.
+func optionChild(nodes []treesitter.Node, i int32) int32 {
+	for child := i + 1; int(child) < len(nodes) && nodes[child].Parent == i; child++ {
+		if nodes[child].Named && !nodes[child].Extra {
+			return child
+		}
+	}
+	return i
+}
+
+func optionHolder(nodes []treesitter.Node, i int32) int32 {
+	for optionWraps[nodes[i].Kind] {
+		child := optionChild(nodes, i)
+		if child == i {
+			break
+		}
+		i = child
+	}
+	return i
+}
+
+// fixedNonShellKey proves only a single, plain const shell binding. Other uses of
+// the name may shadow or write it, and dynamic scope may give it another meaning.
+func fixedNonShellKey(nodes []treesitter.Node, text string) (from, to uint32) {
+	for i := 1; i < len(nodes); i++ {
+		n := nodes[i]
+		switch n.Kind {
+		case "with_statement":
+			return 0, 0
+		case "identifier", "shorthand_property_identifier_pattern", "shorthand_property_identifier", "type_identifier":
+			name := text[n.Start:n.End]
+			if name == "eval" || strings.Contains(name, `\`) {
+				return 0, 0
+			}
+			if name != "shell" {
+				continue
+			}
+			p := nodes[n.Parent]
+			if p.Kind == "subscript_expression" && n.Field == "index" {
+				continue
+			}
+			if to != 0 || p.Kind != "variable_declarator" || n.Field != "name" {
+				return 0, 0
+			}
+			d := p.Parent
+			if nodes[d].Kind != "lexical_declaration" || nodes[d+1].Kind != "const" {
+				return 0, 0
+			}
+			block := nodes[nodes[d].Parent]
+			if block.Kind != "program" && block.Kind != "statement_block" {
+				return 0, 0
+			}
+			for j := i + 1; j < len(nodes) && nodes[j].Start < p.End; j++ {
+				v := nodes[j]
+				if v.Parent == n.Parent && v.Field == "value" && v.Kind == "string" && v.End-v.Start >= 2 {
+					key := text[v.Start+1 : v.End-1]
+					if key != "shell" && !strings.Contains(key, `\`) {
+						from, to = v.End, block.End
+					}
+				}
+			}
+			if to == 0 {
+				return 0, 0
+			}
+		}
+	}
+	return from, to
 }
 
 // link finds the variable of each value, and hands on what spreads into another.

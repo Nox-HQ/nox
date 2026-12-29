@@ -88,6 +88,42 @@ func TestOptionsInAVariable(t *testing.T) {
 	}
 }
 
+func TestComputedShellKey(t *testing.T) {
+	const (
+		call = "const opts = {}; opts[shell] = true; spawn(cmd, [], opts);"
+		key  = `const shell = "windowsHide"; `
+	)
+	for name, c := range map[string]struct {
+		src  string
+		want bool
+	}{
+		"outer constant":        {key + "function run(cmd) { " + call + " }", false},
+		"spaced index":          {key + strings.Replace(call, "[shell]", "[ shell ]", 1), false},
+		"local constant":        {"function run(cmd) { const shell = 'windowsHide'; " + call + " }", false},
+		"literal non-shell":     {`const opts = {}; opts["windowsHide"] = true; spawn(cmd, [], opts);`, false},
+		"constant shell":        {`const shell = "shell"; ` + call, true},
+		"literal shell":         {`const opts = {}; opts['shell'] = true; spawn(cmd, [], opts);`, true},
+		"literal with constant": {key + `const opts = {}; opts["shell"] = true; spawn(cmd, [], opts);`, true},
+		"dot shell":             {`const opts = {}; opts.shell = true; spawn(cmd, [], opts);`, true},
+		"reassigned":            {`let shell = "windowsHide"; if (flag) shell = "shell"; ` + call, true},
+		"parameter":             {key + "function run(cmd, shell) { " + call + " }", true},
+		"unknown":               {`const shell = getOption(); ` + call, true},
+		"outside block":         {"{ " + key + " } " + call, true},
+		"shadowed in block":     {key + `{ const {shell} = config; ` + call + " }", true},
+		"escaped shell":         {`const shell = "sh\x65ll"; ` + call, true},
+		"escaped parameter":     {key + `function run(cmd, sh\u0065ll) { ` + call + " }", true},
+		"dynamic scope":         {key + "with (config) { " + call + " }", true},
+		"dynamic declaration":   {key + `function run(cmd) { eval(code); ` + call + " }", true},
+		"independent setting":   {key + "const opts = {shell: true}; opts[shell] = true; spawn(cmd, [], opts);", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := len(ScanFile("a.js", lexctx.LangJavaScript, []byte(c.src))) > 0; got != c.want {
+				t.Errorf("CMDI-001 reported = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // Neither many settings, nor objects that spread one another, nor nesting take longer than
 // the length of the file.
 func TestOptionsInAVariableGrowth(t *testing.T) {
