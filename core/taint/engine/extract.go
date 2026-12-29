@@ -89,6 +89,8 @@ type stmtDraft struct {
 	fieldBinding bool
 	// isReturn marks a return statement; see taint.Statement.IsReturn.
 	isReturn bool
+	// returnsArgv: see taint.Statement.ReturnsArgv.
+	returnsArgv bool
 	// textless is the type the statement declares its target with, if it holds no
 	// text (typed_values.go).
 	textless string

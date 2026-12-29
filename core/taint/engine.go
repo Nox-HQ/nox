@@ -57,6 +57,9 @@ type Statement struct {
 	// Returned is the code view of what a return statement returns, or "" when the
 	// substrate does not carry it.
 	Returned string
+	// ReturnsArgv says that a Python return gives back a list that is written out there and
+	// starts with a program that is a literal and no shell: ["tool", x].
+	ReturnsArgv bool
 	// Expr is the code view (string literals blanked) of the expression this
 	// statement assigns to Assigns, or "" when the substrate does not carry it.
 	// The StructuralEngine scans it like a sink argument: a sanitizer wrapping
@@ -116,6 +119,8 @@ type SinkArgInfo struct {
 	// Text is the arguments as they are written, with their literals; empty if there are
 	// none, if the extractor doesn't say, or if the call may get more than them.
 	Text string
+	// FirstLiteral says that the first argument is nothing but a literal.
+	FirstLiteral bool
 	// Earlier are the calls of the same function before this one, in the same statement.
 	// Each is judged by its own arguments.
 	Earlier []SinkArgInfo

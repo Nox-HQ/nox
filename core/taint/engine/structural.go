@@ -138,6 +138,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Chains:       append([]string(nil), d.chains...),
 		Returns:      append([]string(nil), d.returns...),
 		IsReturn:     d.isReturn,
+		ReturnsArgv:  d.returnsArgv,
 		FieldBinding: d.fieldBinding,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
@@ -181,6 +182,9 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 	}
 	if a.alone {
 		info.Text = a.argsRaw
+	}
+	if code, raw, ok := firstArgViews(a.argsCode, a.argsRaw); ok {
+		info.FirstLiteral = strings.TrimSpace(code) == "" && strings.TrimSpace(raw) != ""
 	}
 	for i := range a.earlier {
 		info.Earlier = append(info.Earlier, toArgInfo(&a.earlier[i]))
@@ -466,6 +470,9 @@ func (e *StructuralEngine) forwardPass(
 			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
 				info = firstArgTaintFromState(info, tainted, inline)
 			}
+			if info.FirstArgTainted && strings.HasPrefix(sink.Call, "subprocess.") && getsArgv(info, summaries) {
+				info.FirstArgTainted = false // a list, as if it stood in the call
+			}
 
 			// An HTTP client call is server-side request forgery when the URL
 			// is tainted. Any argument used to count, so `requests.get(url,
@@ -530,10 +537,16 @@ func (e *StructuralEngine) forwardPass(
 				continue
 			}
 
+			if lang == "python" && sink.Call == "wfile.write" && answersJSON(unit, info) {
+				continue
+			}
+
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
 				argVars = st.Reads
-				if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
+				if fixedQuery(lang, &sink, info) {
+					argVars = nil
+				} else if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
 					argVars = namedIn(rawCall, info.Text, st.Reads)
 				}
 			}
@@ -891,7 +904,7 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 					if op.ti.clearsSink(&as.sink, st.Line) || op.ti.src.Excludes(as.sink.VulnClass) {
 						continue // caller already sanitized for this class, or the source's value cannot reach it
 					}
-					if buildsPath[as.sink.Call] && sum.sanitizesClass[argIdx][as.sink.VulnClass] {
+					if buildsPath[as.sink.Call] && sum.checksClass[argIdx][as.sink.VulnClass] {
 						continue // the function builds a path and checks it before it returns
 					}
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {
@@ -1730,7 +1743,17 @@ func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bo
 // gives it by name: execute(operation=q) is execute(q).
 func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.SinkArgInfo {
 	slot := sinkValueSlot[sink.Call]
-	if lang != "python" || len(info.KeywordArgs) == 0 || len(info.PositionalArgs) != slot {
+	if lang != "python" || len(info.KeywordArgs) == 0 {
+		return info
+	}
+	if sink.VulnClass == taint.VulnSQLInjection {
+		for name := range info.KeywordArgs {
+			if boundNames[name] {
+				info.ArgCount++ // execute("a = %s", params=(v,)) is execute("a = %s", (v,)) (#1585)
+			}
+		}
+	}
+	if len(info.PositionalArgs) != slot {
 		return info
 	}
 	for _, name := range sinkValueKeyword[sink.Call] {
@@ -1740,7 +1763,7 @@ func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.Sin
 		}
 		info.PositionalArgs = append(slices.Clone(info.PositionalArgs), value)
 		info.PositionalVars = append(slices.Clone(info.PositionalVars), info.KeywordVars[name])
-		info.ArgCount = slot + len(info.KeywordArgs) // what else has a name stands behind it
+		info.ArgCount++
 		if slot == 0 {
 			info.FirstArgTainted = len(info.KeywordVars[name]) > 0
 		}
@@ -2434,6 +2457,28 @@ func namedIn(call, text string, names []string) []string {
 	return out
 }
 
+// getsArgv reports a call whose command is what a function of the project returns, if that is
+// always a list which starts a fixed program (#1567).
+func getsArgv(info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
+	if shell, given := info.KeywordArgs["shell"]; len(info.PositionalArgs) == 0 || given && strings.TrimSpace(shell) != "False" {
+		return false
+	}
+	code := strings.TrimSpace(info.PositionalArgs[0])
+	calls := topLevelCalls(code)
+	if len(calls) != 1 || calls[0].start != 0 || calls[0].end != len(code) {
+		return false
+	}
+	sum := ownFunction("", calls[0].callee, summaries)
+	return sum != nil && sum.returnsArgv
+}
+
+// fixedQuery reports a query of Python whose text is a literal. The connection it runs on is
+// no part of the text, whoever chose the database (#1566). In other languages the text can
+// hang on the object: cmd.CommandText = q.
+func fixedQuery(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
+	return lang == "python" && sink.VulnClass == taint.VulnSQLInjection && info.FirstLiteral && strings.HasSuffix(sink.Call, ".execute")
+}
+
 // statementCall is one call of a statement. earlier says that another one of the same
 // function stands behind it.
 type statementCall struct {
@@ -2735,6 +2780,9 @@ var sinkValueKeyword = map[string][]string{
 	"cursor.execute": sqlTextNames, "cursor.executemany": sqlTextNames, "connection.execute": sqlTextNames,
 	"db.execute": sqlTextNames, "session.execute": sqlTextNames, "sqlalchemy.text": {"text"},
 }
+
+// boundNames are the names under which a driver takes the values that it binds.
+var boundNames = wordSet("args params parameters seq_of_params seq_of_parameters values vars vars_list")
 
 var sqlTextNames = []string{"operation", "query", "sql", "statement"}
 
