@@ -91,6 +91,9 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 				cur.guards = append(cur.guards, g)
 			}
 			line, conditional = behindCondition(ll)
+		} else if at, _ := behindCondition(ll); isJSReturn(at) { // return xs.map((x) => {
+			cur.stmts = append(cur.stmts, stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true})
+			known++
 		}
 		if st, ok := jsReturnStatement(line); ok && !isHeader {
 			cur.stmts = append(cur.stmts, st)
@@ -441,8 +444,7 @@ func rewriteInlineRequire(ll logicalLine) logicalLine {
 // end an Express handler. A bare `return` and a return of a function
 // expression are not statements.
 func jsReturnStatement(ll logicalLine) (stmtDraft, bool) {
-	trimmed := strings.TrimSpace(ll.code)
-	if rest, ok := strings.CutPrefix(trimmed, "return"); !ok || rest != "" && isIdentPart(rest[0]) {
+	if !isJSReturn(ll) {
 		return stmtDraft{}, false
 	}
 	kw := strings.Index(ll.code, "return")
@@ -451,6 +453,11 @@ func jsReturnStatement(ll logicalLine) (stmtDraft, bool) {
 		inner.raw = blankRange(ll.raw, kw, kw+len("return"))
 	}
 	return jsReturned(inner)
+}
+
+func isJSReturn(ll logicalLine) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(ll.code), "return")
+	return ok && (rest == "" || !isIdentPart(rest[0]))
 }
 
 // jsReturned is the statement that returns the expression of a line.
@@ -467,7 +474,7 @@ func jsReturned(ll logicalLine) (stmtDraft, bool) {
 
 // jsArrowReturn is an arrow function without braces that has a name: its name, its
 // parameters and what it returns. One that returns a function is not meant.
-var jsArrowReturn = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(\([^()]*\)|\w+)(?:\s*:[^=]*)?\s*=>\s*([^\s{][^=]*(?:=[^>][^=]*)*)$`)
+var jsArrowReturn = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\b\s*)?(\([^()]*\)|\w+)(?:\s*:[^=]*)?\s*=>\s*([^\s{][^=]*(?:=[^>][^=]*)*)$`)
 
 // behindCondition is the statement that stands on the line of its condition, if (w) f(x), or
 // else { f(x); }, or case w: f(x), with all before it blanked.
