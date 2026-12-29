@@ -67,6 +67,26 @@ func TestNestedShellOptionsGrowth(t *testing.T) {
 	})
 }
 
+// dict(...) may be a function of the file's own. It never switches a finding off that
+// something in front of it holds.
+func TestPythonDictCallKeepsFindings(t *testing.T) {
+	for _, expr := range []string{"{**base, **dict(shell=False)}", "{**base, **dict({'shell': False}, cwd=d)}"} {
+		for _, src := range []string{"opts = " + expr + "\nsubprocess.run(cmd, **opts)\n", "subprocess.run(cmd, **" + expr + ")\n"} {
+			if got := len(ScanFile("a.py", lexctx.LangPython, []byte("base = {'shell': True}\n"+src))); got == 0 {
+				t.Errorf("%s: CMDI-001 is not reported", src)
+			}
+		}
+	}
+}
+
+func TestBrokenShellOptions(t *testing.T) {
+	o := options{lang: lexctx.LangPython, held: func(string) bool { return false }}
+	for _, expr := range []string{"{,,}", "dict(,,)", "{'a': 1,, **}", "{**,,}", "dict(dict(,", "**", "{", "dict(", ")(,", ""} {
+		o.pyDict(expr) // does not panic
+		o.pyArgs([]string{expr, "**" + expr})
+	}
+}
+
 func TestDeepShellOptions(t *testing.T) {
 	const depth = 20_000
 	expr := strings.Repeat("(", depth) + "opts" + strings.Repeat(")", depth)
