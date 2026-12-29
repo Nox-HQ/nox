@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The taint rules follow a Ruby call that goes on in the next line** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)): `Open3` with `.capture3(v)` below it, and `q = base(1)` with `.concat(v)`, **so new findings can show up**. Each stands on the line of its call.
 - **The taint rules read a Ruby text that is written as `<<~SQL`** ([#1607](https://github.com/Nox-HQ/nox/issues/1607)): `find_by_sql(<<~SQL)` with `#{v}` in one of its lines is reported like the same text in quotes, **so new findings can show up**. Values that are bound beside such a text are no longer reported.
 - **SLOP-001 no longer reports modules of Node itself**, such as `node:test` and `node:sqlite` ([#1615](https://github.com/Nox-HQ/nox/issues/1615)). An import with `node:` never names a package. `test` without it still does.
+- **TAINT-006 trusts a check of the host only on an address that was parsed** ([#1613](https://github.com/Nox-HQ/nox/issues/1613)), in JavaScript (`u.hostname !== 'a.example'`) and in Python (`p.hostname not in (…)`), **so new findings can show up**. A value that may arrive as an object of the caller's own passes such a check beside any other address. The check counts if the variable is given nothing but `new URL(…)`, `urlparse(…)` or the like.
 
 ## [1.76.0] - 2026-12-29
 
