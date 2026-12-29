@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The taint rules read a Ruby text that is written as `<<~SQL`** ([#1607](https://github.com/Nox-HQ/nox/issues/1607)): `find_by_sql(<<~SQL)` with `#{v}` in one of its lines is reported like the same text in quotes, **so new findings can show up**. Values that are bound beside such a text are no longer reported.
 - **SLOP-001 no longer reports modules of Node itself**, such as `node:test` and `node:sqlite` ([#1615](https://github.com/Nox-HQ/nox/issues/1615)). An import with `node:` never names a package. `test` without it still does.
 - **TAINT-006 trusts a check of the host only on an address that was parsed** ([#1613](https://github.com/Nox-HQ/nox/issues/1613)), in JavaScript (`u.hostname !== 'a.example'`) and in Python (`p.hostname not in (…)`), **so new findings can show up**. A value that may arrive as an object of the caller's own passes such a check beside any other address. The check counts if the variable is given nothing but `new URL(…)`, `urlparse(…)` or the like.
-- **TAINT-006 sees that a function of the file gives a checked address another host** ([#1622](https://github.com/Nox-HQ/nox/issues/1622)), whatever it calls it, as in `set(u, host)` with `x.host = h` inside.
+- **In a file that gives any address another host, TAINT-006 trusts the check only if the address itself is just read, compared, asked about or logged** ([#1622](https://github.com/Nox-HQ/nox/issues/1622)). It may be the same address under another name, as in `set(u, host)`, `s.url = u` or `const v = u`. Writing to `window.location` does not count.
 
 ## [1.76.0] - 2026-12-29
 
