@@ -12,12 +12,7 @@ import (
 // same in a dict or an object that is written in the call (#1423) or kept in a variable
 // (option_names.go).
 
-var (
-	pyShellArg   = regexp.MustCompile(`^shell\s*=[^=]`)
-	pyShellEntry = regexp.MustCompile(`^(?:'shell'|"shell")\s*:\s*([\s\S]*)$`)
-	pyShellOff   = map[string]bool{"False": true, "0": true, "None": true, "''": true, `""`: true}
-	jsPlainEntry = regexp.MustCompile(`^(?:[\w$]+|'[^'\\]*'|"[^"\\]*")\s*(?::|$)`)
-)
+var jsPlainEntry = regexp.MustCompile(`^(?:[\w$]+|'[^'\\]*'|"[^"\\]*")\s*(?::|$)`)
 
 // options reads the options of a call.
 type options struct {
@@ -36,13 +31,36 @@ func unwrapOptionParens(lang lexctx.Lang, expr string) string {
 	if !strings.HasPrefix(expr, "(") {
 		return expr
 	}
-	mask := lexctx.MaskNonCode(lang, []byte(expr))
-	start, end := 0, len(mask)-1
-	for start < end && mask[start] == '(' && mask[end] == ')' && matchClose(mask, start) == end {
-		start = end - len(bytes.TrimLeft(mask[start+1:end], " \t\r\n"))
-		end = start + len(bytes.TrimRight(mask[start:end], " \t\r\n")) - 1
+	mask := string(lexctx.MaskNonCode(lang, []byte(expr)))
+	start, end := optionParens(mask, optionCloses(mask), 0, len(expr))
+	return strings.TrimSpace(expr[start:end])
+}
+
+// optionCloses indexes the end (one past the closing bracket) of each bracketed
+// expression. Like matchClose, it counts all kinds of brackets together.
+func optionCloses(mask string) []int {
+	closes := make([]int, len(mask))
+	var opens []int
+	for i := 0; i < len(mask); i++ {
+		switch mask[i] {
+		case '(', '[', '{':
+			opens = append(opens, i)
+		case ')', ']', '}':
+			if n := len(opens); n > 0 {
+				closes[opens[n-1]] = i + 1
+				opens = opens[:n-1]
+			}
+		}
 	}
-	return strings.TrimSpace(expr[start : end+1])
+	return closes
+}
+
+func optionParens(mask string, closes []int, start, end int) (innerStart, innerEnd int) {
+	for start < end && mask[start] == '(' && mask[end-1] == ')' && closes[start] == end {
+		start = end - 1 - len(strings.TrimLeft(mask[start+1:end-1], " \t\r\n"))
+		end = start + len(strings.TrimRight(mask[start:end-1], " \t\r\n"))
+	}
+	return start, end
 }
 
 // on reports whether any of the arguments behind the command switches the shell on.
@@ -57,75 +75,6 @@ func (o options) on(args []string) bool {
 		}
 	}
 	return false
-}
-
-// pyArgs reads keyword arguments; the last one that says something about the shell counts.
-func (o options) pyArgs(args []string) (on, set bool) {
-	for _, a := range args {
-		a = string(lexctx.WithoutComments(lexctx.LangPython, []byte(a)))
-		mask := lexctx.MaskNonCode(lexctx.LangPython, []byte(a))
-		start := len(mask) - len(bytes.TrimLeft(mask, " \t\r\n"))
-		code := string(mask[start:])
-		switch {
-		case pyShellArg.MatchString(code):
-			eq := strings.IndexByte(code, '=') + 1
-			value := strings.TrimSpace(code[eq:])
-			if value == "" { // a text, which the mask blanks
-				value = strings.TrimSpace(a[start+eq:])
-			}
-			on, set = !pyShellOff[value], true
-		case strings.HasPrefix(code, "**"):
-			dict := a[start+2:]
-			if dictOn, dictSet := o.pyDict(dict); dictSet {
-				on, set = dictOn, true
-			} else if o.named(dict) {
-				on, set = true, true
-			}
-		}
-	}
-	return on, set
-}
-
-// pyDictCall recognizes the spelling of Python's dict constructor.
-func pyDictCall(expr string) bool {
-	rest, ok := strings.CutPrefix(expr, "dict")
-	return ok && strings.HasPrefix(strings.TrimLeft(rest, " \t\r\n"), "(")
-}
-
-// pyDict reads {'shell': True}, dict(shell=True), or dict(base, ...).
-func (o options) pyDict(dict string) (on, set bool) {
-	raw := strings.TrimSpace(dict)
-	dict = unwrapOptionParens(o.lang, raw)
-	open := strings.IndexAny(dict, "{(")
-	if open < 0 || len(dict) < open+2 {
-		return false, false
-	}
-	mask := lexctx.MaskNonCode(lexctx.LangPython, []byte(dict))
-	isCopy := pyDictCall(dict) && matchClose(mask, open) == len(dict)-1
-	if dict != raw && !isCopy && (open != 0 || dict[0] != '{' || matchClose(mask, open) != len(dict)-1) {
-		return false, false // a wrapped expression whose value is unknown
-	}
-	entries := splitTop(mask, dict, open+1, len(dict)-1)
-	if dict[open] == '(' {
-		on, set = o.pyArgs(entries)
-		if isCopy && !set && len(entries) > 0 {
-			base := unwrapOptionParens(o.lang, strings.TrimSpace(entries[0]))
-			if pyDictCall(base) || strings.HasPrefix(base, "{") {
-				return o.pyDict(base)
-			}
-			on = o.held(base)
-			set = on
-		}
-		return on, set
-	}
-	for _, e := range entries {
-		if m := pyShellEntry.FindStringSubmatch(strings.TrimSpace(e)); m != nil {
-			on, set = !pyShellOff[strings.TrimSpace(m[1])], true
-		} else if spread, ok := strings.CutPrefix(strings.TrimSpace(e), "**"); ok && o.named(spread) {
-			on, set = true, true
-		}
-	}
-	return on, set
 }
 
 // jsObject reads { shell: true }. The last shell entry decides; a spread after it may

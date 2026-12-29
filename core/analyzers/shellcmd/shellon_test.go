@@ -1,12 +1,86 @@
 package shellcmd
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/internal/testenv"
 )
+
+func TestPythonInlineOptionSpreads(t *testing.T) {
+	const call = "subprocess.run(cmd, **"
+	for _, c := range []struct {
+		expr, base string
+		want       bool
+	}{
+		{"dict(base, **{'shell': False})", "True", false},
+		{"dict(base, **{'shell': True})", "False", true},
+		{"{**base, **{'shell': False}}", "True", false},
+		{"{**base, **{'shell': True}}", "False", true},
+		{"{**base, **({'cwd': workdir})}", "True", true},
+		{"{**base, **{shell: False}}", "True", true},
+		{"{**base, **({**{'shell': False}})}", "True", false},
+		{"{**base, **{'shell': False}, 'shell': True}", "True", true},
+		{"{**base, **{'shell': False}, **runtime_opts()}", "True", true},
+		{"{**base, **{'shell': False, 'sh' + 'ell': True}}", "True", true},
+		{"{**base, **{'shell': False, 'cwd': workdir}}", "True", false},
+		{"{**{'shell': False}, **base}", "True", true},
+		{"dict(base, **{'env': {'shell': False}})", "True", true},
+	} {
+		for _, named := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/assigned=%t", c.expr, named), func(t *testing.T) {
+				src := "base = {'shell': " + c.base + "}\n"
+				expr := c.expr
+				if named {
+					src += "opts = " + expr + "\n"
+					expr = "opts"
+				}
+				src += call + expr + ")\n"
+				if got := len(ScanFile("a.py", lexctx.LangPython, []byte(src))) > 0; got != c.want {
+					t.Errorf("CMDI-001 reported = %v, want %v", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+func nestedDict(n int) string {
+	return strings.Repeat("dict(", n) + "{'shell': True}" + strings.Repeat(")", n)
+}
+
+func TestNestedShellOptionsGrowth(t *testing.T) {
+	t.Run("parentheses", func(t *testing.T) {
+		testenv.Linear(t, 480, func(n int) func() {
+			expr := strings.Repeat("(", n) + "opts" + strings.Repeat(")", n)
+			return func() { unwrapOptionParens(lexctx.LangJavaScript, expr) }
+		})
+	})
+	t.Run("dict copies", func(t *testing.T) {
+		testenv.Linear(t, 155, func(n int) func() {
+			expr := nestedDict(n)
+			o := options{lexctx.LangPython, func(string) bool { return false }}
+			return func() { o.pyDict(expr) }
+		})
+	})
+}
+
+func TestDeepShellOptions(t *testing.T) {
+	const depth = 20_000
+	expr := strings.Repeat("(", depth) + "opts" + strings.Repeat(")", depth)
+	if got := unwrapOptionParens(lexctx.LangJavaScript, expr); got != "opts" {
+		t.Errorf("parentheses left %d bytes, want %q", len(got), "opts")
+	}
+	o := options{lexctx.LangPython, func(string) bool { return false }}
+	if on, set := o.pyDict(nestedDict(depth)); !on || !set {
+		t.Errorf("deep copy returned (%t, %t), want (true, true)", on, set)
+	}
+	spread := strings.Repeat("{**", depth) + "{'shell': True}" + strings.Repeat("}", depth)
+	if on, set := o.pyDict(spread); !on || !set {
+		t.Errorf("deep spread returned (%t, %t), want (true, true)", on, set)
+	}
+}
 
 func TestWrappedShellOptions(t *testing.T) {
 	const (

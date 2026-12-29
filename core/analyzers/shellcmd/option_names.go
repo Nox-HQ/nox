@@ -37,8 +37,38 @@ type optionName struct {
 // optionValue is an object or dict that a name is set to, or an entry of it.
 type optionValue struct {
 	optionName
-	on, set bool // set: it says something about the shell
-	spreads []optionName
+	on, set          bool // set: it says something about the shell
+	spreads          []optionName
+	spreadStart      int
+	beforeLiteralOff *optionSetting
+}
+
+type optionSetting struct {
+	on          bool
+	spreadStart int
+}
+
+func (v *optionValue) setShell(on, fromLiteralSpread bool) {
+	if !on && fromLiteralSpread {
+		if v.beforeLiteralOff == nil {
+			v.beforeLiteralOff = &optionSetting{v.on, v.spreadStart}
+		}
+		v.spreadStart = len(v.spreads)
+	} else {
+		v.spreads, v.spreadStart, v.beforeLiteralOff = nil, 0, nil
+	}
+	v.on, v.set = on, true
+}
+
+// An opaque write after a literal spread could overwrite its shell=False.
+// Retain the earlier evidence in that case, using a slice offset to avoid
+// copying spread lists when definite and opaque writes alternate.
+func (v *optionValue) retainEarlierShell() {
+	if prior := v.beforeLiteralOff; prior != nil {
+		v.on = v.on || prior.on
+		v.spreadStart = prior.spreadStart
+		v.beforeLiteralOff = nil
+	}
 }
 
 type optionVars map[string][]*optionVar
@@ -72,6 +102,7 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 		target  = make([]int32, len(nodes)) // the child that is set, or the key
 		objects = map[int32]*optionValue{}  // by the node that holds the entries
 		copies  = map[int32]bool{}          // dict argument lists awaiting their first argument
+		splats  = map[int32]bool{}          // dictionary literals reached through **
 		known   = map[scoped]bool{}         // the variables found
 		values  []*optionValue
 	)
@@ -153,7 +184,7 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 			}
 		case "shorthand_property_identifier":
 			if object != nil && str(i) == "shell" {
-				object.on, object.set, object.spreads = true, true, nil
+				object.setShell(true, false)
 			}
 		case "spread_element", "dictionary_splat":
 			if object != nil {
@@ -161,6 +192,13 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 					object.on = true // it may turn the shell on, as in options written in the call
 				}
 				base := optionHolder(nodes, optionChild(nodes, i))
+				if n.Kind == "dictionary_splat" {
+					if nodes[base].Kind == "dictionary" {
+						objects[base], splats[base] = object, true
+						break
+					}
+					object.retainEarlierShell()
+				}
 				if nodes[base].Kind == "identifier" {
 					object.spreads = append(object.spreads, optionName{str(base), nodes[base].Start})
 				}
@@ -178,9 +216,15 @@ func readOptionVars(path string, lang lexctx.Lang, text string) optionVars {
 		if python {
 			off = pyShellOff[str(i)]
 		}
-		if entry := objects[nodes[p].Parent]; entry != nil && (parent == "pair" || parent == "keyword_argument") {
-			if strings.Trim(str(target[p]), `'"`) == "shell" {
-				entry.on, entry.set, entry.spreads = !off, true, nil
+		owner := nodes[p].Parent
+		if entry := objects[owner]; entry != nil && (parent == "pair" || parent == "keyword_argument") {
+			key := str(target[p])
+			literalKey := key == "'shell'" || key == `"shell"`
+			fromLiteralSpread := splats[owner]
+			if strings.Trim(key, `'"`) == "shell" && (!off || !fromLiteralSpread || literalKey) {
+				entry.setShell(!off, fromLiteralSpread)
+			} else if python && parent == "pair" && !off && entry.beforeLiteralOff != nil && !pyPlainKey.MatchString(key) {
+				entry.retainEarlierShell()
 			}
 			continue
 		}
@@ -218,6 +262,7 @@ func optionChild(nodes []treesitter.Node, i int32) int32 {
 }
 
 func optionHolder(nodes []treesitter.Node, i int32) int32 {
+	// Each chain belongs to one assignment, positional base or spread.
 	for optionWraps[nodes[i].Kind] {
 		child := optionChild(nodes, i)
 		if child == i {
@@ -259,6 +304,7 @@ func fixedNonShellKey(nodes []treesitter.Node, text string) (from, to uint32) {
 			if block.Kind != "program" && block.Kind != "statement_block" {
 				return 0, 0
 			}
+			// A second binding returns above, so this scan runs at most once.
 			for j := i + 1; j < len(nodes) && nodes[j].Start < p.End; j++ {
 				v := nodes[j]
 				if v.Parent == n.Parent && v.Field == "value" && v.Kind == "string" && v.End-v.Start >= 2 {
@@ -294,7 +340,7 @@ func (vars optionVars) link(values []*optionValue) {
 		if v.on {
 			on = append(on, to)
 		}
-		for _, s := range v.spreads {
+		for _, s := range v.spreads[v.spreadStart:] {
 			if from := vars.find(s.name, s.at); from != nil {
 				from.spreadBy = append(from.spreadBy, to)
 			}
