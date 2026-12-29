@@ -21,7 +21,7 @@ import (
 // Called with { hostname: 'a.example', href: … }, that fetches any address. So the name has
 // to come from a declaration whose block holds the check, and all it is given in that block
 // is new URL(…) or the like: a let without a value has no hostname to ask for. The block of a
-// var is its function, parameters and all. A parameter, a loop variable, a value out of an
+// var is its function, parameters and all; at the top of a file it does not count. A parameter, a loop variable, a value out of an
 // object, and whatever is not known here, do not count.
 
 var (
@@ -42,9 +42,10 @@ var (
 	isCondition = regexp.MustCompile(`\b(?:if|while|switch|for(?:\s+await)?)\s*$`)
 	// What gives anything another host, or a property that is not named here: s.host = v,
 	// s[key] = v, Object.assign(s, v).
-	hostWritten = regexp.MustCompile(`([\w$]*)\s*\.\s*(?:host|hostname|href)\s*(?:=(?:[^=>]|$)|[-+*/|&?]+=)|()\b(?:Object|Reflect)\s*\.\s*(?:assign|set|definePropert(?:y|ies)|setPrototypeOf)\s*\(|\]\s*(?:=(?:[^=>]|$)|[-+*/|&?]+=)`)
+	hostWritten = regexp.MustCompile(`([\w$]*)\s*\.\s*(?:host|hostname|href)\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^?]+|<<|>>>?)=|(?:of|in)\b)|()\b(?:Object|Reflect)\s*\.\s*(?:assign|set|definePropert(?:y|ies)|setPrototypeOf)\s*\(|[\]}]\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^?]+|<<|>>>?)=|(?:of|in)\b)`)
+	hostInside  = regexp.MustCompile(`\.\s*(?:host|hostname|href)\s*(?:[,=\]}]|$)|[\w$)\]]\s*\[`) // [s.host, s[key]] = v
 	// Harmless uses of an address: u.port, u === v, u && x, !u, 'to ' + u.
-	partSet      = regexp.MustCompile(`^(?:\.\s*(?:host|hostname|href)\s*(?:=[^=]|[-+*/|&?]+=)|\[)`)
+	partSet      = regexp.MustCompile(`^(?:\.\s*(?:host|hostname|href)\s*(?:=[^=]|(?:[-+*/%&|^?]+|<<|>>>?)=)|\[)`)
 	usedAs       = regexp.MustCompile(`^(?:\??\.[^.]|[=!]=|[<>+]|&&|\?[^.?]|(?:instanceof|in)\b)`)
 	usedBy       = regexp.MustCompile(`(?:[=!]=|[<+!]|\b(?:typeof|instanceof|in))$`)
 	valueOf      = regexp.MustCompile(`(?:[=(,:?&|\[>]|\breturn)$`) // v = u = new URL(l)
@@ -53,6 +54,10 @@ var (
 	functionHead = regexp.MustCompile(`\bfunction\b\s*\*?\s*[\w$]*\s*$`)
 	returnType   = regexp.MustCompile(`\)\s*(:[\w.$|\[\]<>, \t]+)$`)
 	pageOf       = regexp.MustCompile(`\b(?:window|document)\s*\.\s*$`)
+	typeOf       = regexp.MustCompile(`\b(?:const|let|var)\s+[\w$]+\s*:[^=;{}]*$`)
+	partLooped   = regexp.MustCompile(`^\.\s*(?:host|hostname|href)\s+(?:of|in)\b`) // for (u.host of list)
+	loopHead     = regexp.MustCompile(`\bfor(?:\s+await)?\s*$`)
+	staticBlock  = regexp.MustCompile(`\bstatic\s*$`)
 	declares     = regexp.MustCompile(`\b(?:const|let|var)$`)
 	declaredAs   = regexp.MustCompile(`(?:,|\b(?:const|let|var))\s*$`)
 	isChoice     = regexp.MustCompile(`\?[^.?:;{}][^;{}]*$`) // ok ? f(u) : null
@@ -131,8 +136,24 @@ func (a *jsAddresses) changesHosts() bool {
 		return !a.near.isProperty(end-len("location")) && !strings.HasPrefix(a.near.behind(end), ".")
 	})
 	for _, m := range hostWritten.FindAllStringSubmatchIndex(code, -1) {
+		if strings.HasSuffix(code[m[0]:m[1]], "in") && !a.isLoop(m[0]) {
+			continue // if (s[0] in all)
+		}
 		if m[2] < 0 && m[4] < 0 { // s[key] = v, but not const [a] = v
-			if k := a.blocks.around(m[0]); k >= 0 && a.near.isSubscript(a.blocks.all[k].at) {
+			k := a.blocks.around(m[0])
+			if k < 0 {
+				continue
+			}
+			p := a.blocks.all[k]
+			if a.near.isSubscript(p.at) {
+				// ids: string[] = v and const id: Row['id'] = v name a type. A text is blank, not gone.
+				if p.end == p.at+1 || typeOf.MatchString(a.near.before(p.at)) {
+					continue
+				}
+				return true
+			}
+			// A list or an object of what is set; a declaration sets new names only.
+			if !declares.MatchString(strings.TrimRight(a.near.before(p.at), " ")) && (p.end-p.at > 5*maxType || hostInside.MatchString(code[p.at+1:p.end])) {
 				return true
 			}
 			continue
@@ -150,13 +171,23 @@ func (a *jsAddresses) changesHosts() bool {
 	return false
 }
 
+// isLoop reports for (… at this place, also inside of for (s[key].
+func (a *jsAddresses) isLoop(at int) bool {
+	for k, up := a.blocks.around(at), 0; k >= 0 && up < 2; k, up = a.blocks.all[k].up, up+1 {
+		if p := a.blocks.all[k].at; a.names.text[p] == '(' {
+			return loopHead.MatchString(a.near.before(p))
+		}
+	}
+	return false
+}
+
 // isHarmless reports a use of the address that cannot change it and keeps it nowhere: reading
 // a part, comparing it, asking about it, a text, console.log(u). Everything else may do
 // both, so in a file that changes a host nothing else is allowed.
 func (a *jsAddresses) isHarmless(at, end int) bool {
 	head, tail := strings.TrimRight(a.near.before(at), " "), a.near.behind(end)
 	switch {
-	case partSet.MatchString(tail):
+	case partSet.MatchString(tail) || partLooped.MatchString(tail) && a.isLoop(at):
 		return false
 	case usedAs.MatchString(tail) || usedBy.MatchString(head):
 		return true
@@ -259,7 +290,9 @@ func (a *jsAddresses) always(name string, pos int) bool {
 			start = a.blocks.all[b].at
 		}
 		if m[1] != "" {
-			b, start = a.functionAround(b)
+			if b, start = a.functionAround(b); b < 0 {
+				return false // at the top of a script it is window.u, too
+			}
 		}
 		if !a.blocks.holds(b, pos) || !a.isBlock(b) {
 			continue
@@ -296,6 +329,9 @@ func (a *jsAddresses) functionAround(k int) (body, start int) {
 		at := a.blocks.all[k].at
 		if a.names.text[at] != '{' {
 			continue
+		}
+		if staticBlock.MatchString(a.near.before(at)) {
+			return k, at
 		}
 		if start, ok := a.parametersBefore(at); ok {
 			return k, start

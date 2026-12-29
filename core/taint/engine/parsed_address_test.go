@@ -203,6 +203,25 @@ func TestAddressIsAlwaysParsed(t *testing.T) {
 		{"only its part", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const v = u.port\n" + check + "  link.host = 1\n  fetch(u.href)\n})\n", false},
 		{"only its part in an object", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const o = { url: u.href }\n" + check + "  link.host = 1\n  fetch(u.href)\n})\n", false},
 		{"only a key of the same name", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  log({ u: 1 })\n" + check + "  link.host = 1\n  fetch(u.href)\n})\n", false},
+		{"changed by a list with a computed key", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  [u[part]] = [1]\n  fetch(u.href)\n})\n", true},
+		{"changed by a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  [a, s.url.host] = parts\n  fetch(u.href)\n})\n", true},
+		{"changed by an object", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  ({ a: s.url.hostname } = req.body)\n  fetch(u.href)\n})\n", true},
+		{"changed by an object with a computed key", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  ({ a: { b: s.url[part] = 1 } } = req.body)\n  fetch(u.href)\n})\n", true},
+		{"read with a default out of a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  const [a = parts[0], { b = c.host }] = parts\n  fetch(u.href)\n})\n", false},
+		{"other parts set by a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  [a, s.url.port] = parts\n  fetch(u.href)\n})\n", false},
+		{"beside a list with a type", "const ids: string[] = []\napp.post('/x', (req: Request) => {\n  const u = new URL(req.body.link)\n" + check + "  audit(u)\n  fetch(u.href)\n})\n", false},
+		{"beside a type taken out of another", "const id: Row['id'] = 1\napp.post('/x', (req: Request) => {\n  const u = new URL(req.body.link)\n" + check + "  audit(u)\n  fetch(u.href)\n})\n", false},
+		{"beside a list of pairs with a type", "let all: [string, number][] = []\napp.post('/x', (req: Request) => {\n  const u = new URL(req.body.link)\n" + check + "  audit(u)\n  fetch(u.href)\n})\n", false},
+		{"changed by a loop", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  for (s.url.host of parts) {}\n  fetch(u.href)\n})\n", true},
+		{"changed by a loop with a computed key", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  for (s.url[part] of parts) {}\n  fetch(u.href)\n})\n", true},
+		{"beside a loop over a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  for (const [a, b] of parts) {}\n  fetch(u.href)\n})\n", false},
+		{"changed by a loop over keys", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  for (u['hostname'] in req.body) {}\n  fetch(u.href)\n})\n", true},
+		{"changed by a loop over keys, by name", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  for (u.host in req.body) {}\n  fetch(u.href)\n})\n", true},
+		{"changed by a loop, by name", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  for (u.host of req.body) {}\n  fetch(u.href)\n})\n", true},
+		{"asked for in an object, beside a write", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  if (u.host in all) other.host = 1\n  fetch(u.href)\n})\n", false},
+		{"changed by a loop that waits", "app.post('/x', async (req) => {\n  const u = new URL(req.body.link)\n" + check + "  for await (u.host of parts) {}\n  fetch(u.href)\n})\n", true},
+		{"changed by a computed key and a rare operator", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  u[part] **= 2\n  fetch(u.href)\n})\n", true},
+		{"beside a part asked for in a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  if (parts[0] in all) log(1)\n  fetch(u.href)\n})\n", false},
 		{"stored, and nothing changed", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = [u, { url: u }]\n" + check + "  s.url.pathname = 1; window.location.href = 1; const [a] = s\n  fetch(u.href)\n})\n", false},
 		{"only declared, then set", "app.post('/x', (req) => {\n  let u\n  u = new URL(req.body.link)\n" + check + "  link.host = 1\n  fetch(u.href)\n})\n", false},
 		{"stored as location", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const location = u\n" + check + "  location.hostname = 'b.example'\n  fetch(u.href)\n})\n", true},
@@ -338,6 +357,20 @@ func numbered(n int, line string) string {
 	return b.String()
 }
 
+// A var at the top of a script is a property of the global object, too, so it does not count.
+func TestVarAtTheTopOfAScript(t *testing.T) {
+	for src, want := range map[string]int{
+		"var u = new URL(l)\nif (u.hostname !== 'a.example') return\n":                         0,
+		"let u = new URL(l)\nif (u.hostname !== 'a.example') return\n":                         1,
+		"class A { static { var u = new URL(l) } }\nif (u.hostname !== 'a.example') return\n":  0,
+		"function f(l) {\n  var u = new URL(l)\n  if (u.hostname !== 'a.example') return\n}\n": 1,
+	} {
+		if got := len(hostAllowlistsFor(lexctx.LangJavaScript, []byte(src))); got != want {
+			t.Errorf("%s: %d, want %d", src, got, want)
+		}
+	}
+}
+
 func TestParsedAddressesAreLinear(t *testing.T) {
 	for _, line := range []string{"  if (!HOSTS.has(u.hostname)) return\n", "  { ({ a: [u.b] })\n", "  u = new URL(l)\n"} {
 		testenv.Linear(t, 300, func(n int) func() {
@@ -372,6 +405,10 @@ func TestParsedAddressesAreLinear(t *testing.T) {
 	})
 	testenv.Linear(t, 300, func(n int) func() {
 		src := []byte("const u = new URL(l)\n" + strings.Repeat("v = u; v.port = 1; ", 10*n) + "\nif (u.hostname !== 'a.example') return\n")
+		return func() { hostAllowlistsFor(lexctx.LangJavaScript, src) }
+	})
+	testenv.Linear(t, 300, func(n int) func() {
+		src := []byte("const u = new URL(l)\n" + strings.Repeat("[", 5*n) + strings.Repeat("a] = 1;", 5*n) + "\nif (u.hostname !== 'a.example') return\n")
 		return func() { hostAllowlistsFor(lexctx.LangJavaScript, src) }
 	})
 	testenv.Linear(t, 300, func(n int) func() {
