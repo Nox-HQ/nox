@@ -165,8 +165,8 @@ func pyTerm(t string) (v, prop string, ok bool) {
 }
 
 // guardHostAllowlists reads the guards written as an if. listed, if given, says whether the
-// last one read was a check against a list.
-func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool, listed func() bool) []taint.HostAllowlist {
+// last one read was a check against a list, and whether it counts at this place.
+func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool, listed func(v string, pos int) (inList, counts bool)) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
 	for _, g := range leavingIfs(lang, content) {
 		if g.set.to != "" {
@@ -174,8 +174,11 @@ func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v
 		}
 		cond := strings.Join(strings.Fields(g.cond), " ")
 		v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps)
-		inList := listed != nil && listed()
-		if ok {
+		inList, counts := false, true
+		if listed != nil {
+			inList, counts = listed(v, g.pos)
+		}
+		if ok && counts {
 			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v, Listed: inList})
 		}
 	}

@@ -44,6 +44,7 @@ type listedHosts struct {
 	asked, changed map[string]bool
 	ownSet         bool
 	listed         bool // the last condition had a check against a list
+	parsed         *addresses
 }
 
 // jsHostAllowlists returns the checks of a JavaScript file, against literals and lists.
@@ -60,13 +61,15 @@ func jsHostAllowlists(content []byte) []taint.HostAllowlist {
 		}
 		return h.term(t)
 	}
-	return guardHostAllowlists(lexctx.LangJavaScript, content, term, jsHostProps, func() bool {
-		if h == nil {
-			return false
+	return guardHostAllowlists(lexctx.LangJavaScript, content, term, jsHostProps, func(v string, pos int) (inList, counts bool) {
+		if h == nil || !h.listed {
+			return false, true
 		}
-		was := h.listed
 		h.listed = false
-		return was
+		if h.parsed == nil {
+			h.parsed = newAddresses(content)
+		}
+		return true, h.parsed.always(v, pos)
 	})
 }
 
@@ -123,24 +126,28 @@ func once(answers map[string]bool, name string, ask func(string) bool) bool {
 	return answer
 }
 
-// parsedAddress returns what a check against a list clears: the variable, if it never holds
-// anything but new URL(…) before, and the text that was parsed last, if it is a variable by
-// itself.
+// parsedAddress returns what a check against a list clears: the variable, and the text it was
+// parsed from, if that is a variable by itself, the only one, and the same by then.
 func parsedAddress(unit *taint.Unit, g *taint.HostAllowlist) []string {
-	var out []string
+	from, times := "", 0
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
-		if st.Assigns != g.Var || st.Line >= g.Line {
+		if st.Line >= g.Line {
 			continue
 		}
-		m := jsParsedFrom.FindStringSubmatch(strings.TrimRight(strings.TrimSpace(st.Expr), "; \t"))
-		if len(m) == 0 || matchingParen(m[0], strings.IndexByte(m[0], '(')) != len(m[0])-1 {
-			return nil
+		if st.Assigns == from {
+			from = ""
 		}
-		out = []string{g.Var}
-		if from := strings.TrimSpace(m[1]); slices.Contains(st.Reads, from) {
-			out = append(out, from)
+		if st.Assigns != g.Var {
+			continue
+		}
+		times++
+		if m := jsParsedFrom.FindStringSubmatch(strings.TrimRight(strings.TrimSpace(st.Expr), "; \t")); len(m) == 2 && slices.Contains(st.Reads, strings.TrimSpace(m[1])) {
+			from = strings.TrimSpace(m[1])
 		}
 	}
-	return out
+	if from == "" || times != 1 {
+		return []string{g.Var}
+	}
+	return []string{g.Var, from}
 }
