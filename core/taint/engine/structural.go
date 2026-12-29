@@ -2688,6 +2688,7 @@ var colonArgument = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:(?:[^:]|$)`)
 var csharpValues = map[taint.VulnClass]map[string]bool{
 	taint.VulnSSRF:          {"requestUri": true, "requestUriString": true, "address": true},
 	taint.VulnPathTraversal: {"path": true, "physicalPath": true, "fileName": true},
+	taint.VulnSQLInjection:  {"sql": true},
 }
 
 // csharpValueSlot is where the argument for a slot stands, once some are given by name:
@@ -2705,8 +2706,8 @@ func csharpValueSlot(class taint.VulnClass, info taint.SinkArgInfo, slot int) (a
 	return slot, !named
 }
 
-// ofExtensions is a call of an extension by its class: the client comes first.
-var ofExtensions = regexp.MustCompile(`(?:^|\.)HttpClientJsonExtensions\.`)
+// ofExtensions is a call of an extension by its class: the client or the database comes first.
+var ofExtensions = regexp.MustCompile(`(?:^|\.)(?:HttpClientJson|RelationalDatabaseFacade|RelationalQueryable)Extensions\.`)
 
 // cacheNamed is a call on what is called a cache.
 var cacheNamed = regexp.MustCompile(`(?i)cache\.\w+$`)
@@ -2746,6 +2747,8 @@ var sinkValueSlot = map[string]int{
 	"http.PutAsync": 0, "http.PatchAsync": 0, "http.DeleteAsync": 0, "_http.PutAsync": 0, "_http.PatchAsync": 0, "_http.DeleteAsync": 0,
 	"DownloadData": 0, "DownloadFile": 0, "DownloadStringTaskAsync": 0, "DownloadDataTaskAsync": 0, "DownloadFileTaskAsync": 0,
 	"WebRequest.CreateHttp": 0, "HttpRequestMessage": 1,
+	// Entity Framework Core: the text, not the values it binds.
+	"ExecuteSqlRaw": 0, "ExecuteSqlRawAsync": 0, "FromSqlRaw": 0, "SqlQueryRaw": 0,
 	// Not a bare `open`: Python's takes the path first, Perl's third.
 	// URLs.
 	// Python

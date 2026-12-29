@@ -6679,6 +6679,31 @@
           "rule_id": "TAINT-001"
         },
         {
+          "call": "ExecuteSqlRaw",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001",
+          "note": "Entity Framework Core runs the text as it is; the values behind it are bound"
+        },
+        {
+          "call": "ExecuteSqlRawAsync",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "FromSqlRaw",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
+          "call": "SqlQueryRaw",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
           "call": "File.ReadAllText",
           "vuln_class": "path_traversal",
           "cwe": "CWE-22",
