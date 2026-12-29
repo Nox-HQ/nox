@@ -394,8 +394,10 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 	// last one's summary is kept. Each is compared with its own answer of the round
 	// before: compared with its namesake's, the two would never settle.
 	last := make([]*funcSummary, len(units))
+	named := make(map[string]int, len(units))
 	for i := range units {
 		last[i] = summaries[units[i].FuncName]
+		named[units[i].FuncName]++
 	}
 	order := calleesFirst(units, summaries)
 	var changing map[string]bool
@@ -407,6 +409,9 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 			if unsure[u.FuncName] {
 				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
 				next.checksClass = map[int]map[taint.VulnClass]bool{}
+			}
+			if named[u.FuncName] > 1 {
+				next.returnsArgv = false // the call can mean the other one
 			}
 			if !summaryEqual(last[i], next) {
 				changing[u.FuncName] = true

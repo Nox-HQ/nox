@@ -47,6 +47,9 @@ func TestArgumentListOfAFunction(t *testing.T) {
 		"element of the list":     {"def command(t):\n    return ['tool', t][1]", "subprocess.run(command(v))", true},
 		"list for os.system":      {list, "os.system(' '.join(command(v)))", true},
 		"element of the function": {list, "subprocess.run(command(v)[2])", true},
+		"namesake, a method":      {"def command(t):\n    return 'tool ' + t\n\nclass A:\n    def command(self, t):\n        return ['tool', t]", "subprocess.run(command(v))", true},
+		"namesake, a function":    {"class A:\n    def command(self, t):\n        return t\n\n    def ask(self):\n        subprocess.run(self.command(request.args['c']))\n\n" + list, "pass", true},
+		"namesake on one line":    {"def command(t): return t\n\nclass A:\n    def command(self, t):\n        return ['tool', t]", "subprocess.run(command(v))", true},
 		"another function":        {list, "subprocess.run(clean(command(v)))", true},
 	} {
 		src := "import os, subprocess\nfrom flask import request\n\n" + c.function + "\n\ndef h(w):\n    v = request.args['v']\n    " + c.call + "\n"
