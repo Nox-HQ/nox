@@ -145,7 +145,7 @@ func (a *jsAddresses) changesHosts() bool {
 				continue
 			}
 			p := a.blocks.all[k]
-			if a.near.isSubscript(p.at) {
+			if a.near.isSubscript(p.at) || code[p.at] == '[' && strings.HasSuffix(strings.TrimRight(a.near.before(p.at), " "), ")") { // pick(u)[key], too
 				// ids: string[] = v and const id: Row['id'] = v name a type. A text is blank, not gone.
 				if p.end == p.at+1 || typeOf.MatchString(a.near.before(p.at)) {
 					continue
