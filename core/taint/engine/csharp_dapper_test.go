@@ -84,3 +84,53 @@ func TestCSharpDapper(t *testing.T) {
 		}
 	}
 }
+
+// A text may be called selectByType. What stands behind it is bound, and no text (#1599).
+// The type of the rows comes first only in Query without a type of its own.
+func TestCSharpDapperTextNamedType(t *testing.T) {
+	const (
+		text = `var sql = "SELECT * FROM t WHERE a = '" + Request.Query["a"] + "'"; `
+		val  = `var a = Request.Query["a"]; `
+	)
+	for _, c := range []struct {
+		name, member, body string
+		want               bool
+	}{
+		{"a kept text", "", val + `var selectByType = "SELECT * FROM t WHERE a = @a"; connection.Query<Order>(selectByType, new { a });`, false},
+		{"without a type", "", val + `var selectByType = "SELECT * FROM t WHERE a = @a"; connection.Query(selectByType, new { a });`, false},
+		{"values kept", "", val + `var selectByType = "SELECT * FROM t WHERE a = @a"; var args = new { a }; connection.Query(selectByType, args);`, false},
+		{"a text over lines", "", val + `var selectByType = @"SELECT * FROM t WHERE a = @a"; connection.Query(selectByType, a);`, false},
+		{"a declared text", "", val + `string selectByType = Texts.Get("a"); connection.Query(selectByType, a);`, false},
+		{"a constant", `private const string SelectByType = "SELECT * FROM t WHERE a = @a";`, val + `connection.Query(SelectByType, a);`, false},
+		{"a constant of another class", "", val + `connection.Query<Order>(Texts.SelectByType, a);`, false},
+		{"the same, values at the call", "", val + `connection.Query(Texts.SelectByType, new { a });`, false},
+		{"the same, parameters", "", val + `connection.Query(Texts.SelectByType, new DynamicParameters(a));`, false},
+		{"a constant of another class, by another name", "", val + `connection.Query(Texts.Orders, a);`, false},
+		{"Execute", "", val + `connection.Execute(Texts.DeleteByType, a);`, false},
+		{"ExecuteScalarAsync", "", val + `await connection.ExecuteScalarAsync(Texts.CountByType, a);`, false},
+		{"two types", "", val + `connection.Query<Order, Line, Order>(Texts.SelectByType, Join, a);`, false},
+
+		{"its text is of the request", "", `var sqlByType = "SELECT * FROM t WHERE a = " + Request.Query["a"]; connection.Query(sqlByType, new { b });`, true},
+		{"the same, typed", "", `string sqlByType = "SELECT * FROM t WHERE a = " + Request.Query["a"]; connection.Query<Order>(sqlByType, args);`, true},
+		{"the same, in Execute", "", `string sqlByType = "DELETE FROM t WHERE a = " + Request.Query["a"]; connection.Execute(sqlByType, args);`, true},
+		{"typeof", "", text + `connection.Query(typeof(Order), sql, new { b });`, true},
+		{"GetType", "", text + `connection.Query(o.GetType(), sql);`, true},
+		{"a kept type", "", text + `var rowType = typeof(Order); connection.Query(rowType, sql);`, true},
+		{"a kept type of an object", "", text + `var rowType = o.GetType(); connection.Query(rowType, sql);`, true},
+		{"the type of a text", "", text + `var rowType = "a".GetType(); connection.Query(rowType, sql);`, true},
+		{"a type from elsewhere", "", text + `var rowType = Types.Of("a"); connection.Query(rowType, sql);`, true},
+		{"a declared type", "private Type rowType;", text + `connection.Query(rowType, sql);`, true},
+		{"a type of another object", "", text + `connection.Query(map.RowType, sql, new { b });`, true},
+		{"a type, and a text of that name", `void Other(string rowType) { }`, text + `Type rowType = Pick(); connection.Query(rowType, sql);`, true},
+		{"a type, and a kept text of that name", `void Other() { var rowType = "a"; }`, text + `var rowType = Pick(); connection.Query(rowType, sql);`, true},
+		{"a type, and Query with a type elsewhere", `void Other(Type rowType) { connection.Query<Order>(rowType); }`, text + `connection.Query(rowType, sql);`, true},
+		{"a type, and a text of that name in Query with a type", `void Other(string rowType) { connection.Query<Order>(rowType); }`, text + `var rowType = Pick(); connection.Query(rowType, sql);`, true},
+		{"a text behind the type at the call", "", val + `connection.Query(rowType, "SELECT * FROM t WHERE a = " + a);`, true},
+	} {
+		src := "using Dapper;\npublic class A : Controller {\n  " + c.member + "\n  public async Task Show() {\n    " + strings.ReplaceAll(c.body, "; ", ";\n    ") + "\n  }\n}\n"
+		got := strings.Join(ruleIDs(NewStructuralEngine(nil).AnalyzeFile(ExtractUnits("A.cs", lexctx.LangCSharp, []byte(src)))), ",")
+		if c.want && got != "TAINT-001" || !c.want && got != "" {
+			t.Errorf("%s: got %q, reported should be %v", c.name, got, c.want)
+		}
+	}
+}

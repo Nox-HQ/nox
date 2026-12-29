@@ -63,6 +63,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	// NoSQL injection: calls on a Mongo handle. See nosql.go.
 	applyMongoCollections(drafts, lang, content)
 	applyFirstArg(drafts, lang, content)
+	applyDapperTexts(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	for i := range drafts {
 		d := drafts[i]
@@ -2732,7 +2733,8 @@ var typeNamed = regexp.MustCompile(`^\s*(?:typeof\s*\(.*|[\w.]*(?i:type)(?:\(\s*
 
 // typeFirst reports whether the first argument may be the type of the rows: Query(typeof(Order), sql).
 func typeFirst(info taint.SinkArgInfo) bool {
-	return len(info.PositionalArgs) > 0 && typeNamed.MatchString(info.PositionalArgs[0])
+	args := info.PositionalArgs
+	return len(args) > 1 && info.FirstArg != taint.FirstArgSQL && typeNamed.MatchString(args[0]) && !boundValues.MatchString(args[1])
 }
 
 // cacheNamed is a call on what is called a cache.
