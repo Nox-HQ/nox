@@ -110,9 +110,12 @@ type sinkArgDraft struct {
 	// text of literals, for textless.
 	argsCode, argsRaw string
 	alone             bool // see callChain
-	argCount          int
-	shellTrue         bool
-	firstArgTainted   bool
+	// fixedServer and fixedServerNames: see taint.SinkArgInfo.FixedServer.
+	fixedServer      []int
+	fixedServerNames []string
+	argCount         int
+	shellTrue        bool
+	firstArgTainted  bool
 	// lead is what the first argument begins with (Go), first what it is; see
 	// sql_slot.go.
 	lead  string
@@ -198,10 +201,10 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// then split on top-level semicolons into separate statements.
 		if treeFrontEnd("javascript") {
 			if lines, ok := jsTreeLines(path, content, regions); ok {
-				return extractJavaScript(splitSemicolons(lines))
+				return withConstants(langJavaScript, splitSemicolons(lines), extractJavaScript)
 			}
 		}
-		return extractJavaScript(splitSemicolons(logicalLines(content, regions, true)))
+		return withConstants(langJavaScript, splitSemicolons(logicalLines(content, regions, true)), extractJavaScript)
 	case lexctx.LangGo:
 		// Go gets an AST-precise extractor (go/parser) rather than the lexctx line
 		// recognizer: nox is itself Go, so the pure-Go stdlib parser is free,
@@ -231,7 +234,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 				lines = tl
 			}
 		}
-		return extractJava(splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))))
+		return withConstants(langJava, splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))), extractJava)
 	case lexctx.LangRuby:
 		// Ruby uses the lexctx line/statement recognizer like Python. Its `{}` are
 		// block/hash delimiters (not statement bodies — those are `def...end`), so
@@ -320,7 +323,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		if !ok {
 			lines = logicalLines(content, regions, true)
 		}
-		return extractKotlin(splitSemicolons(joinChainContinuations(lines, joinAlways)))
+		return withConstants(langKotlin, splitSemicolons(joinChainContinuations(lines, joinAlways)), extractKotlin)
 	case lexctx.LangShell:
 		// Shell is command-oriented and paren-less. Statements are newline- or
 		// `;`-terminated; `{}`/`()` delimit function bodies (not continuations), so
@@ -395,7 +398,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// Dart statements are `;`-terminated and method/function bodies are
 		// brace-delimited, so it recognizes headers for per-function units (with
 		// params). See extract_dart.go.
-		return extractDart(splitSemicolons(logicalLinesJoined(content, regions, true, dartBlockWords, trailingOperatorJoins(content, regions, dartContinuation))))
+		return withConstants(langDart, splitSemicolons(logicalLinesJoined(content, regions, true, dartBlockWords, trailingOperatorJoins(content, regions, dartContinuation))), extractDart)
 	case lexctx.LangGroovy:
 		// Groovy is brace-delimited like Java/Kotlin/Groovy-on-the-JVM: paren/array
 		// continuations merge physical lines, then each logical line splits on

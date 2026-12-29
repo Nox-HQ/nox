@@ -678,6 +678,9 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 	number := false // a name that may count as one is among them
 	for idx, arg := range call.Args {
 		info.argCount++
+		if goGoesToFixedServer(arg) {
+			info.fixedServer = append(info.fixedServer, idx)
+		}
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))

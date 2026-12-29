@@ -49,6 +49,12 @@
       "pr": 1572,
       "classification": "duplicate-retired",
       "reason": "It reported the workflow_dispatch line that IAC-155 reports. IAC-155 keeps the finding, and waivers and baselines for IAC-308 count for it."
+    },
+    {
+      "rule": "TAINT-006",
+      "pr": 1602,
+      "classification": "refined-away",
+      "reason": "#1526: a value behind a server that the code names does not choose where a request goes. The seven findings that went (hackathon-starter config/passport.js 663, controllers/api.js 97, 121, 271, 629 and 668, controllers/contact.js 15) were read one by one: each address starts with https:// or http://, a host written there and a slash, in the call or in a constant that the call is the first to use."
     }
   ]
 }
