@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **JavaScript: TAINT-006 knows a host that is checked against a list** ([#1604](https://github.com/Nox-HQ/nox/issues/1604)): `if (!HOSTS.has(u.hostname)) { throw … }`, also with `includes` and `indexOf`, if `u` is a `new URL(…)` and the list holds only fixed text. The list has to stand in the same file, which may only ask or copy it. One that is exported, handed over or filled doesn't count.
+
 ## [1.76.0] - 2026-12-29
 
 **In short**

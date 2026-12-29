@@ -32,8 +32,8 @@ import (
 // Either alone is not a defence. A guard whose branch logs and continues
 // validates nothing, and a condition that compares the host to a variable
 // pins it to whatever the variable holds. Both are required here, and a
-// comparison this does not recognize (an allowlist Set, a regex test) leaves
-// the finding as it was: unrecognized is not refuted.
+// comparison this does not recognize (a regex test) leaves the finding as it
+// was: unrecognized is not refuted.
 //
 // It clears SSRF only. A host pinned to a literal says nothing about the path a
 // shell command interpolates or the query an SQL statement concatenates.
@@ -42,9 +42,9 @@ import (
 func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
 	switch lang {
 	case lexctx.LangJavaScript:
-		return guardHostAllowlists(lang, content, jsTerm, jsHostProps)
+		return jsHostAllowlists(content)
 	case lexctx.LangPython:
-		return guardHostAllowlists(lang, content, pyTerm, pyHostProps)
+		return guardHostAllowlists(lang, content, pyTerm, pyHostProps, nil)
 	case lexctx.LangShell:
 		return shellHostAllowlists(content)
 	}
@@ -164,16 +164,19 @@ func pyTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-// guardHostAllowlists reads the guards written as an if.
-func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool) []taint.HostAllowlist {
+// guardHostAllowlists reads the guards written as an if. listed, if given, says whether the
+// last one read was a check against a list.
+func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool, listed func() bool) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
 	for _, g := range leavingIfs(lang, content) {
 		if g.set.to != "" {
 			continue
 		}
 		cond := strings.Join(strings.Fields(g.cond), " ")
-		if v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps); ok {
-			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v})
+		v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps)
+		inList := listed != nil && listed()
+		if ok {
+			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v, Listed: inList})
 		}
 	}
 	return out
@@ -210,6 +213,9 @@ var urlParsers = map[string]bool{
 // hostAllowlistClears returns the variables whose SSRF taint the guard clears:
 // the checked variable, and the variable it was parsed from.
 func hostAllowlistClears(unit *taint.Unit, g taint.HostAllowlist) []string {
+	if g.Listed {
+		return parsedAddress(unit, &g)
+	}
 	out := []string{g.Var}
 	var assign *taint.Statement
 	for i := range unit.Stmts {
