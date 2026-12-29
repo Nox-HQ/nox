@@ -224,6 +224,7 @@ func TestAddressIsAlwaysParsed(t *testing.T) {
 		{"changed by a key behind brackets", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  (u)['host'] = req.body.host\n  fetch(u.href)\n})\n", true},
 		{"changed by a key behind a call", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  pick(u)[key] = 1\n  fetch(u.href)\n})\n", true},
 		{"changed by a list behind a call", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n" + check + "  [pick(u)[key]] = [1]\n  fetch(u.href)\n})\n", true},
+		{"changed below a variable with a type", "app.post('/x', (req: Request) => {\n  const u = new URL(req.body.link)\n" + check + "  let unused: string\n  u[part] = 1\n  fetch(u.href)\n})\n", true},
 		{"beside a part asked for in a list", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = { url: u }\n" + check + "  if (parts[0] in all) log(1)\n  fetch(u.href)\n})\n", false},
 		{"stored, and nothing changed", "app.post('/x', (req) => {\n  const u = new URL(req.body.link)\n  const s = [u, { url: u }]\n" + check + "  s.url.pathname = 1; window.location.href = 1; const [a] = s\n  fetch(u.href)\n})\n", false},
 		{"only declared, then set", "app.post('/x', (req) => {\n  let u\n  u = new URL(req.body.link)\n" + check + "  link.host = 1\n  fetch(u.href)\n})\n", false},

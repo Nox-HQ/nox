@@ -54,7 +54,7 @@ var (
 	functionHead = regexp.MustCompile(`\bfunction\b\s*\*?\s*[\w$]*\s*$`)
 	returnType   = regexp.MustCompile(`\)\s*(:[\w.$|\[\]<>, \t]+)$`)
 	pageOf       = regexp.MustCompile(`\b(?:window|document)\s*\.\s*$`)
-	typeOf       = regexp.MustCompile(`\b(?:const|let|var)\s+[\w$]+\s*:[^=;{}]*$`)
+	typeOf       = regexp.MustCompile(`\b(?:const|let|var)\s+[\w$]+[ \t]*:[^=;{}\n]*$`)
 	partLooped   = regexp.MustCompile(`^\.\s*(?:host|hostname|href)\s+(?:of|in)\b`) // for (u.host of list)
 	loopHead     = regexp.MustCompile(`\bfor(?:\s+await)?\s*$`)
 	staticBlock  = regexp.MustCompile(`\bstatic\s*$`)
