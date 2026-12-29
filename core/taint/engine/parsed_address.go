@@ -48,9 +48,15 @@ var (
 	functionName = regexp.MustCompile(`([\w$]+)\s*(?:[=:]\s*(?:async\b\s*)?(?:function\b\s*\*?\s*)?)?$`)
 	functionHead = regexp.MustCompile(`\bfunction\b\s*\*?\s*[\w$]*\s*$`)
 	returnType   = regexp.MustCompile(`\)\s*(:[\w.$|\[\]<>, \t]+)$`)
-	partMoved    = regexp.MustCompile(`(?:\.\s*([\w$]+)|[\])])\s*\.\s*(?:host|hostname|href)\s*(?:=[^=]|[-+|&?]+=)`) // s.url.host = v, s[0].host = v
-	keptBy       = regexp.MustCompile(`\.\s*(?:push|unshift|add|set)\s*$`)
-	givenTo      = regexp.MustCompile(`([\w$]+)\s*=\s*$`) // v = u
+	putsInto     = regexp.MustCompile(`\.\s*(?:push|unshift|splice|fill|concat|add|set)\s*$`)
+	hostWritten  = regexp.MustCompile(`([\w$]*)\s*\.\s*(?:host|hostname|href)\s*(?:=(?:[^=>]|$)|[-+*/|&?]+=)|()\b(?:Object|Reflect)\s*\.\s*(?:assign|definePropert(?:y|ies)|setPrototypeOf)\s*\(|\]\s*(?:=(?:[^=>]|$)|[-+*/|&?]+=)`)
+	pageOf       = regexp.MustCompile(`\b(?:window|document)\s*\.\s*$`)
+	ownLocation  = regexp.MustCompile(`\b(?:const|let|var|function|class)\s+location\b`)
+	isRead       = regexp.MustCompile(`^(?:\??\.[^.]|\[)`)
+	isAsked      = regexp.MustCompile(`^(?:[=!]=|[<>+]|&&|\?[^.?]|(?:instanceof|in)\b)`)
+	asksFor      = regexp.MustCompile(`(?:[=!]=|[<+!]|[^=]>|\b(?:typeof|instanceof|in))$`)
+	declares     = regexp.MustCompile(`\b(?:const|let|var)$`)
+	setsHere     = regexp.MustCompile(`^[^=!<>]=[^=]`)
 	declaredAs   = regexp.MustCompile(`(?:,|\b(?:const|let|var))\s*$`)
 	isChoice     = regexp.MustCompile(`\?[^.?:;{}][^;{}]*$`) // ok ? f(u) : null
 	valueEnds    = regexp.MustCompile(`[\w$)\]]$`)
@@ -86,21 +92,20 @@ func addressesOf(lang lexctx.Lang, content []byte) addresses {
 }
 
 type jsAddresses struct {
-	names     literalLists // of the code, texts blanked
-	near      glance
-	blocks    bracketPairs
-	ownURL    bool             // URL may be something else here
-	set       map[string]bool  // names that something gives another host
-	moved     map[string]bool  // addresses that get another host in any way
-	others    []bracketPair    // functions with a parameter named URL
-	movers    map[string][]int // functions of the file that change the host of a parameter, and of which
-	partMoves bool             // a part of something is given another host
+	names  literalLists // of the code, texts blanked
+	near   glance
+	blocks bracketPairs
+	ownURL bool             // URL may be something else here
+	moved  map[string]bool  // addresses that get another host in any way
+	others []bracketPair    // functions with a parameter named URL
+	movers map[string][]int // functions of the file that change the host of a parameter, and of which
+	writes bool             // something in the file is given another host
 }
 
 func newJSAddresses(content []byte) *jsAddresses {
 	regions := lexctx.Classify(lexctx.LangJavaScript, content)
 	code, text := blanked(content, regions, true), blanked(content, regions, false)
-	a := &jsAddresses{names: literalLists{text: code}, near: glanceAt(code), blocks: bracketsIn(code), set: map[string]bool{}, moved: map[string]bool{}}
+	a := &jsAddresses{names: literalLists{text: code}, near: glanceAt(code), blocks: bracketsIn(code), moved: map[string]bool{}}
 	if a.blocks.broken { // else it is unclear anyway
 		a.ownURL = true
 		return a
@@ -122,64 +127,111 @@ func newJSAddresses(content []byte) *jsAddresses {
 	a.ownURL = a.ownURL || a.isParameter("URL") || a.isSet("URL")
 	a.ownURL = a.ownURL || len(a.others) > maxAddressNames
 	a.movers = a.functionsThatMove()
-	a.partMoves = slices.ContainsFunc(partMoved.FindAllStringSubmatch(code, -1), func(m []string) bool {
-		return m[1] != "location" // the page goes elsewhere
-	})
+	a.writes = a.changesHosts()
 	return a
 }
 
-// hostSet reports whether any place of the file gives something of that name another host.
-func (a *jsAddresses) hostSet(name string) bool {
-	return slices.ContainsFunc(a.names.occurrences(name), func(end int) bool {
-		return addressSet.MatchString(a.near.behind(end)) || assignedTo.MatchString(a.near.before(end-len(name)))
-	})
-}
-
 // hostChanged reports whether an address of that name is given another host anywhere in the
-// file: under its name, which a helper may use too, under another, or by a function it is
-// handed to.
+// file: under its name, which a helper may use too, or by a function it is handed to.
 func (a *jsAddresses) hostChanged(name string) bool {
-	if once(a.set, name, a.hostSet) {
-		return true
-	}
 	for _, end := range a.names.occurrences(name) {
-		tail, head := a.near.behind(end), a.near.before(end-len(name))
-		if strings.HasPrefix(tail, ".") || strings.HasPrefix(tail, "?.") {
-			continue // u.href is a text
-		}
-		if m := givenTo.FindStringSubmatch(head); len(m) > 0 && once(a.set, m[1], a.hostSet) {
+		at := end - len(name)
+		tail := a.near.behind(end)
+		if addressSet.MatchString(tail) || assignedTo.MatchString(a.near.before(at)) {
 			return true
 		}
-		if k := a.blocks.around(end - len(name)); k >= 0 {
-			p := a.blocks.all[k].at
-			if a.partMoves && a.isKept(p, tail) {
-				return true
-			}
-			if a.names.text[p] == '(' {
-				which := a.movers[lastWord.FindString(strings.TrimRight(a.near.before(p), " "))]
-				if len(which) == 0 {
-					continue
-				}
-				n := a.position(p, end-len(name), false)
-				if n == anyOfThem || slices.Contains(which, n) || slices.Contains(which, anyOfThem) {
-					return true
-				}
-			}
+		k := a.blocks.around(at)
+		if k < 0 || isRead.MatchString(tail) || a.names.text[a.blocks.all[k].at] != '(' {
+			continue
+		}
+		p := a.blocks.all[k].at
+		which := a.movers[lastWord.FindString(strings.TrimRight(a.near.before(p), " "))]
+		if len(which) == 0 {
+			continue
+		}
+		n := a.position(p, at, false)
+		if n == anyOfThem || slices.Contains(which, n) || slices.Contains(which, anyOfThem) {
+			return true
 		}
 	}
 	return false
 }
 
-// isKept reports whether what stands in the bracket at p, with this text behind it, goes into
-// a list or an object.
-func (a *jsAddresses) isKept(p int, tail string) bool {
-	switch a.names.text[p] {
-	case '[':
-		return !a.near.isSubscript(p)
-	case '{':
-		return tail != "" && (tail[0] == ',' || tail[0] == '}')
+// changesHosts reports whether the file gives anything but the page another host, whatever it
+// is, or a property that is not named here.
+func (a *jsAddresses) changesHosts() bool {
+	code := a.names.text
+	own := ownLocation.MatchString(code)
+	for _, m := range hostWritten.FindAllStringSubmatchIndex(code, -1) {
+		if m[2] < 0 && m[4] < 0 { // s[key] = v, but not const [a] = v
+			if k := a.blocks.around(m[0]); k >= 0 && a.near.isSubscript(a.blocks.all[k].at) {
+				return true
+			}
+		} else if m[4] >= 0 || !a.isPage(m[2], m[3], own) {
+			return true
+		}
 	}
-	return keptBy.MatchString(a.near.before(p))
+	return false
+}
+
+// isPage reports location, if that is no name of the file's own, window.location and
+// document.location.
+func (a *jsAddresses) isPage(at, end int, own bool) bool {
+	if a.names.text[at:end] != "location" {
+		return false
+	}
+	if a.near.isProperty(at) {
+		return pageOf.MatchString(a.near.before(at))
+	}
+	return !own
+}
+
+// isStored reports whether the address itself is kept somewhere: in a variable, a list, an
+// object, as the answer of a function. Reading from it, asking about it and handing it to a
+// call keep nothing. In doubt it is stored.
+func (a *jsAddresses) isStored(at, end int) bool {
+	code := a.names.text
+	for up := 0; up < 20; up++ {
+		head, tail := strings.TrimRight(a.near.before(at), " "), a.near.behind(end)
+		if isRead.MatchString(tail) || isAsked.MatchString(tail) || asksFor.MatchString(head) || nameIsSet.MatchString(tail) || declares.MatchString(head) {
+			return false
+		}
+		k := a.blocks.around(at)
+		if k < 0 {
+			return true
+		}
+		p := a.blocks.all[k]
+		before := a.near.before(p.at)
+		switch {
+		case code[p.at] == '[':
+			return !a.near.isSubscript(p.at)
+		case code[p.at] == '{':
+			isKey := strings.HasPrefix(tail, ":") && !strings.HasSuffix(head, "?")
+			return !isKey && !strings.HasSuffix(before, "$") // `${u}` is a text
+		case a.keepsInside(k, at):
+			return true
+		case isCondition.MatchString(before):
+			return false
+		case a.near.afterValue(p.at):
+			return putsInto.MatchString(before)
+		}
+		at, end = p.at, p.end+1 // (x || u)
+	}
+	return true
+}
+
+// keepsInside reports an = or => between the bracket k and the place: f(v = u), f(() => u).
+func (a *jsAddresses) keepsInside(k, at int) bool {
+	from := a.blocks.all[k].at + 1
+	if at-from > 5*maxType {
+		return true
+	}
+	for i := from; i < at; i++ {
+		if a.blocks.around(i) == k && setsHere.MatchString(a.names.text[i-1:min(i+2, at)]) {
+			return true
+		}
+	}
+	return false
 }
 
 // functionsThatMove returns the functions of the file, by name, that give one of their
@@ -371,7 +423,7 @@ func (a *jsAddresses) always(name string, pos int) bool {
 		if read > maxAddressNames {
 			return false
 		}
-		if at := ends[i] - len(name); !a.near.isProperty(at) && a.givenElse(at, ends[i]) {
+		if at := ends[i] - len(name); !a.near.isProperty(at) && (a.givenElse(at, ends[i]) || a.writes && a.isStored(at, ends[i])) {
 			return false
 		}
 	}
