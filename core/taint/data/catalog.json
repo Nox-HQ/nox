@@ -3560,6 +3560,12 @@
           "rule_id": "TAINT-001"
         },
         {
+          "call": "Sequel.lit",
+          "vuln_class": "sql_injection",
+          "cwe": "CWE-89",
+          "rule_id": "TAINT-001"
+        },
+        {
           "call": "SqlLiteral.new",
           "vuln_class": "sql_injection",
           "cwe": "CWE-89",

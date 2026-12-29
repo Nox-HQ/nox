@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **JavaScript: TAINT-006 knows a host that is checked against a list** ([#1604](https://github.com/Nox-HQ/nox/issues/1604)): `if (!HOSTS.has(u.hostname)) { throw … }`, also with `includes` and `indexOf`, if `u` is a `new URL(…)` and the list holds only fixed text. The list has to stand in the same file, which may only ask or copy it. One that is exported, handed over or filled doesn't count.
+- **TAINT-001 no longer reports the values in a hash that Rails binds** ([#1605](https://github.com/Nox-HQ/nox/issues/1605)): `where(id: params[:ids])`, and the same with `delete_by`, `destroy_by` and `update_all`, if every name in the hash stands in the code. `Sequel.lit`, which takes SQL as text, is reported by itself now, **so new findings can show up**.
 
 ## [1.76.0] - 2026-12-29
 

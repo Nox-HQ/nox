@@ -180,6 +180,7 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 		ArgTexts:              a.argTexts,
 		FixedServer:           a.fixedServer,
 		FixedServerNames:      a.fixedServerNames,
+		FixedNames:            a.fixedNames,
 		KeywordVars:           copyKeywordVars(a.keywordVars),
 		KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 		PromptRoles:           copyRoles(a.promptRoles),
@@ -545,6 +546,10 @@ func (e *StructuralEngine) forwardPass(
 				// engine cannot follow. Refuting the first reads as resolving
 				// the file. TestNoUnearnedNegativeOnTheHardCorpus caught exactly
 				// that, which is what it is for.
+				continue
+			}
+
+			if bindsHash(lang, &sink, info) {
 				continue
 			}
 
@@ -2173,7 +2178,7 @@ func (e *StructuralEngine) sinkArgShapeDangerous(sink *taint.Sink, info taint.Si
 		// value as a bind parameter (2nd+ positional) rather than interpolating it
 		// into the SQL string (1st positional), e.g. `where("id = ?", id)`.
 		"where", "find_by_sql", "exec_query", "execute",
-		"delete_by", "destroy_by", "delete_all", "update_all",
+		"delete_by", "destroy_by", "delete_all", "update_all", "Sequel.lit",
 		"select_all", "select_one", "select_value", "select_rows",
 		"pg.exec_params", "pg.async_exec_params",
 		// Perl DBI: `$dbh->do("... ?", undef, $id)` and

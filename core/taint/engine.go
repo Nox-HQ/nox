@@ -123,6 +123,8 @@ type SinkArgInfo struct {
 	// in the code, and FixedServerNames those given by name.
 	FixedServer      []int
 	FixedServerNames []string
+	// FixedNames says that the call gets nothing but a hash whose names stand in the code (Ruby).
+	FixedNames bool
 	// FirstLiteral says that the first argument is nothing but a literal.
 	FirstLiteral bool
 	// Earlier are the calls of the same function before this one, in the same statement.

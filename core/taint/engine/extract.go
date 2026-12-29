@@ -110,6 +110,7 @@ type sinkArgDraft struct {
 	// text of literals, for textless.
 	argsCode, argsRaw string
 	alone             bool // see callChain
+	fixedNames        bool // see taint.SinkArgInfo.FixedNames
 	// fixedServer and fixedServerNames: see taint.SinkArgInfo.FixedServer.
 	fixedServer      []int
 	fixedServerNames []string
