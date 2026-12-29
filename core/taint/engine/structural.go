@@ -473,7 +473,8 @@ func (e *StructuralEngine) forwardPass(
 			}
 
 			// In Kotlin only the requests to an address need it, the calls it shares with Java.
-			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF) {
+			if hasInfo && (lang == "python" || lang == "java" || lang == "kotlin" && sink.VulnClass == taint.VulnSSRF ||
+				rubyText(lang, &sink, info)) {
 				info = firstArgTaintFromState(info, tainted, inline)
 			}
 			if info.FirstArgTainted && strings.HasPrefix(sink.Call, "subprocess.") && getsArgv(info, summaries) {
@@ -560,7 +561,7 @@ func (e *StructuralEngine) forwardPass(
 			argVars := info.TaintedArgVars
 			if len(argVars) == 0 {
 				argVars = st.Reads
-				if fixedQuery(lang, &sink, info) {
+				if fixedQuery(lang, &sink, info) || rubyText(lang, &sink, info) {
 					argVars = nil
 				} else if given, ok := givenToURI(&sink, st, rawCall); ok {
 					argVars = given
@@ -1821,7 +1822,7 @@ func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.Sin
 // without recording the slot's variables, so it can only take a false positive
 // away where the first argument is provably untainted.
 //
-// Python and Java only, because "first" is not the same slot everywhere: the
+// Python and Java, and SQL in Ruby, because "first" is not the same slot everywhere: the
 // Clojure extractor sets the flag for jdbc/query's SQL argument, which follows
 // the db handle, and slot 0 there is the handle. Java was widened when its JDBC
 // sinks were judged on the SQL argument: `jt.queryForMap(SQL, request.getX())`
@@ -2501,6 +2502,14 @@ func getsArgv(info taint.SinkArgInfo, summaries map[string]*funcSummary) bool {
 // hang on the object: cmd.CommandText = q.
 func fixedQuery(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
 	return lang == "python" && sink.VulnClass == taint.VulnSQLInjection && info.FirstLiteral && strings.HasSuffix(sink.Call, ".execute")
+}
+
+// rubyText reports a call of Ruby that takes its SQL text only from its own arguments, and not
+// from the relation or the connection it runs on. The lines of a <<~SQL are not among them,
+// so such a call is judged as before. One without arguments is a copy (sharedstate.go).
+func rubyText(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
+	return lang == "ruby" && sink.VulnClass == taint.VulnSQLInjection &&
+		!slices.ContainsFunc(info.PositionalArgs, func(arg string) bool { return strings.Contains(arg, "<<") })
 }
 
 // statementCall is one call of a statement. earlier says that another one of the same
