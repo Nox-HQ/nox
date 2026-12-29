@@ -270,6 +270,12 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 	if c.makesCharacter(from, to) || c.lang == lexctx.LangRuby && strings.Contains(shiftRe.ReplaceAllString(expr, ""), "<<") {
 		return nil, false // "%c" % n and "" << n make a character of a number
 	}
+	if c.lang == lexctx.LangKotlin && movedCharRe.MatchString(expr) {
+		return nil, false
+	}
+	if c.lang == lexctx.LangGo {
+		expr = c.withoutNumberFormats(from, expr)
+	}
 	rest := listRe.ReplaceAllString(prefixRe.ReplaceAllString(expr, "$1$2"), "")
 	numbers := false
 	if re := numberCalls[c.lang]; re != nil {
@@ -311,6 +317,24 @@ func (c code) unconverted(from, to int) (names []string, converted bool) {
 		return nil, false
 	}
 	return names, numbers || escapes
+}
+
+var (
+	// movedCharRe: 'A' + n is a character in Kotlin.
+	movedCharRe = regexp.MustCompile(`' *'\s*[-+]`)
+	goFormatRe  = regexp.MustCompile(`\bfmt\.Sprintf\s*\(`)
+	// goNumbersRe: a format that writes out all its values as whole numbers.
+	goNumbersRe = regexp.MustCompile(`^\s*"(?:[^"%\\]|%[-+0 ]*\d*d|%%)*"\s*,`)
+)
+
+// withoutNumberFormats takes the name of Go's fmt.Sprintf off where it only writes numbers.
+func (c code) withoutNumberFormats(from int, expr string) string {
+	for _, m := range goFormatRe.FindAllStringIndex(expr, -1) {
+		if goNumbersRe.MatchString(c.text[from+m[1] : from+len(expr)]) {
+			expr = expr[:m[0]] + strings.Repeat(" ", m[1]-1-m[0]) + expr[m[1]-1:]
+		}
+	}
+	return expr
 }
 
 // writers are the languages that have such a function without a type before it.
@@ -425,7 +449,7 @@ func (c code) boundToConversion(at int, name string) bool {
 			continue
 		}
 		if header != "" && !isPlain(c.lang, header) {
-			return false
+			return closed == 0 && c.numberParameter(header, name) && c.onlyRead(name, start+len(header), until)
 		}
 		if indent >= level && header == "" {
 			continue
@@ -447,6 +471,44 @@ func (c code) boundToConversion(at int, name string) bool {
 		level = indent
 	}
 	return false
+}
+
+// numberTypes are the types that hold a number, by language, as a pattern for a parameter:
+// NAME is its name. Java and C# have a word of the language for each, which no type of the
+// project can take. In Kotlin and Go a project could, and that is not looked for.
+var numberTypes = map[lexctx.Lang]string{
+	lexctx.LangJava:   `\b(?:byte|short|int|long|float|double)\s+NAME\s*[,)]`,
+	lexctx.LangCSharp: `\b(?:s?byte|u?short|u?int|u?long|float|double|decimal)\s+NAME\s*[,)]`,
+	lexctx.LangKotlin: `\bNAME\s*:\s*(?:U?Byte|U?Short|U?Int|U?Long|Float|Double)\s*[,)]`,
+	lexctx.LangGo:     `\bNAME(?:\s*,\s*\w+)*\s+(?:u?int(?:8|16|32|64)?|float(?:32|64))\s*[,)]`,
+}
+
+// numberParameter reports whether name is a parameter of the function that header opens,
+// declared as a number. The header has to stand on one line.
+func (c code) numberParameter(header, name string) bool {
+	types := numberTypes[c.lang]
+	if types == "" || strings.Contains(header, "->") || strings.Contains(header, "=>") {
+		return false
+	}
+	header = header[strings.LastIndexAny(header[:len(header)-1], "{};")+1:] // another one may stand before it
+	at := regexp.MustCompile(strings.Replace(types, "NAME", quoteName(name), 1)).FindStringIndex(header)
+	if len(at) == 0 {
+		return false
+	}
+	depth, end := strings.Count(header[:at[0]], "(")-strings.Count(header[:at[0]], ")"), at[0]
+	if depth != 1 {
+		return false
+	}
+	for ; end < len(header) && depth > 0; end++ {
+		switch header[end] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+	}
+	// C# may return a tuple, whose brackets stand before those of the parameters.
+	return c.lang != lexctx.LangCSharp || !strings.Contains(header[end:], "(")
 }
 
 // loops reports whether a statement on the call's own line, before it, opens a
