@@ -441,10 +441,19 @@ func standsAlone(code string, start, end int) bool {
 	return behind == "" || behind[0] == ','
 }
 
+// valueMethod stands before a method that is called on a value without a name, as in
+// [a, b].join(c) and /x/.exec(a): it is no function that the file imports (#1626).
+const valueMethod = "()."
+
+// ofValue reports whether the name at start is such a method, and not one behind three dots.
+func ofValue(code string, start int) bool {
+	return start > 0 && code[start-1] == '.' && (start < 2 || code[start-2] != '.')
+}
+
 // extractCalls finds every `chain(args)` in code and returns the normalized
 // callee plus both argument views. raw must be byte-aligned to code (same length
 // and offsets) so argument slices line up. Nested calls are all reported.
-func extractCalls(_ langKind, code, raw string) []callChain {
+func extractCalls(lang langKind, code, raw string) []callChain {
 	var calls []callChain
 	i := 0
 	n := len(code)
@@ -482,6 +491,9 @@ func extractCalls(_ langKind, code, raw string) []callChain {
 			rawArgs = raw[j+1 : end-1]
 		}
 		callee := normalizeCallee(chain)
+		if prefix == "" && (lang == langPython || lang == langJavaScript) && ofValue(code, start) {
+			callee = valueMethod + callee
+		}
 		alone := prefix == "" && standsAlone(code, start, end)
 		if callee != "" {
 			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: rawArgs, alone: alone})
@@ -490,7 +502,7 @@ func extractCalls(_ langKind, code, raw string) []callChain {
 		// e.g. the inner shlex.quote in os.system(shlex.quote(user)). Both views
 		// stay aligned (same span slice), so nested arg counting still works.
 		if codeArgs != "" {
-			nested := extractCalls(langPython, codeArgs, rawArgs)
+			nested := extractCalls(lang, codeArgs, rawArgs)
 			for k := range nested {
 				nested[k].alone = nested[k].alone && alone // as in wrap(run(a)).arg(v)
 			}
