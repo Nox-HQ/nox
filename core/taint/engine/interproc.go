@@ -379,6 +379,9 @@ func (e *StructuralEngine) computeSummariesWith(lang string, units []taint.Unit,
 	for i := range units {
 		if units[i].FuncName != "" {
 			summaries[units[i].FuncName] = newFuncSummary(units[i].FuncName)
+			if units[i].ClassName != "" {
+				summaries[classMethodKey(units[i].ClassName, units[i].FuncName)] = newFuncSummary(units[i].FuncName)
+			}
 		}
 	}
 
@@ -423,6 +426,12 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 			if !summaryEqual(summaries[u.FuncName], next) {
 				summaries[u.FuncName] = next
 			}
+			if u.ClassName != "" && u.FuncName != "" {
+				ck := classMethodKey(u.ClassName, u.FuncName)
+				if !summaryEqual(summaries[ck], next) {
+					summaries[ck] = next
+				}
+			}
 		}
 		if len(changing) == 0 {
 			break
@@ -451,8 +460,9 @@ func calleesFirst(units []taint.Unit, summaries map[string]*funcSummary) []int {
 		seen[name] = true
 		for _, i := range named[name] {
 			for j := range units[i].Stmts {
-				for _, call := range units[i].Stmts[j].Calls {
-					if sum := resolveLocalCallee(call, summaries); sum != nil {
+				st := &units[i].Stmts[j]
+				for _, call := range st.Calls {
+					if sum := resolveCalleeForStmt(st, call, summaries); sum != nil {
 						visit(sum.name)
 					}
 				}
@@ -475,8 +485,9 @@ func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named ma
 			continue
 		}
 		for j := range units[i].Stmts {
-			for _, call := range units[i].Stmts[j].Calls {
-				if sum := resolveLocalCallee(call, summaries); sum != nil {
+			st := &units[i].Stmts[j]
+			for _, call := range st.Calls {
+				if sum := resolveCalleeForStmt(st, call, summaries); sum != nil {
 					callers[sum.name] = append(callers[sum.name], units[i].FuncName)
 				}
 			}

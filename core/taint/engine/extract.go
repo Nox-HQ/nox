@@ -29,6 +29,10 @@ import (
 // stays an implementation detail of this package.
 type unitDraft struct {
 	funcName string
+	// className is the enclosing class name for a direct class method, or "".
+	className string
+	// isAccessor marks a JavaScript getter/setter (`get name()`, `set name(v)`).
+	isAccessor bool
 	// params are the positional parameter names of the function, in declaration
 	// order. Empty for the module unit. Used by the interprocedural summary pass
 	// to map a caller argument position to the callee parameter it binds.
@@ -96,6 +100,9 @@ type stmtDraft struct {
 	// textless is the type the statement declares its target with, if it holds no
 	// text (typed_values.go).
 	textless string
+	// ownMethods maps a call in calls to the same-file class that owns the
+	// method (see js_classes.go).
+	ownMethods map[string]string
 }
 
 // sinkArgDraft is the internal form of taint.SinkArgInfo (see there for the

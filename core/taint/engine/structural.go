@@ -53,6 +53,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	if lang == lexctx.LangJavaScript {
 		// XXE through libxmljs's noent option: see xxe_libxmljs.go.
 		applyLibxmljsNoent(drafts, content)
+		// Same-file class `request` methods are not catalog HTTP sinks: see js_classes.go.
+		applyJSOwnRequests(drafts, content)
 	}
 	if lang == lexctx.LangPython {
 		// Trust boundary: see trust_boundary_python.go.
@@ -91,6 +93,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		units = append(units, taint.Unit{
 			FilePath:    filePath,
 			FuncName:    d.funcName,
+			ClassName:   d.className,
 			Line:        d.headerLine,
 			Language:    lang.String(),
 			Stmts:       stmts,
@@ -148,6 +151,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		Text:         d.text,
 		FixedHost:    d.fixedHost,
 		SQLVars:      append([]string(nil), d.sqlVars...),
+		OwnMethods:   maps.Clone(d.ownMethods),
 	}
 	if len(d.sinkArgs) > 0 {
 		st.SinkArgs = make(map[string]taint.SinkArgInfo, len(d.sinkArgs))
@@ -452,6 +456,9 @@ func (e *StructuralEngine) forwardPass(
 		emitted := map[stmtFlowKey]int{}
 		for _, call := range callsOf(st, st.Calls) {
 			rawCall, info, hasInfo := call.name, call.args, call.known
+			if st.OwnMethods[rawCall] != "" {
+				continue
+			}
 			sink, ok := e.resolveSink(lang, rawCall)
 			if !ok {
 				continue
@@ -877,7 +884,7 @@ func (e *StructuralEngine) interprocSinkFlows(lang string, unit *taint.Unit, st 
 	var out []taint.Flow
 	var chains []*sinkWay
 	for _, call := range callsOf(st, sortedReads(st.Calls)) {
-		sum := resolveLocalCallee(call.name, summaries)
+		sum := resolveCalleeForStmt(st, call.name, summaries)
 		if sum == nil || len(sum.sinksArg) == 0 || !call.known {
 			continue
 		}
@@ -1158,7 +1165,7 @@ func containsWord(code, ident string) bool {
 // remaining classes) — the cleared set is carried through.
 func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) (taintInfo, bool) {
 	for _, rawCall := range slices.Compact(sortedReads(st.Calls)) {
-		sum := resolveLocalCallee(rawCall, summaries)
+		sum := resolveCalleeForStmt(st, rawCall, summaries)
 		if sum == nil {
 			continue
 		}
@@ -1227,7 +1234,7 @@ func (e *StructuralEngine) rhsIsLoneLocalCall(lang string, st *taint.Statement, 
 	if !ok || !jvmCallIsOwnMethod(lang, st, call) {
 		return false
 	}
-	sum := resolveLocalCallee(call, summaries)
+	sum := resolveCalleeForStmt(st, call, summaries)
 	if sum == nil {
 		return false
 	}
@@ -1315,6 +1322,30 @@ func jvmCallIsOwnMethod(lang string, st *taint.Statement, call string) bool {
 	// The constructed-in-place form: the constructor is the statement's other
 	// call (loneCall has checked it takes no arguments).
 	return len(st.Calls) == 2 && slices.Contains(st.Calls, recv)
+}
+
+// classMethodKey is the summary-map key of a method belonging to a specific
+// same-file class. The NUL keeps it from colliding with any function name.
+func classMethodKey(className, funcName string) string {
+	return "\x00cls:" + className + "." + funcName
+}
+
+// resolveCalleeForStmt resolves rawCall on st against summaries, preferring
+// the exact class-qualified summary when st.OwnMethods identifies the owning
+// class of the receiver (e.g. two classes in one file both defining `request`).
+func resolveCalleeForStmt(st *taint.Statement, rawCall string, summaries map[string]*funcSummary) *funcSummary {
+	if st != nil {
+		if cls := st.OwnMethods[rawCall]; cls != "" {
+			method := rawCall
+			if dot := strings.LastIndexByte(rawCall, '.'); dot >= 0 {
+				method = rawCall[dot+1:]
+			}
+			if sum, ok := summaries[classMethodKey(cls, method)]; ok {
+				return sum
+			}
+		}
+	}
+	return resolveLocalCallee(rawCall, summaries)
 }
 
 // resolveLocalCallee resolves a raw call chain to a locally-defined function's

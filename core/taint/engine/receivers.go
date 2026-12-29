@@ -359,9 +359,9 @@ func csharpConnections(header string) map[string]bool {
 // generic to be a sink (GraphQL clients, query builders, URL helpers), so the
 // handle is bound from the driver call that made it.
 var jsReceiverMakers = regexp.MustCompile(`(?:^|[\s;(,])(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:` +
-	`new\s+(?:[A-Za-z_$][\w$]*\.)?(?:Client|Pool)\s*\(` + // pg
+	`new\s+([A-Za-z_$][\w$]*\.)?(Client|Pool)\s*\(` + // pg
 	`|(?:[A-Za-z_$][\w$]*\.)?create(?:Connection|Pool)\s*\(` + // mysql, mysql2
-	`|new\s+(?:[A-Za-z_$][\w$]*\.)?Database\s*\(` + // sqlite3, better-sqlite3
+	`|new\s+([A-Za-z_$][\w$]*\.)?(Database)\s*\(` + // sqlite3, better-sqlite3
 	`|[A-Za-z_$]*(?:pool|Pool)\.(?:connect|getConnection)\s*\(\s*\)` + // a pooled connection
 	`)`)
 
@@ -378,10 +378,20 @@ var jsLoggerMakers = regexp.MustCompile(`(?:^|[\s;(,])(?:const|let|var)?\s*([A-Z
 
 func javascriptReceiverBindings(content []byte) map[string]string {
 	out := map[string]string{}
+	ownClasses := jsOwnClassNames(content)
 	for _, m := range jsLoggerMakers.FindAllSubmatch(content, -1) {
 		out[string(m[1])] = "app_logger"
 	}
 	for _, m := range jsReceiverMakers.FindAllSubmatch(content, -1) {
+		// Unqualified `new Client(...)` / `new Pool(...)` / `new Database(...)`
+		// refers to the file's own class when one is declared here, not to a
+		// third-party SQL driver (#1609).
+		if len(m[2]) == 0 && len(m[3]) > 0 && ownClasses[string(m[3])] {
+			continue
+		}
+		if len(m[4]) == 0 && len(m[5]) > 0 && ownClasses[string(m[5])] {
+			continue
+		}
 		if name := string(m[1]); name != "db" {
 			out[name] = "db"
 		}

@@ -33,6 +33,7 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 	for i := range lines {
 		lines[i] = rewriteInlineRequire(lines[i])
 	}
+	lines = expandJSOneLineBodies(lines)
 	module := &unitDraft{funcName: ""}
 	units := []*unitDraft{module}
 	var arrows []*unitDraft // without braces
@@ -43,7 +44,12 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		unit      *unitDraft
 		openDepth int
 	}
+	type classFrame struct {
+		name      string
+		openDepth int
+	}
 	stack := []frame{{unit: module, openDepth: 0}}
+	var classStack []classFrame
 	depth := 0
 	// A "use server" directive makes functions server actions, which the client
 	// calls over the network with arguments it chooses: at the top of the file
@@ -67,7 +73,7 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		}
 		sawCode = true
 
-		params, name, isHeader := jsFunctionHeader(trimmed)
+		params, name, isAccessor, isHeader := jsFunctionHeaderInfo(trimmed)
 
 		// Recognize a data-flow statement into the CURRENT (innermost) unit. A
 		// function-header line carries no statement we need (its own call, e.g.
@@ -127,7 +133,14 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		// depth advances, so the body's statements (which arrive while depth exceeds
 		// openDepth) land in the new unit.
 		if isHeader {
-			u := &unitDraft{funcName: name, params: params, headerLine: ll.line,
+			className := ""
+			if len(classStack) > 0 {
+				cf := classStack[len(classStack)-1]
+				if depth == cf.openDepth+1 && stack[len(stack)-1].openDepth <= cf.openDepth {
+					className = cf.name
+				}
+			}
+			u := &unitDraft{funcName: name, className: className, isAccessor: isAccessor, params: params, headerLine: ll.line,
 				requestBound: nestRequestBound(ll.code, ll.raw)}
 			if serverFile && len(stack) == 1 && strings.HasPrefix(trimmed, "export ") {
 				serverActionParams(u)
@@ -141,6 +154,8 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 			}
 			units = append(units, u)
 			stack = append(stack, frame{unit: u, openDepth: depth})
+		} else if clsName, isClass := jsClassHeader(trimmed); isClass {
+			classStack = append(classStack, classFrame{name: clsName, openDepth: depth})
 		}
 
 		depth += openB - closeB
@@ -151,6 +166,9 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		// level). The module frame (openDepth 0, the stack base) is never popped.
 		for len(stack) > 1 && depth <= stack[len(stack)-1].openDepth {
 			stack = stack[:len(stack)-1]
+		}
+		for len(classStack) > 0 && depth <= classStack[len(classStack)-1].openDepth {
+			classStack = classStack[:len(classStack)-1]
 		}
 	}
 
@@ -182,13 +200,18 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 // `name(a) {`. A non-function block (`if (x) {`, `for (…) {`, an object literal
 // `const o = {`) returns ok=false so it never opens a unit — only moves depth.
 func jsFunctionHeader(trimmed string) (params []string, name string, ok bool) {
+	params, name, _, ok = jsFunctionHeaderInfo(trimmed)
+	return params, name, ok
+}
+
+func jsFunctionHeaderInfo(trimmed string) (params []string, name string, isAccessor, ok bool) {
 	if !strings.HasSuffix(trimmed, "{") {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	body := strings.TrimSpace(trimmed[:len(trimmed)-1])
 	// Arrow function: the parameters are the part before the (rightmost) `=>`.
 	if idx := strings.LastIndex(body, "=>"); idx >= 0 {
-		return jsArrowParams(strings.TrimSpace(body[:idx])), jsBindingName(body), true
+		return jsArrowParams(strings.TrimSpace(body[:idx])), jsBindingName(body), false, true
 	}
 	// `function [name](params)` — declaration or expression.
 	if kw := jsFunctionKeyword(body); kw >= 0 {
@@ -196,7 +219,7 @@ func jsFunctionHeader(trimmed string) (params []string, name string, ok bool) {
 		rest = strings.TrimSpace(strings.TrimPrefix(rest, "*")) // generator
 		nm := ""
 		if p := strings.IndexByte(rest, '('); p > 0 {
-			if cand := strings.TrimSpace(rest[:p]); isJSFuncName(cand) {
+			if cand := stripJSGenerics(strings.TrimSpace(rest[:p])); isJSFuncName(cand) {
 				nm = cand
 			}
 		}
@@ -205,16 +228,108 @@ func jsFunctionHeader(trimmed string) (params []string, name string, ok bool) {
 		}
 		if open := strings.IndexByte(rest, '('); open >= 0 {
 			if closeP := matchParen(rest, open); closeP > open {
-				return parseJSParams(rest[open+1 : closeP]), nm, true
+				return parseJSParams(rest[open+1 : closeP]), nm, false, true
 			}
 		}
-		return nil, nm, true
+		return nil, nm, false, true
 	}
 	// Class/object method shorthand `name(params) {` — but never a control block.
-	if mp, nm, isMethod := jsMethodParams(body); isMethod {
-		return mp, nm, true
+	if mp, nm, acc, isMethod := jsMethodParamsInfo(body); isMethod {
+		return mp, nm, acc, true
 	}
-	return nil, "", false
+	return nil, "", false, false
+}
+
+// expandJSOneLineBodies splits a single-line brace-bodied function, method, or
+// class (`request(url) { return fetch(url); }`, `class A { request(u) { ... } }`)
+// into header, inner statements, and closing `}` on the same line number so
+// extractJavaScript gives it a real unit. Callbacks inside parens
+// (`log(function () { ... })`) and control blocks (`if (w) { ... }`) are left
+// untouched.
+func expandJSOneLineBodies(lines []logicalLine) []logicalLine {
+	out := make([]logicalLine, 0, len(lines))
+	for _, ll := range lines {
+		out = append(out, expandJSOneLine(ll)...)
+	}
+	return out
+}
+
+func expandJSOneLine(ll logicalLine) []logicalLine {
+	if len(ll.code) != len(ll.raw) {
+		return []logicalLine{ll}
+	}
+	// Find the first top-level `{` (outside parens and brackets).
+	depth := 0
+	open := -1
+	for i := 0; i < len(ll.code); i++ {
+		switch ll.code[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case '{':
+			if depth == 0 {
+				open = i
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open < 0 {
+		return []logicalLine{ll}
+	}
+	closeB := matchParen(ll.code, open)
+	if closeB <= open {
+		return []logicalLine{ll}
+	}
+	// Only expand when the closing `}` ends the line (allowing trailing `;`).
+	if tail := strings.TrimSpace(ll.code[closeB+1:]); tail != "" && tail != ";" {
+		return []logicalLine{ll}
+	}
+	head := strings.TrimSpace(ll.code[:open+1])
+	_, _, _, isFn := jsFunctionHeaderInfo(head)
+	_, isCls := jsClassHeader(head)
+	if !isFn && !isCls {
+		return []logicalLine{ll}
+	}
+	header := logicalLine{line: ll.line, code: ll.code[:open+1], raw: ll.raw[:open+1]}
+	inner := logicalLine{line: ll.line, code: ll.code[open+1 : closeB], raw: ll.raw[open+1 : closeB]}
+	parts := splitSemicolons([]logicalLine{inner})
+	out := make([]logicalLine, 0, len(parts)+2)
+	out = append(out, header)
+	if isCls {
+		for _, p := range parts {
+			out = append(out, expandJSOneLine(p)...)
+		}
+	} else {
+		out = append(out, parts...)
+	}
+	out = append(out, logicalLine{line: ll.line, code: "}", raw: "}"})
+	return out
+}
+
+// jsClassHeader reports whether trimmed opens a JS/TS class body and returns
+// its class name (`class Client {`, `export class Client extends Base {`,
+// `const Client = class {`).
+var (
+	jsClassDeclRe = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b.*\{$`)
+	jsClassExprRe = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)(?:\s*:[^=]+)?\s*=\s*(?:abstract\s+)?class\b.*\{$`)
+)
+
+func jsClassHeader(trimmed string) (string, bool) {
+	if !strings.HasSuffix(trimmed, "{") || !strings.Contains(trimmed, "class") {
+		return "", false
+	}
+	if m := jsClassDeclRe.FindStringSubmatch(trimmed); m != nil {
+		return m[1], true
+	}
+	if m := jsClassExprRe.FindStringSubmatch(trimmed); m != nil {
+		return m[1], true
+	}
+	return "", false
 }
 
 // jsFunctionKeyword returns the index of the `function` keyword in body when it
@@ -261,28 +376,81 @@ func jsArrowParams(left string) []string {
 // keyword, so `if (x)`, `for (…)`, `while (…)`, `switch (x)`, `catch (e)` are
 // rejected (isSimpleIdent already excludes keywords).
 func jsMethodParams(body string) (params []string, name string, ok bool) {
-	if !strings.HasSuffix(body, ")") {
-		return nil, "", false
+	params, name, _, ok = jsMethodParamsInfo(body)
+	return params, name, ok
+}
+
+func jsMethodParamsInfo(body string) (params []string, name string, isAccessor, ok bool) {
+	// Find the parameter list `(...)` at angle-bracket depth 0, allowing an
+	// optional TypeScript return type `: ReturnType` after `)`.
+	open := -1
+	angle := 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 {
+				angle--
+			}
+		case '(':
+			if angle == 0 {
+				open = i
+			}
+		}
+		if open >= 0 {
+			break
+		}
 	}
-	open := matchOpenParenFromEnd(body)
 	if open <= 0 {
-		return nil, "", false
+		return nil, "", false, false
 	}
-	name = strings.TrimSpace(body[:open])
+	closeP := matchParen(body, open)
+	if closeP <= open {
+		return nil, "", false, false
+	}
+	if after := strings.TrimSpace(body[closeP+1:]); after != "" && !strings.HasPrefix(after, ":") {
+		return nil, "", false, false
+	}
+	name = stripJSGenerics(strings.TrimSpace(body[:open]))
 	// A modifier is a whole word before the name. Trimming it as a bare
 	// prefix named `getUser(id) {` "User" and `settings() {` "tings".
 	for stripped := true; stripped; {
 		stripped = false
-		for _, mod := range []string{"async ", "static ", "get ", "set ", "public ", "private ", "protected ", "*"} {
+		for _, mod := range []string{"async ", "static ", "get ", "set ", "public ", "private ", "protected ", "override ", "*"} {
 			if rest, ok := strings.CutPrefix(name, mod); ok {
+				if mod == "get " || mod == "set " {
+					isAccessor = true
+				}
 				name, stripped = strings.TrimSpace(rest), true
 			}
 		}
 	}
 	if !isJSFuncName(name) {
-		return nil, "", false
+		return nil, "", false, false
 	}
-	return parseJSParams(body[open+1 : len(body)-1]), name, true
+	return parseJSParams(body[open+1 : closeP]), name, isAccessor, true
+}
+
+// stripJSGenerics drops a trailing `<...>` type parameter list from a JS/TS
+// function or method name (`request<T>` -> `request`).
+func stripJSGenerics(name string) string {
+	if !strings.HasSuffix(name, ">") {
+		return name
+	}
+	depth := 0
+	for i := len(name) - 1; i >= 0; i-- {
+		switch name[i] {
+		case '>':
+			depth++
+		case '<':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(name[:i])
+			}
+		}
+	}
+	return name
 }
 
 // isJSFuncName reports whether s can name a JavaScript function or method.

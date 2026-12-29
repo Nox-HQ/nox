@@ -82,6 +82,11 @@ type Statement struct {
 	// that only sits beside the SQL, as another argument of the call taking it
 	// or as that call's receiver, is not listed.
 	SQLVars []string
+	// OwnMethods maps a call in Calls to the same-file class that owns the
+	// called method (e.g. "client.request" -> "Client" in JavaScript), when
+	// the call is provably to a method defined on that class rather than a
+	// catalog library sink of the same name.
+	OwnMethods map[string]string
 }
 
 // FirstArg is what the first argument of a call that may take SQL text is.
@@ -200,6 +205,9 @@ type SinkArgInfo struct {
 type Unit struct {
 	FilePath string
 	FuncName string
+	// ClassName is the enclosing class name when this unit is a direct method
+	// of a class defined in the same file, or "" otherwise.
+	ClassName string
 	// Line is the line the function's header starts on; 0 for the module
 	// unit, and for an extractor that does not record it (Go, Clojure).
 	Line     int

@@ -30,6 +30,9 @@ func (e *StructuralEngine) SinkSites(units []taint.Unit) []SinkSite {
 		for j := range u.Stmts {
 			st := &u.Stmts[j]
 			for _, call := range st.Calls {
+				if st.OwnMethods[call] != "" {
+					continue
+				}
 				sink, ok := e.resolveSink(u.Language, call)
 				if !ok {
 					continue
