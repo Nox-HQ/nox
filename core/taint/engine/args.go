@@ -19,6 +19,8 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	codeParts := splitTopLevelArgs(c.codeArgs)
 	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs, alone: c.alone}
 
+	info.fixedNames = lang == langRuby && namesFixed(c.codeArgs)
+
 	for _, p := range rawParts {
 		if isShellTrue(lang, p) {
 			info.shellTrue = true

@@ -24,7 +24,8 @@ import "github.com/nox-hq/nox/core/lexctx"
 // one statement read the tainted `ids` and called the `Arel.sql` sink, which
 // the line segmenter, reading the calls one per line, kept apart. Over forem and
 // mastodon that added 20 false positives for one true positive and moved 32
-// findings to the first line of their chain. A binary expression holds no call
+// findings to the first line of their chain. ruby_chain.go follows such a chain
+// line by line instead. A binary expression holds no call
 // chain of its own, so it adds no such pair.
 // A binary that holds a block or a keyword body keeps the line segmenter's
 // handling, which follows its `end`.

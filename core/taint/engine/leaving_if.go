@@ -21,6 +21,7 @@ type leavingIf struct {
 	// set is what the branch does instead of leaving, or empty.
 	set   literalSet
 	line  int // 1-based line the branch ends on
+	pos   int // where the if stands in the file, for one with braces
 	until int // 1-based last line of the block the guard stands in
 	// For allIfs: the line it begins on, its branch, whether an else
 	// follows, and the header of the block it stands in with its line.
@@ -222,7 +223,7 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 				continue
 			}
 			if g, ok := b.bracedIf(text, mask, i, line); ok || b.all && g.or != "" {
-				g.within, g.from = here.head, here.line
+				g.within, g.from, g.pos = here.head, here.line, i
 				here.ifs = append(here.ifs, len(out))
 				out = append(out, g)
 			}

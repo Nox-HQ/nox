@@ -123,6 +123,8 @@ type SinkArgInfo struct {
 	// in the code, and FixedServerNames those given by name.
 	FixedServer      []int
 	FixedServerNames []string
+	// FixedNames says that the call gets nothing but a hash whose names stand in the code (Ruby).
+	FixedNames bool
 	// FirstLiteral says that the first argument is nothing but a literal.
 	FirstLiteral bool
 	// Earlier are the calls of the same function before this one, in the same statement.
@@ -263,6 +265,9 @@ type HostAllowlist struct {
 	// Folder is set for a check that the path Var holds stays in the folder that this
 	// variable holds (see engine/folder_check.go). It clears path traversal instead.
 	Folder string
+	// Listed is set for a check against a list (see engine/listed_host.go). It counts only
+	// for a parsed address.
+	Listed bool
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.

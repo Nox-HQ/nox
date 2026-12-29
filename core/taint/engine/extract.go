@@ -110,6 +110,7 @@ type sinkArgDraft struct {
 	// text of literals, for textless.
 	argsCode, argsRaw string
 	alone             bool // see callChain
+	fixedNames        bool // see taint.SinkArgInfo.FixedNames
 	// fixedServer and fixedServerNames: see taint.SinkArgInfo.FixedServer.
 	fixedServer      []int
 	fixedServerNames []string
@@ -185,6 +186,9 @@ func extractUnits(lang lexctx.Lang, content []byte) []unitDraft {
 // the grammar a tree-sitter front end parses it with (TypeScript and TSX are
 // lexctx.LangJavaScript too).
 func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
+	if lang == lexctx.LangRuby {
+		content = foldRubyHeredocs(content)
+	}
 	regions := lexctx.Classify(lang, content)
 
 	switch lang {

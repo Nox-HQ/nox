@@ -25,7 +25,7 @@ func extractRuby(lines []logicalLine) []unitDraft {
 	// Only these join across units; a plain local never does.
 	shared := map[string]bool{}
 
-	for _, ll := range joinOpenedShells(lines) {
+	for _, ll := range followRubyChains(joinOpenedShells(lines)) {
 		code := ll.code
 		trimmed := strings.TrimSpace(code)
 		if trimmed == "" {
