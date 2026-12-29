@@ -24,10 +24,13 @@ package sqltext
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
+	"github.com/nox-hq/nox-core/degrade"
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/lexctx"
@@ -40,10 +43,22 @@ import (
 const RuleID = "SQLI-001"
 
 // Analyzer reports SQL text built from non-constant values.
-type Analyzer struct{}
+type Analyzer struct{ deg *degrade.Degradations }
+
+// Option configures an Analyzer.
+type Option func(*Analyzer)
+
+// WithDegradations has the analyzer say which files it could read only in part.
+func WithDegradations(d *degrade.Degradations) Option { return func(a *Analyzer) { a.deg = d } }
 
 // NewAnalyzer constructs the analyzer.
-func NewAnalyzer() *Analyzer { return &Analyzer{} }
+func NewAnalyzer(opts ...Option) *Analyzer {
+	a := &Analyzer{}
+	for _, o := range opts {
+		o(a)
+	}
+	return a
+}
 
 // Rules returns the rule this analyzer can emit.
 func (a *Analyzer) Rules() *rules.RuleSet {
@@ -78,6 +93,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	var files srcfile.Reader
 	defer files.Close()
 	var packages goPackages
+	var unread []string
 	for _, art := range artifacts {
 		if lexctx.LangFromPath(art.Path) == lexctx.LangGo {
 			packages.add(art.Path, art.AbsPath)
@@ -95,9 +111,22 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
-		for _, f := range scanFile(art.Path, lang, content, packages.of) {
+		found, all := scanFile(art.Path, lang, content, packages.of)
+		if !all {
+			unread = append(unread, art.Path)
+		}
+		for _, f := range found {
 			fs.Add(f)
 		}
+	}
+	if len(unread) > 0 && a.deg != nil {
+		slices.Sort(unread)
+		names := strings.Join(unread[:min(3, len(unread))], ", ")
+		if more := len(unread) - 3; more > 0 {
+			names += fmt.Sprintf(" and %d more", more)
+		}
+		a.deg.Add("sql_reading", fmt.Sprintf("SQLI-001 read only the lines of %d Go file(s), because their syntax takes too long to follow: %s", len(unread), names),
+			"queries in backticks or kept with := may be missing there")
 	}
 	return fs, nil
 }
@@ -195,18 +224,19 @@ var skipRoots = map[string]bool{
 
 // ScanFile returns the findings in one source file, read on its own.
 func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding {
-	return scanFile(path, lang, content, nil)
+	out, _ := scanFile(path, lang, content, nil)
+	return out
 }
 
 // scanFile is ScanFile with the names a Go file's neighbors declare, by file and package.
-func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) []findings.Finding {
+// all is false if the second reading of a Go file was too much work, see maxWork.
+func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) (out []findings.Finding, all bool) {
 	if !langs[lang] || skipped(path) {
-		return nil
+		return nil, true
 	}
 	text := string(content)
 	lines := strings.Split(text, "\n")
 	seen := map[int]bool{}
-	var out []findings.Finding
 	report := func(line int, vals []string) {
 		if seen[line] {
 			return
@@ -218,7 +248,7 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 		templates(lines, rawSink.MatchString(text), report)
 	}
 	if !sqlText.MatchString(text) {
-		return out
+		return out, true
 	}
 	constants := sync.OnceValue(func() *goConstants {
 		if lang != lexctx.LangGo {
@@ -251,7 +281,11 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 		}
 		i = end + 1
 	}
-	return out
+	if lang == lexctx.LangGo && sink.MatchString(text) {
+		more, all := constants().queriesBeside(seen, func(line int, vals []string) findings.Finding { return finding(path, line, lang, vals) })
+		return append(out, more...), all
+	}
+	return out, true
 }
 
 // templates reports raw fragments and quoted template comparisons.

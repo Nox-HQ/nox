@@ -808,7 +808,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	archiveAnalyzer := archiveextract.NewAnalyzer()
 	csvinjectAnalyzer := csvinject.NewAnalyzer()
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
-	sqltextAnalyzer := sqltext.NewAnalyzer()
+	sqltextAnalyzer := sqltext.NewAnalyzer(sqltext.WithDegradations(notes.degradationsOf("sqltext")))
 	deserialAnalyzer := deserial.NewAnalyzer()
 	codeevalAnalyzer := codeeval.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
