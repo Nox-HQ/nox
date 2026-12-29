@@ -556,6 +556,8 @@ func (e *StructuralEngine) forwardPass(
 				argVars = st.Reads
 				if fixedQuery(lang, &sink, info) {
 					argVars = nil
+				} else if given, ok := givenToURI(&sink, st, rawCall); ok {
+					argVars = given
 				} else if sink.VulnClass != taint.VulnCommandInjection { // popen("sh") gets its input by what it returns
 					argVars = namedIn(rawCall, info.Text, st.Reads)
 				}
