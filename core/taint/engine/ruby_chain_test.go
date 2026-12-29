@@ -33,7 +33,7 @@ func TestRubyCallsOverSeveralLines(t *testing.T) {
 		{"a constant as the text", "x = Item.where(id: v)\n  .where(CLAUSE, a: v)", ""},
 		{"a text from outside beside values", "x = Item.where(id: 1)\n  .where(v, a: v).to_a", "TAINT-001:5"},
 		{"built into the fixed text", "x = Item.where(id: 1)\n  .group(:a).order(Arel.sql(\"#{v} DESC\")).to_a", "TAINT-001:5"},
-		{"a text that is not read, beside values", "Item.connection.select_all(<<~SQL, 'n', v)\n  select 1\nSQL", "TAINT-001:4"},
+		{"two texts that are not read, beside values", "Item.connection.select_all(<<~A + <<~B, 'n', v)\n  select 1\nA\n  , 2\nB", "TAINT-001:4"},
 		{"set in another method", "@q = Item.where(id: v)\n  .order(Arel.sql(\"a DESC\"))\nend\ndef other\n@q.to_a", ""},
 		{"through two methods", "@n = v\nend\ndef other\n@rows = Item\n  .where(\"a = #{@n}\")\nend\ndef third\n@rows.to_a", "TAINT-001:8"},
 		{"set in another method, used here", "@q = \"a = #{v}\"\nend\ndef other\nItem.where(@q)", "TAINT-001:7"},

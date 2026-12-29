@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **TAINT-001 no longer reports the values in a hash that Rails binds** ([#1605](https://github.com/Nox-HQ/nox/issues/1605)): `where(id: params[:ids])`, and the same with `delete_by`, `destroy_by` and `update_all`, if every name in the hash stands in the code. `Sequel.lit`, which takes SQL as text, is reported by itself now, **so new findings can show up**.
 - **TAINT-001 judges a SQL call in Ruby by its own arguments** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)). `scope.where("a = 1").to_a` and `scope.order(Arel.sql("a DESC")).to_a` were blamed for the relation they run on, and `where(CLAUSE, id: v)` for the value that Rails binds.
 - **The taint rules follow a Ruby call that goes on in the next line** ([#1588](https://github.com/Nox-HQ/nox/issues/1588)): `Open3` with `.capture3(v)` below it, and `q = base(1)` with `.concat(v)`, **so new findings can show up**. Each stands on the line of its call.
+- **The taint rules read a Ruby text that is written as `<<~SQL`** ([#1607](https://github.com/Nox-HQ/nox/issues/1607)): `find_by_sql(<<~SQL)` with `#{v}` in one of its lines is reported like the same text in quotes, **so new findings can show up**. Values that are bound beside such a text are no longer reported.
 
 ## [1.76.0] - 2026-12-29
 

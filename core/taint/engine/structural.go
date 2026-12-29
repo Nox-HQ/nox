@@ -2505,8 +2505,8 @@ func fixedQuery(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
 }
 
 // rubyText reports a call of Ruby that takes its SQL text only from its own arguments, and not
-// from the relation or the connection it runs on. The lines of a <<~SQL are not among them,
-// so such a call is judged as before. One without arguments is a copy (sharedstate.go).
+// from the relation or the connection it runs on. The lines of two <<~SQL in one call are
+// not among them (ruby_heredoc.go), so such a call is judged as before. One without arguments is a copy (sharedstate.go).
 func rubyText(lang string, sink *taint.Sink, info taint.SinkArgInfo) bool {
 	return lang == "ruby" && sink.VulnClass == taint.VulnSQLInjection &&
 		!slices.ContainsFunc(info.PositionalArgs, func(arg string) bool { return strings.Contains(arg, "<<") })
