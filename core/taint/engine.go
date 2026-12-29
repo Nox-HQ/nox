@@ -260,6 +260,9 @@ type HostAllowlist struct {
 	// counting; 0 when it counts to the end of the function.
 	Until int
 	Var   string
+	// Folder is set for a check that the path Var holds stays in the folder that this
+	// variable holds (see engine/folder_check.go). It clears path traversal instead.
+	Folder string
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.
