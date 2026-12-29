@@ -81,21 +81,31 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 				}
 			}
 		}
-		if st, ok := jsReturnStatement(ll); ok && !isHeader {
-			stack[len(stack)-1].unit.stmts = append(stack[len(stack)-1].unit.stmts, st)
-		} else if binds, ok := jsDestructuring(ll); ok && !isHeader {
+		// What stands on the line of its condition is a statement of its own, which may not run.
+		cur, line, conditional := stack[len(stack)-1].unit, ll, false
+		known := len(cur.stmts)
+		if !isHeader {
+			if g, ok := conditionGuard(langJavaScript, ll); ok && isJSStructuralLine(trimmed) {
+				cur.guards = append(cur.guards, g)
+			}
+			line, conditional = behindCondition(ll)
+		}
+		if st, ok := jsReturnStatement(line); ok && !isHeader {
+			cur.stmts = append(cur.stmts, st)
+		} else if binds, ok := jsDestructuring(line); ok && !isHeader {
 			for _, b := range binds {
 				if st, ok := recognizeStatement(langJavaScript, b); ok {
 					st.fieldBinding = true
-					stack[len(stack)-1].unit.stmts = append(stack[len(stack)-1].unit.stmts, st)
+					cur.stmts = append(cur.stmts, st)
 				}
 			}
-		} else if !isHeader && !isJSStructuralLine(trimmed) {
-			if st, ok := recognizeStatement(langJavaScript, ll); ok {
-				stack[len(stack)-1].unit.stmts = append(stack[len(stack)-1].unit.stmts, st)
+		} else if !isHeader && !isJSStructuralLine(strings.TrimSpace(line.code)) {
+			if st, ok := recognizeStatement(langJavaScript, line); ok {
+				cur.stmts = append(cur.stmts, st)
 			}
-		} else if g, ok := conditionGuard(langJavaScript, ll); ok && !isHeader {
-			stack[len(stack)-1].unit.guards = append(stack[len(stack)-1].unit.guards, g)
+		}
+		for k := known; k < len(cur.stmts); k++ {
+			cur.stmts[k].conditional = conditional
 		}
 
 		openB := strings.Count(ll.code, "{")
@@ -426,6 +436,52 @@ func jsReturnStatement(ll logicalLine) (stmtDraft, bool) {
 	st.assigns = ""
 	st.returns = append([]string(nil), st.reads...)
 	return st, true
+}
+
+// behindCondition is the statement that stands on the line of its condition, if (w) f(x), or
+// else { f(x); }, or case w: f(x), with all before it blanked.
+func behindCondition(ll logicalLine) (logicalLine, bool) {
+	rest := strings.TrimLeft(ll.code, " \t}")
+	found := false
+	for {
+		word := rest
+		if end := strings.IndexFunc(rest, func(c rune) bool { return c > 0x7f || !isIdentPart(byte(c)) }); end >= 0 {
+			word = rest[:end]
+		}
+		behind := strings.TrimSpace(rest[len(word):])
+		switch word {
+		case "else", "do", "try", "finally":
+		case "case", "default":
+			at := strings.Index(behind, ":")
+			if at < 0 || strings.Contains(behind[:at], "?") {
+				return ll, false
+			}
+			behind = strings.TrimSpace(behind[at+1:])
+		case "if", "for", "while", "catch":
+			if !strings.HasPrefix(behind, "(") {
+				return ll, false
+			}
+			_, end := balancedArgs(behind, 0)
+			behind = strings.TrimSpace(behind[end:])
+		default:
+			if !found || rest == "" || rest == ";" {
+				return ll, false
+			}
+			at := strings.LastIndex(ll.code, rest)
+			ll = blankLine(ll, at)
+			if inner, ok := strings.CutPrefix(rest, "{"); ok { // a block, or its beginning
+				if strings.Trim(inner, " \t;}") == "" {
+					return ll, false
+				}
+				ll = blankLine(ll, at+1)
+				if last := strings.LastIndex(ll.code, "}"); last >= 0 && strings.HasSuffix(inner, "}") {
+					ll.code, ll.raw = blankRange(ll.code, last, last+1), blankRange(ll.raw, last, last+1)
+				}
+			}
+			return ll, true
+		}
+		rest, found = behind, true
+	}
 }
 
 // jsDestructuring expands `const { a, b: c, ...rest } = expr` and
