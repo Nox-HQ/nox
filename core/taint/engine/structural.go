@@ -891,7 +891,7 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 					if op.ti.clearsSink(&as.sink, st.Line) || op.ti.src.Excludes(as.sink.VulnClass) {
 						continue // caller already sanitized for this class, or the source's value cannot reach it
 					}
-					if buildsPath[as.sink.Call] && sum.sanitizesClass[argIdx][as.sink.VulnClass] {
+					if buildsPath[as.sink.Call] && sum.checksClass[argIdx][as.sink.VulnClass] {
 						continue // the function builds a path and checks it before it returns
 					}
 					if argIdx < len(info.PositionalArgs) && e.slotSanitizes(lang, info.PositionalArgs[argIdx], op.sourceVar, as.sink.VulnClass) {

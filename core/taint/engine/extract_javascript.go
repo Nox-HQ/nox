@@ -108,6 +108,13 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 			cur.stmts[k].conditional = conditional
 		}
 
+		// const f = (a) => x: a function that returns x.
+		if m := jsArrowReturn.FindStringSubmatchIndex(ll.code); m != nil && !isHeader {
+			if st, ok := jsReturned(blankLine(ll, m[6])); ok {
+				units = append(units, &unitDraft{funcName: ll.code[m[2]:m[3]], params: jsArrowParams(ll.code[m[4]:m[5]]), headerLine: ll.line, stmts: []stmtDraft{st}})
+			}
+		}
+
 		openB := strings.Count(ll.code, "{")
 		closeB := strings.Count(ll.code, "}")
 
@@ -421,7 +428,7 @@ func rewriteInlineRequire(ll logicalLine) logicalLine {
 // expression are not statements.
 func jsReturnStatement(ll logicalLine) (stmtDraft, bool) {
 	trimmed := strings.TrimSpace(ll.code)
-	if !strings.HasPrefix(trimmed, "return ") && !strings.HasPrefix(trimmed, "return(") {
+	if rest, ok := strings.CutPrefix(trimmed, "return"); !ok || rest != "" && isIdentPart(rest[0]) {
 		return stmtDraft{}, false
 	}
 	kw := strings.Index(ll.code, "return")
@@ -429,14 +436,24 @@ func jsReturnStatement(ll logicalLine) (stmtDraft, bool) {
 	if len(ll.raw) == len(ll.code) {
 		inner.raw = blankRange(ll.raw, kw, kw+len("return"))
 	}
-	st, ok := recognizeStatement(langJavaScript, inner)
-	if !ok {
-		return stmtDraft{}, false
+	return jsReturned(inner)
+}
+
+// jsReturned is the statement that returns the expression of a line.
+func jsReturned(ll logicalLine) (stmtDraft, bool) {
+	st, ok := recognizeStatement(langJavaScript, ll)
+	if !ok { // nothing, or a fixed value
+		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true}, true
 	}
 	st.assigns = ""
 	st.returns = append([]string(nil), st.reads...)
+	st.isReturn = true
 	return st, true
 }
+
+// jsArrowReturn is an arrow function without braces that has a name: its name, its
+// parameters and what it returns. One that returns a function is not meant.
+var jsArrowReturn = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(\([^()]*\)|\w+)(?:\s*:[^=]*)?\s*=>\s*([^\s{][^=]*(?:=[^>][^=]*)*)$`)
 
 // behindCondition is the statement that stands on the line of its condition, if (w) f(x), or
 // else { f(x); }, or case w: f(x), with all before it blanked.

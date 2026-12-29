@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/taint"
 )
@@ -88,6 +89,9 @@ type funcSummary struct {
 	// before reaching any sink or return. Used to suppress a caller flow whose
 	// sink class the helper already neutralized.
 	sanitizesClass map[int]map[taint.VulnClass]bool
+	// checksClass is the same, whatever else the function returns: one that returns the
+	// content of the file has checked its path all the same.
+	checksClass map[int]map[taint.VulnClass]bool
 	// returnVia[i] is the local-function chain a tainted return value of
 	// parameter i passed through (for Via provenance when the return is later
 	// sunk). Nearest-caller first.
@@ -150,6 +154,7 @@ func newFuncSummary(name string) *funcSummary {
 		sinksArg:         map[int][]argSink{},
 		returnsTaintedIf: map[int]bool{},
 		sanitizesClass:   map[int]map[taint.VulnClass]bool{},
+		checksClass:      map[int]map[taint.VulnClass]bool{},
 		returnVia:        map[int][]string{},
 		returnsParsed:    map[int]bool{},
 		returnsRaw:       map[taint.VulnClass]bool{},
@@ -399,6 +404,7 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 			next := e.summarize(lang, u, summaries)
 			if unsure[u.FuncName] {
 				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
+				next.checksClass = map[int]map[taint.VulnClass]bool{}
 			}
 			if !summaryEqual(last[i], next) {
 				changing[u.FuncName] = true
@@ -579,6 +585,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		}
 		if len(cleared) > 0 {
 			sum.sanitizesClass[idx] = cleared
+			sum.checksClass[idx] = maps.Clone(cleared)
 		}
 	}
 	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
@@ -668,7 +675,7 @@ func summaryEqual(a, b *funcSummary) bool {
 	}
 	// What a function clears can shrink from one round to the next: a return is
 	// found raw only once the function it goes through is known (#1408).
-	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) {
+	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) || !maps.EqualFunc(a.checksClass, b.checksClass, maps.Equal) {
 		return false
 	}
 	if !maps.Equal(a.returnsRaw, b.returnsRaw) {
@@ -787,10 +794,16 @@ func (e *StructuralEngine) onlyWrapped(lang, code string, reads []string) bool {
 		if root, _, ok := strings.Cut(code[:at], "."); ok && slices.Contains(reads, root) {
 			return false
 		}
-		if len(splitTopLevelArgs(args)) != 1 {
-			return false
+		code = ""
+		for _, arg := range splitTopLevelArgs(args) {
+			if strings.IndexFunc(arg, unicode.IsLetter) < 0 {
+				continue // the base of a number
+			}
+			if code != "" {
+				return false
+			}
+			code = arg
 		}
-		code = args
 	}
 }
 
