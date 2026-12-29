@@ -113,9 +113,12 @@ type SinkArgInfo struct {
 	AfterMinus map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
-	// Repeated says that the statement calls the function more than once. The rest holds for
-	// one of the calls only, so an exception must not go by it.
-	Repeated bool
+	// Text is the arguments as they are written, with their literals; empty if there are
+	// none, if the extractor doesn't say, or if the call may get more than them.
+	Text string
+	// Earlier are the calls of the same function before this one, in the same statement.
+	// Each is judged by its own arguments.
+	Earlier []SinkArgInfo
 	// ShellTrue records that a shell=True / shell:true keyword was passed —
 	// the trigger that turns subprocess.*/spawn into a real command-injection
 	// sink. For os.system/os.popen (always shell) this is irrelevant.

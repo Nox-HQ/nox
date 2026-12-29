@@ -232,7 +232,9 @@ func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless, info.inHost, info.afterMinus = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
+			info.each(func(d *sinkArgDraft) {
+				d.textless, d.inHost, d.afterMinus = passedItself(lang == langKotlin, d.argsCode, d.argsRaw, clean)
+			})
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}

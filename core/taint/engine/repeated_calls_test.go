@@ -42,6 +42,66 @@ func TestHarmlessCallBehindAnother(t *testing.T) {
 	}
 }
 
+// Every call of a statement is judged by its own arguments, wherever it stands (#1580).
+func TestEveryCallOfAStatement(t *testing.T) {
+	const (
+		python = "import subprocess\nimport shlex\nimport requests\nfrom flask import request\n\ndef start(cmd, note=''):\n    subprocess.run(cmd, shell=True)\n\ndef same(a):\n    return a\n\ndef f():\n    v = request.args['v']\n    w = request.args['w']\n    CALLS\n"
+		golang = "package main\n\nimport (\n\t\"net/http\"\n\t\"os/exec\"\n)\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tv := r.FormValue(\"v\")\n\tuse(CALLS)\n}\n"
+		csharp = "public class A : Controller\n{\n    public async Task X(string d)\n    {\n        await Task.WhenAll(CALLS);\n    }\n}\n"
+		java   = "class A {\n  void a(HttpServletRequest request, Statement st, int n) throws Exception {\n    String v = request.getParameter(\"v\");\n    use(CALLS);\n  }\n}\n"
+		js     = "app.get('/a', async (req, res) => {\n  const v = req.query.v;\n  await Promise.all([CALLS]);\n});\n"
+		php    = "<?php\n$v = $_GET['v'];\nuse(CALLS);\n"
+	)
+	for _, c := range []struct {
+		lang        lexctx.Lang
+		file, src   string
+		calls, rule string
+		want        bool
+	}{
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(v), subprocess.run('ls'))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(v), subprocess.run('ls'), subprocess.run('ps'))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(v, shell=True), subprocess.run(['tool', v]))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(['tool', v]), subprocess.run(['tool', w]))", "TAINT-002", false},
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(v, shell=True), subprocess.run(shlex.quote(v), shell=True))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(subprocess.run(shlex.quote(v), shell=True), subprocess.run(shlex.quote(w), shell=True))", "TAINT-002", false},
+		{lexctx.LangPython, "a.py", python, "print(requests.get(v), requests.get('https://a.example/', params=w))", "TAINT-006", true},
+		{lexctx.LangPython, "a.py", python, "print(requests.get('https://a.example/', params=v), requests.get('https://b.example/', params=w))", "TAINT-006", false},
+		{lexctx.LangPython, "a.py", python, "print(start(v), start('ls'))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(start(cmd=v), start(cmd='ls'))", "TAINT-002", true},
+		{lexctx.LangPython, "a.py", python, "print(start('ls', note=v), start('ls', note=w))", "TAINT-002", false},
+		{lexctx.LangPython, "a.py", python, "x = same(v) + same('ls')\n    subprocess.run(x, shell=True)", "TAINT-002", true},
+		{lexctx.LangGo, "a.go", golang, `exec.Command("sh", "-c", v), exec.Command("ls")`, "TAINT-002", true},
+		{lexctx.LangGo, "a.go", golang, `exec.Command("tool", v), exec.Command("tool", v)`, "TAINT-002", false},
+		{lexctx.LangCSharp, "A.cs", csharp, `client.GetAsync(d), client.GetAsync("https://a.example/")`, "TAINT-006", true},
+		{lexctx.LangCSharp, "A.cs", csharp, `client.PostAsync("https://a.example/", d), client.PostAsync("https://b.example/", d)`, "TAINT-006", false},
+		{lexctx.LangJava, "A.java", java, `st.executeQuery("SELECT a WHERE b = " + v), st.executeQuery("SELECT a WHERE b = " + n)`, "TAINT-001", true},
+		{lexctx.LangJava, "A.java", java, `st.executeQuery("SELECT a WHERE b = " + n), st.executeQuery("SELECT a WHERE b = " + n)`, "TAINT-001", false},
+		{lexctx.LangPython, "a.py", python, "print(cursor.execute('SELECT 1'), cursor.execute('SELECT a WHERE b = %s', (v,)))", "TAINT-001", false},
+		{lexctx.LangGo, "a.go", golang, `db.Query("SELECT 1"), db.Query("SELECT a WHERE b = $1", v)`, "TAINT-001", false},
+		{lexctx.LangJavaScript, "a.js", js, `db.query("SELECT 1"), db.query("SELECT a WHERE b = $1", [v])`, "TAINT-001", false},
+		{lexctx.LangJavaScript, "a.js", js, `fetch("https://a.example/"), fetch("https://a.example/", { body: v })`, "TAINT-006", false},
+		{lexctx.LangJavaScript, "a.js", js, `fetch(v), fetch("https://a.example/", { body: v })`, "TAINT-006", true},
+		{lexctx.LangPHP, "a.php", php, "system($v), system('ls')", "TAINT-002", true},
+		{lexctx.LangPHP, "a.php", php, "system(escapeshellarg($v)), system('ls')", "TAINT-002", false},
+	} {
+		if got := slices.Contains(analyzeRuleIDs(t, c.file, c.lang, strings.Replace(c.src, "CALLS", c.calls, 1)), c.rule); got != c.want {
+			t.Errorf("%s: %s: reported = %v, want %v", c.file, c.calls, got, c.want)
+		}
+	}
+}
+
+// Many calls of one function in a statement take no longer than their length.
+func TestManyCallsInAStatement(t *testing.T) {
+	for name, call := range map[string]string{"of a program": "subprocess.run(['a', v])", "that clean": "shlex.quote(v)", "of a helper": "same('a')"} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 2000, func(n int) func() {
+				src := "import shlex, subprocess\nfrom flask import request\n\ndef same(a):\n    return a\n\ndef f():\n    v = request.args['v']\n    x = use(" + strings.Repeat(call+", ", n) + "1)\n"
+				return func() { analyzeRuleIDs(t, "a.py", lexctx.LangPython, src) }
+			})
+		})
+	}
+}
+
 // Many arguments for one parameter are put together once.
 func TestManyArgumentsForOneParameter(t *testing.T) {
 	testenv.Linear(t, 2000, func(n int) func() {
