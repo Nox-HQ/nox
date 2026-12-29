@@ -1,8 +1,8 @@
-# Proposal: Remediation Bot Plugin (Dependabot-like)
+# Proposal: Remediation Bot Plugin
 
 ## Goal
 
-Provide a Dependabot-like workflow for dependency remediation while preserving Nox core guarantees:
+Provide a workflow for dependency remediation while preserving Nox core guarantees:
 
 - deterministic scan outputs
 - read-only core engine
@@ -25,7 +25,7 @@ Nox already provides:
 - fixed version metadata (`fixed_in`)
 - local upgrade execution via `nox fix` (with `--dry-run` and major-bump guard)
 
-Missing pieces for a Dependabot replacement are orchestration and PR lifecycle management.
+Missing pieces are orchestration and PR lifecycle management.
 
 ## Proposed architecture
 

@@ -15,6 +15,10 @@ import (
 // tag, and why. A section belongs here only when it was changed on purpose.
 var differsFromItsTag = map[string]string{
 	"1.60.0": "marked as yanked after the release",
+	"1.56.0": "measurement notes shortened to nox's own figures", "1.49.0": "measurement notes shortened to nox's own figures",
+	"1.47.0": "measurement notes shortened to nox's own figures", "1.46.0": "measurement notes shortened to nox's own figures",
+	"1.45.0": "measurement notes shortened to nox's own figures", "1.44.0": "measurement notes shortened to nox's own figures",
+	"1.43.0": "measurement notes shortened to nox's own figures",
 	"1.55.5": "#941 stood under 1.55.4, but came with this release",
 	"1.38.0": "marked as tagged, but not released",
 	"1.11.1": "tagged later; a note says so",

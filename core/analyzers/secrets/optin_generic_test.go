@@ -28,9 +28,8 @@ func scanWith(t *testing.T, a *Analyzer, name, src string) map[string]bool {
 }
 
 // SEC-951 is the generic "credential-named key, random-looking value" rule. The
-// head-to-head found a GigaChat key (base64 of client_id:secret) and a
-// MonsterAPI key (a UUID) only through gitleaks' generic rule, among 169
-// findings. It runs by default. The values below are invented in the same
+// benchmark has a GigaChat key (base64 of client_id:secret) and a MonsterAPI
+// key (a UUID) that only a generic rule finds. It runs by default. The values below are invented in the same
 // shapes.
 func TestSEC951FindsKeysNoVendorFormatDescribes(t *testing.T) {
 	gigachat := `llm = GigaChatLLM(credentials="ZjNhOWMxZTItN2I0ZC00YzhhLTk1ZTEtMmQ2YjhmMGE0YzdlOmE4YjJjOTFkLTRlNWYtNDdhMS1iYzNkLTllOGYyYTFiNmM0ZA==")` + "\n"
