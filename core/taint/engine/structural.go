@@ -1730,7 +1730,17 @@ func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bo
 // gives it by name: execute(operation=q) is execute(q).
 func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.SinkArgInfo {
 	slot := sinkValueSlot[sink.Call]
-	if lang != "python" || len(info.KeywordArgs) == 0 || len(info.PositionalArgs) != slot {
+	if lang != "python" || len(info.KeywordArgs) == 0 {
+		return info
+	}
+	if sink.VulnClass == taint.VulnSQLInjection {
+		for name := range info.KeywordArgs {
+			if boundNames[name] {
+				info.ArgCount++ // execute("a = %s", params=(v,)) is execute("a = %s", (v,)) (#1585)
+			}
+		}
+	}
+	if len(info.PositionalArgs) != slot {
 		return info
 	}
 	for _, name := range sinkValueKeyword[sink.Call] {
@@ -1740,7 +1750,7 @@ func atItsPlace(lang string, sink *taint.Sink, info taint.SinkArgInfo) taint.Sin
 		}
 		info.PositionalArgs = append(slices.Clone(info.PositionalArgs), value)
 		info.PositionalVars = append(slices.Clone(info.PositionalVars), info.KeywordVars[name])
-		info.ArgCount = slot + len(info.KeywordArgs) // what else has a name stands behind it
+		info.ArgCount++
 		if slot == 0 {
 			info.FirstArgTainted = len(info.KeywordVars[name]) > 0
 		}
@@ -2735,6 +2745,9 @@ var sinkValueKeyword = map[string][]string{
 	"cursor.execute": sqlTextNames, "cursor.executemany": sqlTextNames, "connection.execute": sqlTextNames,
 	"db.execute": sqlTextNames, "session.execute": sqlTextNames, "sqlalchemy.text": {"text"},
 }
+
+// boundNames are the names under which a driver takes the values that it binds.
+var boundNames = wordSet("params parameters seq_of_params seq_of_parameters vars vars_list")
 
 var sqlTextNames = []string{"operation", "query", "sql", "statement"}
 
