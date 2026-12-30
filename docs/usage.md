@@ -1563,6 +1563,34 @@ scan:
 Tune precedence: `disabled` wins; otherwise `override` (if set) replaces the
 defaults; otherwise the defaults plus `extend` apply.
 
+### Files named on the command line
+
+Set `scan.command_line_files: downgrade` for programs that open paths selected
+by the person running them, with that person's permissions.
+
+```yaml
+scan:
+  command_line_files: downgrade
+```
+
+With `downgrade`, the project vouches that whoever names a file on the command
+line is entitled to open it. Nox takes that on trust and keeps argv-sourced
+TAINT-004 findings at low severity. A finding keeps its usual severity if Nox
+traces another catalog source, such as a request, standard input, or the
+environment, to the same path. Nox uses the sources and flows it already models,
+including cross-file calls it can resolve in the source call graph. A source
+outside that model, such as an untracked module global, does not prevent the
+downgrade.
+
+The scan summary and JSON report record the project setting. Each adjusted
+finding carries the reason, including in `nox explain`. Explicit rule severity
+overrides take precedence. The default value is `report`.
+
+Use `report` for programs that run with more rights than the person who starts
+them, or that other services start with arguments supplied by their own users.
+A web server passing a request parameter to a command-line program is one
+example.
+
 ### Context-gated severity (non-production downgrade)
 
 A code-pattern finding in test, example, docs, or vendored/generated code is far

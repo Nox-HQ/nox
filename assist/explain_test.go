@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	core "github.com/nox-hq/nox/core"
@@ -431,5 +432,36 @@ func TestExplainReport_WriteFile_EmptyReport(t *testing.T) {
 
 	if loaded.SchemaVersion != "1.0.0" {
 		t.Errorf("SchemaVersion = %q, want %q", loaded.SchemaVersion, "1.0.0")
+	}
+}
+
+func TestExplainCarriesRecordedSeverityReason(t *testing.T) {
+	const reason = "The project selected lower severity for paths from command-line arguments."
+	mock := &MockProvider{Responses: []Response{
+		{Content: `[{"finding_id":"f1","rule_id":"TAINT-004","explanation":"Mixed path","severity_reason":"Invented"},` +
+			`{"finding_id":"f1","rule_id":"TAINT-004","explanation":"Command line path"},` +
+			`{"finding_id":"f2","explanation":"Unrelated","severity_reason":"Invented"},` +
+			`{"finding_id":"f3","explanation":"Another path"}]`},
+		{Content: "Summary"},
+	}}
+	result := makeScanResult([]findings.Finding{
+		{ID: "f1", RuleID: "TAINT-004", Severity: findings.SeverityLow,
+			Location: findings.Location{StartLine: 10}, Metadata: map[string]string{"severity_reason": reason}},
+		{ID: "f1", RuleID: "TAINT-004", Severity: findings.SeverityMedium, Location: findings.Location{StartLine: 20}},
+		{ID: "f2", RuleID: "TAINT-002", Severity: findings.SeverityHigh},
+		{ID: "f3", RuleID: "TAINT-004", Severity: findings.SeverityLow, Metadata: map[string]string{"severity_reason": reason}},
+	})
+	report, err := NewExplainer(mock).Explain(context.Background(), result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Explanations) != 4 || report.Explanations[0].SeverityReason != "" ||
+		report.Explanations[1].SeverityReason != "" || report.Explanations[2].SeverityReason != "" ||
+		report.Explanations[3].SeverityReason != reason {
+		t.Fatalf("expected the reason only where every finding of the ID has it, got %+v", report.Explanations)
+	}
+	messages := mock.Calls[0]
+	if prompt := messages[len(messages)-1].Content; strings.Contains(prompt, "Finding ID: f1:0\n") || !strings.Contains(prompt, reason) {
+		t.Errorf("the explanation prompt must include the reason and preserve finding IDs")
 	}
 }

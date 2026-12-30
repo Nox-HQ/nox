@@ -120,6 +120,16 @@ func (e *Explainer) Explain(ctx context.Context, result *core.ScanResult) (*Expl
 
 	var providerErr error
 
+	// Findings can share an ID. The reason is given only where it is true of all of them.
+	severityReasons := make(map[string]string)
+	for i := range ff {
+		reason := ff[i].Metadata["severity_reason"]
+		if known, ok := severityReasons[ff[i].ID]; ok && known != reason {
+			reason = ""
+		}
+		severityReasons[ff[i].ID] = reason
+	}
+
 	// Process findings in batches.
 	for i := 0; i < len(ff); i += e.batchSize {
 		end := i + e.batchSize
@@ -152,6 +162,9 @@ func (e *Explainer) Explain(ctx context.Context, result *core.ScanResult) (*Expl
 			break
 		}
 
+		for i := range explanations {
+			explanations[i].SeverityReason = severityReasons[explanations[i].FindingID]
+		}
 		report.Explanations = append(report.Explanations, explanations...)
 	}
 
