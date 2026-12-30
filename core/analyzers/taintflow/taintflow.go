@@ -56,6 +56,9 @@ func (a *Analyzer) EnableOptIn(ids []string) {
 	}
 }
 
+// TrackCommandLinePaths collects path provenance for the opt-in severity policy.
+func (a *Analyzer) TrackCommandLinePaths() { a.eng.TrackCommandLinePaths = true }
+
 // RecordReasoningTo directs this analyzer's refutations at store.
 //
 // The taint engine performs the most sophisticated refinement in nox —
@@ -318,6 +321,13 @@ func (a *Analyzer) toFinding(flow *taint.Flow) findings.Finding {
 		"source_line": fmt.Sprintf("%d", flow.SourceLine),
 		"function":    flow.FuncName,
 	}
+	if a.eng.TrackCommandLinePaths && flow.Sink.RuleID == "TAINT-004" && flow.Source.Kind == taint.SourceArgv {
+		if flow.NonArgvSource != "" {
+			meta["secondary_source_kind"] = string(flow.NonArgvSource)
+		} else {
+			meta["severity_reason"] = CommandLineSeverityReason
+		}
+	}
 	if len(flow.Via) > 0 {
 		meta["interprocedural"] = "true"
 		meta["via"] = strings.Join(flow.Via, " -> ")
@@ -470,6 +480,21 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 	return out
 }
 
+// CommandLineSeverityReason records the project policy in a lowered finding.
+const CommandLineSeverityReason = "Project setting scan.command_line_files lowers this finding because the traced path comes from command-line arguments."
+
+// DowngradeCommandLinePaths applies the project policy after cross-file merging.
+func DowngradeCommandLinePaths(fs *findings.FindingSet) {
+	for i, f := range fs.Findings() {
+		if f.Metadata["severity_reason"] == CommandLineSeverityReason {
+			// Not original_severity: that would keep a finding in a test from
+			// going down further for its place.
+			fs.SetMetadata(i, "usual_severity", string(f.Severity))
+			fs.SetSeverity(i, findings.SeverityLow)
+		}
+	}
+}
+
 // MergeCrossFile adds cross-file findings to fs, the scan's findings, one per
 // sink and rule: a sink a per-file flow already reports keeps that finding,
 // and a parameter-SQL finding there (no source in its file, low confidence)
@@ -499,6 +524,14 @@ func MergeCrossFile(fs *findings.FindingSet, cross []findings.Finding) (added in
 		f := cross[i]
 		k := at{f.RuleID, f.Location.FilePath, f.Location.StartLine}
 		if j, ok := existing[k]; ok {
+			other := f.Metadata["secondary_source_kind"]
+			if kind := f.Metadata["source_kind"]; kind != string(taint.SourceArgv) && kind != string(engine.SourceParameter) {
+				other = kind
+			}
+			if other != "" && fs.Findings()[j].Metadata["severity_reason"] == CommandLineSeverityReason {
+				delete(fs.Findings()[j].Metadata, "severity_reason")
+				fs.SetMetadata(j, "secondary_source_kind", other)
+			}
 			addFlowPaths(fs, j, f)
 			continue
 		}

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Projects can opt into low severity for TAINT-004 findings on paths supplied by the program’s command line with `scan.command_line_files: downgrade` ([#1565](https://github.com/Nox-HQ/nox/issues/1565)).
+
 ### Fixed
 - **TAINT-002 knows a shell quoting function imported under a new name** ([#1631](https://github.com/Nox-HQ/nox/issues/1631)), as in `os.system(q(sys.argv[1]))` after `from shlex import quote as q`, and with `shell-quote` in JavaScript. A slice or index of the result or an unknown function given that result is now reported for `shlex.quote` too, **so new findings can show up**.
 - **SQLI-001 no longer reports a choice between fixed texts in JavaScript and TypeScript** ([#1633](https://github.com/Nox-HQ/nox/issues/1633)): `` `CREATE ${unique ? 'UNIQUE ' : ''}INDEX …` ``, the same kept in a `const`, and a small function in the file that returns nothing but such texts. If another part of the text is a value, or the text doesn't go to the query as it is, it is reported as before.

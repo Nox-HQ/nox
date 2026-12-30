@@ -37,6 +37,8 @@ type FindingExplanation struct {
 	Impact      string   `json:"impact"`
 	Remediation string   `json:"remediation"`
 	References  []string `json:"references,omitempty"`
+
+	SeverityReason string `json:"severity_reason,omitempty"`
 }
 
 // UsageStats tracks LLM token consumption across all provider calls.
