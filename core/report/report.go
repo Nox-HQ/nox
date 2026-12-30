@@ -70,6 +70,8 @@ type Meta struct {
 	// re-deriving defaults from config. Omitted from JSON when empty (a scan
 	// run without a profile, e.g. history scans).
 	SASTLanguages map[string]string `json:"sast_languages,omitempty"`
+	// CommandLineFiles records the project's opt-in path severity policy.
+	CommandLineFiles string `json:"command_line_files,omitempty"`
 	// SourceFiles counts the source files this scan read, by language. A
 	// clean result from a code check means something only if there was code
 	// to check, and without this the artifact cannot say there was: a
@@ -449,7 +451,8 @@ func CapabilitiesFrom(reg *capability.Registry, cov *capability.Coverage) []Capa
 
 // JSONReporter produces deterministic JSON output from a FindingSet.
 type JSONReporter struct {
-	ToolVersion string
+	ToolVersion      string
+	CommandLineFiles string
 	// Offline is recorded in the report Meta as the proof-of-offline
 	// attestation. Set it to the scan's `--offline` state before Generate.
 	Offline bool
@@ -550,6 +553,7 @@ func (r *JSONReporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 	}
 
 	report.Meta.AdvisoryLookup = r.AdvisoryLookup
+	report.Meta.CommandLineFiles = r.CommandLineFiles
 
 	return json.MarshalIndent(report, "", "  ")
 }

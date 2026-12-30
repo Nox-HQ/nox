@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -71,7 +72,8 @@ type argSink struct {
 	// the parameter's text (taint.Flow.WholeParsed).
 	parsed bool
 	// environment: see taint.Flow.EnvironmentOnly.
-	environment bool
+	environment   bool
+	nonArgvSource taint.SourceKind
 }
 
 // funcSummary is the interprocedural summary of one locally-defined function.
@@ -99,6 +101,8 @@ type funcSummary struct {
 	// returnsParsed[i]: the value returned for parameter i is an object
 	// parsed from its text -- whole, whatever the caller passed.
 	returnsParsed map[int]bool
+	// returnsNonArgv is a source other than argv in anything the function returns.
+	returnsNonArgv taint.SourceKind
 	// returnsSource is set when the function returns a value tainted by a real
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
@@ -197,7 +201,7 @@ func (e *StructuralEngine) AnalyzeFileWithSuppressions(units []taint.Unit) ([]ta
 
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
-	seen := map[flowKey]struct{}{}
+	seen := map[flowKey]int{}
 	for i := range units {
 		res := e.forwardPass(lang, &units[i], nil, summaries)
 		suppressed = append(suppressed, res.suppressed...)
@@ -207,10 +211,13 @@ func (e *StructuralEngine) AnalyzeFileWithSuppressions(units []taint.Unit) ([]ta
 			if len(f.Path) > 0 {
 				k.callLine = f.Path[0].Line
 			}
-			if _, dup := seen[k]; dup {
+			if at, dup := seen[k]; dup {
+				if e.TrackCommandLinePaths {
+					flows[at].NonArgvSource = cmp.Or(flows[at].NonArgvSource, taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}.nonArgv())
+				}
 				continue
 			}
-			seen[k] = struct{}{}
+			seen[k] = len(flows)
 			flows = append(flows, *f)
 		}
 	}
@@ -237,10 +244,14 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		line       int
 	}
 	direct := map[at]bool{}
+	nonArgv := map[at]taint.SourceKind{} // of every flow, kept or not
 	for i := range flows {
-		if len(flows[i].Path) == 0 {
-			direct[at{flows[i].FilePath, flows[i].Sink.RuleID, flows[i].SinkLine}] = true
+		f := &flows[i]
+		k := at{f.FilePath, f.Sink.RuleID, f.SinkLine}
+		if len(f.Path) == 0 {
+			direct[k] = true
 		}
+		nonArgv[k] = cmp.Or(nonArgv[k], taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}.nonArgv())
 	}
 	taken := map[at]int{}
 	out := flows[:0:0]
@@ -264,6 +275,10 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		}
 		taken[k] = len(out)
 		out = append(out, *f)
+	}
+	for i := range out {
+		f := &out[i]
+		f.NonArgvSource = nonArgv[at{f.FilePath, f.Sink.RuleID, f.SinkLine}]
 	}
 	return out
 }
@@ -536,6 +551,9 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
 		pass = &res
+		if e.TrackCommandLinePaths {
+			sum.returnsNonArgv = cmp.Or(sum.returnsNonArgv, e.returnedNonArgv(lang, u, &res, summaries))
+		}
 
 		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
@@ -567,12 +585,13 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				for i := range sum.sinksArg[idx] {
 					if as := &sum.sinksArg[idx][i]; as.file == f.FilePath && as.line == f.SinkLine && as.sink.RuleID == f.Sink.RuleID {
 						as.environment = as.environment && f.EnvironmentOnly
+						as.nonArgvSource = cmp.Or(as.nonArgvSource, f.NonArgvSource)
 					}
 				}
 				continue
 			}
 			held[same] = true
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, environment: f.EnvironmentOnly})
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, environment: f.EnvironmentOnly, nonArgvSource: f.NonArgvSource})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set
@@ -605,6 +624,10 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			sum.checksClass[idx] = maps.Clone(cleared)
 		}
 	}
+	if e.TrackCommandLinePaths && pass == nil { // a function without parameters
+		res := e.forwardPass(lang, u, nil, summaries)
+		sum.returnsNonArgv = e.returnedNonArgv(lang, u, &res, summaries)
+	}
 	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
 	for idx, cleared := range sum.sanitizesClass {
 		maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return sum.returnsRaw[c] })
@@ -613,6 +636,19 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 		}
 	}
 	return sum
+}
+
+// returnedNonArgv is a source other than argv in any return of u.
+func (e *StructuralEngine) returnedNonArgv(lang string, u *taint.Unit, res *passResult, summaries map[string]*funcSummary) (kind taint.SourceKind) {
+	for _, ti := range res.returnedAs {
+		kind = cmp.Or(kind, ti.nonArgv()) // as it was at its return
+	}
+	for i := range u.Stmts {
+		if st := &u.Stmts[i]; len(st.Returns) > 0 || st.Returned != "" {
+			kind = cmp.Or(kind, nonArgvReads(st.Returns, res.state), e.readNonArgv(lang, st), helpersNonArgv(st, summaries))
+		}
+	}
+	return kind
 }
 
 // rawReturns are the classes for which a return of u carries a source that is not one of
@@ -676,13 +712,17 @@ func summaryEqual(a, b *funcSummary) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
+	if (a.returnsNonArgv != "") != (b.returnsNonArgv != "") {
+		return false
+	}
 	if a.returnsArgv != b.returnsArgv {
 		return false
 	}
 	if (a.returnsSource == nil) != (b.returnsSource == nil) {
 		return false
 	}
-	if a.returnsSource != nil && a.returnsSource.src.Call != b.returnsSource.src.Call {
+	if a.returnsSource != nil && (a.returnsSource.src.Call != b.returnsSource.src.Call ||
+		(a.returnsSource.nonArgvSource != "") != (b.returnsSource.nonArgvSource != "")) {
 		return false
 	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {
@@ -712,7 +752,7 @@ func summaryEqual(a, b *funcSummary) bool {
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
 				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed ||
-				av[i].environment != bv[i].environment {
+				av[i].environment != bv[i].environment || (av[i].nonArgvSource != "") != (bv[i].nonArgvSource != "") {
 				return false
 			}
 		}
@@ -768,10 +808,13 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		if found == nil {
 			return nil
 		}
+		if e.TrackCommandLinePaths && found.src.Kind == taint.SourceArgv {
+			found.nonArgvSource = cmp.Or(found.nonArgvSource, nonArgvReads(st.Returns, res.state), e.readNonArgv(lang, st), helpersNonArgv(st, summaries))
+		}
 		if first == nil {
 			first = found
 		} else {
-			merged := weakMerge(*first, *found) // one return with the raw value is enough
+			merged := e.weakMerge(*first, *found) // one return with the raw value is enough
 			first = &merged
 		}
 	}

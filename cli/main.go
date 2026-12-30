@@ -877,6 +877,9 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 		if summary := familySummary(activeFindings); summary != "" {
 			fmt.Printf("[families] %s\n", summary)
 		}
+		if result.CommandLineFiles != "" {
+			fmt.Printf("[config] scan.command_line_files=%s\n", result.CommandLineFiles)
+		}
 		if offlineFlag {
 			fmt.Println("[offline] zero-network guarantee: no OSV, no API, no token, no telemetry (recorded in findings.json meta)")
 		}
