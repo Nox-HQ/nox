@@ -67,6 +67,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	applyFirstArg(drafts, lang, content)
 	applyDapperTexts(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
+	baseUnits := 0
 	for i := range drafts {
 		d := drafts[i]
 		// A named function with no statements is still kept: the interprocedural
@@ -76,6 +77,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		// dropped to avoid an empty analyzable scope.
 		if len(d.stmts) == 0 && d.funcName == "" {
 			continue
+		}
+		if d.iterationScopes == nil {
+			baseUnits++
 		}
 		stmts := make([]taint.Statement, 0, len(d.stmts))
 		for j := range d.stmts {
@@ -91,20 +95,27 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			})
 		}
 		units = append(units, taint.Unit{
-			FilePath:    filePath,
-			FuncName:    d.funcName,
-			Line:        d.headerLine,
-			Language:    lang.String(),
-			Stmts:       stmts,
-			Params:      append([]string(nil), d.params...),
-			Connections: d.connections,
-			Guards:      guards,
+			FilePath:        filePath,
+			FuncName:        d.funcName,
+			Line:            d.headerLine,
+			Language:        lang.String(),
+			Stmts:           stmts,
+			IterationScopes: d.iterationScopes,
+			HostAllowlists:  d.folderGuards,
+			Params:          append([]string(nil), d.params...),
+			Connections:     d.connections,
+			Guards:          guards,
 		})
 	}
-	attachHostAllowlists(units, append(hostAllowlistsFor(lang, content), folderChecks(lang, content)...))
-	dropUnprovenFolders(lang, units, content)
+	hosts := append(hostAllowlistsFor(lang, content), folderChecks(lang, content)...)
+	attachHostAllowlists(units[:baseUnits], hosts)
+	if lang == lexctx.LangCSharp {
+		dropUnprovenFolders(lang, units, content)
+	}
 	attachAllowlistSelects(units, allowlistSelects(content))
-	attachFixedLists(units, fixedListChecks(lang, content))
+	fixed := fixedListChecks(lang, content)
+	attachFixedLists(units[:baseUnits], fixed)
+	attachJSIterationChecks(units[baseUnits:], hosts, fixed)
 	attachCheckScopes(units, checkScopesFor(lang, content))
 	if lang == lexctx.LangJavaScript {
 		elsewhere := readsElsewhere(lang, content)
@@ -305,6 +316,9 @@ type taintInfo struct {
 	// srcFile is the file srcLine is in when the source was read in another
 	// file (a getter resolved across files, ADR 0007); empty means this unit's.
 	srcFile string
+	// logText is a second source whose text also goes into the value when
+	// the primary source is exempt from log findings.
+	logText *flowOrigin
 	cleared map[taint.VulnClass]bool
 	// checkedAt is, for a class cleared by a check that follows a canonicalizer,
 	// the line of that check.
@@ -324,6 +338,43 @@ type taintInfo struct {
 	// parsed: whole because it was parsed here from a string the client
 	// sent (parsesWhole), not because of what the caller passed.
 	parsed bool
+}
+
+type flowOrigin struct {
+	src  taint.Source
+	line int
+	file string
+	via  []string
+}
+
+// addLogText keeps one source that can reach the log as its own text.
+func (ti *taintInfo) addLogText(other taintInfo, line int) {
+	class := taint.VulnLogInjection
+	if ti.clears(class, line) {
+		ti.logText = nil
+	} else if !ti.src.Excludes(class) || ti.logText != nil {
+		return
+	}
+	if other.clears(class, line) {
+		return
+	}
+	if other.logText != nil {
+		ti.logText = other.logText
+	} else if !other.src.Excludes(class) {
+		ti.logText = &flowOrigin{other.src, other.srcLine, other.srcFile, other.via}
+	}
+}
+
+// fromGetter records a call whose result is a source read in the callee.
+func (ti taintInfo) fromGetter(name string) taintInfo {
+	ti = cloneTaintInfo(ti)
+	ti.via = append([]string{name}, ti.via...)
+	if ti.logText != nil {
+		origin := *ti.logText
+		origin.via = append([]string{name}, origin.via...)
+		ti.logText = &origin
+	}
+	return ti
 }
 
 // passResult is the output of a forward pass: the flows found, the final taint
@@ -449,13 +500,17 @@ func (e *StructuralEngine) forwardPass(
 	checked := e.checkedValues(lang, unit)
 	hosts := make([]hostNow, len(unit.HostAllowlists))
 	fixed := make([]fixedNow, len(unit.FixedValues))
+	scope := e.scopeOf(unit)
 
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
 
-		applyFixedValues(unit, fixed, st.Line, tainted)
-
-		applyHostAllowlists(unit, hosts, st.Line, tainted)
+		if scope == nil {
+			applyFixedValues(unit, fixed, st.Line, tainted)
+			applyHostAllowlists(unit, hosts, st.Line, tainted)
+		} else {
+			scope.before(i, unit, tainted)
+		}
 
 		inlineCleared, everCleared := e.inlineSanitized(lang, st)
 
@@ -607,6 +662,7 @@ func (e *StructuralEngine) forwardPass(
 					return cmp.Compare(parameterRank(tainted[a]), parameterRank(tainted[b]))
 				})
 			}
+			var argText *besideView
 			for _, v := range argVars {
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
@@ -624,6 +680,15 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if !isTainted {
 					continue
+				}
+				if from := ti.logText; from != nil && sink.VulnClass == taint.VulnLogInjection {
+					if argText == nil {
+						argText = newBesideView(lang, &taint.Statement{Expr: strings.Join(info.PositionalArgs, ",")})
+					}
+					if sourceVar == "" || argText.holds(v) {
+						ti.src, ti.srcLine, ti.srcFile, ti.via = from.src, from.line, from.file, from.via
+						ti.throughCall = false
+					}
 				}
 				if e.ownEnvironment(unit, &sink, info, v, ti.src) {
 					continue // the environment of a program
@@ -756,6 +821,9 @@ func (e *StructuralEngine) forwardPass(
 		if st.Assigns == "" {
 			continue
 		}
+		if scope != nil {
+			scope.assigned(st, i, tainted)
+		}
 		// A conditional assignment is a weak update: the branch may not run, so
 		// the variable keeps whatever taint it already had. Without this,
 		// `if not param: param = ""` made a tainted param clean, and every flow
@@ -865,7 +933,10 @@ func (e *StructuralEngine) forwardPass(
 				c.parsed = c.parsed && kept || parsed
 			}
 			c.sqlBuilt = c.sqlBuilt || slices.Contains(st.SQLVars, v)
-			c.throughCall = c.throughCall || !handed && !beside.holds(v)
+			if (!handed || c.logText != nil) && !beside.holds(v) {
+				c.logText = nil
+				c.throughCall = c.throughCall || !handed
+			}
 			carried = &c
 			first = v
 			break
@@ -877,12 +948,11 @@ func (e *StructuralEngine) forwardPass(
 		}
 
 		// Compute the classes this statement's sanitizer calls clear.
-		cleared := map[taint.VulnClass]bool{}
-		for k, v := range carried.cleared {
-			cleared[k] = v
+		cleared := carried.cleared
+		if carried.checkedAt == nil {
+			carried.checkedAt = map[taint.VulnClass][]lineSpan{}
 		}
-		checkedAt := map[taint.VulnClass][]lineSpan{}
-		maps.Copy(checkedAt, carried.checkedAt)
+		checkedAt := carried.checkedAt
 		// Every other tainted value whose text goes in as well counts: the result is
 		// clean only of what all of them are, and handed on if one is. A call's result,
 		// such as a row found by a value, is not that value and does not (#1445).
@@ -891,9 +961,16 @@ func (e *StructuralEngine) forwardPass(
 			if !ok || v == first || ti.throughCall || !beside.holds(v) {
 				continue
 			}
+			carried.addLogText(ti, st.Line)
 			carried.throughCall = false
-			maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return !ti.cleared[c] })
+			logExempt := ti.src.Excludes(taint.VulnLogInjection) && ti.logText == nil
+			maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool {
+				return !ti.cleared[c] && (c != taint.VulnLogInjection || !logExempt)
+			})
 			for class, spans := range ti.checkedAt {
+				if class == taint.VulnLogInjection && logExempt {
+					continue
+				}
 				if a, ok := checkedAt[class]; ok {
 					spans = both(a, spans)
 				}
@@ -918,6 +995,9 @@ func (e *StructuralEngine) forwardPass(
 		setTaint(*carried)
 	}
 
+	if scope != nil {
+		scope.before(len(unit.Stmts), unit, tainted)
+	}
 	return passResult{flows: flows, chains: chains, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
 }
 
@@ -1338,8 +1418,10 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 		}
 		// A getter returns request data whatever it is passed.
 		if sum.returnsSource != nil {
-			ti := cloneTaintInfo(*sum.returnsSource)
-			ti.via = append([]string{sum.name}, ti.via...)
+			ti := sum.returnsSource.fromGetter(sum.name)
+			if ti.logText != nil && !resultOf(st.Expr, rawCall) {
+				ti.logText = nil
+			}
 			return ti, true
 		}
 		if len(sum.returnsTaintedIf) == 0 {
@@ -1379,6 +1461,13 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 					via := append(append([]string(nil), op.ti.via...), sum.name)
 					via = append(via, sum.returnVia[argIdx]...)
 					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed, nonArgvSource: ti.nonArgvSource}
+					if ti.logText != nil && sum.textReturn != "" && sum.textReturn == sum.params[argIdx] && resultOf(st.Expr, rawCall) &&
+						argIdx < len(info.PositionalArgs) && (op.sourceVar == "" ||
+						newBesideView(lang, &taint.Statement{Expr: info.PositionalArgs[argIdx]}).holds(op.sourceVar)) {
+						origin := *ti.logText
+						origin.via = append(append(slices.Clone(origin.via), sum.name), sum.returnVia[argIdx]...)
+						out.logText = &origin
+					}
 					found = true
 				}
 			}
@@ -1932,8 +2021,7 @@ func (e *StructuralEngine) returnedInto(code string, summaries map[string]*funcS
 		ok := false
 		if sum := resolveLocalCallee(c.callee, summaries); sum != nil {
 			if ok = sum.returnsSource != nil; ok {
-				ti = cloneTaintInfo(*sum.returnsSource)
-				ti.via = append([]string{sum.name}, ti.via...)
+				ti = sum.returnsSource.fromGetter(sum.name)
 			}
 		} else if handsOn([]string{c.callee}) {
 			ti, ok = e.returnedInto(c.codeArgs, summaries)
