@@ -21,7 +21,7 @@ type leavingIf struct {
 	// set is what the branch does instead of leaving, or empty.
 	set   literalSet
 	line  int // 1-based line the branch ends on
-	pos   int // where the if stands in the file, not known in Ruby
+	pos   int // where the if stands in the file
 	until int // 1-based last line of the block the guard stands in
 	// For allIfs: the line it begins on, its branch, whether an else
 	// follows, and the header of the block it stands in with its line.
@@ -522,7 +522,7 @@ func (b *branches) rubyIf(text, mask string, starts []int, l, indent int) (leavi
 	if l+1 < len(starts) {
 		end = starts[l+1] - 1
 	}
-	g := leavingIf{or: "||", and: "&&", line: l + 1}
+	g := leavingIf{or: "||", and: "&&", line: l + 1, pos: at}
 	for _, word := range []string{"if", "unless"} {
 		if !keywordAt(mask, at, word) {
 			continue
@@ -541,6 +541,7 @@ func (b *branches) rubyIf(text, mask string, starts []int, l, indent int) (leavi
 		return leavingIf{}, false
 	}
 	m := ms[len(ms)-1]
+	g.pos = at + m[2]
 	g.cond = strings.TrimSpace(text[at+m[1] : end])
 	if mask[at+m[2]:at+m[3]] == "unless" {
 		g.cond = "!(" + g.cond + ")"

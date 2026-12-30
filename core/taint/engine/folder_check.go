@@ -48,7 +48,7 @@ func folderChecks(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
 	for _, g := range leavingIfs(lang, content) {
 		m := csharpInFolder.FindStringSubmatch(strings.Join(strings.Fields(g.cond), " "))
 		if m != nil && leavesEmpty(g.body) {
-			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: m[1], Folder: m[2]})
+			out = append(out, taint.HostAllowlist{Line: g.line, Offset: taint.CheckAt(g.pos), Until: g.until, Var: m[1], Folder: m[2]})
 		}
 	}
 	if len(out) > maxFolderChecks {
@@ -120,4 +120,148 @@ func harmless(u *taint.Unit, lines []string, g taint.HostAllowlist, name string,
 		}
 	}
 	return true
+}
+
+// folderChecks are the folder checks that hold where condition has the value truth:
+//
+//	full.startsWith(base + path.sep)
+//	full !== base && !full.startsWith(base + path.sep)
+//
+// Only the path, and only the code reached that way, get the exemption.
+func (j *jsIterationTree) folderChecks(condition int, truth bool) []taint.HostAllowlist {
+	c := j.unparen(condition)
+	switch j.nodes[c].Kind {
+	case "unary_expression":
+		if j.nodes[j.field(c, "operator")].Kind == "!" {
+			return j.folderChecks(j.field(c, "argument"), !truth)
+		}
+	case "call_expression":
+		if check, ok := j.folderCheck(c); ok && truth {
+			return []taint.HostAllowlist{check}
+		}
+	case "binary_expression":
+		op := j.nodes[j.field(c, "operator")].Kind
+		if op != "&&" && op != "||" {
+			return nil
+		}
+		left, right := j.field(c, "left"), j.field(c, "right")
+		l, r := j.folderChecks(left, truth), j.folderChecks(right, truth)
+		if (op == "&&") == truth {
+			return append(l, r...) // both sides hold
+		}
+		// One side does: being the folder itself is as good as being in it.
+		return append(j.orFolderItself(l, right, truth), j.orFolderItself(r, left, truth)...)
+	}
+	return nil
+}
+
+// orFolderItself keeps the checks whose path is the folder where other has the value truth.
+func (j *jsIterationTree) orFolderItself(checks []taint.HostAllowlist, other int, truth bool) (out []taint.HostAllowlist) {
+	other = j.unparen(other)
+	if len(checks) == 0 || j.nodes[other].Kind != "binary_expression" {
+		return nil
+	}
+	switch op := j.nodes[j.field(other, "operator")].Kind; {
+	case truth && (op == "===" || op == "=="), !truth && (op == "!==" || op == "!="):
+	default:
+		return nil
+	}
+	l, r := j.unparen(j.field(other, "left")), j.unparen(j.field(other, "right"))
+	if j.nodes[l].Kind != "identifier" || j.nodes[r].Kind != "identifier" {
+		return nil
+	}
+	a, b := j.text(l), j.text(r)
+	for i := range checks {
+		if c := &checks[i]; c.Var == a && c.Folder == b || c.Var == b && c.Folder == a {
+			out = append(out, *c)
+		}
+	}
+	return out
+}
+
+var (
+	jsSeparator      = regexp.MustCompile("^(?:(?:path\\.)?sep|'/'|\"/\"|`/`|'\\\\\\\\'|\"\\\\\\\\\")$")
+	jsFolderTemplate = regexp.MustCompile("^`\\$\\{\\s*([A-Za-z_$][\\w$]*)\\s*\\}(?:/|\\$\\{\\s*(?:path\\.)?sep\\s*\\})`$")
+)
+
+// folderCheck reads full.startsWith(base + path.sep). A plain startsWith(base) counts as
+// it does outside a loop.
+func (j *jsIterationTree) folderCheck(call int) (check taint.HostAllowlist, ok bool) {
+	path, method := j.method(call)
+	if method != "startsWith" || j.nodes[path].Kind != "identifier" {
+		return check, false
+	}
+	prefix := j.firstNamed(j.field(call, "arguments"))
+	for c := j.facts[prefix].next; prefix != 0 && c != 0; c = j.facts[c].next {
+		if j.nodes[c].Named && !j.nodes[c].Extra {
+			return check, false // a position to start from
+		}
+	}
+	folder := prefix
+	name := ""
+	switch j.nodes[prefix].Kind {
+	case "binary_expression":
+		folder = j.field(prefix, "left")
+		if j.nodes[j.field(prefix, "operator")].Kind != "+" || !jsSeparator.MatchString(j.text(j.field(prefix, "right"))) {
+			return check, false
+		}
+	case "template_string":
+		m := jsFolderTemplate.FindStringSubmatch(j.text(prefix))
+		if m == nil {
+			return check, false
+		}
+		name = m[1]
+	}
+	if name == "" {
+		if j.nodes[folder].Kind != "identifier" {
+			return check, false
+		}
+		name = j.text(folder)
+	}
+	if base := j.names[name]; base != nil && base.request {
+		return check, false // the request chose the folder, also before the loop
+	}
+	if full := j.names[j.text(path)]; full == nil || !full.canonical {
+		return check, false
+	}
+	return taint.HostAllowlist{
+		Line: j.facts[call].row, Offset: taint.CheckAt(int(j.nodes[call].Start)), Var: j.text(path), Folder: name,
+	}, true
+}
+
+// checkFolders lets the checks take effect from here on, in the scope at hand.
+func (b *jsIterationBody) checkFolders(checks []taint.HostAllowlist) {
+	for i := range checks {
+		b.folderGuards = append(b.folderGuards, checks[i])
+		b.iterationScopes = append(b.iterationScopes, taint.ScopeEvent{Before: len(b.stmts), Kind: taint.ScopeCheck, Offset: checks[i].Offset})
+	}
+}
+
+func (j *jsIterationTree) unparen(i int) int {
+	for j.nodes[i].Kind == "parenthesized_expression" {
+		i = j.firstNamed(i)
+	}
+	return i
+}
+
+func (j *jsIterationTree) rejectsFolder(i int) bool {
+	switch j.nodes[j.nodes[i].Parent].Kind {
+	case "statement_block", "switch_case", "switch_default":
+	default:
+		return false
+	}
+	end := j.field(i, "consequence")
+	if j.nodes[end].Kind == "statement_block" {
+		block := end
+		for child := j.facts[block].first; child != 0; child = j.facts[child].next {
+			if j.nodes[child].Named && !j.nodes[child].Extra {
+				end = child
+			}
+		}
+	}
+	switch j.nodes[end].Kind {
+	case "continue_statement", "return_statement", "throw_statement":
+		return true
+	}
+	return false
 }
