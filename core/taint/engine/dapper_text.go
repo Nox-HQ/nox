@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -76,4 +77,39 @@ func applyDapperTexts(drafts []unitDraft, lang lexctx.Lang, content []byte) {
 			}
 		}
 	}
+}
+
+// executeOfAny are the calls of Dapper that the catalog knows of any receiver, for ADO.NET. There
+// a helper may take the text at any place. Of a connection, new { a = v } holds bound values (#1600).
+var (
+	executeOfAny = wordSet("ExecuteScalar ExecuteReader ExecuteNonQuery")
+	objectOnly   = regexp.MustCompile(`^\s*new\s*\{`)
+)
+
+// boundInObject reports whether a value stands only in such objects.
+func boundInObject(calls []string, sink *taint.Sink, info taint.SinkArgInfo, name string) bool {
+	if !executeOfAny[sink.Call] || !slices.Contains(calls, "DbConnection."+sink.Call) {
+		return false
+	}
+	of := 0 // the call of the connection, by its own name and that one
+	for _, call := range calls {
+		if lastSegment(call, ".") == sink.Call {
+			of++
+		}
+	}
+	if of != 2 {
+		return false
+	}
+	found := false
+	for slot, arg := range info.PositionalArgs {
+		if name != inlineOperandName(slot) && !containsWord(arg, name) {
+			continue
+		}
+		open := strings.IndexByte(arg, '{')
+		if !objectOnly.MatchString(arg) || closingBracket(arg, open, len(arg)) != len(strings.TrimRight(arg, " \t\r\n"))-1 {
+			return false
+		}
+		found = true
+	}
+	return found
 }

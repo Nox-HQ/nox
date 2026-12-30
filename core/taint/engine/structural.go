@@ -611,6 +611,9 @@ func (e *StructuralEngine) forwardPass(
 				if e.ownEnvironment(unit, &sink, info, v, ti.src) {
 					continue // the environment of a program
 				}
+				if boundInObject(st.Calls, &sink, info, v) {
+					continue // a value beside the text of a query
+				}
 				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
 					// Sanitized for this exact class by a prior assignment, or a
 					// class this source's value cannot reach at all.
