@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -210,6 +211,8 @@ type Catalog struct {
 	sinks      map[string]map[string]Sink      // lang -> call -> Sink
 	sanitizers map[string]map[string]Sanitizer // lang -> call -> Sanitizer
 	checks     map[string]map[string]Check     // lang -> call -> Check
+	// sourceStarts are the first names of the sources' calls.
+	sourceStarts map[string]map[string]bool // lang -> name
 }
 
 var (
@@ -248,6 +251,33 @@ func load(fsys embed.FS) (*Catalog, error) {
 	return parse(data)
 }
 
+// MaxCallNames is the most dotted names a call in the catalog has. A longer one is
+// refused, so a lookup of more names than this cannot hit, and whoever looks up the
+// endings of a long chain can leave those out without missing anything.
+const MaxCallNames = 8
+
+func checkCallNames(lang string, lc *languageCatalog) error {
+	var calls []string
+	for i := range lc.Sources {
+		calls = append(calls, lc.Sources[i].Call)
+	}
+	for i := range lc.Sinks {
+		calls = append(calls, lc.Sinks[i].Call)
+	}
+	for i := range lc.Sanitizers {
+		calls = append(calls, lc.Sanitizers[i].Call)
+	}
+	for i := range lc.Checks {
+		calls = append(calls, lc.Checks[i].Call)
+	}
+	for _, call := range calls {
+		if n := strings.Count(call, ".") + 1; n > MaxCallNames {
+			return fmt.Errorf("taint: %s: %q has %d names, at most %d are looked up", lang, call, n, MaxCallNames)
+		}
+	}
+	return nil
+}
+
 // parse decodes, validates and indexes catalog JSON.
 func parse(data []byte) (*Catalog, error) {
 	var raw rawCatalog
@@ -264,8 +294,12 @@ func parse(data []byte) (*Catalog, error) {
 		sinks:         make(map[string]map[string]Sink, len(raw.Languages)),
 		sanitizers:    make(map[string]map[string]Sanitizer, len(raw.Languages)),
 		checks:        make(map[string]map[string]Check, len(raw.Languages)),
+		sourceStarts:  make(map[string]map[string]bool, len(raw.Languages)),
 	}
 	for lang, lc := range raw.Languages {
+		if err := checkCallNames(lang, &lc); err != nil {
+			return nil, err
+		}
 		srcIdx := make(map[string]Source, len(lc.Sources))
 		for _, s := range lc.Sources {
 			if s.Call == "" {
@@ -324,6 +358,11 @@ func parse(data []byte) (*Catalog, error) {
 				}
 			}
 		}
+		c.sourceStarts[lang] = make(map[string]bool, len(srcIdx))
+		for call := range srcIdx {
+			first, _, _ := strings.Cut(call, ".")
+			c.sourceStarts[lang][first] = true
+		}
 		c.sources[lang] = srcIdx
 		c.sinks[lang] = sinkIdx
 		c.sanitizers[lang] = sanIdx
@@ -372,6 +411,12 @@ func valuesByCall[T any](idx map[string]T) []T {
 		out = append(out, idx[call])
 	}
 	return out
+}
+
+// SourceStarts returns the first names of lang's source calls. The map is shared and
+// not to be changed.
+func (c *Catalog) SourceStarts(lang string) map[string]bool {
+	return c.sourceStarts[normalizeLang(lang)]
 }
 
 // IsSource reports whether call is a known taint source for lang.

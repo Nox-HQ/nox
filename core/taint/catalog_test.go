@@ -255,3 +255,17 @@ func TestSourceExcludes(t *testing.T) {
 		t.Error("an unknown class must not validate")
 	}
 }
+
+// Whoever looks up a chain relies on the bound, so a longer key must not load.
+func TestACallWithTooManyNamesIsRefused(t *testing.T) {
+	load := func(call string) error {
+		_, err := parse([]byte(`{"languages": {"python": {"sources": [{"call": "` + call + `", "kind": "http_query"}]}}}`))
+		return err
+	}
+	if err := load("a.b.c.d.e.f.g.h"); err != nil {
+		t.Errorf("%d names: %v", MaxCallNames, err)
+	}
+	if err := load("a.b.c.d.e.f.g.h.i"); err == nil {
+		t.Error("a key nothing would look up is accepted")
+	}
+}

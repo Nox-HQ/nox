@@ -52,6 +52,7 @@ package agentflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -606,12 +607,17 @@ func (s promptCallSpec) holds(st *taint.Statement, rawCall string) bool {
 // suffixKeys returns the dotted suffixes of a call chain, longest first, so a
 // prefixed/aliased chain resolves to the catalog's canonical suffix. Mirrors the
 // engine's own suffix matching (kept local to avoid exporting engine internals).
+//
+// No key of the catalog has more than taint.MaxCallNames names, so a longer ending
+// cannot match and is left out: every ending of every call of a long chain took a
+// minute to build (#1525).
 func suffixKeys(chain string) []string {
-	parts := strings.Split(chain, ".")
-	out := make([]string, 0, len(parts))
-	for i := range parts {
-		out = append(out, strings.Join(parts[i:], "."))
+	var out []string
+	for end := len(chain); end >= 0 && len(out) < taint.MaxCallNames; {
+		end = strings.LastIndexByte(chain[:end], '.')
+		out = append(out, chain[end+1:])
 	}
+	slices.Reverse(out)
 	return out
 }
 

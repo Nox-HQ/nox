@@ -90,7 +90,7 @@ func TestGoOneLevel(t *testing.T) {
 		t.Errorf("seen from the lines alone: %q, want high", got)
 	}
 	for _, name := range []string{"table", "s.table", "local", "tables[0]", "s.pick()", "pq.QuoteIdentifier(table)", "strings.TrimSpace(table)", "table + orderBy", "args[0].(string)", "(table)", "[]string{table}[0]"} {
-		head := goHead + "func (s *store) f(table, orderBy string) {\n\tlocal := \"orders\"\n\t"
+		head := goHead + "func (s *store) f(table, orderBy string) {\n\tlocal := pick()\n\t"
 		if got := rated(head + "q := \"SELECT id FROM \" + " + name + "\n\ts.db.Query(q)\n}\n"); got != "medium" {
 			t.Errorf("%s: %q, want medium", name, got)
 		}

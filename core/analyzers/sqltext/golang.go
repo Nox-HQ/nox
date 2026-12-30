@@ -89,6 +89,7 @@ type goConstants struct {
 	pkg    goNames
 	texts  map[string][]goText // by name, in the order of the file
 	inFunc map[ast.Node]goNames
+	fixed  *goFixed
 	known  map[ast.Expr]bool
 
 	file  *ast.File // these are for goquery.go
@@ -102,7 +103,10 @@ type goConstants struct {
 // does not parse.
 func newGoConstants(content []byte, others func(pkg string) goNames) *goConstants {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, "", content, 0) // fixedTexts asks what a name belongs to
+	if err != nil {                                  // it may only be nested too deep for that
+		f, err = parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	}
 	if err != nil {
 		return nil
 	}
@@ -181,7 +185,7 @@ func (c *goConstants) only(names []string, first, last int) bool {
 			if t.line > last {
 				break
 			}
-			if !c.constant(t.whole, t.fn) {
+			if !c.constant(t.whole, t.fn) && !c.fixedQuery(t.whole, t.fn) {
 				return false
 			}
 		}

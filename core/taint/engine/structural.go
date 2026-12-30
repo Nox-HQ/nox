@@ -1567,7 +1567,7 @@ func (e *StructuralEngine) resolveSource(lang string, st *taint.Statement) (tain
 // accessors are only peeled back to a still-qualified source (req.query), never
 // down to a single bare token that would swallow every `x.y` member read.
 func (e *StructuralEngine) sourceForChain(lang, chain string) (taint.Source, bool) {
-	for _, key := range suffixKeys(chain) {
+	for _, key := range e.sourceKeys(lang, chain) {
 		// Exact suffix (any length) — preserves prior bare-source behavior.
 		if s, ok := e.cat.Source(lang, key); ok {
 			return s, true
