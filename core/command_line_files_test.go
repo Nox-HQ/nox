@@ -403,3 +403,45 @@ func TestCommandLineFilesGo(t *testing.T) {
 		})
 	}
 }
+
+// In a loop over request values the path can hold one beside argv.
+func TestCommandLineFilesInALoop(t *testing.T) {
+	low, medium := findings.SeverityLow, findings.SeverityMedium
+	for name, tc := range map[string]struct {
+		body string
+		want findings.Severity
+	}{
+		"argv alone":              {"for (const item of req.body.items) { count(item); fs.readFile(process.argv[2], done); }", low},
+		"list of argv":            {"for (const file of process.argv.slice(2)) { fs.readFile(file, done); }", low},
+		"request item in place":   {"for (const item of req.body.items) { fs.readFile(process.argv[2] + '/' + item, done); }", medium},
+		"request item assigned":   {"for (const item of req.body.items) { const file = process.argv[2] + '/' + item; fs.readFile(file, done); }", medium},
+		"request item in a map":   {"req.body.items.map((item) => { fs.readFile(process.argv[2] + '/' + item, done); });", medium},
+		"argv name, request item": {"const dir = process.argv[2];\nreq.body.items.forEach((item) => { fs.readFile(dir + '/' + item, done); });", medium},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := "const fs = require('fs');\napp.post('/x', (req, res) => {\n" + tc.body + "\n});\n"
+			for name, data := range map[string]string{".nox.yaml": "scan:\n  command_line_files: downgrade\n", "app.js": src} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := RunScanWithOptions(dir, ScanOptions{Offline: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, f := range res.Findings.Findings() {
+				if f.RuleID == "TAINT-004" {
+					found = true
+					if f.Severity != tc.want {
+						t.Errorf("line %d: severity %s, want %s", f.Location.StartLine, f.Severity, tc.want)
+					}
+				}
+			}
+			if !found {
+				t.Error("no TAINT-004 finding")
+			}
+		})
+	}
+}

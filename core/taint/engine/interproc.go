@@ -103,6 +103,8 @@ type funcSummary struct {
 	returnsParsed map[int]bool
 	// returnsNonArgv is a source other than argv in anything the function returns.
 	returnsNonArgv taint.SourceKind
+	// textReturn names the value a helper returns directly in its only statement.
+	textReturn string
 	// returnsSource is set when the function returns a value tainted by a real
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
@@ -202,11 +204,46 @@ func (e *StructuralEngine) AnalyzeFileWithSuppressions(units []taint.Unit) ([]ta
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
 	seen := map[flowKey]int{}
+	type site struct {
+		file, rule string
+		line       int
+	}
+	type refusal struct {
+		file, rule, call string
+		line             int
+	}
+	var sites map[site]bool
+	var refused map[refusal]bool
+	if units[len(units)-1].IterationScopes != nil {
+		sites, refused = map[site]bool{}, map[refusal]bool{}
+	}
 	for i := range units {
 		res := e.forwardPass(lang, &units[i], nil, summaries)
-		suppressed = append(suppressed, res.suppressed...)
+		for j := range res.suppressed {
+			sup := &res.suppressed[j]
+			at := refusal{sup.FilePath, sup.RuleID, sup.SinkCall, sup.SinkLine}
+			if units[i].IterationScopes == nil || !refused[at] {
+				suppressed = append(suppressed, *sup)
+			}
+			if refused != nil {
+				refused[at] = true
+			}
+		}
 		for j := range res.flows {
 			f := &res.flows[j]
+			at := site{f.FilePath, f.Sink.RuleID, f.SinkLine}
+			if units[i].IterationScopes != nil && sites[at] {
+				// The iteration unit supplements the ordinary units, also with what
+				// else goes into a path beside argv.
+				if other := (taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}).nonArgv(); e.TrackCommandLinePaths && other != "" {
+					for k := range flows {
+						if o := &flows[k]; at == (site{o.FilePath, o.Sink.RuleID, o.SinkLine}) {
+							o.NonArgvSource = cmp.Or(o.NonArgvSource, other)
+						}
+					}
+				}
+				continue
+			}
 			k := flowKey{f.SinkLine, f.SinkCall, f.SourceLine, f.SourceVar, f.Sink.RuleID, 0}
 			if len(f.Path) > 0 {
 				k.callLine = f.Path[0].Line
@@ -218,6 +255,9 @@ func (e *StructuralEngine) AnalyzeFileWithSuppressions(units []taint.Unit) ([]ta
 				continue
 			}
 			seen[k] = len(flows)
+			if sites != nil {
+				sites[at] = true
+			}
 			flows = append(flows, *f)
 		}
 	}
@@ -520,6 +560,12 @@ func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named ma
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
 	sum.params = u.Params
+	if len(u.Stmts) == 1 {
+		st := &u.Stmts[0]
+		if len(st.Returns) == 1 && wholeExpr(st.Returned) == st.Returns[0] {
+			sum.textReturn = st.Returns[0]
+		}
+	}
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values
@@ -721,9 +767,15 @@ func summaryEqual(a, b *funcSummary) bool {
 	if (a.returnsSource == nil) != (b.returnsSource == nil) {
 		return false
 	}
-	if a.returnsSource != nil && (a.returnsSource.src.Call != b.returnsSource.src.Call ||
-		(a.returnsSource.nonArgvSource != "") != (b.returnsSource.nonArgvSource != "")) {
-		return false
+	if a.returnsSource != nil {
+		if a.returnsSource.src.Call != b.returnsSource.src.Call ||
+			(a.returnsSource.nonArgvSource != "") != (b.returnsSource.nonArgvSource != "") {
+			return false
+		}
+		a, b := a.returnsSource.logText, b.returnsSource.logText
+		if (a == nil) != (b == nil) || a != nil && (a.src.Call != b.src.Call || a.line != b.line || a.file != b.file) {
+			return false
+		}
 	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {
 		return false
@@ -800,6 +852,15 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 			for _, rv := range sortedReads(st.Returns) {
 				if ti, ok := res.state[rv]; ok && ti.src.Kind != SourceParameter {
 					c := cloneTaintInfo(ti)
+					if c.logText != nil {
+						if !newBesideView(lang, &taint.Statement{Expr: st.Returned}).holds(rv) {
+							c.logText = nil
+						} else if c.logText.file == "" {
+							origin := *c.logText
+							origin.file = u.FilePath
+							c.logText = &origin
+						}
+					}
 					found = &c
 					break
 				}

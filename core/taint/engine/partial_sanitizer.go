@@ -79,6 +79,12 @@ func (e *StructuralEngine) checkedValues(lang string, unit *taint.Unit) checkInd
 				vars = append(vars, rawCall[:dot])
 			}
 			for _, class := range classes {
+				// Iteration folder checks use offset and scope events. A line
+				// span could clear the condition itself or leak past a callback.
+				if unit.IterationScopes != nil && lang == "javascript" && class == taint.VulnPathTraversal &&
+					strings.HasSuffix(rawCall, ".startsWith") {
+					continue
+				}
 				if idx[class] == nil {
 					idx[class] = map[string][]checkUse{}
 				}

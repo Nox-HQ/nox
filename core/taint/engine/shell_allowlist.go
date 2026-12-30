@@ -314,7 +314,7 @@ func (r *shellReader) word() bool {
 		r.pop()
 		if w == "esac" && b.sure && !b.other && b.leaves {
 			r.open = append(r.open, openCheck{len(r.found), len(r.blocks)})
-			r.found = append(r.found, taint.HostAllowlist{Line: r.line, Var: b.name})
+			r.found = append(r.found, taint.HostAllowlist{Line: r.line, Offset: taint.CheckAt(from), Var: b.name})
 		}
 		r.start, r.command = false, w
 	case "function":
