@@ -123,7 +123,8 @@ type ScanResult struct {
 	// scan (language name → deep|standard|off). It is the auditable answer to
 	// "what depth did this scan give each language?" and is copied into the
 	// report meta so the decision is visible in the artifact, not just in config.
-	SASTProfile map[string]string
+	SASTProfile      map[string]string
+	CommandLineFiles string
 	// SourceFiles counts the source files the scan read, by language: the
 	// evidence that a clean code check had code to check. See
 	// report.Meta.SourceFiles.
@@ -826,6 +827,10 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	taintflowAnalyzer := taintflow.NewAnalyzer()
 	notes.reasonsOf("taintflow", taintflowAnalyzer.RecordReasoningTo)
 	taintflowAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
+	commandLineFiles := cfg.Scan.CommandLineFiles == "downgrade"
+	if _, explicit := cfg.Scan.Rules.SeverityOverride["TAINT-004"]; commandLineFiles && !explicit {
+		taintflowAnalyzer.TrackCommandLinePaths()
+	}
 	agentflowAnalyzer := agentflow.NewAnalyzer()
 	authzAnalyzer := authz.NewAnalyzer()
 	authzAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
@@ -1227,6 +1232,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		recordWithheld(reasons, allFindings, "parameter SQL finding superseded by a cross-file flow from a source", supersede)
 	}
 
+	if commandLineFiles {
+		taintflow.DowngradeCommandLinePaths(allFindings)
+	}
 	if aiInventory == nil {
 		aiInventory = &ai.Inventory{}
 	}
@@ -1530,6 +1538,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Degradations:       degradations.Items(),
 		SASTProfile:        cfg.Scan.SAST.ResolvedProfile(),
 		SourceFiles:        sourceFilesByLanguage(artifacts),
+	}
+	if commandLineFiles {
+		res.CommandLineFiles = cfg.Scan.CommandLineFiles
 	}
 	res.AdvisoryLookupSkipped = !vulnLookupEnabled
 	res.FeedsRequested = feedsRequested.list()
@@ -2031,9 +2042,13 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 	rateOwnWorkflows(allFindings, owner, ownerSource)
 
 	// conditional_severity overrides based on rule + path.
+	var supersededReasons []string
+	if cfg.Scan.CommandLineFiles == "downgrade" {
+		supersededReasons = []string{taintflow.CommandLineSeverityReason}
+	}
 	for _, cs := range cfg.Scan.ConditionalSeverity {
 		if len(cs.Rules) > 0 && len(cs.Paths) > 0 {
-			allFindings.OverrideSeverityByRulePatternsAndPaths(cs.Rules, cs.Paths, findings.Severity(cs.Severity))
+			allFindings.OverrideSeverityByRulePatternsAndPaths(cs.Rules, cs.Paths, findings.Severity(cs.Severity), supersededReasons...)
 		}
 	}
 

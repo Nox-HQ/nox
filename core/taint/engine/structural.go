@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
@@ -276,6 +277,9 @@ type StructuralEngine struct {
 	imported     map[string]string
 	rebound      map[string]bool
 	quoteImports map[string]string
+
+	// TrackCommandLinePaths collects other catalog sources that reach a path.
+	TrackCommandLinePaths bool
 }
 
 // NewStructuralEngine returns the engine backed by cat, or the embedded default
@@ -293,8 +297,11 @@ func NewStructuralEngine(cat *taint.Catalog) *StructuralEngine {
 // (via) for interprocedural provenance. A class in cleared means the variable is
 // safe for that class only.
 type taintInfo struct {
-	src     taint.Source
-	srcLine int
+	src           taint.Source
+	srcLine       int
+	nonArgvSource taint.SourceKind
+	// param is the parameter that went into a value named after argv.
+	param *taint.Source
 	// srcFile is the file srcLine is in when the source was read in another
 	// file (a getter resolved across files, ADR 0007); empty means this unit's.
 	srcFile string
@@ -592,6 +599,14 @@ func (e *StructuralEngine) forwardPass(
 				argVars = kwVars
 			}
 			argVars = environmentLast(lang, &sink, info, argVars)
+			if e.TrackCommandLinePaths && sink.RuleID == "TAINT-004" && len(seed) > 0 {
+				// A path of argv and a parameter counts for the parameter, too: a caller
+				// may hand a request to it.
+				argVars = slices.Clone(argVars)
+				slices.SortStableFunc(argVars, func(a, b string) int {
+					return cmp.Compare(parameterRank(tainted[a]), parameterRank(tainted[b]))
+				})
+			}
 			for _, v := range argVars {
 				if info.Textless[v] && !numberMatters(sink.VulnClass, info, v) {
 					continue // a number, a date or a UUID
@@ -654,10 +669,18 @@ func (e *StructuralEngine) forwardPass(
 						continue // untrusted content confined to the user role (safe pattern)
 					}
 				}
+				var nonArgv taint.SourceKind
+				if e.TrackCommandLinePaths && sink.RuleID == "TAINT-004" {
+					nonArgv = cmp.Or(ti.nonArgv(), e.pathSource(lang, &sink, info, argVars, tainted, inline), helpersNonArgv(st, summaries))
+					if ti.param != nil && len(seed) > 0 {
+						ti.src = *ti.param // for the summary: a caller chooses the path, too
+					}
+				}
 				fk := stmtFlowKey{sink.RuleID, ti.srcLine, sourceVar}
 				environment := onlyEnvironment(lang, &sink, info, v)
 				if at, dup := emitted[fk]; dup {
 					// The same call under another spelling, or another call: already reported.
+					flows[at].NonArgvSource = cmp.Or(flows[at].NonArgvSource, nonArgv)
 					flows[at].EnvironmentOnly = flows[at].EnvironmentOnly && environment
 					break
 				}
@@ -679,6 +702,7 @@ func (e *StructuralEngine) forwardPass(
 					ThroughCall:     ti.throughCall,
 					WholeParsed:     ti.parsed && sink.VulnClass == taint.VulnMassAssignment,
 					EnvironmentOnly: environment,
+					NonArgvSource:   nonArgv,
 				})
 				break // one flow per sink call is enough
 			}
@@ -740,7 +764,7 @@ func (e *StructuralEngine) forwardPass(
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
 			if weak {
-				ti = weakMerge(prev, ti)
+				ti = e.weakMerge(prev, ti)
 			}
 			tainted[st.Assigns] = ti
 		}
@@ -791,7 +815,9 @@ func (e *StructuralEngine) forwardPass(
 			}
 			checkedAt := map[taint.VulnClass][]lineSpan{}
 			checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, e.partialClasses(lang, st.Calls))
-			setTaint(taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)})
+			ti := taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)}
+			e.noteOthers(lang, st, tainted, summaries, &ti)
+			setTaint(ti)
 			continue
 		}
 
@@ -802,6 +828,7 @@ func (e *StructuralEngine) forwardPass(
 		// does not leak via a raw read of its tainted argument.
 		if summaries != nil {
 			if ti, ok := e.interprocReturnTaint(lang, st, tainted, summaries); ok {
+				e.noteOthers(lang, st, tainted, summaries, &ti)
 				setTaint(ti)
 				continue
 			}
@@ -886,8 +913,9 @@ func (e *StructuralEngine) forwardPass(
 			}
 		}
 		checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, canonical)
-		setTaint(taintInfo{src: carried.src, srcLine: carried.srcLine, srcFile: carried.srcFile, cleared: cleared, checkedAt: checkedAt, via: carried.via,
-			sqlBuilt: carried.sqlBuilt, throughCall: carried.throughCall, whole: carried.whole, parsed: carried.parsed})
+		carried.cleared, carried.checkedAt = cleared, checkedAt
+		e.noteOthers(lang, st, tainted, summaries, carried)
+		setTaint(*carried)
 	}
 
 	return passResult{flows: flows, chains: chains, suppressed: suppressed, state: tainted, returned: returned, returnedAs: returnedAs, returnedClean: returnedClean, returnedParsed: returnedParsed}
@@ -929,6 +957,10 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 				// hid the second.
 				reached := map[argSinkAt]bool{}
 				for _, as := range sinks {
+					op := op
+					if op.ti.param != nil && as.sink.RuleID == "TAINT-004" {
+						op.ti.src = *op.ti.param // for the summary, as at a sink
+					}
 					at := argSinkAt{file: as.file, rule: as.sink.RuleID, line: as.line}
 					if reached[at] {
 						continue
@@ -982,6 +1014,9 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 						srcFile = unit.FilePath
 					}
 					srcFile = otherFile(srcFile, sinkFile)
+					if e.TrackCommandLinePaths && as.sink.RuleID == "TAINT-004" {
+						as.nonArgvSource = cmp.Or(as.nonArgvSource, op.ti.nonArgv(), helpersNonArgv(st, summaries))
+					}
 					out = append(out, taint.Flow{
 						Source:     op.ti.src,
 						SourceLine: op.ti.srcLine,
@@ -1001,13 +1036,121 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 						ThroughCall:     op.ti.throughCall,
 						WholeParsed:     as.sink.VulnClass == taint.VulnMassAssignment && (as.parsed || op.ti.parsed),
 						EnvironmentOnly: as.environment,
+						NonArgvSource:   as.nonArgvSource,
 					})
 					reached[at] = true
 				}
 			}
 		}
 	}
+	if e.TrackCommandLinePaths && len(out) > 1 {
+		sources := map[argSinkAt]taint.SourceKind{}
+		for i := range out {
+			if f := &out[i]; f.NonArgvSource != "" {
+				sources[argSinkAt{file: f.FilePath, rule: f.Sink.RuleID, line: f.SinkLine}] = f.NonArgvSource
+			}
+		}
+		for i := range out {
+			out[i].NonArgvSource = sources[argSinkAt{file: out[i].FilePath, rule: out[i].Sink.RuleID, line: out[i].SinkLine}]
+		}
+	}
 	return out, chains
+}
+
+func (ti taintInfo) nonArgv() taint.SourceKind {
+	if kind := ti.src.Kind; kind != "" && kind != taint.SourceArgv && kind != SourceParameter {
+		return kind
+	}
+	return ti.nonArgvSource
+}
+
+func parameterRank(ti taintInfo) int {
+	if ti.parameter() != nil {
+		return 0
+	}
+	return 1
+}
+
+func nonArgvReads(vars []string, tainted map[string]taintInfo) taint.SourceKind {
+	for _, v := range vars {
+		if kind := tainted[v].nonArgv(); kind != "" {
+			return kind
+		}
+	}
+	return ""
+}
+
+// noteOthers records in ti, a value of argv or of a parameter, what else st may put into
+// it: from a variable it reads, the expression, or what a function of the file returns.
+// Which argument such a function hands on is not asked: the usual severity is the safe side.
+func (e *StructuralEngine) noteOthers(lang string, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary, ti *taintInfo) {
+	if !e.TrackCommandLinePaths || ti.src.Kind != taint.SourceArgv && ti.src.Kind != SourceParameter {
+		return
+	}
+	ti.nonArgvSource = cmp.Or(ti.nonArgvSource, nonArgvReads(st.Reads, tainted), e.inlineNonArgv(lang, st.Expr), helpersNonArgv(st, summaries))
+	for _, v := range st.Reads {
+		ti.param = cmp.Or(ti.param, tainted[v].parameter())
+	}
+}
+
+// parameter is the parameter that the value comes from, also beside argv.
+func (ti taintInfo) parameter() *taint.Source {
+	if ti.src.Kind == SourceParameter {
+		return &ti.src
+	}
+	return ti.param
+}
+
+func helpersNonArgv(st *taint.Statement, summaries map[string]*funcSummary) (kind taint.SourceKind) {
+	for _, call := range sortedReads(st.Calls) {
+		if sum := resolveLocalCallee(call, summaries); sum != nil {
+			kind = cmp.Or(kind, sum.returnsNonArgv)
+			if sum.returnsSource != nil {
+				kind = cmp.Or(kind, sum.returnsSource.nonArgv())
+			}
+		}
+	}
+	return kind
+}
+
+func (e *StructuralEngine) inlineNonArgv(lang, code string) taint.SourceKind {
+	if lang == "shell" {
+		for _, name := range shellNamedExpansions(code) {
+			if src, ok := e.cat.Source(lang, name); ok && src.Kind != taint.SourceArgv {
+				return src.Kind
+			}
+		}
+		return ""
+	}
+	var kind taint.SourceKind
+	e.walkInlineSources(lang, code, quoteArgument{}, func(src taint.Source, _ map[taint.VulnClass]bool) {
+		kind = cmp.Or(kind, (taintInfo{src: src}).nonArgv())
+	})
+	return kind
+}
+
+// pathSource is a source other than argv in any operand of a sink that is a path, not only
+// the one the finding names: of shutil.copy(argv, request) the second is written to.
+func (e *StructuralEngine) pathSource(lang string, sink *taint.Sink, info taint.SinkArgInfo, vars []string, tainted map[string]taintInfo, inline map[string]inlineOperand) (kind taint.SourceKind) {
+	for _, v := range vars {
+		op, isInline := inline[v]
+		if !onlyBesidePath(sink, info, v) && (!isInline || !optionBesidePath(sink, info, op.slot)) {
+			kind = cmp.Or(kind, tainted[v].nonArgv(), op.info.nonArgv())
+		}
+	}
+	if len(info.PositionalArgs) == 0 { // of Go and others only the text of each argument is known
+		for i, text := range info.ArgTexts {
+			if !optionBesidePath(sink, info, i) {
+				kind = cmp.Or(kind, e.inlineNonArgv(lang, text))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(info.KeywordArgs)) {
+		if !besidePath[sink.Call][name] { // copy(argv, dst=request)
+			kind = cmp.Or(kind, nonArgvReads(info.KeywordVars[name], tainted), e.inlineNonArgv(lang, info.KeywordArgs[name]))
+		}
+	}
+	return kind
 }
 
 // argSinkAt is one sink a helper's parameter reaches: where it is and which
@@ -1211,15 +1354,15 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 					}
 					parsed := sum.returnsParsed[argIdx] && resultOf(st.Expr, rawCall)
 					if found {
-						ti = weakMerge(out, ti)
-						out.cleared, out.checkedAt = ti.cleared, ti.checkedAt
+						ti = e.weakMerge(out, ti)
+						out.cleared, out.checkedAt, out.nonArgvSource = ti.cleared, ti.checkedAt, ti.nonArgvSource
 						// The object that the client filled may be what comes back.
 						out.whole, out.parsed = out.whole || parsed, out.parsed || parsed
 						continue
 					}
 					via := append(append([]string(nil), op.ti.via...), sum.name)
 					via = append(via, sum.returnVia[argIdx]...)
-					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed}
+					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed, nonArgvSource: ti.nonArgvSource}
 					found = true
 				}
 			}
@@ -1359,7 +1502,8 @@ func cloneTaintInfo(ti taintInfo) taintInfo {
 	for k, v := range ti.cleared {
 		cleared[k] = v
 	}
-	return taintInfo{src: ti.src, srcLine: ti.srcLine, srcFile: ti.srcFile, cleared: cleared, checkedAt: maps.Clone(ti.checkedAt), via: append([]string(nil), ti.via...), sqlBuilt: ti.sqlBuilt, throughCall: ti.throughCall, whole: ti.whole, parsed: ti.parsed}
+	ti.cleared, ti.checkedAt, ti.via = cleared, maps.Clone(ti.checkedAt), append([]string(nil), ti.via...)
+	return ti
 }
 
 // otherFile is file when it is not the reporting file, else empty: a flow
@@ -1729,7 +1873,7 @@ func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgI
 	}
 	if len(info.PositionalArgs) == 0 { // Go
 		for slot, argText := range info.ArgTexts {
-			if ti, ok := returnedInto(argText, summaries); ok {
+			if ti, ok := e.returnedInto(argText, summaries); ok {
 				add(slot, argText, ti)
 			}
 		}
@@ -1740,7 +1884,7 @@ func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgI
 // outsideIn is the value from outside that stands in an argument itself: a source, or what a
 // function returns there.
 func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[string]*funcSummary) (taintInfo, bool) {
-	returned, found := returnedInto(code, summaries)
+	returned, found := e.returnedInto(code, summaries)
 	arg := commandArgument(lang, code)
 	src, cleared, ok := e.scanInlineSource(lang, code, arg)
 	if !ok {
@@ -1750,15 +1894,18 @@ func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[
 		cleared = e.sourcesCleared(lang, code, arg) // of every source in it, not only the first
 	}
 	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
+	if e.TrackCommandLinePaths && src.Kind == taint.SourceArgv {
+		ti.nonArgvSource = e.inlineNonArgv(lang, code)
+	}
 	if found {
-		ti = weakMerge(ti, returned)
+		ti = e.weakMerge(ti, returned)
 	}
 	return ti, true
 }
 
 // returnedInto is the value from outside that a function of the project returns right into
 // an argument: execute(query()), also as a part of a text (#1584).
-func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bool) {
+func (e *StructuralEngine) returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bool) {
 	if len(summaries) == 0 || !strings.Contains(code, "(") {
 		return taintInfo{}, false
 	}
@@ -1773,10 +1920,10 @@ func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bo
 				ti.via = append([]string{sum.name}, ti.via...)
 			}
 		} else if handsOn([]string{c.callee}) {
-			ti, ok = returnedInto(c.codeArgs, summaries)
+			ti, ok = e.returnedInto(c.codeArgs, summaries)
 		}
 		if ok && found {
-			out = weakMerge(out, ti)
+			out = e.weakMerge(out, ti)
 		} else if ok {
 			out, found = ti, true
 		}
@@ -2660,7 +2807,7 @@ func suppression(lang string, unit *taint.Unit, st *taint.Statement, sink *taint
 // either the old value or the new one. It stays tainted from the old source,
 // and a class counts as cleared only if BOTH paths cleared it -- a sanitizer
 // that may not have run neutralises nothing.
-func weakMerge(old, updated taintInfo) taintInfo {
+func (e *StructuralEngine) weakMerge(old, updated taintInfo) taintInfo {
 	merged := cloneTaintInfo(old)
 	cleared := map[taint.VulnClass]bool{}
 	for class, ok := range old.cleared {
@@ -2686,6 +2833,10 @@ func weakMerge(old, updated taintInfo) taintInfo {
 	// SQL text is.
 	merged.sqlBuilt = old.sqlBuilt || updated.sqlBuilt
 	merged.throughCall = old.throughCall || updated.throughCall
+	if e.TrackCommandLinePaths && (old.src.Kind == taint.SourceArgv || old.src.Kind == SourceParameter) {
+		merged.nonArgvSource = cmp.Or(old.nonArgvSource, updated.nonArgv())
+		merged.param = cmp.Or(old.param, updated.parameter())
+	}
 	return merged
 }
 

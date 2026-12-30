@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1195,12 +1196,16 @@ func (fs *FindingSet) OverrideSeverityByRuleIDAndPath(ruleID, pathPattern string
 
 // OverrideSeverityByRulePatternsAndPaths changes the severity of findings that match
 // any of the given rule patterns (with wildcard support) AND any of the given path patterns.
-// This enables conditional severity overrides (e.g., downgrade all VULN-* findings in node_modules to info).
-func (fs *FindingSet) OverrideSeverityByRulePatternsAndPaths(rulePatterns, pathPatterns []string, severity Severity) {
+// This enables conditional severity overrides. Listed reasons are superseded by the override.
+func (fs *FindingSet) OverrideSeverityByRulePatternsAndPaths(rulePatterns, pathPatterns []string, severity Severity, supersededReasons ...string) {
 	for i := range fs.items {
 		finding := &fs.items[i]
 		if matchRulePatterns(finding.RuleID, rulePatterns) && matchAnyPattern(finding.Location.FilePath, pathPatterns) {
 			finding.Severity = severity
+			if slices.Contains(supersededReasons, finding.Metadata["severity_reason"]) {
+				delete(finding.Metadata, "severity_reason")
+				delete(finding.Metadata, "usual_severity")
+			}
 		}
 	}
 }
