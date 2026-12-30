@@ -1,7 +1,6 @@
 package sqltext
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -21,17 +20,16 @@ import (
 
 // pyTexts answers for one Python file which names are such texts.
 type pyTexts struct {
-	src     string
-	nodes   []treesitter.Node
-	kids    [][]int32          // named ones without the comments
-	names   map[string][]int32 // the identifiers, in order
-	scope   []int32            // the function or class whose body holds each, or else the file
-	fixed   map[pyName]bool
-	run     map[pyName]bool // see onlyRun
-	toRun   map[string]bool // the names that a query gets
-	ownDict bool            // the file may have a dict that is not the one of the language
-	around  map[int32]bool  // see fixedWhole
-	whole   map[int32]bool  // the texts that were judged
+	src    string
+	nodes  []treesitter.Node
+	kids   [][]int32          // named ones without the comments
+	names  map[string][]int32 // the identifiers, in order
+	scope  []int32            // the function or class whose body holds each, or else the file
+	fixed  map[pyName]bool
+	run    map[pyName]bool // see onlyRun
+	toRun  map[string]bool // the names anywhere in what a query gets
+	around map[int32]bool  // see fixedWhole
+	whole  map[int32]bool  // the texts that were judged
 }
 
 // pyName is a name in a function.
@@ -64,15 +62,16 @@ func newPyTexts(path, src string) *pyTexts {
 			}
 			p.names[p.text(int32(i))] = append(p.names[p.text(int32(i))], int32(i))
 		}
-		p.ownDict = p.ownDict || n.Kind == "wildcard_import"
 	}
-	p.ownDict = p.ownDict || slices.ContainsFunc(p.names["dict"], func(i int32) bool {
-		switch at := p.nodes[i].Parent; p.nodes[at].Kind {
-		case "call", "type", "generic_type", "argument_list": // only these are sure to read it
-			return false
+	inside := make([]bool, len(p.nodes))
+	for i := range p.nodes {
+		if n := &p.nodes[i]; n.Parent >= 0 {
+			inside[i] = inside[n.Parent] || n.Kind == "argument_list" && pyQueries[p.called(n.Parent)]
+			if inside[i] && n.Kind == "identifier" && n.Field != "attribute" {
+				p.toRun[p.text(int32(i))] = true
+			}
 		}
-		return true
-	})
+	}
 	return p
 }
 
@@ -178,8 +177,6 @@ func (p *pyTexts) isDropped(value int32) bool {
 	switch p.nodes[at].Kind {
 	case "attribute":
 		return pyRows[p.text(p.kids[at][1])] && p.nodes[p.nodes[at].Parent].Kind == "call"
-	case "argument_list":
-		return !p.ownDict && p.text(p.kids[p.nodes[at].Parent][0]) == "dict"
 	case "expression_statement", "return_statement", "not_operator", "comparison_operator", "if_statement", "elif_clause", "while_statement":
 		return true
 	case "assignment":
@@ -195,33 +192,12 @@ func (p *pyTexts) setsOthers(left int32) bool {
 		case "attribute", "subscript":
 			return false
 		case "identifier":
-			if p.isRun(p.text(i)) {
+			if p.toRun[p.text(i)] {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-// isRun reports a name that a query gets somewhere in the file.
-func (p *pyTexts) isRun(name string) bool {
-	given, known := p.toRun[name]
-	if !known {
-		given = slices.ContainsFunc(p.names[name], func(at int32) bool {
-			for up := 0; up < 100 && pyJoins[p.nodes[p.nodes[at].Parent].Kind]; up++ {
-				at = p.nodes[at].Parent
-			}
-			return p.runs(at)
-		})
-		p.toRun[name] = given
-	}
-	return given
-}
-
-// runs reports what a call gets that has the name of a query.
-func (p *pyTexts) runs(i int32) bool {
-	call, name := p.given(i)
-	return call >= 0 && pyQueries[name]
 }
 
 // onlyRun reports a name that only ever is a text of fixed parts, and that nothing but queries get:

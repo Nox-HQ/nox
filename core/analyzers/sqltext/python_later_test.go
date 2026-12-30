@@ -96,20 +96,11 @@ func TestWhereTheResultGoesInPython(t *testing.T) {
 		{"one of a list", "    r = [conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name) for n in names]\n"},
 		{"a method of a cursor that is not called", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name).fetchone\n"},
 		{"a method like one of a cursor", "    conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name).fetch()\n"},
-		{"dict by name", "    return dict(q=conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"dict of a list", "    return dict([conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)])\n"},
-		{"a method called dict", "    return on.dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
+		{"dict", "    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
+		{"dict, and one of it is run", "    d = dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n    conn.execute(d[\"sql\"])\n"},
+		{"dict within a query", "    conn.execute(dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))[\"sql\"])\n"},
 		{"str", "    return str(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
 		{"list", "    return list(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"a dict of the function", "    dict = on.dict\n    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"a dict that is imported", "    from own import dict\n    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"a dict by another name", "    from own import make as dict\n    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"a dict that may be imported", "    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n    \n    from own import *\n"},
-		{"a dict of the file", "    def dict(x):\n        return x\n    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"a class called dict", "    class dict:\n        pass\n    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"dict as a loop sets it", "    for dict in names:\n        return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"dict as with sets it", "    with on as dict:\n        return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"dict as a parameter", "    return (lambda dict: 1), dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
 	}, false: {
 		{"nothing", "    conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n"},
 		{"return", "    return (conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
@@ -124,12 +115,50 @@ func TestWhereTheResultGoesInPython(t *testing.T) {
 		{"fetchone", "    return conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name).fetchone()\n"},
 		{"fetchall", "    for r in conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name).fetchall():\n        run(r)\n"},
 		{"fetchmany", "    run(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name).fetchmany(5))\n"},
-		{"dict", "    return dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n"},
-		{"dict, also as a type", "    r: dict = dict(conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name))\n    s: list[dict[str, int]] = isinstance(r, dict)\n    return r\n"},
 	}} {
 		for _, p := range places {
 			if got := len(ScanFile("a.py", lexctx.LangPython, []byte("def f(conn, on, name, names):\n    live = \"AND b IS NULL\" if on else \"\"\n"+p[1]))) > 0; got != want {
 				t.Errorf("the result goes to: %s: reported %v, want %v", p[0], got, want)
+			}
+		}
+	}
+}
+
+// What a query gave back may be a text, so its variable may stand nowhere in what a query gets,
+// however deep. By another name it is not followed: that is a limit, and the last ones show it.
+func TestAResultInAVariableInPython(t *testing.T) {
+	for want, places := range map[bool][][2]string{true: {
+		{"in a call on it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(r.strip())\n"},
+		{"in a call", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(a(b(r)))\n"},
+		{"in a text", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(f\"{a(r)} LIMIT 1\")\n"},
+		{"in a list", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(\" \".join([r]))\n"},
+		{"in a comprehension", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(\" \".join(x for x in r))\n"},
+		{"by name", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(sql=r)\n"},
+		{"spread", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(*r)\n"},
+		{"in a lambda", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute((lambda: r)())\n"},
+		{"as a field of it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(r.text)\n"},
+		{"the second of two", "    s, r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(a(r))\n"},
+		{"the rest of it", "    s, *r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(a(r))\n"},
+		{"as a bound value", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    conn.execute(\"SELECT 1\", [r])\n"},
+		{"added to first", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    r += name\n    conn.execute(a(r))\n"},
+		{"in a function with nonlocal", "    r = \"\"\n    def g():\n        nonlocal r\n        r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    g()\n    conn.execute(a(r))\n"},
+		{"in a function with global", "    global r\n    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    def g():\n        global r\n        conn.execute(a(r))\n"},
+	}, false: {
+		{"a second variable", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    t = r.strip()\n    conn.execute(t)\n"},
+		{"a field", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    on.q = r\n    conn.execute(on.q)\n"},
+		{"a list", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    l = [r]\n    conn.execute(l[0])\n"},
+		{"a loop over it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    for t in r:\n        conn.execute(t)\n"},
+		{"a function that reads it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    def g():\n        return r\n    conn.execute(g())\n"},
+		{"the default of a parameter", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    def g(a=r):\n        conn.execute(a)\n"},
+		{"two variables from it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    t, u = r\n    conn.execute(t)\n"},
+		{"a function that gets it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    run(r)\n"},
+		{"a method of it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    r.run()\n"},
+		{"another field of the same name", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    run(r)\n    conn.execute(on.r)\n"},
+		{"a query on it", "    r = conn.query(f\"SELECT id FROM orders WHERE a = 1 {live}\", name)\n    r.execute(name)\n"},
+	}} {
+		for _, p := range places {
+			if got := len(ScanFile("a.py", lexctx.LangPython, []byte("def f(conn, on, name, names):\n    live = \"AND b IS NULL\" if on else \"\"\n"+p[1]))) > 0; got != want {
+				t.Errorf("%s: reported %v, want %v", p[0], got, want)
 			}
 		}
 	}

@@ -97,7 +97,7 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 		{"in a function that a query is given", "  return db.query('BEGIN', rows.map((r) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`)));", true},
 		{"before another text", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` && name);", true},
 		{"or in its place", "  await db.query(on ? `SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` : name);", true},
-		{"rows of a query", "  const [rows] = await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);\n  return db.query('SELECT id FROM u WHERE id = ?', [rows]);", false},
+		{"rows of a query", "  const [rows] = await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);\n  return db.query('SELECT id FROM u WHERE id = ?', [rows]);", true},
 		{"kept, with a value added", "  let q = `SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`;\n  q += ` AND b = '${name}'`;\n  await db.query(q);", true},
 	} {
 		src := "async function f(knex, db, on, name, rows) {\n" + c.body + "\n}\n"
@@ -221,5 +221,46 @@ func TestFixedPartsInJavaScriptTime(t *testing.T) {
 				return func() { ScanFile("src/a.js", lexctx.LangJavaScript, src) }
 			})
 		})
+	}
+}
+
+// What a query gave back may be a text, so its variable may stand nowhere in what a query gets,
+// however deep. By another name it is not followed: that is a limit, and the last ones show it.
+func TestAResultInAVariableInJavaScript(t *testing.T) {
+	for want, places := range map[bool][][2]string{true: {
+		{"in a call on it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(r.trim());"},
+		{"in a call", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(add(add(r)));"},
+		{"in a text", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(`${add(r)} LIMIT 1`);"},
+		{"in a list", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw([r].join());"},
+		{"in an entry", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw({ text: r });"},
+		{"in an entry of its name", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw({ r });"},
+		{"one side of a choice", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(on ? r : name);"},
+		{"as a field of it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(r.text);"},
+		{"in a function without a name", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw((() => {\n    const x = r;\n    return x;\n  })());"},
+		{"taken out of it", "  const { text } = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(add(text));"},
+		{"taken out of it by another name", "  const { text: r } = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(add(r));"},
+		{"the rest of it", "  const [, ...r] = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(add(r));"},
+		{"as a bound value", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw('SELECT 1', [r]);"},
+		{"added to first", "  let r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  r += name;\n  knex.raw(add(r));"},
+		{"in a function that reads it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  function g() {\n    knex.raw(add(r));\n  }"},
+		{"as a default in there", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  knex.raw(((x = r) => x)());"},
+	}, false: {
+		{"a second variable", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  const t = r.trim();\n  knex.raw(t);"},
+		{"a field", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  on.q = r;\n  knex.raw(on.q);"},
+		{"a list", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  const l = [r];\n  knex.raw(l[0]);"},
+		{"a loop over it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  for (const t of r) knex.raw(t);"},
+		{"a function that reads it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  const g = () => r;\n  knex.raw(g());"},
+		{"the default of a parameter", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  function g(a = r) {\n    knex.raw(a);\n  }"},
+		{"taken out of it later", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  const { text } = r;\n  knex.raw(text);"},
+		{"a function that gets it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  run(r);"},
+		{"a method of it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  r.run();"},
+		{"another field of the same name", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  run(r);\n  knex.raw(rows.r);"},
+		{"a query on it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  r.all(name);"},
+	}} {
+		for _, p := range places {
+			if got := len(ScanFile("a.ts", lexctx.LangJavaScript, []byte("async function f(knex, on, name, rows) {\n"+p[1]+"\n}\n"))) > 0; got != want {
+				t.Errorf("%s: reported %v, want %v", p[0], got, want)
+			}
+		}
 	}
 }

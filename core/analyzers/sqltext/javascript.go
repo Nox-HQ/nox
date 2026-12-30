@@ -22,7 +22,7 @@ type jsTexts struct {
 	ends    []uint32           // how far those up to each reach
 	queries []int32            // the calls that run a query, in order
 	known   map[jsName]bool
-	given   map[string]bool           // the names that a query gets
+	given   map[string]bool           // the names anywhere in what a query gets
 	closure []bool                    // what is in a function without a name
 	blocks  map[string]map[int32]bool // that declare a const of a name
 }
@@ -58,13 +58,17 @@ func newJSTexts(path, src string) *jsTexts {
 			return nil
 		}
 	}
-	inText := make([]bool, len(p.nodes))
+	inText, inside := make([]bool, len(p.nodes)), make([]bool, len(p.nodes))
 	for i := range p.nodes { // a node comes before what it holds
 		n := &p.nodes[i]
 		if n.Parent < 0 || !n.Named || n.Extra {
 			continue
 		}
 		inText[i] = inText[n.Parent]
+		inside[i] = inside[n.Parent] || n.Kind == "arguments" && p.isQuery(n.Parent)
+		if inside[i] && (n.Kind == "identifier" || n.Kind == "shorthand_property_identifier") {
+			p.given[p.text(int32(i))] = true
+		}
 		switch n.Kind {
 		case "arrow_function": // one that a variable is set to has its name
 			p.closure[i] = p.nodes[n.Parent].Kind != "variable_declarator"
@@ -394,20 +398,10 @@ func (p *jsTexts) setsOthers(left int32) bool {
 		case "member_expression", "subscript_expression":
 			return false
 		case "identifier", "shorthand_property_identifier_pattern":
-			if p.isRun(p.text(i)) {
+			if p.given[p.text(i)] {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-// isRun reports a name that a query gets somewhere in the file.
-func (p *jsTexts) isRun(name string) bool {
-	given, known := p.given[name]
-	if !known {
-		given = slices.ContainsFunc(p.names[name], func(at int32) bool { return p.runs(at) >= 0 })
-		p.given[name] = given
-	}
-	return given
 }

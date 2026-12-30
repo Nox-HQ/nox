@@ -160,3 +160,39 @@ func TestWhereTheResultGoesInGo(t *testing.T) {
 		}
 	}
 }
+
+// What a query gave back may be a text, so its variable may stand nowhere in what a query gets,
+// however deep. By another name it is not followed: that is a limit, and the last ones show it.
+func TestAResultInAVariableInGo(t *testing.T) {
+	for want, places := range map[bool][][2]string{true: {
+		{"in a call", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(strings.TrimSpace(r))\n"},
+		{"in a call on it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(r.Text())\n"},
+		{"in a call of a call, with text", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(`x` + a(b(c(r))))\n"},
+		{"in a list", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(join([]string{r}))\n"},
+		{"in an entry", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(T{q: r})\n"},
+		{"as a part of it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(r[1:])\n"},
+		{"its address", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(*&r)\n"},
+		{"in a function without a name", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(func() string {\n\t\tx := r\n\t\treturn x\n\t}())\n"},
+		{"before it is set, in a loop", "\tvar r string\n\tfor {\n\t\tdb.Exec(a(r))\n\t\tr = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\t}\n"},
+		{"as a bound value", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(`SELECT 1`, a(r))\n"},
+		{"the second of two", "\t_, r := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(a(r))\n"},
+		{"added to first", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tr += name\n\tdb.Exec(a(r))\n"},
+		{"in a function that reads it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\trun(func() { db.Exec(a(r)) })\n"},
+	}, false: {
+		{"a second variable", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tt := a(r)\n\tdb.Exec(t)\n"},
+		{"a field", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tx.q = r\n\tdb.Exec(x.q)\n"},
+		{"a list", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tl := []string{r}\n\tdb.Exec(l[0])\n"},
+		{"a loop over it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tfor _, t := range r {\n\t\tdb.Exec(t)\n\t}\n"},
+		{"a function that reads it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tg := func() string { return r }\n\tdb.Exec(g())\n"},
+		{"a function that gets it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\trun(r)\n"},
+		{"a method of it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tr.Run()\n"},
+		{"another field of the same name", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\trun(r)\n\tdb.Exec(x.r)\n"},
+		{"a query on it", "\tr := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tr.Exec(name)\n"},
+	}} {
+		for _, p := range places {
+			if got := len(ScanFile("shop/page.go", lexctx.LangGo, goPage(p[1]))) > 0; got != want {
+				t.Errorf("%s: reported %v, want %v", p[0], got, want)
+			}
+		}
+	}
+}
