@@ -1,0 +1,53 @@
+# Every job of every workflow that runs on pull requests, and what stands in for
+# it here. parity_test.go fails when a job is missing, when an entry names a job
+# that is gone, or when a covered job does work outside scripts/ci.
+#
+#   runs:  scripts the job calls
+#   local: further scripts that stand in for it on a developer's machine
+#   none:  why nothing here does
+#   actions: actions of the job that check something themselves
+setup_actions:
+  - actions/checkout
+  - actions/setup-go
+  - actions/setup-node
+  - actions/upload-artifact
+  - github/codeql-action/upload-sarif
+  - goreleaser/goreleaser-action # install-only; the script runs it
+
+workflows:
+  ci.yml:
+    lint:
+      # Stays an action: it reports only what a change adds. lint.sh runs the
+      # same version over the whole tree.
+      local: [lint.sh]
+      actions: [golangci/golangci-lint-action]
+    test-matrix:
+      none: chooses GitHub's systems; windows-relevant.sh asks the like question here
+    test:
+      runs: [install-pnpm.sh, test.sh, coverage.sh]
+      local: [test-linux.sh, test-mac.sh, windows-build.sh]
+    build:
+      runs: [build-and-scan.sh, precision-gates.sh]
+    pr-gate:
+      runs: [changelog.sh, build-and-scan.sh, pr-gate.sh]
+    fuzz:
+      not_on_pull_request: true
+    deps-audit:
+      not_on_pull_request: true
+    vscode-extension:
+      runs: [vscode.sh]
+  metamorphic.yml:
+    metamorphic:
+      runs: [metamorphic.sh]
+  rule-diff.yml:
+    diff:
+      runs: [rule-diff.sh]
+  treesitter.yml:
+    rebuild:
+      runs: [treesitter.sh]
+  macos-hardened-runtime.yml:
+    signed-smoke:
+      runs: [macos-hardened-runtime.sh]
+  vee.yml:
+    vee:
+      none: a review by a model, not a check of the tree; `vee review` is run on the head by hand
