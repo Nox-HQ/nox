@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SQLI-001 no longer reports an optional clause in Go** ([#1559](https://github.com/Nox-HQ/nox/issues/1559)): `more := ""`, and in an `if` `more = " AND id < ?"`. Every place in the function that sets the variable has to be a text written out in the code; one that is anything else, and the query is reported as before.
 - **TAINT-001 no longer reports a value that Dapper's `ExecuteScalar` or `ExecuteReader` binds** ([#1600](https://github.com/Nox-HQ/nox/issues/1600)): `connection.ExecuteScalar<int>(sql, new { name })`. A value in the text is still reported, and so are helpers such as `SqlHelper`.
 - **A check below a `return` without a semicolon counts in JavaScript** ([#1619](https://github.com/Nox-HQ/nox/issues/1619)): `if (disabled) return`, and in the next line `if (u.hostname !== 'a.example') return`. A `return` ends with its line there.
 - **CMDI-001 follows shell options through parentheses and Python `dict` copies** ([#1616](https://github.com/Nox-HQ/nox/issues/1616)). `spawn(cmd, [], (opts))`, `subprocess.run(cmd, **(opts))` and `dict(base, cwd=workdir)` now carry the shell setting, **so new findings can show up**.

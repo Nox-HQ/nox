@@ -179,6 +179,9 @@ func (c *goConstants) read(t ast.Expr, variable string, fn ast.Node) goQueryText
 			r.names = append(r.names, name)
 		}
 	}
+	if (len(r.names) > 0 || r.open || r.wraps) && c.fixedQuery(t, fn) {
+		r.names, r.open, r.wraps = nil, false, false
+	}
 	return r
 }
 
