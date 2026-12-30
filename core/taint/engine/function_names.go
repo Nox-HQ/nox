@@ -23,10 +23,10 @@ func (e *StructuralEngine) within(lang string, u *taint.Unit) *StructuralEngine 
 			bound[name] = true
 		}
 	}
-	if len(bound) == 0 {
+	if len(bound) == 0 && len(u.Imported) == 0 {
 		return e
 	}
-	return &StructuralEngine{cat: e.cat, bound: bound}
+	return &StructuralEngine{cat: e.cat, bound: bound, imported: u.Imported, rebound: u.Rebound}
 }
 
 // sourceRead is sourceForChain for a name that is read, not called. A function's name is a
@@ -34,9 +34,15 @@ func (e *StructuralEngine) within(lang string, u *taint.Unit) *StructuralEngine 
 // input and not node.input.
 func (e *StructuralEngine) sourceRead(lang, chain string) (taint.Source, bool) {
 	s, ok := e.sourceForChain(lang, chain)
+	if !ok {
+		return e.importedSource(lang, chain)
+	}
 	holders, function := functionNames[lang][s.Call]
-	if !ok || !function {
+	if !function {
 		return s, ok
+	}
+	if in, found := e.importedSource(lang, chain); found {
+		return in, true
 	}
 	if chain == s.Call {
 		return s, !e.bound[s.Call]

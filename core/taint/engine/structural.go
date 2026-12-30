@@ -104,6 +104,13 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachAllowlistSelects(units, allowlistSelects(content))
 	attachFixedLists(units, fixedListChecks(lang, content))
 	attachCheckScopes(units, checkScopesFor(lang, content))
+	if lang == lexctx.LangJavaScript {
+		elsewhere := readsElsewhere(lang, content)
+		for i := range units {
+			units[i].Elsewhere = elsewhere
+		}
+	}
+	attachImported(units, lang, content)
 	return units
 }
 
@@ -259,6 +266,10 @@ type StructuralEngine struct {
 	// bound are the names of catalog functions that the function at hand uses for a value of
 	// its own (see function_names.go).
 	bound map[string]bool
+	// imported are the names of the file's imports, rebound those that mean something else
+	// in the function at hand (see imported_names.go).
+	imported map[string]string
+	rebound  map[string]bool
 }
 
 // NewStructuralEngine returns the engine backed by cat, or the embedded default
@@ -596,6 +607,9 @@ func (e *StructuralEngine) forwardPass(
 				}
 				if !isTainted {
 					continue
+				}
+				if e.ownEnvironment(unit, &sink, info, v, ti.src) {
+					continue // the environment of a program
 				}
 				if ti.clearsSink(&sink, st.Line) || ti.src.Excludes(sink.VulnClass) {
 					// Sanitized for this exact class by a prior assignment, or a
@@ -998,29 +1012,19 @@ type argSinkAt struct {
 	line       int
 }
 
+var goKey = regexp.MustCompile(`([{,]\s*)[A-Za-z_]\w*\s*:`)
+
 // slotSanitizes reports whether, in one argument's code, the variable v is
-// passed through a sanitizer for class -- `helper(Util.escape(v))`. A direct
+// passed, wherever it stands, through a sanitizer for class -- `helper(Util.escape(v))`. A direct
 // sink already honours a wrapping sanitizer; a local helper did not, so a
 // value escaped on its way into the helper was reported by the helper's own
 // sink. Found on Jenkins' FormFieldValidator: error(msg) escapes before it
 // writes.
 func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnClass) bool {
-	if v == "" {
-		return false
+	if lang == "go" {
+		code = goKey.ReplaceAllString(code, "$1") // of a struct or a map, as far as this can tell
 	}
-	for _, c := range topLevelCalls(code) {
-		if containsWord(c.codeArgs, v) {
-			for _, cl := range e.sanitizerClasses(lang, c.callee) {
-				if cl == class {
-					return true
-				}
-			}
-		}
-		if e.slotSanitizes(lang, c.codeArgs, v, class) {
-			return true
-		}
-	}
-	return false
+	return v != "" && e.everyMentionCleaned(lang, code, v, class)
 }
 
 // helperClears reports whether every mention of v in the arguments of a sink call
@@ -1535,6 +1539,11 @@ func (e *StructuralEngine) resolveSource(lang string, st *taint.Statement) (tain
 			return s, true
 		}
 	}
+	for _, name := range sortedReads(st.Reads) {
+		if s, ok := e.importedSource(lang, name); ok {
+			return s, true
+		}
+	}
 	return taint.Source{}, false
 }
 
@@ -1726,6 +1735,9 @@ func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[
 	if !ok {
 		return returned, found
 	}
+	if len(cleared) > 0 && lang != "shell" {
+		cleared = e.bindingCleared(lang, code) // of every source in it, not only the first
+	}
 	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
 	if found {
 		ti = weakMerge(ti, returned)
@@ -1749,7 +1761,7 @@ func returnedInto(code string, summaries map[string]*funcSummary) (taintInfo, bo
 				ti = cloneTaintInfo(*sum.returnsSource)
 				ti.via = append([]string{sum.name}, ti.via...)
 			}
-		} else if handingOnCalls[c.callee[strings.LastIndex(c.callee, ".")+1:]] {
+		} else if handsOn([]string{c.callee}) {
 			ti, ok = returnedInto(c.codeArgs, summaries)
 		}
 		if ok && found {
@@ -1893,7 +1905,7 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 	}
 	for _, c := range topLevelCalls(code) {
 		// The call itself may be a source (request.args.get(...), r.FormValue(...)).
-		if s, ok := e.sourceForChain(lang, c.callee); ok {
+		if s, ok := e.sourceCalled(lang, calledIn(lang, code, c)); ok {
 			return s, map[taint.VulnClass]bool{}, true
 		}
 		// Otherwise recurse into the call's arguments; a wrapping sanitizer clears
@@ -1964,7 +1976,7 @@ func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint
 	}
 	calls, rest := topLevelCallsRest(code)
 	for _, c := range calls {
-		if s, ok := e.sourceForChain(lang, c.callee); ok {
+		if s, ok := e.sourceCalled(lang, calledIn(lang, code, c)); ok {
 			visit(s, map[taint.VulnClass]bool{})
 			continue
 		}
@@ -2919,6 +2931,7 @@ var handingOnCalls = map[string]bool{
 	// An address made of a text is that text (#1416): new URL(u), url.toURI().
 	"URL": true, "URI": true, "Uri": true, "URI.create": true, "HttpUrl.parse": true, "HttpUrl.get": true,
 	"toURL": true, "toURI": true, "toUri": true, "toHttpUrl": true,
+	"URL.parse": true, "url.parse": true, "urlparse": true, "urlsplit": true,
 	"format": true, "Format": true, "sprintf": true, "Sprintf": true, "formatted": true,
 	"join": true, "Join": true, "concat": true, "replace": true, "replaceAll": true,
 	"strip": true, "lstrip": true, "rstrip": true, "trim": true, "trimStart": true, "trimEnd": true,
