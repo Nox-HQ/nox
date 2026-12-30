@@ -19,35 +19,53 @@ import (
 //	}
 //
 // Called with { hostname: 'a.example', href: … }, that fetches any address. So the name has
-// to come from a const or let whose block holds the check, and all it is given in that block
-// is new URL(…) or the like: a let without a value has no hostname to ask for. A parameter, a loop
-// variable, a var, a value out of an object, and whatever is not known here, do not count.
+// to come from a declaration whose block holds the check, and all it is given in that block
+// is new URL(…) or the like: a let without a value has no hostname to ask for. The block of a
+// var is its function, parameters and all; at the top of a file it does not count. A parameter, a loop variable, a value out of an
+// object, and whatever is not known here, do not count.
 
 var (
-	addressMade  = regexp.MustCompile(`(?:^|[;{}\n])\s*(?:const|let)\s+$`)
-	addressIs    = regexp.MustCompile(`^\s*=\s*(?:new\s+URL|URL\s*\.\s*parse)\s*\(`)
-	goesOn       = regexp.MustCompile(`^(?:as|in|instanceof|satisfies)\b`)
-	addressType  = regexp.MustCompile(`^\s*:\s*[\w.$|\[\] \t]+`)
-	noValue      = regexp.MustCompile(`^(?:[;}\w]|$)`) // let u, and the next statement
-	addressRead  = regexp.MustCompile(`^\s*\??\.\s*[A-Za-z_$]`)
-	addressAsked = regexp.MustCompile(`\bif\s*\(\s*$`)
-	questionEnd  = regexp.MustCompile(`^(?:\)|(?:&&|\|\|)[^=])`)
-	nameIsSet    = regexp.MustCompile(`^\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=(?:[^=]|$))`)
-	loopsOver    = regexp.MustCompile(`^\s*(?:of|in)\b`)
-	patternSet   = regexp.MustCompile(`^\s*(?:=(?:[^=>]|$)|(?:of|in)\b)`)
-	patternAt    = regexp.MustCompile(`(?:[(,\[:=]|\b(?:const|let|var))\s*$`)
-	arrowNext    = regexp.MustCompile(`^\s*=>`)
-	isParameter  = regexp.MustCompile(`^\s*(?:=>|:|\{)`)
-	isCondition  = regexp.MustCompile(`\b(?:if|while|switch|for(?:\s+await)?)\s*$`)
-	// What gives an address another host: u.host = v, u["host"] = v, Object.assign(u, v).
-	addressSet = regexp.MustCompile(`^\s*(?:\.\s*(?:host|hostname|href)\s*(?:=[^=]|[-+|&?]+=)|\[)`)
-	assignedTo = regexp.MustCompile(`\bObject\s*\.\s*assign\s*\(\s*$`)
-	isChoice   = regexp.MustCompile(`\?[^.?:;{}][^;{}]*$`) // ok ? f(u) : null
-	valueEnds  = regexp.MustCompile(`[\w$)\]]$`)
-	wordAhead  = regexp.MustCompile(`(?:^|[^\w$.])(?:const|let|var|for|in|of|return|if|else|do|and|or|not|await|yield)$`)
-	jsOwnURL   = regexp.MustCompile(`\b(?:class|function|const|let|var)\s+URL\b(?:\s*=\s*require\s*\(\s*['"]([^'"]*)['"]\s*\)\s*\.\s*URL[ \t]*(?:;|$|\r?\n\s*[\w}]))?`)
-	notSet     = regexp.MustCompile(`(?:\bconst|[:|&]|\b(?:extends|typeof))\s*$`) // const URL = …, u: URL = …
-	typeAhead  = regexp.MustCompile(`[(,{]$`)
+	addressMade = regexp.MustCompile(`(?:^|[;{}\n])\s*(?:const|let|(var))\s+$`)
+	addressIs   = regexp.MustCompile(`^\s*=\s*(?:new\s+URL|URL\s*\.\s*parse)\s*\(`)
+	goesOn      = regexp.MustCompile(`^(?:as|in|instanceof|satisfies)\b`)
+	addressType = regexp.MustCompile(`^\s*:\s*[\w.$|\[\] \t]+`)
+	noValue     = regexp.MustCompile(`^(?:[;}\w]|$)`) // let u, and the next statement
+	nameIsSet   = regexp.MustCompile(`^\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=(?:[^=]|$))`)
+	loopsOver   = regexp.MustCompile(`^\s*(?:of|in)\b`)
+	patternSet  = regexp.MustCompile(`^\s*(?:=(?:[^=>]|$)|(?:of|in)\b)`)
+	namesOther  = regexp.MustCompile(`\b(?:function|class)\s*\*?\s*$`)
+	noFunction  = regexp.MustCompile(`\b(?:if|while|switch|catch|with|for(?:\s+await)?)\s*$`)
+	lastWord    = regexp.MustCompile(`[\w$]+$`)
+	patternAt   = regexp.MustCompile(`(?:[(,\[:=]|\b(?:const|let|var))\s*$`)
+	arrowNext   = regexp.MustCompile(`^\s*=>`)
+	isParameter = regexp.MustCompile(`^\s*(?:=>|:|\{)`)
+	isCondition = regexp.MustCompile(`\b(?:if|while|switch|for(?:\s+await)?)\s*$`)
+	// What gives anything another host, or a property that is not named here: s.host = v,
+	// s[key] = v, Object.assign(s, v).
+	hostWritten = regexp.MustCompile(`([\w$]*)\s*\.\s*(?:host|hostname|href)\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^?]+|<<|>>>?)=|(?:of|in)\b)|()\b(?:Object|Reflect)\s*\.\s*(?:assign|set|definePropert(?:y|ies)|setPrototypeOf)\s*\(|[\]}]\s*(?:=(?:[^=>]|$)|(?:[-+*/%&|^?]+|<<|>>>?)=|(?:of|in)\b)`)
+	hostInside  = regexp.MustCompile(`\.\s*(?:host|hostname|href)\s*(?:[,=\]}]|$)|[\w$)\]]\s*\[`) // [s.host, s[key]] = v
+	// Harmless uses of an address: u.port, u === v, u && x, !u, 'to ' + u.
+	partSet      = regexp.MustCompile(`^(?:\.\s*(?:host|hostname|href)\s*(?:=[^=]|(?:[-+*/%&|^?]+|<<|>>>?)=)|\[)`)
+	usedAs       = regexp.MustCompile(`^(?:\??\.[^.]|[=!]=|[<>+]|&&|\?[^.?]|(?:instanceof|in)\b)`)
+	usedBy       = regexp.MustCompile(`(?:[=!]=|[<+!]|\b(?:typeof|instanceof|in))$`)
+	valueOf      = regexp.MustCompile(`(?:[=(,:?&|\[>]|\breturn)$`) // v = u = new URL(l)
+	setsIn       = regexp.MustCompile(`(?:^|[^=!<>])=(?:[^=>]|$)`)
+	logs         = regexp.MustCompile(`\bconsole\s*\.\s*\w+\s*$`)
+	functionHead = regexp.MustCompile(`\bfunction\b\s*\*?\s*[\w$]*\s*$`)
+	returnType   = regexp.MustCompile(`\)\s*(:[\w.$|\[\]<>, \t]+)$`)
+	pageOf       = regexp.MustCompile(`\b(?:window|document)\s*\.\s*$`)
+	typeOf       = regexp.MustCompile(`\b(?:const|let|var)\s+[\w$]+[ \t]*:[^=;{}\n]*$`)
+	partLooped   = regexp.MustCompile(`^\.\s*(?:host|hostname|href)\s+(?:of|in)\b`) // for (u.host of list)
+	loopHead     = regexp.MustCompile(`\bfor(?:\s+await)?\s*$`)
+	staticBlock  = regexp.MustCompile(`\bstatic\s*$`)
+	declares     = regexp.MustCompile(`\b(?:const|let|var)$`)
+	declaredAs   = regexp.MustCompile(`(?:,|\b(?:const|let|var))\s*$`)
+	isChoice     = regexp.MustCompile(`\?[^.?:;{}][^;{}]*$`) // ok ? f(u) : null
+	valueEnds    = regexp.MustCompile(`[\w$)\]]$`)
+	wordAhead    = regexp.MustCompile(`(?:^|[^\w$.])(?:const|let|var|for|in|of|return|if|else|do|and|or|not|await|yield)$`)
+	jsOwnURL     = regexp.MustCompile(`\b(?:class|function|const|let|var)\s+URL\b(?:\s*=\s*require\s*\(\s*['"]([^'"]*)['"]\s*\)\s*\.\s*URL[ \t]*(?:;|$|\r?\n\s*[\w}]))?`)
+	notSet       = regexp.MustCompile(`(?:\bconst|[:|&]|\b(?:extends|typeof))\s*$`) // const URL = …, u: URL = …
+	typeAhead    = regexp.MustCompile(`[(,{]$`)
 	// Where URL comes from, if the file says so: import { URL } from 'node:url'.
 	jsURLFrom = regexp.MustCompile(`\bimport\b[^;'"]*\bURL\b[^;'"]*\bfrom\s*['"]([^'"]*)|\{[^{}]*\bURL\b[^{}]*\}\s*=\s*require\s*\(\s*['"]([^'"]*)`)
 )
@@ -76,14 +94,19 @@ type jsAddresses struct {
 	names  literalLists // of the code, texts blanked
 	near   glance
 	blocks bracketPairs
-	ownURL bool            // URL may be something else here
-	moved  map[string]bool // names that are given another host
+	ownURL bool          // URL may be something else here
+	others []bracketPair // functions with a parameter named URL
+	writes bool          // something in the file is given another host
 }
 
 func newJSAddresses(content []byte) *jsAddresses {
 	regions := lexctx.Classify(lexctx.LangJavaScript, content)
 	code, text := blanked(content, regions, true), blanked(content, regions, false)
-	a := &jsAddresses{names: literalLists{text: code}, near: glanceAt(code), blocks: bracketsIn(code), moved: map[string]bool{}}
+	a := &jsAddresses{names: literalLists{text: code}, near: glanceAt(code), blocks: bracketsIn(code)}
+	if a.blocks.broken { // else it is unclear anyway
+		a.ownURL = true
+		return a
+	}
 	for _, from := range []*regexp.Regexp{jsOwnURL, jsURLFrom} {
 		for _, m := range from.FindAllStringSubmatchIndex(text, -1) {
 			module := ""
@@ -98,16 +121,97 @@ func newJSAddresses(content []byte) *jsAddresses {
 			}
 		}
 	}
-	a.ownURL = a.ownURL || a.blocks.broken || a.isParameter("URL") || a.isSet("URL")
+	a.ownURL = a.ownURL || a.isParameter("URL") || a.isSet("URL")
+	a.ownURL = a.ownURL || len(a.others) > maxAddressNames
+	a.writes = a.changesHosts()
 	return a
 }
 
-// hostChanged reports whether any place of the file gives an address of that name another
-// host: a helper that does may call it the same.
-func (a *jsAddresses) hostChanged(name string) bool {
-	for _, end := range a.names.occurrences(name) {
-		if addressSet.MatchString(a.near.behind(end)) || assignedTo.MatchString(a.near.before(end-len(name))) {
+// changesHosts reports whether the file gives another host, or a property that is not named
+// here, to anything that is not certainly the page: window.location, document.location, or
+// location in a file that only reads from it.
+func (a *jsAddresses) changesHosts() bool {
+	code := a.names.text
+	own := slices.ContainsFunc(a.names.occurrences("location"), func(end int) bool {
+		return !a.near.isProperty(end-len("location")) && !strings.HasPrefix(a.near.behind(end), ".")
+	})
+	for _, m := range hostWritten.FindAllStringSubmatchIndex(code, -1) {
+		if strings.HasSuffix(code[m[0]:m[1]], "in") && !a.isLoop(m[0]) {
+			continue // if (s[0] in all)
+		}
+		if m[2] < 0 && m[4] < 0 { // s[key] = v, but not const [a] = v
+			k := a.blocks.around(m[0])
+			if k < 0 {
+				continue
+			}
+			p := a.blocks.all[k]
+			if a.near.isSubscript(p.at) || code[p.at] == '[' && strings.HasSuffix(strings.TrimRight(a.near.before(p.at), " "), ")") { // pick(u)[key], too
+				// ids: string[] = v and const id: Row['id'] = v name a type. A text is blank, not gone.
+				if p.end == p.at+1 || typeOf.MatchString(a.near.before(p.at)) {
+					continue
+				}
+				return true
+			}
+			// A list or an object of what is set; a declaration sets new names only.
+			if !declares.MatchString(strings.TrimRight(a.near.before(p.at), " ")) && (p.end-p.at > 5*maxType || hostInside.MatchString(code[p.at+1:p.end])) {
+				return true
+			}
+			continue
+		}
+		isPage := m[2] >= 0 && code[m[2]:m[3]] == "location"
+		if isPage && a.near.isProperty(m[2]) {
+			isPage = pageOf.MatchString(a.near.before(m[2]))
+		} else if isPage {
+			isPage = !own
+		}
+		if !isPage {
 			return true
+		}
+	}
+	return false
+}
+
+// isLoop reports for (… at this place, also inside of for (s[key].
+func (a *jsAddresses) isLoop(at int) bool {
+	for k, up := a.blocks.around(at), 0; k >= 0 && up < 2; k, up = a.blocks.all[k].up, up+1 {
+		if p := a.blocks.all[k].at; a.names.text[p] == '(' {
+			return loopHead.MatchString(a.near.before(p))
+		}
+	}
+	return false
+}
+
+// isHarmless reports a use of the address that cannot change it and keeps it nowhere: reading
+// a part, comparing it, asking about it, a text, console.log(u). Everything else may do
+// both, so in a file that changes a host nothing else is allowed.
+func (a *jsAddresses) isHarmless(at, end int) bool {
+	head, tail := strings.TrimRight(a.near.before(at), " "), a.near.behind(end)
+	switch {
+	case partSet.MatchString(tail) || partLooped.MatchString(tail) && a.isLoop(at):
+		return false
+	case usedAs.MatchString(tail) || usedBy.MatchString(head):
+		return true
+	case nameIsSet.MatchString(tail) || declares.MatchString(head):
+		return !valueOf.MatchString(head)
+	}
+	code := a.names.text
+	for k, up := a.blocks.around(at), 0; k >= 0 && up < 20; k, up = a.blocks.all[k].up, up+1 {
+		p := a.blocks.all[k]
+		before := a.near.before(p.at)
+		if code[p.at] == '{' && up == 0 && strings.HasPrefix(tail, ":") && (strings.HasSuffix(head, "{") || strings.HasSuffix(head, ",")) {
+			return true // { u: 1 } is another u
+		}
+		if code[p.at] == '[' || at-p.at > 5*maxType || setsIn.MatchString(code[p.at+1:at]) {
+			return false // f(v = u)
+		}
+		if code[p.at] == '{' {
+			return strings.HasSuffix(before, "$") // `${u}`
+		}
+		if isCondition.MatchString(before) || logs.MatchString(before) {
+			return true
+		}
+		if behind := a.near.behind(p.end + 1); a.near.afterValue(p.at) || strings.HasPrefix(behind, ".") || strings.HasPrefix(behind, "[") {
+			return false
 		}
 	}
 	return false
@@ -125,7 +229,8 @@ func (a *jsAddresses) isSet(name string) bool {
 	return false
 }
 
-// isParameter reports whether a function of the file has a parameter of that name.
+// isParameter reports whether a function of the file has a parameter of that name. One with a
+// body in braces is noted instead, since it means nothing outside of that.
 func (a *jsAddresses) isParameter(name string) bool {
 	for _, end := range a.names.occurrences(name) {
 		at := end - len(name)
@@ -145,22 +250,30 @@ func (a *jsAddresses) isParameter(name string) bool {
 			continue
 		}
 		if p := a.blocks.all[b]; isParameter.MatchString(a.near.behind(p.end+1)) && !isCondition.MatchString(a.near.before(p.at)) {
-			return true
+			body := int(a.near.next[p.end+1])
+			if strings.HasPrefix(a.names.text[body:], "=>") {
+				body = int(a.near.next[body+2])
+			}
+			k, ok := a.blocks.opensAt(body)
+			if !ok || a.names.text[body] != '{' {
+				return true
+			}
+			a.others = append(a.others, bracketPair{at: p.at, end: a.blocks.all[k].end})
 		}
 	}
 	return false
 }
 
 func (a *jsAddresses) always(name string, pos int) bool {
-	if once(a.moved, name, a.hostChanged) {
+	if a.ownURL {
 		return false
 	}
 	code, ends := a.names.text, a.names.occurrences(name)
 	next := sort.SearchInts(ends, pos)
-	block, read := -2, 0
+	block, from, read := -2, -1, 0
 	for i := next - 1; block == -2; i-- {
 		read++
-		if i < 0 || a.ownURL || a.blocks.broken || read > maxAddressNames {
+		if i < 0 || read > maxAddressNames {
 			return false
 		}
 		at, end := ends[i]-len(name), ends[i]
@@ -168,39 +281,135 @@ func (a *jsAddresses) always(name string, pos int) bool {
 			continue
 		}
 		b := a.blocks.around(at)
-		if addressMade.MatchString(a.near.before(at)) && a.blocks.holds(b, pos) && a.isBlock(b) {
-			long := len(addressType.FindString(code[end:min(len(code), end+maxType)]))
-			end += long
-			next := a.near.behind(end)
-			if long == maxType || !a.parsedAt(end) && (!noValue.MatchString(next) || loopsOver.MatchString(next)) {
-				return false
-			}
-			block = b
+		m := addressMade.FindStringSubmatch(a.near.before(at))
+		if len(m) == 0 {
 			continue
 		}
-		// Anything else between the two might be a variable of the same name.
-		head := strings.TrimRight(a.near.before(at), " ")
-		asked := strings.HasSuffix(head, "!") || addressAsked.MatchString(head) && questionEnd.MatchString(a.near.behind(end))
-		parsed := a.isBlock(b) && a.parsedAt(end)
-		if !asked && !parsed && !addressRead.MatchString(a.near.behind(end)) {
+		start := -1
+		if b >= 0 {
+			start = a.blocks.all[b].at
+		}
+		if m[1] != "" {
+			if b, start = a.functionAround(b); b < 0 {
+				return false // at the top of a script it is window.u, too
+			}
+		}
+		if !a.blocks.holds(b, pos) || !a.isBlock(b) {
+			continue
+		}
+		long := len(addressType.FindString(code[end:min(len(code), end+maxType)]))
+		end += long
+		next := a.near.behind(end)
+		if long == maxType || !a.parsedAt(end) && (!noValue.MatchString(next) || loopsOver.MatchString(next)) {
 			return false
 		}
+		block, from = b, start
 	}
 	// And it is given nothing else in the whole block: a function above it may do so too.
-	from, to := -1, len(code)
+	to := len(code)
 	if block >= 0 {
-		from, to = a.blocks.all[block].at, a.blocks.all[block].end
+		to = a.blocks.all[block].end
 	}
 	for i := sort.SearchInts(ends, from+1); i < len(ends) && ends[i] <= to; i++ {
 		read++
 		if read > maxAddressNames {
 			return false
 		}
-		if at := ends[i] - len(name); !a.near.isProperty(at) && a.givenElse(at, ends[i]) {
+		if at := ends[i] - len(name); !a.near.isProperty(at) && (a.givenElse(at, ends[i]) || a.writes && !a.isHarmless(at, ends[i])) {
 			return false
 		}
 	}
 	return true
+}
+
+// functionAround returns the body of the function that holds block k, and where its parameters
+// begin: -1 and -1 is the file.
+func (a *jsAddresses) functionAround(k int) (body, start int) {
+	for up := 0; k >= 0 && up < maxAddressNames; k, up = a.blocks.all[k].up, up+1 {
+		at := a.blocks.all[k].at
+		if a.names.text[at] != '{' {
+			continue
+		}
+		if staticBlock.MatchString(a.near.before(at)) {
+			return k, at
+		}
+		if start, ok := a.parametersBefore(at); ok {
+			return k, start
+		}
+	}
+	return -1, -1
+}
+
+// parametersBefore returns where the parameters begin if those of a function end at this
+// place, with its return type and its arrow.
+func (a *jsAddresses) parametersBefore(end int) (int, bool) {
+	code := a.names.text
+	head := code[:a.near.last[end]]
+	arrow := strings.HasSuffix(head, "=>")
+	if arrow {
+		head = code[:a.near.last[len(head)-2]]
+	}
+	if m := returnType.FindStringSubmatchIndex(head[max(0, len(head)-maxType):]); len(m) > 0 {
+		head = code[:a.near.last[len(head)-(m[3]-m[2])]]
+	}
+	if !strings.HasSuffix(head, ")") {
+		word := lastWord.FindString(head[max(0, len(head)-maxType):])
+		return len(head) - len(word), arrow && word != ""
+	}
+	open := a.blocks.all[a.blocks.around(len(head)-1)].at
+	name := a.near.before(open)
+	switch {
+	case arrow || functionHead.MatchString(name):
+		return open, true
+	case end-len(head) > 2*maxType || strings.Contains(code[len(head):end], "\n"): // log(), and a block in the next line
+		return 0, false
+	}
+	return open, lastWord.MatchString(strings.TrimRight(name, " ")) && !noFunction.MatchString(name)
+}
+
+// typedSet returns where the = of u: Type = … stands, from at to end, else -1. What is
+// too long to be read counts.
+func (a *jsAddresses) typedSet(at, end int) int {
+	code := a.names.text
+	i := int(a.near.next[end])
+	if i >= len(code) || code[i] != ':' || !declaredAs.MatchString(a.near.before(at)) {
+		return -1
+	}
+	i = int(a.near.next[i+1])
+	for steps, inner := 0, 0; i < len(code); i, steps = i+1, steps+1 {
+		if steps > 5*maxType {
+			return i
+		}
+		switch code[i] {
+		case '(', '[', '{':
+			if k, ok := a.blocks.opensAt(i); ok {
+				i = a.blocks.all[k].end
+			}
+		case '<':
+			inner++
+		case '>':
+			inner--
+		case '\n': // the type may go on in the next line
+			last, next := code[a.near.last[i]-1], a.near.behind(i)
+			if inner <= 0 && strings.IndexByte("|&", last) < 0 && (next == "" || strings.IndexByte("|&=", next[0]) < 0) {
+				return -1
+			}
+		case ',', ';', ')', ']', '}':
+			if code[i] != ',' || inner <= 0 { // else it is Map<A, B>
+				return -1
+			}
+		case '=':
+			if i+1 < len(code) && code[i+1] == '>' {
+				i++
+				continue
+			}
+			if i+1 < len(code) && code[i+1] == '=' {
+				return -1
+			}
+			return i
+		}
+	}
+	return -1
 }
 
 // glance is a text with what stands next to each place, however much space there is between:
@@ -264,6 +473,9 @@ func (g *glance) isSubscript(at int) bool {
 // parsedAt reports whether = new URL(…) stands at end, and nothing goes on behind it.
 func (a *jsAddresses) parsedAt(end int) bool {
 	start := int(a.near.next[end])
+	if slices.ContainsFunc(a.others, func(p bracketPair) bool { return p.at < start && start < p.end }) {
+		return false
+	}
 	m := addressIs.FindString(a.names.text[start:min(len(a.names.text), start+200)])
 	if m == "" {
 		return false
@@ -281,7 +493,10 @@ func (a *jsAddresses) parsedAt(end int) bool {
 func (a *jsAddresses) givenElse(at, end int) bool {
 	code := a.names.text
 	tail := a.near.behind(end)
-	if nameIsSet.MatchString(tail) && !a.parsedAt(end) || loopsOver.MatchString(tail) || arrowNext.MatchString(tail) {
+	if nameIsSet.MatchString(tail) && !a.parsedAt(end) || loopsOver.MatchString(tail) || arrowNext.MatchString(tail) || namesOther.MatchString(a.near.before(at)) {
+		return true
+	}
+	if set := a.typedSet(at, end); set >= 0 && !a.parsedAt(set) {
 		return true
 	}
 	for b, up := a.blocks.around(at), 0; b >= 0 && !a.isBlock(b); b, up = a.blocks.all[b].up, up+1 {
@@ -293,8 +508,8 @@ func (a *jsAddresses) givenElse(at, end int) bool {
 		if a.near.isSubscript(p.at) {
 			return false // list[u] = v
 		}
-		if patternSet.MatchString(behind) {
-			return true // ({ u } = v), [u] = v
+		if patternSet.MatchString(behind) || code[p.at] != '(' && a.typedSet(p.at, p.end+1) >= 0 {
+			return true // ({ u } = v), [u] = v, const { u }: Address = v
 		}
 		if code[p.at] == '(' {
 			// (u) => …, function (u) { … }, catch (u) { … }

@@ -2039,8 +2039,8 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 
 	// Context-gated SAST severity: downgrade code-pattern findings located in
 	// non-production trees (tests, examples, docs, vendored/generated/minified
-	// code) by one level. The deterministic, path-based analogue of Snyk's
-	// reachability gating — the same finding is far less actionable in throwaway
+	// code) by one level. Deterministic and based on
+	// the path alone — the same finding is far less actionable in throwaway
 	// code than in shipping source. Scoped to code-pattern families only (never
 	// SEC-*/VULN-*/CONT-*/LIC-, see ContextDowngradeRulePatterns) and gated by
 	// scan.context_downgrade (default on). Runs before dedup/sort; it changes

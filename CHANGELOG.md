@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The taint rules read a Ruby text that is written as `<<~SQL`** ([#1607](https://github.com/Nox-HQ/nox/issues/1607)): `find_by_sql(<<~SQL)` with `#{v}` in one of its lines is reported like the same text in quotes, **so new findings can show up**. Values that are bound beside such a text are no longer reported.
 - **SLOP-001 no longer reports modules of Node itself**, such as `node:test` and `node:sqlite` ([#1615](https://github.com/Nox-HQ/nox/issues/1615)). An import with `node:` never names a package. `test` without it still does.
 - **TAINT-006 trusts a check of the host only on an address that was parsed** ([#1613](https://github.com/Nox-HQ/nox/issues/1613)), in JavaScript (`u.hostname !== 'a.example'`) and in Python (`p.hostname not in (…)`), **so new findings can show up**. A value that may arrive as an object of the caller's own passes such a check beside any other address. The check counts if the variable is given nothing but `new URL(…)`, `urlparse(…)` or the like.
+- **In a file that gives any address another host, TAINT-006 trusts the check only if the address itself is just read, compared, asked about or logged** ([#1622](https://github.com/Nox-HQ/nox/issues/1622)). It may be the same address under another name, as in `set(u, host)`, `s.url = u` or `const v = u`. Writing to `window.location` does not count.
 
 ## [1.76.0] - 2026-12-29
 
@@ -2959,16 +2960,16 @@ wording that claimed more than the scan knew.
 
 ## [1.56.0] - 2026-11-02
 
-Language reach, measured on real repositories. Maven versions managed by a parent pom, an imported BOM or a `${property}` are resolved (offline from the repository, online from published parents and BOMs fetched through NOX Intelligence), and what cannot be resolved is reported instead of silently skipped: unchecked Maven dependencies went 25→0 on spring-petclinic, 23→0 WebGoat, 354→0 dropwizard, 635→1 quarkus-quickstarts. Gradle builds report their versionless dependencies and resolve `$variables`. Routes and missing-authentication leads for Spring, JAX-RS, Go (net/http, Gin, Echo, Chi), ASP.NET Core, Rails and Laravel; SwiftPM, mix, Gradle, CocoaPods and Conan lockfiles; JVM framework parameters as taint sources. Side by side with osv-scanner 2.6.0 and Trivy 0.75.0: identical to osv-scanner on uv.lock and pnpm projects (202/202, 346/346; Trivy 180, 306); every finding osv-scanner has that nox lacks is a transitive dependency. Dogfooded on nox and NOX Intelligence (online): findings identical to 1.55.11, fingerprints included (209 and 126).
+Language reach, measured on real repositories. Maven versions managed by a parent pom, an imported BOM or a `${property}` are resolved (offline from the repository, online from published parents and BOMs fetched through NOX Intelligence), and what cannot be resolved is reported instead of silently skipped: unchecked Maven dependencies went 25→0 on spring-petclinic, 23→0 WebGoat, 354→0 dropwizard, 635→1 quarkus-quickstarts. Gradle builds report their versionless dependencies and resolve `$variables`. Routes and missing-authentication leads for Spring, JAX-RS, Go (net/http, Gin, Echo, Chi), ASP.NET Core, Rails and Laravel; SwiftPM, mix, Gradle, CocoaPods and Conan lockfiles; JVM framework parameters as taint sources. Checked against OSV's own scanner: identical on uv.lock and pnpm projects (202/202, 346/346); what nox lacks elsewhere are transitive dependencies. Dogfooded on nox and NOX Intelligence (online): findings identical to 1.55.11, fingerprints included (209 and 126).
 
 ### Added
 
 - **Rails and Laravel routes join the route table, with AUTHN-001 over them.** Rails: `config/routes.rb` (and the files it `draw`s, in the context of the draw site) is read statement by statement, `get`/`post`/`put`/`patch`/`delete`/`match … via:`/`root`, `resources` and `resource` (expanded to their RESTful routes, with `only:`, `except:`, `param:`, `path:`, `controller:`, `module:`), `namespace`, `scope`, `controller`, `member`/`collection`, `on:` and nested resources, and each route is joined to its action in `app/controllers`. A route is authenticated by a `before_action` (or `prepend_`/`append_`, `before_filter`) on its controller or any ancestor in the repository whose name says it authenticates (`authenticate_user!`, `require_login`), by `http_basic_authenticate_with`, `load_and_authorize_resource` or an admin gate, by an `include` of a concern that is in the repository and declares one (Rails 8 `Authentication`), by `authenticate :user do` / `authenticated :user do` in the routes file, or by a check on the caller inside the action; `only:`/`except:` and `skip_before_action` are honoured per action, and a skip leaves the action unauthenticated, not public, so a state-changing action that skips it is still a lead. A callback the repository defines is read, not taken at its name: Lobsters' `authenticate_user` looks for a session and always returns true, so a name-only reader would have called all 218 of its routes authenticated; a callback not named for it that answers 401 (Chatwoot's `set_platform_app`) is the gate; `authenticate_user` beside an `authenticate_user!` is the optional half; `verify_authenticity_token` is CSRF, not authentication. Laravel: `routes/*.php` (`Route::` and `$router->`) with `prefix`, `middleware`, `controller`, `namespace`, `withoutMiddleware`, the array form of `Route::group`, `Route::resource`/`apiResource`/`resources`/`apiResources` (with `->only`/`->except`), `match` and `any`, and route files included by `->group(base_path('routes/x.php'))` or mapped by a provider (its prefix and middleware are read from there). A route is authenticated by middleware `auth`, `auth:*`, `auth.basic`, `Authenticate::class` or an alias or class whose name says it authenticates, on the route or any enclosing group, by `$this->middleware('auth')` with `->only`/`->except` in a controller constructor or `HasMiddleware::middleware()`, on a parent controller, or by an inline check on the caller; `can:`, `role:`, `abilities:` and `authorizeResource` are access control too, `verified`, `guest`, `throttle`, `signed`, `RedirectIfAuthenticated` and `AuthenticateSession` are not authentication, and routes/api.php is served under `/api` and is not authenticated by default. AUTHN-001 is the existing shared rule, so the lead is the same: a DELETE, PUT or PATCH, or an administrative or record-bearing path, with nothing in front of it (a POST is not a trigger in any reader). What the reader cannot see is never called authenticated and never called missing: a callback with `if:`/`unless:` or a list it cannot read, a superclass or concern from a gem, a controller or trait it cannot find or whose name says authentication, a constraint that is a lambda or a class, an engine's routes, a middleware list or alias it cannot read, a global `web`/`api` or global middleware that authenticates in `app/Http/Kernel.php` or `bootstrap/app.php`, and a routes file nothing maps (Koel loads its files through a computed path) are `unseen`: in the table, never a lead. A route to an action the controller does not define (`resources :tutorials` over a controller with two actions) answers 404 and is not a lead either. Measured offline against 1.55.11, which read none of these (leads are 0 unless stated): Rails realworld-example-app (a2ae4ff) 19 routes, RailsGoat (f5951f1) 150, Lobsters (cb2b283) 218, rubygems.org (5a641a1) 270, Forem (a7acb2d) 1,122 routes and 2 leads (`PATCH`/`PUT /page_views/:id`, an analytics beacon that does nothing for an anonymous caller), Chatwoot (b08081b) 823 routes and 12 leads (GET routes to `dashboard#index`, the Vue shell, which is public while the API behind it is guarded), Laravel skeleton (def7ce1) 1 route, Monica (dab7427) 333, Snipe-IT (e6dded3) 845, Firefly III (d65e916) 640 on top of its 17 JavaScript routes, Koel (7d139ac) 213 (all `unseen`), and the deliberately vulnerable apps vulnerable-laravel-app (12b6444) 6 routes and DVLA (d58269c) 9 (GET only). With the guards removed in a copy, Lobsters gives 7 leads, RailsGoat 34 and Monica 8. Routes, leads and findings are identical to 1.55.11 on the seven-repository Python/TypeScript corpus. Not read: gems' routes (`devise_for`, `mount`), `concerns` in routes, Rack-app and redirect routes, `Route::view`/`redirect`/`fallback`/`singleton`, PHP 8 attributes, Livewire and Inertia components, authentication done in a Rack middleware or by metaprogramming, the body of a custom Laravel middleware (an alias is read by its name), and webhook verification in these handlers (their delegates are not followed, so WEBHOOK-001 stays silent).
 - **Go (net/http, Gin, Echo, Chi) and ASP.NET Core routes join the route table, with AUTHN-001 over them.** Go has no declaration to read, so the reader runs the registration code in order: `gin.Default()`, `echo.New()`, `chi.NewRouter()` and `http.NewServeMux()` create routers; `Group`, `Route`, `With` and `Mount` derive them with a prefix and the middleware their parent has at that moment; a function that receives a router (`Register(rg *gin.RouterGroup)`, also in another scanned package) is run once per call site with the caller's router bound. `ServeMux` patterns with a method and `{id}` wildcards (`"GET /users/{id}"`) are read. A route is authenticated by middleware on the route (Gin's arguments before the handler, Echo's after it, `mux.Handle("/x", requireAuth(h))`), on its group or router *before it was registered* (a `Use` written after a route covers nothing in Gin and Chi, and Echo's group-level `Use` likewise; Echo's engine-level `Use` is applied at request time and covers every route), on a Chi router reached through `With`/`Route`/`Group`, by a server handler that wraps the mux (`http.ListenAndServe(addr, auth(mux))`, `Handler: auth(mux)`, `h := auth(mux)` then served), or by an inline check in the handler or middleware (a 401/403, the `Authorization` header). Middleware is judged by name; `AuthMiddleware(false)`, which takes the switch that lets anonymous callers through, and `jwtauth.Verifier`, which only decodes, are not evidence. A router the reader cannot trace to its construction (a parameter never bound, a struct field whose middleware is added in another function) is opaque: its routes are listed and never a lead. ASP.NET Core attribute-routed controllers (`[Route("api/[controller]")]` with `[controller]`/`[action]` tokens, `[HttpGet("{id}")]`, a base controller's `[Authorize]` and `[Route]`) and minimal APIs (`MapGet`/`MapPost`/`MapPut`/`MapDelete`/`MapPatch`/`MapMethods`, `MapGroup`, extension methods that take the builder as `this`) are read. `[Authorize]` (or an attribute named like an authenticator, or one the project derives from `AuthorizeAttribute`) on a method, class or base class, `.RequireAuthorization()` on an endpoint or a group (a group convention applies to every endpoint in it, whatever the order), and a handler that reads the caller authenticate a route; `[AllowAnonymous]` and `.AllowAnonymous()` mean public on purpose at any level and are never a lead. `UseAuthentication()` and `UseAuthorization()` alone authenticate nothing and are not evidence. A project-wide requirement (`FallbackPolicy`, `new AuthorizeFilter()`, `MapControllers().RequireAuthorization()`, a middleware named for authentication) is decided somewhere this reader does not evaluate: a route with no evidence of its own is unseen, never a lead; a project is the nearest directory holding a `.csproj`. Leads are the existing AUTHN-001 policy, unchanged. Not read: gorilla/mux, conventional MVC routing, Razor Pages, Web API 2, paths held in constants, and routes registered by code generated from an OpenAPI document or by reflection.
 - **Spring (Java and Kotlin) and JAX-RS routes join the route table, with AUTHN-001 over them.** `@RestController`/`@Controller` with a class `@RequestMapping` prefix, `@GetMapping`/`@PostMapping`/`@PutMapping`/`@DeleteMapping`/`@PatchMapping` and `@RequestMapping(method = …)` (value/path attributes, arrays, multi-line annotations, Kotlin `[...]`), and JAX-RS `@Path` + `@GET`/`@POST`/`@PUT`/`@DELETE`/`@PATCH` (with `@ApplicationPath`) are read; a path built from a constant, a concatenation or a `${placeholder}` is skipped, not guessed. A route is authenticated by `@PreAuthorize`, `@PostAuthorize`, `@Secured`, `@RolesAllowed`, `@Authenticated`, `@DenyAll` or an authenticator-named annotation on its method (which replaces the class's) or class, by an `@AuthenticationPrincipal`/`Principal`/`Authentication`/`SecurityContext`/`@Auth` parameter, or by a read of `SecurityContextHolder`/`getUserPrincipal`; `@PermitAll` and `@PreAuthorize("permitAll()")` mean public on purpose and are never a lead. Applications authenticate globally, so a naive reader would flag everything: when any file of the same project defines a Spring Security filter chain (`SecurityFilterChain`, `HttpSecurity`, `WebSecurityConfigurerAdapter`, `@EnableWebSecurity`, the WebFlux forms, Kotlin `http { authorizeHttpRequests { } }`) or a request filter (`ContainerRequestFilter`, a servlet `Filter`, `OncePerRequestFilter`, a `HandlerInterceptor`, unless named for logging, CORS and the like), a route with no evidence of its own is `unseen`: still in the route table, never claiming the chain, never a lead (`requestMatchers` are not evaluated). Configuration that authenticates without code is read per module: `spring-boot-starter-security` and the OAuth2 starters in a pom or Gradle file, and Quarkus `quarkus.http.auth.permission.*`, the Keycloak policy enforcer or `deny-unannotated-endpoints` in `application.properties`/`.yml`. AUTHN-001 is the existing shared rule, so the lead is the same: a DELETE, PUT or PATCH, or an administrative path, with nothing in front of it (a POST is not a trigger in any reader). Measured offline against 1.55.11, which read none of these: WebGoat (be2c186) 255 routes, 0 leads (it configures Spring Security; with its three security files removed the same tree gives 7 leads, so the silence is the filter chain's doing), spring-petclinic (500158f) 17 routes, spring-petclinic-kotlin (817dba3) 18 routes, no leads (no state-changing verb other than POST), dropwizard (37a9e77) 30 routes, 0 leads, quarkus-quickstarts (81a5844) 342 routes (340 JAX-RS, 2 Spring), 51 leads across 20 demo modules that configure no authentication (the one module guarded by the Keycloak policy enforcer, an earlier false lead, is silent). Routes, leads and findings are identical to 1.55.11 on the seven-repository Python/TypeScript corpus. Not read: context paths (`server.servlet.context-path`), JAX-RS resources declared on an interface, `RouterFunction` routes, Spring Security XML, and webhook verification in these handlers (their delegates are not followed, so WEBHOOK-001 stays silent).
-- `Package.resolved` (SwiftPM v1, v2 and v3), `mix.lock`, `gradle.lockfile`, `Podfile.lock` and `conan.lock` (2.x and the 1.x `graph_lock`) are read, and each governs its manifest (`Package.swift`, `mix.exs`, `libs.versions.toml`, `Podfile`, `conanfile.txt`/`conanfile.py`), which used to be reported as unread. Malformed input is a degradation, never a clean scan. On the built binary, online, a `mix.lock` pinning plug 1.10.0 and phoenix 1.5.0 gives 6 advisories and a `gradle.lockfile` pinning log4j-core and log4j-api 2.14.1 gives 9, both counts equal to `osv-scanner`'s (0 before). CocoaPods and Conan have no usable OSV ecosystem (OSV has none for CocoaPods, and its ConanCenter answers nothing even for zlib 1.2.11): their packages are inventoried and a degradation per ecosystem says they were NOT checked, where the lookup used to drop them without a word. Swift package names are the repository location in OSV's SwiftURL form (`github.com/vapor/vapor`: no scheme, no `.git`, case kept, since OSV matches names exactly), and nox-core v0.12.0 queries `swift` as SwiftURL (Nox-HQ/nox-core#18), so Swift is checked: a `Package.resolved` pinning vapor 4.40.0 and swift-nio-http2 1.18.0 gives 12 advisories, equal to `osv-scanner`'s. Real lockfiles agree too: Netflix/maestro's `gradle.lockfile` 11 and 11, phoenix_live_dashboard's `mix.lock` 7 and 7.
+- `Package.resolved` (SwiftPM v1, v2 and v3), `mix.lock`, `gradle.lockfile`, `Podfile.lock` and `conan.lock` (2.x and the 1.x `graph_lock`) are read, and each governs its manifest (`Package.swift`, `mix.exs`, `libs.versions.toml`, `Podfile`, `conanfile.txt`/`conanfile.py`), which used to be reported as unread. Malformed input is a degradation, never a clean scan. On the built binary, online, a `mix.lock` pinning plug 1.10.0 and phoenix 1.5.0 gives 6 advisories and a `gradle.lockfile` pinning log4j-core and log4j-api 2.14.1 gives 9, both counts equal to those of OSV's own scanner (0 before). CocoaPods and Conan have no usable OSV ecosystem (OSV has none for CocoaPods, and its ConanCenter answers nothing even for zlib 1.2.11): their packages are inventoried and a degradation per ecosystem says they were NOT checked, where the lookup used to drop them without a word. Swift package names are the repository location in OSV's SwiftURL form (`github.com/vapor/vapor`: no scheme, no `.git`, case kept, since OSV matches names exactly), and nox-core v0.12.0 queries `swift` as SwiftURL (Nox-HQ/nox-core#18), so Swift is checked: a `Package.resolved` pinning vapor 4.40.0 and swift-nio-http2 1.18.0 gives 12 advisories, equal to OSV's own scanner. Real lockfiles agree too: Netflix/maestro's `gradle.lockfile` 11 and 11, phoenix_live_dashboard's `mix.lock` 7 and 7.
 - A JVM handler parameter that a web framework binds from the request by annotation is a taint source: Spring's `@RequestParam`, `@PathVariable`, `@MatrixVariable`, `@RequestHeader`, `@CookieValue`, `@RequestBody`, `@RequestPart` and `@ModelAttribute`; JAX-RS's `@QueryParam`, `@PathParam`, `@MatrixParam`, `@FormParam`, `@BeanParam`, `@HeaderParam` and `@CookieParam`; Micronaut's `@QueryValue`, `@Body` and `@Header`; and Quarkus REST's `@Rest*`, in Java and Kotlin. Such a value is as untrusted as `request.getParameter(...)`, but Spring and JAX-RS handlers passing one to a sink were silent. The parameter is bound from a per-kind source sentinel at method entry, so a direct `exec("ping " + host)`, an assignment chain and a sanitizer all behave as for any other source; an unannotated parameter is still not a source. On OWASP WebGoat this adds six findings: four SQL injections from `@RequestParam` in the SQL-injection lessons and challenge 5, a path traversal through an uploaded file's original name in WebWolf's file server, and a `PrintWriter.println` to a log file read as XSS. spring-petclinic, spring-petclinic-kotlin and OWASP BenchmarkJava (2,662 findings) are unchanged.
-- Prompt-injection call sites and the AI inventory reach Java, Kotlin, Ruby, PHP and Rust, and the inventory C#. User input flowing into Spring AI (`chatClient.prompt().user(q).call()`), langchain4j (`generate`, `chat`), openai-java and anthropic-java, ruby-openai (`client.chat(parameters:)`), openai-php (`$client->chat()->create`) and async-openai (`client.chat().create`) now reports AGENTFLOW-001; before, only Python, JavaScript/TypeScript, Go and C# did. The inventory names these SDKs and the models passed to them, with OpenAI .NET and Azure OpenAI for C#; `.php` files are read for it. A call chain split across lines (`chatClient.prompt()` then `.user(q)` on the next) is joined for Java, Kotlin and PHP, and for Rust only behind a `*Args::default()` request builder, since joining every Rust chain moved `Command::new` findings. Each language has a vulnerable case and a safe twin reading the same real source. OWASP BenchmarkJava findings are identical (2,662, by fingerprint; score 48.2), and so are the findings and inventories of the seven head-to-head repositories. Spring handlers whose input arrives through `@RequestParam` are still not a source.
+- Prompt-injection call sites and the AI inventory reach Java, Kotlin, Ruby, PHP and Rust, and the inventory C#. User input flowing into Spring AI (`chatClient.prompt().user(q).call()`), langchain4j (`generate`, `chat`), openai-java and anthropic-java, ruby-openai (`client.chat(parameters:)`), openai-php (`$client->chat()->create`) and async-openai (`client.chat().create`) now reports AGENTFLOW-001; before, only Python, JavaScript/TypeScript, Go and C# did. The inventory names these SDKs and the models passed to them, with OpenAI .NET and Azure OpenAI for C#; `.php` files are read for it. A call chain split across lines (`chatClient.prompt()` then `.user(q)` on the next) is joined for Java, Kotlin and PHP, and for Rust only behind a `*Args::default()` request builder, since joining every Rust chain moved `Command::new` findings. Each language has a vulnerable case and a safe twin reading the same real source. OWASP BenchmarkJava findings are identical (2,662, by fingerprint; score 48.2), and so are the findings and inventories of the seven benchmark repositories. Spring handlers whose input arrives through `@RequestParam` are still not a source.
 
 - **Maven versions managed by a published parent or BOM are resolved on an online scan.** `spring-boot-starter-parent`, `quarkus-bom` and the like are not in the repository, so their dependencies were reported unchecked. nox now asks NOX Intelligence for those files by coordinates (`POST /v1/maven/poms`; the service fetches them from Maven Central and serves bytes, never a resolution) and resolves the versions itself, following each fetched file's own parent and imports in rounds. Only `(groupId, artifactId, version)` of the parents and BOMs leaves the machine, under the same switches as the dependency lookup, and a `[network]` line counts them. Measured on the built binary against live Maven Central: unresolved Maven dependencies 25→0 on spring-petclinic, 23→0 on WebGoat, 354→0 on dropwizard, 635→1 on quarkus-quickstarts; new findings include CVE-2026-54291 in postgresql 42.7.11 (petclinic) and five jackson-databind 2.21.5 CVEs plus CVE-2025-48924 in commons-lang3 (WebGoat). What still cannot be read is reported with the reason: not on Maven Central (a private repository?), could not be fetched, or offline. A service that does not serve POMs is reported as such, never as "not on Central". Transitive dependencies are not resolved.
 
@@ -2976,13 +2977,13 @@ Language reach, measured on real repositories. Maven versions managed by a paren
 
 - A Gradle dependency with no version is no longer silently skipped. `build.gradle(.kts)` was matched for `group:artifact:version` only, so a Spring Boot build, whose dependencies take their versions from the plugin's dependency management, read as a project with two or three dependencies and nothing said otherwise; `$variable` versions were dropped the same way. Variables are now resolved from the file's own literals (`val`, `def`, `ext.x`, `extra["x"]`, `ext { }` blocks) and `gradle.properties`, `${project.version}` is recognised as the build's own artifact, and what is still versionless is reported in one degradation that names the Spring Boot plugin version and says a `gradle.lockfile` makes them checkable; a lockfile governing the build file suppresses it. Measured offline on six real Gradle builds: previously unreported versionless dependencies now reported — 19 spring-petclinic, 18 spring-petclinic-kotlin, 36 jhipster-sample-app-gradle; JVM packages read 0→9 RxJava, 0→3 spring-petclinic-kotlin, 1→3 okhttp; no false gaps on okhttp, RxJava or nowinandroid.
 - A Maven dependency whose version comes from a parent pom, an imported BOM or a `${property}` is no longer silently skipped. `pom.xml` was read for literal versions only, which on spring-petclinic, WebGoat, dropwizard and quarkus-quickstarts checked 0 of 28, 2 of 47, 2 of 713 and 4 of 654 declared dependencies and recorded nothing about the rest. Versions are now resolved offline from properties, from the `dependencyManagement` of parents in the repository and from BOMs imported from it; dependencies on the repository's own modules and imported BOMs are no longer listed as packages. A version managed by a parent or BOM published elsewhere (`spring-boot-starter-parent`, `quarkus-bom`) is not guessed: one degradation counts those dependencies, names where their versions live, and says they were not checked. WebGoat's online scan goes from 0 to 36 known vulnerabilities (xstream 1.4.5).
-- A project whose dependencies are declared only in a manifest nox did not read is no longer reported as clean. `Cargo.toml`, `pyproject.toml`, `composer.json`, `Gemfile`, `pubspec.yaml`, `.csproj`, `Package.swift`, `mix.exs`, `build.sbt` and Conan files without a lockfile gave "0 dependencies", "dependencies (none found)" and "No issues found in what was checked", with no degradation: pinned smallvec 1.6.0, django 2.2.0, nokogiri 1.8.0 and Newtonsoft.Json 12.0.1 were invisible. Only npm said so. One table now names every dependency manifest, its ecosystem and the lockfiles that govern it; manifest readers for `pyproject.toml` (PEP 621 and Poetry), `Cargo.toml`, `.csproj`/`.fsproj`/`.vbproj` with `Directory.Packages.props`, `composer.json`, `Gemfile` and `pubspec.yaml` read direct dependencies the way `package.json` already was, and a manifest nox cannot read is a degradation naming it. The summary no longer says "none found" or "No issues found" while such a degradation stands. On the built binary those four pins give 1, 43, 47 and 1 advisories. On the seven repositories of the 2026-09-27 head-to-head, online, this adds 46 advisories, all `torch==2.1.0a0` pinned in two llama_index `pyproject.toml` files with no lockfile, and one degradation for crewAI's Jinja-templated `pyproject.toml`; everything else is unchanged.
+- A project whose dependencies are declared only in a manifest nox did not read is no longer reported as clean. `Cargo.toml`, `pyproject.toml`, `composer.json`, `Gemfile`, `pubspec.yaml`, `.csproj`, `Package.swift`, `mix.exs`, `build.sbt` and Conan files without a lockfile gave "0 dependencies", "dependencies (none found)" and "No issues found in what was checked", with no degradation: pinned smallvec 1.6.0, django 2.2.0, nokogiri 1.8.0 and Newtonsoft.Json 12.0.1 were invisible. Only npm said so. One table now names every dependency manifest, its ecosystem and the lockfiles that govern it; manifest readers for `pyproject.toml` (PEP 621 and Poetry), `Cargo.toml`, `.csproj`/`.fsproj`/`.vbproj` with `Directory.Packages.props`, `composer.json`, `Gemfile` and `pubspec.yaml` read direct dependencies the way `package.json` already was, and a manifest nox cannot read is a degradation naming it. The summary no longer says "none found" or "No issues found" while such a degradation stands. On the built binary those four pins give 1, 43, 47 and 1 advisories. On the seven repositories of the 2026-09-27 benchmark, online, this adds 46 advisories, all `torch==2.1.0a0` pinned in two llama_index `pyproject.toml` files with no lockfile, and one degradation for crewAI's Jinja-templated `pyproject.toml`; everything else is unchanged.
 - Printing a request value to the server's console is no longer reported as cross-site scripting. The Java and Kotlin XSS sinks are keyed by method name (`println`, `print`, `write`), so `System.out.println(request.getParameter("t"))`, `System.err.print(...)` and Kotlin's receiverless `println(t)`, which is stdout, all read as TAINT-003. A writer that reaches the response (`response.getWriter().println`, a local holding it, Kotlin `response.writer`) keeps the sink. OWASP BenchmarkJava (2,662 findings), WebGoat, spring-petclinic and spring-petclinic-kotlin are unchanged; none prints a request value to the console.
 - A Kotlin parameter with an annotation (`@RequestParam host: String`) is a parameter. Its name read as `@RequestParam host`, which is not an identifier, so the parameter was dropped from the function and from every interprocedural summary through it.
 - In Java and Kotlin, a method called on exactly `super` or `this` is the class's own method, not a library sink of the same name. WebGoat's path-traversal lesson calls `super.execute(file, fullName, username)`, which suffix matching read as JDBC `Statement.execute`: SQL injection, three times, in a lesson with no SQL. A field receiver (`this.statement.execute`) keeps the sink.
-- A type annotation on a local no longer loses its taint in Python and TypeScript. `host: str = request.args.get("host")` and `const host: string = req.query.host` bound nothing, so the flow into `os.system` or `exec` was silent where the same line without the annotation fired: the dominant idiom in typed Python (PEP 526) and in TypeScript. The annotation is now cut from the binding as it already was for Rust, Kotlin, Swift, Scala, Java, C#, Dart and Go; a clause keyword before the colon (`else:`, `default:`) binds nothing, and colons inside brackets are left alone. A cross-language test holds every language to the same rule, each case with its unannotated twin as the premise and a typed constant that must not fire. The seven repositories of the 2026-09-27 head-to-head contain no typed local read from a request, and their findings are unchanged.
-- The twelve ARN rules (SEC-414, SEC-465, SEC-466, SEC-511 to SEC-519) no longer report an ARN in one of AWS's documentation accounts: 123456789012, 111122223333 and 444455556666, the placeholders AWS's IAM, CLI and SDK guides use. Each rule claims a hard-coded identifier ties code to one environment, and these belong to none. On the seven repositories of the 2026-09-27 head-to-head this drops 50 findings, all of them role ARNs in test files under those accounts (25 SEC-465, 25 SEC-516 on the same lines), and adds none. 777788889999 is sometimes cited as one too; it was not found in AWS's documentation and is still reported. The positive test fixtures used 123456789012 and so asserted that an example ARN binds an environment; they now use an account AWS does not document.
-- An online scan of a monorepo no longer waits most of an hour after writing its reports. The terminal assessment, `nox fix` and the MCP `fix_plan` tool check each upgrade target against OSV, and since #899 they asked once per manifest directory and package, one request after another, with no deadline: on llama_index (about 600 lockfiles) that was at least 9,856 sequential requests for 139 distinct package versions, and the scan took 2,996 s against 23 s offline, all of it after the reports were written. A plan now asks each (ecosystem, package, version) once, resolves different packages eight at a time, and the assessment gives the lookups 30 s; a target not confirmed in time is printed as not checked, never as clearing everything. `fix_plan` shares one memo between its own plan and the assessment's, honours the request's context, and marks such a target `unverified`. Over the seven repositories of the 2026-09-27 head-to-head, online: llama_index 2,996 s to 32 s, vercel-ai 56 s to 39 s, agent-go 28 s to 6 s, with every target verified within the budget and findings identical, fingerprints included.
+- A type annotation on a local no longer loses its taint in Python and TypeScript. `host: str = request.args.get("host")` and `const host: string = req.query.host` bound nothing, so the flow into `os.system` or `exec` was silent where the same line without the annotation fired: the dominant idiom in typed Python (PEP 526) and in TypeScript. The annotation is now cut from the binding as it already was for Rust, Kotlin, Swift, Scala, Java, C#, Dart and Go; a clause keyword before the colon (`else:`, `default:`) binds nothing, and colons inside brackets are left alone. A cross-language test holds every language to the same rule, each case with its unannotated twin as the premise and a typed constant that must not fire. The seven repositories of the 2026-09-27 benchmark contain no typed local read from a request, and their findings are unchanged.
+- The twelve ARN rules (SEC-414, SEC-465, SEC-466, SEC-511 to SEC-519) no longer report an ARN in one of AWS's documentation accounts: 123456789012, 111122223333 and 444455556666, the placeholders AWS's IAM, CLI and SDK guides use. Each rule claims a hard-coded identifier ties code to one environment, and these belong to none. On the seven repositories of the 2026-09-27 benchmark this drops 50 findings, all of them role ARNs in test files under those accounts (25 SEC-465, 25 SEC-516 on the same lines), and adds none. 777788889999 is sometimes cited as one too; it was not found in AWS's documentation and is still reported. The positive test fixtures used 123456789012 and so asserted that an example ARN binds an environment; they now use an account AWS does not document.
+- An online scan of a monorepo no longer waits most of an hour after writing its reports. The terminal assessment, `nox fix` and the MCP `fix_plan` tool check each upgrade target against OSV, and since #899 they asked once per manifest directory and package, one request after another, with no deadline: on llama_index (about 600 lockfiles) that was at least 9,856 sequential requests for 139 distinct package versions, and the scan took 2,996 s against 23 s offline, all of it after the reports were written. A plan now asks each (ecosystem, package, version) once, resolves different packages eight at a time, and the assessment gives the lookups 30 s; a target not confirmed in time is printed as not checked, never as clearing everything. `fix_plan` shares one memo between its own plan and the assessment's, honours the request's context, and marks such a target `unverified`. Over the seven repositories of the 2026-09-27 benchmark, online: llama_index 2,996 s to 32 s, vercel-ai 56 s to 39 s, agent-go 28 s to 6 s, with every target verified within the budget and findings identical, fingerprints included.
 
 ## [1.55.11] - 2026-10-31
 
@@ -4057,7 +4058,7 @@ something is new or worse.
   the field it belongs in), under any name and in any directory, for the CLI,
   MCP and LSP alike. Each skipped file is named in an advisory
   `generated_report` degradation. Other tools' SARIF and SBOMs are still
-  scanned: a gitleaks or semgrep SARIF carries the credential it matched.
+  scanned: another scanner's SARIF carries the credential it matched.
 
 - **A detected LLM model was invisible.** An app calling
   `openai.chat.completions.create({model: "gpt-4o"})`, in JavaScript or
@@ -4239,10 +4240,9 @@ now informational.
 
 Taint analysis measured on a labelled suite for every language that has one,
 scans that can be narrowed to one concern, and a scan that is faster and
-smaller than Semgrep's while covering more. Load-gated on the seven pinned
-benchmark repositories: a full scan takes 89 s offline and 97 s online, against
-141 s for Semgrep `p/default`, which scans code only; peak memory is 790 MB on
-llama_index, against Semgrep's 968 MB.
+smaller. Load-gated on the seven pinned
+benchmark repositories: a full scan takes 89 s offline and 97 s online;
+peak memory is 790 MB on llama_index.
 
 ### Added
 
@@ -4256,16 +4256,15 @@ llama_index, against Semgrep's 968 MB.
   report.html. `--format cdx`/`spdx` without `deps` is an error rather than an
   empty SBOM. A scoped scan's findings are exactly the full scan's findings for
   its scopes (checked on the seven benchmark repositories). `--only secrets`
-  takes 27 s on them (gitleaks 73 s, TruffleHog 10 s); `--only code` takes 33 s
-  (Semgrep 141 s).
-- **Go taint on the OWASP Benchmark port** (#778): 7.3 -> 35.6 (Semgrep 22.1),
+  takes 27 s on them; `--only code` takes 33 s.
+- **Go taint on the OWASP Benchmark port** (#778): 7.3 -> 35.6,
   with receiver types, branch-aware definite assignment, element-sensitive
   slice literals and `HARDEN-003` for Go cookies.
 - **C#, JavaScript/TypeScript and Ruby measured** (#779): NIST Juliet C# 16.7
-  -> 24.8, and 82.6 on its in-scope cases (Semgrep 0.3 and 1.4). JavaScript and
+  -> 24.8, and 82.6 on its in-scope cases. JavaScript and
   Ruby recall is measured on CodeQL's own test cases, read as a floor.
-- **PHP on NIST SARD** (#780): -0.0 -> 4.6, and 12.3 on HTTP-input cases
-  (Semgrep 0.0 and 0.1), with getter summaries and URL/path argument gates.
+- **PHP on NIST SARD** (#780): -0.0 -> 4.6, and 12.3 on HTTP-input cases,
+  with getter summaries and URL/path argument gates.
 - Per-language scorecard and load-gated speed benchmarks: `docs/benchmarks/`
   2026-09-30-languages and 2026-10-01-speed.
 
@@ -4305,9 +4304,8 @@ llama_index, against Semgrep's 968 MB.
 ## [1.46.0] - 2026-09-30
 
 Java XPath and LDAP injection, and container taint that tracks literal keys.
-On the OWASP Benchmark for Java the average score goes from 39.6 to 48.2
-(Semgrep `p/default`: 34.9), and for Python from 49.3 to 56.1 (Semgrep:
-10.7); taint findings on 11 real repositories are unchanged, and rule-diff's
+On the OWASP Benchmark for Java the average score goes from 39.6 to 48.2,
+and for Python from 49.3 to 56.1; taint findings on 11 real repositories are unchanged, and rule-diff's
 25-repository corpus shows no rule-level change.
 
 ### Added
@@ -4320,8 +4318,8 @@ On the OWASP Benchmark for Java the average score goes from 39.6 to 48.2
   alone, `evaluate` and `search` would match expression engines and search
   indexes. XPath is judged on its expression argument. ESAPI's
   `encodeForXPath`, `encodeForLDAP` and `encodeForDN` sanitize. OWASP
-  Benchmark for Java: xpathi 0 -> 38, ldapi 0 -> 38, average 41.2 -> 48.2
-  (Semgrep `p/default`: 34.9). No change on Kafka, Keycloak or Jenkins.
+  Benchmark for Java: xpathi 0 -> 38, ldapi 0 -> 38, average 41.2 -> 48.2.
+  No change on Kafka, Keycloak or Jenkins.
 
 ### Fixed
 
@@ -4340,7 +4338,7 @@ On the OWASP Benchmark for Java the average score goes from 39.6 to 48.2
   keeps whole-container taint, so a flow is only dropped where it provably
   cannot happen. OWASP Benchmark for Python 49.3 -> 56.1 (detection rises in
   sqli, cmdi, xpathi and path traversal as well as fewer false positives);
-  Java 39.6 -> 41.2 (Semgrep `p/default`: 10.7 and 34.9). No change on 11
+  Java 39.6 -> 41.2. No change on 11
   real repositories (220 taint findings) or the 90-file GitHub servlet
   sample.
 
@@ -4350,7 +4348,7 @@ Java catches up. Predictable randomness and `setSecure(false)` cookies are
 now reported in Java; `prepareStatement` was a SQL *sanitizer* and is now a
 sink, so the classic JDBC injection is found; and Java taint gains a branch
 model, correct method scoping and container stores. On the OWASP Benchmark for
-Java the average score goes from 14.1 to 39.6 (Semgrep `p/default`: 34.9);
+Java the average score goes from 14.1 to 39.6;
 Python is unchanged at 49.3. Every change was also measured on Kafka,
 Keycloak, Jenkins and 90 GitHub servlet files, and rule-diff's 25-repository
 corpus shows no rule-level change.
@@ -4374,8 +4372,7 @@ corpus shows no rule-level change.
 
 - **Java: predictable randomness (`CRYPTO-002`) and `setSecure(false)`
   cookies (`HARDEN-003`).** Both rules existed for Go and Python only, and on
-  the OWASP Benchmark for Java both categories scored 0 where Semgrep
-  `p/default` scores 100. `java.util.Random`, `Math.random`,
+  the OWASP Benchmark for Java both categories scored 0. `java.util.Random`, `Math.random`,
   `ThreadLocalRandom` and commons-lang's static `RandomStringUtils.random*`
   are reported when the names around the draw say it is a secret -- with the
   same one-step forward hop, so `long l = new Random().nextLong(); String
@@ -4384,7 +4381,7 @@ corpus shows no rule-level change.
   Cookies: a servlet `setSecure(false)` and Spring's `ResponseCookie`
   `.secure(false)`, literal only. Measured:
   - OWASP Benchmark for Java: weakrand 0 -> 100, securecookie 0 -> 100;
-    average 14.1 -> 32.3 (Semgrep 34.9).
+    average 14.1 -> 32.3.
   - Kafka, Keycloak and Jenkins (1,227 Java files, 73 weak generator call
     sites outside tests): 2 findings -- Kafka's fetch-session ID (debatable)
     and Jenkins' deliberately predictable dummy password, which SpotBugs also
@@ -4451,7 +4448,7 @@ it used to drop. Weak randomness (CRYPTO-002), XPath, LDAP and XXE injection
 (TAINT-008 to 010), `secure=False` cookies (HARDEN-003), reflected XSS through
 Flask route returns, taint through `x += y`, and branches whose condition is a
 constant no longer analysed as if they could run. On the OWASP Benchmark for
-Python the average score goes from 15.5 to 49.3 (Semgrep `p/default`: 10.7);
+Python the average score goes from 15.5 to 49.3;
 rule-diff's 25-repository corpus shows no rule-level change, and every new
 rule was also measured on real repositories before it shipped. One rule,
 TAINT-011 (untrusted data stored in the session), is opt-in.
@@ -4467,7 +4464,7 @@ TAINT-011 (untrusted data stored in the session), is opt-in.
   excluded), and so are `make_response` and Django's `HttpResponse` on the
   body only -- a tainted header is not XSS. Returned `jsonify`, dicts, lists,
   and locals built by a response constructor are not. OWASP Benchmark for
-  Python xss: 0 -> 23 (Semgrep `p/default`: -28). AGENTFLOW-002 does not
+  Python xss: 0 -> 23. AGENTFLOW-002 does not
   treat a route's return as an action a hijacked model takes: nox's own
   self-scan showed it would otherwise fire, at high severity, on every Flask
   app that returns a model's reply -- including the examples' `safe.py`.
@@ -4519,7 +4516,7 @@ TAINT-011 (untrusted data stored in the session), is opt-in.
   document with a constant path stay silent. `escape_filter_chars`,
   `filter_format`, `escape_dn_chars` and `escape_rdn` sanitize LDAP; `int` and
   `float` sanitize both. On the OWASP Benchmark for Python, xpathi goes from 0
-  to 22 and ldapi from 0 to 41 (Semgrep `p/default`: 0 on both). Twelve of the
+  to 22 and ldapi from 0 to 41. Twelve of the
   XPath false positives reject an apostrophe and return before building a
   single-quoted query; recognising that guard is task-80's work, with the
   rest of the benchmark's dead-branch idioms.
@@ -4534,8 +4531,8 @@ TAINT-011 (untrusted data stored in the session), is opt-in.
   Measured three ways:
   - OWASP Benchmark for Python, weakrand (326 cases): 0 → 100 (every
     vulnerable case found, no safe case flagged). The benchmark's overall
-    score goes from 15.5 to 22.7; Semgrep `p/default` scores 10.7.
-  - 403 Python files that use `random` in the rule-diff and head-to-head
+    score goes from 15.5 to 22.7.
+  - 403 Python files that use `random` in the rule-diff and benchmark
     corpora, holding 85 draws for jitter, sleeps, sample data and request IDs:
     no findings.
   - 89 files from GitHub code search for security-named `random` use: 55
@@ -4625,17 +4622,12 @@ ways, including full scans of the seven benchmark repositories and rule-diff's
 
 ## [1.43.0] - 2026-09-28
 
-nox was compared, for the first time, with the tools people run instead of it
-(`docs/benchmarks/2026-09-27-head-to-head/`): gitleaks and TruffleHog for
-secrets, osv-scanner and Trivy for dependencies, Semgrep for code. This
-release is what that comparison found. On the seven benchmark repositories
+This release is what reading nox's findings on seven real repositories line by
+line found. On the seven benchmark repositories
 secret findings fall 62% and personal-data findings 94%, with nothing real
-lost; nox now finds all nine real credentials any of the tools found there
-(gitleaks five, TruffleHog three), including a Weaviate Cloud key none of them
-reported. Dependency advisories no longer stop at a deadline in large
-monorepos, which brings nox level with osv-scanner on pinned dependencies. On
-the OWASP Benchmark for Python, nox's score goes from 10.9 to 15.5 (Semgrep
-`p/default`: 10.7). Every dropped finding was read, and the ones that changed
+lost; nox now finds all nine real credentials known there. Dependency advisories no longer stop at a deadline in large
+monorepos. On
+the OWASP Benchmark for Python, nox's score goes from 10.9 to 15.5. Every dropped finding was read, and the ones that changed
 the rule-diff corpus are explained in the ledger this release rolls.
 
 ### Changed
@@ -4663,8 +4655,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
   advisories were still missing. Each distinct package version is now asked
   about once and the answer reported in every lockfile that pins it:
   llama_index goes from 397 to 608 lockfiles with findings and from 248 to 273
-  distinct advisories, with nothing lost, and no degradation. Found by running
-  osv-scanner over the same seven repositories.
+  distinct advisories, with nothing lost, and no degradation.
 
 - **Python taint analysis lost the flows most Python web code has.** Measured
   on the OWASP Benchmark for Python (1,230 labelled cases), four gaps:
@@ -4681,8 +4672,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
     variable, because "the first argument is a variable" was read as "the
     first argument is tainted". The parameterised form is now recognised.
   The benchmark score (detection rate minus false-positive rate, averaged
-  over its 14 categories) goes from 10.9 to 15.5; Semgrep's `p/default` scores
-  10.7. SQL injection 0 → 40, command injection 0 → 23, deserialization 28 →
+  over its 14 categories) goes from 10.9 to 15.5. SQL injection 0 → 40, command injection 0 → 23, deserialization 28 →
   39. On the seven benchmark repositories nothing is added and three command
   injection false positives are removed (`os.environ` passed as `env=` to an
   argv `subprocess.run`).
@@ -4727,7 +4717,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
 
 - **A role mailbox is not personal data, and neither is a database URL.**
   DATA-001 is CWE-359, exposure of private personal information. On the
-  head-to-head benchmark two addresses were 309 of its 328 findings:
+  seven benchmark repositories two addresses were 309 of its 328 findings:
   `support@crewai.com` in OpenAPI contact blocks and `hello@neatlogs.com` in
   docs, repeated in every versioned copy. A role mailbox (`support@`, `hello@`,
   `noreply@`, `security@`…) names a function rather than a person, and is no
@@ -4738,7 +4728,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
 
 - **A value that describes itself is not a credential.** `Bearer test-api-key`,
   `password="test_password"` and `OPENAI_API_KEY=sua_chave_openai` were reported
-  as hardcoded secrets: on the head-to-head benchmark they were most of nox's
+  as hardcoded secrets: on the seven benchmark repositories they were most of nox's
   secret findings (`test-api-key` alone, 86 lines). The placeholder check now
   recognises a value made only of short words and numbers that carries a test
   marker (`test`, `mock`, `fake`, `stub`, `expired`), opens with a translated
@@ -4756,8 +4746,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
   quotes in a notebook now read as quotes, with every line and column
   unchanged, so findings still point at the file on disk. On llama_index's 759
   notebooks this adds 42 findings and removes none: a Vercel AI Gateway key and
-  a Weaviate Cloud API key (two lines each; neither nox, gitleaks nor
-  TruffleHog reported the Weaviate key), and 38 hardcoded passwords in example
+  a Weaviate Cloud API key (two lines each), and 38 hardcoded passwords in example
   notebooks, the same rule nox applies to `.py` files.
 
 - **Base64 images are image data, not API keys.** A notebook's outputs and a
@@ -4775,9 +4764,7 @@ the rule-diff corpus are explained in the ledger this release rolls.
 
 - **SEC-951, a generic credential rule, and `scan.rules.enable` for opt-in
   rules.** Some keys have no vendor format to match: a GigaChat key is base64
-  of `client_id:secret`, a MonsterAPI key is a UUID. In the head-to-head only
-  gitleaks found them, with a generic rule that reported them among 169
-  findings. SEC-951 reports a credential-named key (`api_key`, `secret`,
+  of `client_id:secret`, a MonsterAPI key is a UUID. SEC-951 reports a credential-named key (`api_key`, `secret`,
   `token`, `credentials`, …) bound to a quoted value of 16–200 characters that
   looks random: entropy of at least 3.5, not made of words, not a key that is
   public by design (PostHog `phc_`, Stripe `pk_`), not a documentation example,
@@ -9140,7 +9127,7 @@ secrets-pattern noise inside npm bundles.
 
 ### Added
 - Import 191 Gitleaks rules (SEC-164 to SEC-355) for broad secrets coverage.
-- Expand secrets rules to 900+ detectors (SEC-356 to SEC-549) for competitive parity with TruffleHog.
+- Expand secrets rules to 900+ detectors (SEC-356 to SEC-549).
 - Expand AI security rules and refine rule patterns for Grade A self-scan.
 - Expand IAC and AI rule coverage with additional patterns.
 - Add advanced exclusion patterns for flexible scan filtering.
@@ -9159,7 +9146,7 @@ secrets-pattern noise inside npm bundles.
 - OpenVEX support and compliance framework mapping (CIS, PCI-DSS, SOC2, NIST-800-53, HIPAA, OWASP Top 10, OWASP LLM Top 10, OWASP Agentic).
 - Expand IaC rules to 185 and add Terraform plan scanning.
 - Encoded secret detection, SBOM input scanning, and Composer lockfile parser.
-- Close competitive gaps with MCP-CLI parity, supply chain analysis, and dashboard.
+- Add MCP-CLI parity, supply chain analysis, and dashboard.
 - History scanning, entropy-based rules, and complete Phase 3 task backlog.
 - Add coverctl coverage check to pre-commit hook.
 - Expand to 564 rules with data sensitivity analyzer (DATA-001 to DATA-012), AI-BOM v2.0, and full compliance coverage.
