@@ -21,7 +21,11 @@ func TestFixedServerLocalText(t *testing.T) {
 			[]string{
 				"url = 'https://a.example/v1?k=' + k\n    requests.get(url)",
 				"url = f'https://a.example?key={k}'\n    requests.get(url=url)",
+				"with open('a.txt') as notes:\n        notes.read()\n    url = 'https://a.example/' + k\n    requests.get(url)",
 			}, []string{
+				"url = 'https://a.example/' + k\n    with pick(k) as url:\n        requests.get(url)",
+				"url = 'https://a.example/' + k\n    with pick(k) as url:\n        pass\n    requests.get(url)",
+				"url = 'https://a.example/' + k\n    with pick(k) as (url, other):\n        pass\n    requests.get(url)",
 				"url = 'https://a.example/' + k\n    url = k\n    requests.get(url)",
 				"url = 'https://a.example/' + k\n    while True:\n        requests.get(url)\n        url = k",
 				"url = 'https://a.example/' + k\n    if k:\n        url += k\n    requests.get(url)",
@@ -123,6 +127,7 @@ func TestFixedServerInlineAddress(t *testing.T) {
 				"let url = new URL('https://a.example/' + k);\n  await fetch(url);",
 				"const URL = s => k;\n  await fetch(new URL('https://a.example/' + k));",
 				"globalThis.URL = Other;\n  await fetch(new URL('https://a.example/' + k));",
+				"with (req.body) {\n    await fetch(new URL('https://a.example/' + k));\n  }",
 				"await Promise.all([fetch(k), fetch(new URL('https://a.example/' + k))]);",
 			})
 	})

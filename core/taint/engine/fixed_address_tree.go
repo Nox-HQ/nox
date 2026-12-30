@@ -243,7 +243,8 @@ func (s *addressSyntax) checkAddressNames() {
 	}
 	for i, n := range s.tree.Nodes {
 		switch {
-		case n.Kind == "with_statement", n.Kind == "exec_statement", strings.HasPrefix(n.Kind, "preproc_"):
+		case n.Kind == "with_statement" && s.tree.Language != "python", // JavaScript's changes what a name means
+			n.Kind == "exec_statement", strings.HasPrefix(n.Kind, "preproc_"):
 			s.reflective, s.ownURL = true, true
 		case n.Kind == "superclass", n.Kind == "super_interfaces", n.Kind == "extends_interfaces":
 			s.ownJavaURI = true // an inherited field can stand in for the type
