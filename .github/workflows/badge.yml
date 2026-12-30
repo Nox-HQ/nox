@@ -29,12 +29,8 @@ on:
   release:
     types: [published]      # primary trigger — every published release
   schedule:
-    - cron: "17 6 * * 1"    # weekly safety net (Mon). Release+CI events keep badges fresh.
+    - cron: "17 6 * * 1"    # weekly safety net (Mon)
   workflow_dispatch: # nox:ignore IAC-155 -- badge refresh is run on demand after a release; it opens a PR, which is where review happens
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
 
 permissions:
   contents: write # nox:ignore IAC-314 -- opens the badge-refresh PR
@@ -46,7 +42,6 @@ concurrency:
 
 jobs:
   refresh:
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
