@@ -19,7 +19,10 @@ type mentionKind int
 const (
 	mentionUnclear   mentionKind = iota // also in a cleaning call, whose result may be undone
 	mentionRaw                          // part of the text, as it is
-	mentionNumber                       // made a number
+	mentionSafe                         // made a number
+	mentionQuoted                       // in a shell quote that still clears
+	mentionDamaged                      // in a shell quote whose result may be undone
+	mentionOpaque                       // in another call whose effect is unknown
 	mentionCondition                    // only asked about: p ? a : b
 )
 
@@ -76,28 +79,25 @@ func (e *StructuralEngine) clearedInCall(lang string, sink *taint.Sink, info tai
 }
 
 // clearedWhereItStands reports whether v can't harm in the given arguments: cleaned, or
-// made a number, at every mention. cleaned says that a cleaning call is given v.
+// made safe at every mention. cleaned says that a cleaning call is given v.
 func (e *StructuralEngine) clearedWhereItStands(lang string, args []string, v string, class taint.VulnClass, cleaned bool) bool {
-	number, others := false, false
+	var seen [mentionCondition + 1]bool
 	for _, code := range args {
 		for _, kind := range e.mentions(lang, code, v, class) {
-			switch kind {
-			case mentionRaw:
-				return false
-			case mentionNumber:
-				number = true
-			case mentionUnclear:
-				others = true
-			}
+			seen[kind] = true
+		}
+		if seen[mentionRaw] {
+			return false
 		}
 	}
-	return cleaned || number && !others
+	return cleaned || !seen[mentionUnclear] && !seen[mentionDamaged] &&
+		(seen[mentionQuoted] || seen[mentionSafe] && !seen[mentionOpaque])
 }
 
 // bracket is an open one: what being inside it, and all those around it, means.
 type bracket struct {
-	number bool // it makes a number of what it holds
-	text   bool // it leaves a text what it is
+	kind mentionKind // what the bracket does with the value
+	text bool        // it leaves a text what it is
 }
 
 // fixedHostRe: the text of an address up to its path, "https://api.example.com/v1?key=".
@@ -120,11 +120,15 @@ func (e *StructuralEngine) anyRaw(lang string, st *taint.Statement, tainted map[
 func (e *StructuralEngine) mentions(lang, code, v string, class taint.VulnClass) []mentionKind {
 	var out []mentionKind
 	ends := bracketEnds(code)
+	var arg quoteArgument
+	if class == taint.VulnCommandInjection {
+		arg = commandArgument(lang, code)
+	}
 	open := []bracket{{text: true}}
 	for i := 0; i < len(code); i++ {
 		switch c := code[i]; {
 		case strings.IndexByte("([{", c) >= 0:
-			open = append(open, e.bracket(lang, code, i, ends[i], open[len(open)-1], class))
+			open = append(open, e.bracket(lang, code, i, ends[i], open[len(open)-1], class, arg))
 		case strings.IndexByte(")]}", c) >= 0:
 			if len(open) > 1 {
 				open = open[:len(open)-1]
@@ -161,18 +165,34 @@ func bracketEnds(code string) map[int]int {
 }
 
 // bracket judges the bracket at at, whose end is known, inside around.
-func (e *StructuralEngine) bracket(lang, code string, at, end int, around bracket, class taint.VulnClass) bracket {
+func (e *StructuralEngine) bracket(lang, code string, at, end int, around bracket, class taint.VulnClass, arg quoteArgument) bracket {
 	if code[at] == '{' {
 		return around // a part of a text, or a literal
 	}
 	_, number, text := e.members(lang, code, end, class)
 	if number {
-		return bracket{number: true}
+		return bracket{kind: mentionSafe}
 	}
-	if callee, before := calleeBefore(code[:at]); callee != "" {
-		text = text && joinsText(before, callee)
+	callee, before := calleeBefore(code[:at])
+	joins := joinsText(before, callee)
+	if callee != "" {
+		text = text && joins
 	}
-	return bracket{number: around.number, text: text && around.text}
+	around.text = around.text && text
+	if code[at] == '(' && callee != "" && arg.besideView != nil &&
+		(around.kind == mentionUnclear || around.kind == mentionOpaque) {
+		call := callChain{callee: callee, start: len(before), end: end}
+		switch {
+		case calledIn(lang, code, call) == callee && e.argumentQuote(lang, callee):
+			around.kind = mentionDamaged
+			if slices.Contains(e.argumentSanitizers(lang, call, arg), class) {
+				around.kind = mentionQuoted
+			}
+		case !joins:
+			around.kind = mentionOpaque
+		}
+	}
+	return around
 }
 
 // isMember reports whether the name after before belongs to another value: o.p, $o->p.
@@ -188,12 +208,17 @@ func (e *StructuralEngine) mention(lang, code string, start, end int, in bracket
 	}
 	end, number, text := e.members(lang, code, end, class)
 	switch {
-	case number || in.number:
-		return mentionNumber
+	case number:
+		return mentionSafe
+	case in.kind != mentionUnclear:
+		return in.kind
 	case text && in.text && joinedBefore.MatchString(before) && joinedAfter.MatchString(code[end:]):
 		return mentionRaw
+	case !text && class == taint.VulnCommandInjection && shellQuoters[lang] != "":
+		return mentionOpaque
+	default:
+		return mentionUnclear
 	}
-	return mentionUnclear
 }
 
 // members reads the methods and fields called on what ends at end. number: one of them

@@ -143,7 +143,7 @@ func both(a, b []lineSpan) []lineSpan {
 
 // everyMentionCleaned reports whether v stands in code only inside calls that clear class:
 // shlex.quote(s), but not shlex.quote(s) + s.
-func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint.VulnClass) bool {
+func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint.VulnClass, arg quoteArgument) bool {
 	if !containsWord(code, v) {
 		return false
 	}
@@ -160,7 +160,8 @@ func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint
 			continue
 		}
 		mentioned = true
-		if !slices.Contains(e.sanitizerClasses(lang, c.callee), class) && !e.everyMentionCleaned(lang, c.codeArgs, v, class) {
+		if !slices.Contains(e.argumentSanitizers(lang, c, arg), class) &&
+			!e.everyMentionCleaned(lang, c.codeArgs, v, class, arg.inside(c)) {
 			return false
 		}
 	}
@@ -236,7 +237,7 @@ func (e *StructuralEngine) helperBindingCleared(lang, expr string, line int, fro
 	seen := false
 	for i, arg := range splitTopLevelArgs(calls[0].codeArgs) {
 		source := false
-		e.walkInlineSources(lang, arg, func(s taint.Source, _ map[taint.VulnClass]bool) {
+		e.walkInlineSources(lang, arg, quoteArgument{}, func(s taint.Source, _ map[taint.VulnClass]bool) {
 			source, seen = true, seen || s.Call == from.Call
 		})
 		var held []taintInfo

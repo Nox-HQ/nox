@@ -430,7 +430,7 @@ type callChain struct {
 	// alone says that what the call gives goes nowhere else in its statement, see standsAlone.
 	alone bool
 	// start and end are where the call stands, from topLevelCalls.
-	start, end int
+	start, end, argsStart int
 }
 
 // standsAlone reports a call that is an argument, an entry, a value that is set or returned, or

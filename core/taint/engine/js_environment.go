@@ -62,7 +62,7 @@ func (e *StructuralEngine) ownEnvironment(unit *taint.Unit, sink *taint.Sink, in
 			return false
 		}
 		if inline {
-			e.walkInlineSources(unit.Language, rest, func(taint.Source, map[taint.VulnClass]bool) { ok = false })
+			e.walkInlineSources(unit.Language, rest, quoteArgument{}, func(taint.Source, map[taint.VulnClass]bool) { ok = false })
 		}
 		if !ok {
 			return false

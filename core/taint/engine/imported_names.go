@@ -15,8 +15,7 @@ import (
 //	import sys as s
 //	os.system(s.argv[1])
 //
-// This is for sources only. A cleaning function under a new name stays unknown in an argument:
-// what is done with what it gives, undo(q(v))[1:], would have to be known as well.
+// This table recognizes sources. The stricter proof for shell quoting is in argument_quote.go.
 //
 // A statement's own calls are resolved when it is read (applyImportAliases). What stands in
 // an argument is read again from its text, so the engine needs the names there.
