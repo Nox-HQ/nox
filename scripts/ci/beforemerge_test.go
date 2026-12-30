@@ -1,0 +1,273 @@
+package ci_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// standIns are the checks before-merge.sh calls. Each writes its call to
+// $CALLS and fails when the file $BROKEN names it.
+var standIns = []string{
+	"lint.sh", "build-and-scan.sh", "precision-gates.sh", "changelog.sh", "pr-gate.sh",
+	"vscode.sh", "windows-build.sh", "metamorphic.sh", "rule-diff.sh", "treesitter.sh",
+	"macos-hardened-runtime.sh", "test-mac.sh", "test-linux.sh",
+}
+
+const standIn = `#!/usr/bin/env bash
+call="$(basename "$0") $*"
+call="${call% }"
+echo "$call" >>"$CALLS"
+if [ -f "$BROKEN" ] && grep -qxF "$call" "$BROKEN"; then exit 1; fi
+if [ -f "$DIRTIES" ] && grep -qxF "$call" "$DIRTIES"; then echo changed >>keep; fi
+`
+
+type mergeRepo struct {
+	repo
+	results, calls, broken, dirties string
+}
+
+// newMergeRepo is a repository with the real before-merge.sh and stand-ins for
+// everything it runs, on a branch one commit ahead of its base.
+func newMergeRepo(t *testing.T) mergeRepo {
+	t.Helper()
+	r := newRepo(t)
+	outside := t.TempDir()
+	m := mergeRepo{
+		repo:    r,
+		results: filepath.Join(outside, "results.tsv"),
+		calls:   filepath.Join(outside, "calls"),
+		broken:  filepath.Join(outside, "broken"),
+		dirties: filepath.Join(outside, "dirties"),
+	}
+	for _, f := range []string{"before-merge.sh", "lib.sh", "versions.env", "triggered.sh", "windows-relevant.sh"} {
+		m.copy(f, "scripts/ci/"+f)
+	}
+	for _, s := range standIns {
+		m.executable("scripts/ci/"+s, standIn)
+	}
+	// Each path-filtered workflow watches a directory named after it.
+	for _, w := range []string{"rule-diff", "treesitter", "macos-hardened-runtime"} {
+		m.write(".github/workflows/"+w+".yml", "on:\n  pull_request:\n    paths:\n      - '"+w+"/**'\njobs: {}\n")
+	}
+	m.write("keep", "k\n")
+	m.commit()
+	m.git("branch", "base")
+	m.write("README.md", "change\n")
+	m.commit()
+	return m
+}
+
+func (m mergeRepo) copy(from, to string) {
+	m.t.Helper()
+	data, err := os.ReadFile(from)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.executable(to, string(data))
+}
+
+func (m mergeRepo) executable(path, content string) {
+	m.t.Helper()
+	m.write(path, content)
+	if err := os.Chmod(filepath.Join(m.dir, path), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m mergeRepo) head() string {
+	m.t.Helper()
+	cmd := exec.Command("git", "rev-parse", "HEAD")
+	cmd.Dir = m.dir
+	out, err := cmd.Output()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// run calls before-merge.sh and returns its exit status, its output and the
+// checks it started.
+func (m mergeRepo) run(args ...string) (code int, output string, calls []string) {
+	m.t.Helper()
+	if err := os.WriteFile(m.calls, nil, 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(m.dir, "scripts", "ci", "before-merge.sh"), args...)
+	cmd.Dir = m.dir
+	cmd.Env = append(os.Environ(),
+		"NOX_MERGE_RESULTS="+m.results, "NOX_MERGE_BASE=base",
+		"CALLS="+m.calls, "BROKEN="+m.broken, "DIRTIES="+m.dirties)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			m.t.Fatal(err)
+		}
+		code = exit.ExitCode()
+	}
+	data, err := os.ReadFile(m.calls)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	if s := strings.TrimSpace(string(data)); s != "" {
+		calls = strings.Split(s, "\n")
+	}
+	return code, string(out), calls
+}
+
+func (m mergeRepo) set(file, line string) {
+	m.t.Helper()
+	if err := os.WriteFile(file, []byte(line+"\n"), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (m mergeRepo) lines() []string {
+	data, _ := os.ReadFile(m.results)
+	if len(data) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestBeforeMergeRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(*mergeRepo) []string
+	}{
+		{"no commit", func(*mergeRepo) []string { return nil }},
+		{"a name instead of a hash", func(*mergeRepo) []string { return []string{"HEAD"} }},
+		{"a commit git does not know", func(*mergeRepo) []string { return []string{"0123456789012345678901234567890123456789"} }},
+		{"another commit than the one checked out", func(m *mergeRepo) []string {
+			old := m.head()
+			m.write("more", "x")
+			m.commit()
+			return []string{old}
+		}},
+		{"a changed file", func(m *mergeRepo) []string {
+			m.write("keep", "changed\n")
+			return []string{m.head()}
+		}},
+		{"an untracked file", func(m *mergeRepo) []string {
+			m.write("new", "x")
+			return []string{m.head()}
+		}},
+		{"a branch behind its base", func(m *mergeRepo) []string {
+			head := m.head()
+			m.git("checkout", "-q", "base")
+			m.write("onbase", "x")
+			m.commit()
+			m.git("checkout", "-q", "main")
+			return []string{head}
+		}},
+		{"results inside the tree", func(m *mergeRepo) []string {
+			m.results = filepath.Join(m.dir, "results.tsv")
+			return []string{m.head()}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMergeRepo(t)
+			args := tc.args(&m)
+			code, out, calls := m.run(args...)
+			if code != 2 || len(calls) != 0 || len(m.lines()) != 0 {
+				t.Errorf("exit %d, ran %q, wrote %q\n%s", code, calls, m.lines(), out)
+			}
+		})
+	}
+}
+
+func TestBeforeMergeRunsEverythingAndResumes(t *testing.T) {
+	m := newMergeRepo(t)
+	head := m.head()
+
+	m.set(m.broken, "metamorphic.sh")
+	code, out, first := m.run(head)
+	if code != 1 || first[len(first)-1] != "metamorphic.sh" {
+		t.Fatalf("exit %d, ran %q; it has to stop at the failing check\n%s", code, first, out)
+	}
+	lines := m.lines()
+	last := strings.Split(lines[len(lines)-1], "\t")
+	if len(last) != 6 || last[0] != head || last[2] != "metamorphic" || last[3] != "fail" {
+		t.Errorf("result line %q", last)
+	}
+
+	if err := os.Remove(m.broken); err != nil {
+		t.Fatal(err)
+	}
+	code, out, second := m.run(head)
+	if code != 0 || second[0] != "metamorphic.sh" {
+		t.Fatalf("exit %d, ran %q; it has to go on at the failed check\n%s", code, second, out)
+	}
+	if !slices.Contains(second, "test-linux.sh --race") || !slices.Contains(second, "test-mac.sh --race") {
+		t.Errorf("the strict test runs are missing: %q", second)
+	}
+	// Nothing watched changed, so the path-filtered checks did not start.
+	if slices.Contains(second, "treesitter.sh") {
+		t.Errorf("treesitter ran: %q", second)
+	}
+	if !strings.Contains(out, "Windows: can wait until after the merge") {
+		t.Errorf("no word on Windows:\n%s", out)
+	}
+
+	code, out, third := m.run(head)
+	if code != 0 || len(third) != 0 {
+		t.Errorf("exit %d, ran %q again\n%s", code, third, out)
+	}
+}
+
+func TestBeforeMergeDoesNotCountAnotherCommit(t *testing.T) {
+	m := newMergeRepo(t)
+	_, _, first := m.run(m.head())
+	m.write("core/x.yaml", "a\n")
+	m.write("treesitter/x", "a\n")
+	m.commit()
+	code, out, second := m.run(m.head())
+	if code != 0 || len(second) != len(first)+1 {
+		t.Fatalf("exit %d, ran %d checks, first time %d\n%s", code, len(second), len(first), out)
+	}
+	if !slices.Contains(second, "treesitter.sh") {
+		t.Errorf("treesitter did not run for a path it watches: %q", second)
+	}
+	if !strings.Contains(out, "Windows: wait for the Windows test on GitHub") {
+		t.Errorf("no word on Windows:\n%s", out)
+	}
+}
+
+// A check that changes the tree has not checked the commit.
+func TestBeforeMergeStopsWhenTheTreeChanges(t *testing.T) {
+	m := newMergeRepo(t)
+	m.set(m.dirties, "lint.sh")
+	code, out, calls := m.run(m.head())
+	if code != 1 || len(calls) != 1 {
+		t.Fatalf("exit %d, ran %q\n%s", code, calls, out)
+	}
+	for _, l := range m.lines() {
+		if strings.Contains(l, "\tpass\t") {
+			t.Errorf("counted as passed: %q", l)
+		}
+	}
+}
+
+// Every script the workflows call is part of the run before a merge.
+func TestBeforeMergeCoversTheTable(t *testing.T) {
+	data, err := os.ReadFile("before-merge.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// test.sh runs inside test-mac.sh and test-linux.sh, those two check for
+	// pnpm themselves, and GitHub treats the coverage steps as advisory.
+	left := []string{"test.sh", "install-pnpm.sh", "coverage.sh"}
+	for _, jobs := range readTable(t).Workflows {
+		for _, e := range jobs {
+			for _, s := range append(slices.Clone(e.Runs), e.Local...) {
+				if !slices.Contains(left, s) && !strings.Contains(string(data), "scripts/ci/"+s) {
+					t.Errorf("before-merge.sh does not run %s", s)
+				}
+			}
+		}
+	}
+}
