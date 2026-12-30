@@ -148,7 +148,7 @@ func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint
 		return false
 	}
 	calls, rest := topLevelCallsRest(code)
-	if containsWord(rest, v) {
+	if mentionedBeside(lang, rest, v) {
 		return false
 	}
 	mentioned := false // x.v.lower() does not
@@ -165,6 +165,47 @@ func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint
 		}
 	}
 	return mentioned
+}
+
+// mentionedBeside reports whether v stands in code other than as the name of an argument or the
+// key of an object, which only looks like the variable: run(v=quote(v)), { v: quote(v) }.
+func mentionedBeside(lang, code, v string) bool {
+	for at := 0; ; {
+		i := strings.Index(code[at:], v)
+		if i < 0 {
+			return false
+		}
+		i += at
+		at = i + len(v)
+		if i > 0 && isIdentPart(code[i-1]) || at < len(code) && isIdentPart(code[at]) {
+			continue
+		}
+		if !namesValue(lang, strings.TrimRight(code[:i], " \t\r\n"), strings.TrimLeft(code[at:], " \t\r\n")) {
+			return true
+		}
+	}
+}
+
+// namesValue reports whether a name between before and after names the value behind it.
+func namesValue(lang, before, after string) bool {
+	opens := byte('(')
+	if before != "" {
+		opens = before[len(before)-1]
+	}
+	switch {
+	case strings.HasPrefix(after, "=>"):
+		return lang == "ruby" && opens == ':'
+	case strings.HasPrefix(after, "="):
+		value := strings.TrimLeft(after[1:], " \t\r\n")
+		return !strings.HasPrefix(after, "==") && (lang != "python" || value == "" || strings.IndexByte("}!:", value[0]) < 0) && // f"{v=}"
+			(opens == '(' || opens == ',' || opens == '{')
+	case strings.HasPrefix(after, ":"):
+		if lang == "python" || lang == "dart" || lang == "go" {
+			return false // { v: a } has, or in Go may have, the variable's value as its key, and f"{v:>9}" a width
+		}
+		return opens == '(' || opens == ',' || opens == '{' && lang != "csharp"
+	}
+	return false
 }
 
 // helperBindingCleared returns the classes that a function of the file clears of every

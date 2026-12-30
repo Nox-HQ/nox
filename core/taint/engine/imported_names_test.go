@@ -68,6 +68,9 @@ func TestImportedNamesInArguments(t *testing.T) {
 		{"cleaned by its ordinary name", "a.py", "import sys as s, shlex\n" + py + "os.system(shlex.quote(s.argv[1]))\n", "", false},
 		{"both mentions cleaned", "a.py", "import sys\n" + py + "import shlex\ndef run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(shlex.quote(v) + ' ' + shlex.quote(v))\n", "", false},
 		{"cleaned inside another call", "a.py", "import sys\n" + py + "import shlex\ndef run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(str(shlex.quote(v)))\n", "", false},
+		{"cleaned in a dict with its name", "a.py", "import sys, shlex\n" + py + "def run(c=None, v=None):\n    os.system(c)\nv = sys.argv[1]\nrun(dict(v=shlex.quote(v)))\n", "", false},
+		{"and beside it raw", "a.py", "import sys, shlex\n" + py + "def run(c=None, v=None):\n    os.system(c)\nv = sys.argv[1]\nrun(dict(v=shlex.quote(v), a=v))\n", "", true},
+		{"compared first", "a.py", "import sys, shlex\n" + py + "def run(c=None, v=None):\n    os.system(c)\nv = sys.argv[1]\nrun(shlex.quote(v) if v == 'x' else v)\n", "", true},
 		{"set again", "a.py", "import sys as s\n" + py + "s = load()\nos.system(s.argv[1])\n", "s = load()\n", false},
 		{"set in the function", "a.py", "import sys as s\n" + py + "def f():\n    s = load()\n    os.system(s.argv[1])\n", "    s = load()\n", false},
 		{"a parameter", "a.py", "import sys as s\n" + py + "def f(s):\n    os.system(s.argv[1])\n", "", false},
@@ -152,6 +155,60 @@ func TestNoMentionIsNotClean(t *testing.T) {
 	} {
 		if got := e.everyMentionCleaned("python", code, "v", taint.VulnCommandInjection); got != want {
 			t.Errorf("%s: clean %v, want %v", code, got, want)
+		}
+	}
+}
+
+// The name of an argument and the key of an object are no mention of a variable of that name.
+func TestANameBeforeItsValueIsNoMention(t *testing.T) {
+	e := NewStructuralEngine(nil)
+	for _, c := range []struct {
+		lang, code string
+		class      taint.VulnClass
+		clean      bool
+	}{
+		{"python", "dict(v=shlex.quote(v))", taint.VulnCommandInjection, true},
+		{"python", "dict(a=1, v = shlex.quote(v))", taint.VulnCommandInjection, true},
+		{"python", "v=shlex.quote(v)", taint.VulnCommandInjection, true},
+		{"ruby", "v: Shellwords.escape(v)", taint.VulnCommandInjection, true},
+		{"ruby", "{ v: Shellwords.escape(v) }", taint.VulnCommandInjection, true},
+		{"ruby", "{ a: 1, v: Shellwords.escape(v) }", taint.VulnCommandInjection, true},
+		{"ruby", "{ :v => Shellwords.escape(v) }", taint.VulnCommandInjection, true},
+		{"javascript", "{ v: DOMPurify.sanitize(v) }", taint.VulnXSS, true},
+		{"javascript", "{ a: 1,\n  v : DOMPurify.sanitize(v) }", taint.VulnXSS, true},
+		{"csharp", "new { v = HttpUtility.HtmlEncode(v) }", taint.VulnXSS, true},
+		{"csharp", "v: HttpUtility.HtmlEncode(v)", taint.VulnXSS, true},
+		{"go", "options{v: html.EscapeString(v)}", taint.VulnXSS, false}, // it may be a map
+
+		{"python", "dict(v=v, a=shlex.quote(v))", taint.VulnCommandInjection, false},
+		{"python", "dict(a=v, b=shlex.quote(v))", taint.VulnCommandInjection, false},
+		{"python", "shlex.quote(v) if v == a else b", taint.VulnCommandInjection, false},
+		{"python", "f(shlex.quote(v), vv, a_v)", taint.VulnCommandInjection, true},
+		{"python", "f(shlex.quote(v), v == a)", taint.VulnCommandInjection, false},
+		{"python", "{ v: shlex.quote(v) }", taint.VulnCommandInjection, false},       // the value is the key
+		{"python", "f' {shlex.quote(v)} {v:>9}'", taint.VulnCommandInjection, false}, // a width
+		{"python", "f' {shlex.quote(v)} {v=}'", taint.VulnCommandInjection, false},   // with its name
+		{"python", "f' {shlex.quote(v)} {a, v=}'", taint.VulnCommandInjection, false},
+		{"python", "a[v:] + shlex.quote(v)", taint.VulnCommandInjection, false},
+		{"javascript", "{ v, a: DOMPurify.sanitize(v) }", taint.VulnXSS, false},
+		{"javascript", "x ? v : DOMPurify.sanitize(v)", taint.VulnXSS, false},
+		{"javascript", "f(x ? v : a, DOMPurify.sanitize(v))", taint.VulnXSS, false},
+		{"javascript", "{ v: v, a: DOMPurify.sanitize(v) }", taint.VulnXSS, false},
+		{"ruby", "x ? v : Shellwords.escape(v)", taint.VulnCommandInjection, false},
+		{"ruby", "{ v => Shellwords.escape(v) }", taint.VulnCommandInjection, false},
+		{"go", "map[string]string{v: html.EscapeString(v)}", taint.VulnXSS, false}, // a map has its value as the key
+		{"go", "[]map[string]string{{v: html.EscapeString(v)}}", taint.VulnXSS, false},
+		{"dart", "{v: htmlEscape.convert(v)}", taint.VulnXSS, false},
+		{"csharp", "$\" {HttpUtility.HtmlEncode(v)} {v:x}\"", taint.VulnXSS, false},
+	} {
+		if got := e.everyMentionCleaned(c.lang, c.code, "v", c.class); got != c.clean {
+			t.Errorf("%s: %s: clean %v, want %v", c.lang, c.code, got, c.clean)
+		}
+	}
+	// In the arguments of a call, a key in Go counts for nothing.
+	for code, clean := range map[string]bool{"options{a: 1, v: html.EscapeString(v)}": true, "options{v: html.EscapeString(v), a: v}": false} {
+		if got := e.slotSanitizes("go", code, "v", taint.VulnXSS); got != clean {
+			t.Errorf("%s in an argument: clean %v, want %v", code, got, clean)
 		}
 	}
 }

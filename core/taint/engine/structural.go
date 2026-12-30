@@ -1012,6 +1012,8 @@ type argSinkAt struct {
 	line       int
 }
 
+var goKey = regexp.MustCompile(`([{,]\s*)[A-Za-z_]\w*\s*:`)
+
 // slotSanitizes reports whether, in one argument's code, the variable v is
 // passed, wherever it stands, through a sanitizer for class -- `helper(Util.escape(v))`. A direct
 // sink already honours a wrapping sanitizer; a local helper did not, so a
@@ -1019,6 +1021,9 @@ type argSinkAt struct {
 // sink. Found on Jenkins' FormFieldValidator: error(msg) escapes before it
 // writes.
 func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnClass) bool {
+	if lang == "go" {
+		code = goKey.ReplaceAllString(code, "$1") // of a struct or a map, as far as this can tell
+	}
 	return v != "" && e.everyMentionCleaned(lang, code, v, class)
 }
 
