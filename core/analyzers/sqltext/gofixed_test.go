@@ -41,6 +41,8 @@ func TestAGoQueryThatChangesLater(t *testing.T) {
 		{"given back by a function called Query", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\treturn db.QueryContext(ctx, Query(q, name))\n"},
 		{"and by a method", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\treturn db.QueryContext(ctx, s.Query(q, name)+` LIMIT 1`)\n"},
 		{"by a function that is no method", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\trows, err := Query(ctx, q, name)\n\treturn rows, err\n"},
+		{"another query filled by Sprintf, on the same line", "\tdb.Exec(fmt.Sprintf(`DELETE FROM orders WHERE a = '%s'`, name)); return db.QueryContext(ctx, `SELECT name FROM orders WHERE shop = ?` + more)\n"},
+		{"another query with a value, on the same line", "\tdb.Exec(`DELETE FROM orders WHERE a = `+name); return db.QueryContext(ctx, `SELECT name FROM orders WHERE shop = ?` + more)\n"},
 		{"by a method, in a variable", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\tr, err := s.Query(q, name)\n\tlog.Print(err)\n\treturn db.QueryContext(ctx, r+` LIMIT 1`)\n"},
 		{"and declared so", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\tvar r, err = s.Query(q, name)\n\tlog.Print(err)\n\treturn db.QueryContext(ctx, r)\n"},
 		{"and in brackets", "\tvar q = `SELECT id FROM orders WHERE shop = ?` + more\n\tr, err := (s.Query(q, name))\n\tlog.Print(err)\n\treturn db.QueryContext(ctx, r)\n"},

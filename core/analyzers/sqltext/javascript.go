@@ -14,16 +14,17 @@ import (
 // from the code: a choice between texts, `${unique ? 'UNIQUE ' : ”}`, a const that is one, or a
 // small function that returns nothing else (#1633).
 type jsTexts struct {
-	src    string
-	nodes  []treesitter.Node
-	kids   [][]int32          // named ones without the comments
-	names  map[string][]int32 // the identifiers, in order
-	texts  []int32            // what is put together, the outermost of each, in order
-	ends   []uint32           // how far those up to each reach
-	known  map[jsName]bool
-	given  map[string]bool           // the names that a query gets
-	gives  map[int32]bool            // see givesText
-	blocks map[string]map[int32]bool // that declare a const of a name
+	src     string
+	nodes   []treesitter.Node
+	kids    [][]int32          // named ones without the comments
+	names   map[string][]int32 // the identifiers, in order
+	texts   []int32            // what is put together, the outermost of each, in order
+	ends    []uint32           // how far those up to each reach
+	queries []int32            // the calls that run a query, in order
+	known   map[jsName]bool
+	given   map[string]bool           // the names that a query gets
+	gives   map[int32]bool            // see givesText
+	blocks  map[string]map[int32]bool // that declare a const of a name
 }
 
 // jsName is a name, and whether it is asked for as a function.
@@ -47,7 +48,7 @@ func newJSTexts(path, src string) *jsTexts {
 		}
 		p.kids[n.Parent] = append(p.kids[n.Parent], int32(i))
 		switch n.Kind {
-		case "identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern":
+		case "identifier", "this", "shorthand_property_identifier", "shorthand_property_identifier_pattern":
 			name := p.text(int32(i))
 			if strings.Contains(name, `\`) {
 				return nil
@@ -64,6 +65,9 @@ func newJSTexts(path, src string) *jsTexts {
 			continue
 		}
 		inText[i] = inText[n.Parent]
+		if n.Kind == "call_expression" && p.isQuery(int32(i)) {
+			p.queries = append(p.queries, int32(i))
+		}
 		if !inText[i] && (n.Kind == "template_string" || n.Kind == "binary_expression" && p.joins(int32(i))) {
 			end := n.End
 			if k := len(p.ends); k > 0 {
@@ -96,7 +100,8 @@ func (p *jsTexts) only(names []string, from, to int) bool {
 	if first > 0 && int(p.ends[first-1]) > from {
 		return false // a text that begins before
 	}
-	var in []string
+	start := from
+	var in []int32
 	for _, i := range p.texts[first:] {
 		if int(p.nodes[i].Start) >= to {
 			break
@@ -104,18 +109,69 @@ func (p *jsTexts) only(names []string, from, to int) bool {
 		if !p.fixedText(i) || !p.queried(i) {
 			return false
 		}
-		in = append(in, p.text(i))
-		if start := int(p.nodes[i].Start); from < start && strings.Contains(p.src[from:start], "${") {
-			return false // in a string that something else fills
+		in = append(in, i)
+		if begins := int(p.nodes[i].Start); from < begins && holdsQuery(p.src[from:begins]) {
+			return false
 		}
 		from = max(from, int(p.nodes[i].End))
 	}
-	if from < to && strings.Contains(p.src[from:to], "${") {
+	if from < to && holdsQuery(p.src[from:to]) {
 		return false
 	}
+	first = sort.Search(len(p.queries), func(k int) bool { return int(p.nodes[p.queries[k]].Start) >= start })
+	for _, call := range p.queries[first:] {
+		if int(p.nodes[call].Start) >= to {
+			break
+		}
+		// Another query on the line, of which nobody knows the text, may be what was found.
+		if args := p.field(call, "arguments"); args < 0 || len(p.kids[args]) > 0 && !p.fixedText(p.kids[args][0]) {
+			return false
+		}
+	}
 	return !slices.ContainsFunc(dedupe(names), func(name string) bool {
-		return !slices.ContainsFunc(in, func(text string) bool { return strings.Contains(text, name) })
+		return !p.standsOnlyIn(in, name, start, to)
 	})
+}
+
+// asked reports a name that is a parameter there or decides whether something happens.
+func (p *jsTexts) asked(i int32) bool {
+	switch at := p.nodes[i].Parent; p.nodes[at].Kind {
+	case "formal_parameters", "required_parameter", "optional_parameter":
+		return true
+	case "ternary_expression":
+		return p.nodes[i].Field == "condition"
+	case "binary_expression":
+		right := p.field(at, "right")
+		return p.nodes[i].Field == "left" && right >= 0 && strings.TrimSpace(p.src[p.nodes[i].End:p.nodes[right].Start]) == "&&"
+	}
+	return false
+}
+
+// standsOnlyIn reports whether a value that was found stands in one of the texts, as a name and
+// not only by its letters, which may be a column. Elsewhere it may only be asked about.
+func (p *jsTexts) standsOnlyIn(texts []int32, name string, from, to int) bool {
+	root := name
+	if k := strings.IndexAny(name, ".["); k >= 0 {
+		root = name[:k]
+	}
+	found := false
+	at := p.names[root]
+	first := sort.Search(len(at), func(k int) bool { return int(p.nodes[at[k]].Start) >= from })
+	for _, i := range at[first:] {
+		if int(p.nodes[i].Start) >= to {
+			break
+		}
+		if !strings.HasPrefix(p.src[p.nodes[i].Start:], name) {
+			continue // another field of it
+		}
+		t := sort.Search(len(texts), func(k int) bool { return p.nodes[texts[k]].End > p.nodes[i].Start })
+		if t < len(texts) && p.nodes[texts[t]].Start <= p.nodes[i].Start {
+			found = true
+		} else if !p.asked(i) {
+			return false
+		}
+	}
+	return found
 }
 
 // fixedText reports an expression that is text from the code.
@@ -139,21 +195,19 @@ func (p *jsTexts) fixedText(i int32) bool {
 	return false
 }
 
+// holdsQuery reports code that is no judged text and has the text of a query in it, or a value in a
+// string that something else fills: what was found may be that one.
+func holdsQuery(code string) bool { return strings.Contains(code, "${") || sqlText.MatchString(code) }
+
 // holdsText reports an expression with a text that is put together: it may be another query, which
 // nobody judges if this one is fixed.
 func (p *jsTexts) holdsText(i int32) bool {
-	for k := i; k >= 0 && int(k) < len(p.nodes) && p.nodes[k].Start < p.nodes[i].End; k++ {
-		switch p.nodes[k].Kind {
-		case "template_substitution":
+	if i < 0 || holdsQuery(p.text(i)) {
+		return i >= 0
+	}
+	for k := i; int(k) < len(p.nodes) && p.nodes[k].Start < p.nodes[i].End; k++ {
+		if p.nodes[k].Kind == "binary_expression" && p.joins(k) {
 			return true
-		case "string":
-			if strings.Contains(p.text(k), "${") {
-				return true
-			}
-		case "binary_expression":
-			if p.joins(k) {
-				return true
-			}
 		}
 	}
 	return false

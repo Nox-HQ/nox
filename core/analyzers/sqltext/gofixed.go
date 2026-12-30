@@ -16,6 +16,8 @@ import (
 // goFixed is what is known of the outermost functions of a file.
 type goFixed struct {
 	parents map[ast.Node]ast.Node
+	places  map[ast.Node]int             // of a value in the list of its assignment
+	set     map[ast.Node]bool            // the names that an assignment sets
 	idents  map[string][]*ast.Ident      // in order
 	clauses map[ast.Node]map[string]bool // see fixedTexts, by function
 	queries map[ast.Node]map[string]bool // the same of texts that hold clauses
@@ -36,7 +38,7 @@ type goOwn struct {
 
 func (c *goConstants) fixedIn() *goFixed {
 	if c.fixed == nil {
-		c.fixed = &goFixed{parents: map[ast.Node]ast.Node{}, idents: map[string][]*ast.Ident{}, clauses: map[ast.Node]map[string]bool{},
+		c.fixed = &goFixed{parents: map[ast.Node]ast.Node{}, places: map[ast.Node]int{}, set: map[ast.Node]bool{}, idents: map[string][]*ast.Ident{}, clauses: map[ast.Node]map[string]bool{},
 			queries: map[ast.Node]map[string]bool{}, joined: map[goOwn]bool{}, run: map[goOwn]bool{}, given: map[string]bool{}, gives: map[ast.Node]bool{}}
 		stack := []ast.Node{nil}
 		ast.Inspect(c.file, func(n ast.Node) bool {
@@ -45,8 +47,23 @@ func (c *goConstants) fixedIn() *goFixed {
 				return true
 			}
 			c.fixed.parents[n], stack = stack[len(stack)-1], append(stack, n)
-			if id, ok := n.(*ast.Ident); ok {
-				c.fixed.idents[id.Name] = append(c.fixed.idents[id.Name], id)
+			switch n := n.(type) {
+			case *ast.Ident:
+				c.fixed.idents[n.Name] = append(c.fixed.idents[n.Name], n)
+			case *ast.AssignStmt:
+				for i, e := range n.Rhs {
+					c.fixed.places[e] = i
+				}
+				for _, e := range n.Lhs {
+					c.fixed.set[e] = true
+				}
+			case *ast.ValueSpec:
+				for i, e := range n.Values {
+					c.fixed.places[e] = i
+				}
+				for _, id := range n.Names {
+					c.fixed.set[id] = true
+				}
 			}
 			return true
 		})
@@ -158,13 +175,13 @@ func (c *goConstants) goes(e ast.Expr) (to goTo, name string) {
 			return toNothing, ""
 		}
 	case *ast.AssignStmt:
-		if i := slices.IndexFunc(at.Rhs, func(r ast.Expr) bool { return r == whole }); i >= 0 && len(at.Lhs) == len(at.Rhs) {
+		if i, ok := f.places[whole]; ok && len(at.Lhs) == len(at.Rhs) {
 			if id, ok := at.Lhs[i].(*ast.Ident); ok {
 				return toVariable, id.Name
 			}
 		}
 	case *ast.ValueSpec:
-		if i := slices.IndexFunc(at.Values, func(r ast.Expr) bool { return r == whole }); i >= 0 && len(at.Names) == len(at.Values) {
+		if i, ok := f.places[whole]; ok && len(at.Names) == len(at.Values) {
 			return toVariable, at.Names[i].Name
 		}
 	}
@@ -281,15 +298,7 @@ func (c *goConstants) onlyRun(name string, fn ast.Node) (yes bool) {
 }
 
 // isSet reports a name on the left of an assignment or in a declaration.
-func (c *goConstants) isSet(id *ast.Ident) bool {
-	switch at := c.fixedIn().parents[id].(type) {
-	case *ast.AssignStmt:
-		return slices.Contains(at.Lhs, ast.Expr(id))
-	case *ast.ValueSpec:
-		return slices.Contains(at.Names, id)
-	}
-	return false
-}
+func (c *goConstants) isSet(id *ast.Ident) bool { return c.fixedIn().set[id] }
 
 // fixedTexts returns the variables that a function declares and that only ever are text from
 // the code, such as an optional clause (#1559). Every place that sets the name counts, in

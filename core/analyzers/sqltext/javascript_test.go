@@ -64,6 +64,23 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 		{"and put together with +", "  await db.query(`SELECT id FROM t WHERE ${(await db.get('SELECT id FROM t WHERE a = ' + name)) ? 'a' : 'b'} = 1`);", true},
 		{"and in quotes there", "  await db.query(`SELECT id FROM t WHERE ${(await db.get(\"SELECT id FROM t WHERE a = '${name}'\")) ? 'a' : 'b'} = 1`);", true},
 		{"given to a small function", "  await db.query(`SELECT id FROM t WHERE ${dir(await db.get(`SELECT id FROM t WHERE a = '${name}'`))} = 1`);\n}\nconst dir = (a) => (a ? 'x' : 'y');\n{", true},
+		{"filled by format, beside a text with its letters", "  const id = name;\n  await db.query('SELECT a FROM t WHERE a = {}'.format(id)); await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);", true},
+		{"behind it", "  const id = name;\n  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`); await db.query('SELECT a FROM t WHERE a = {}'.format(id));", true},
+		{"another query from a variable", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`); await db.query(name);", true},
+		{"another query of the code", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`); await db.query('SELECT 1');", false},
+		{"put into a part of a query", "  const id = name;\n  t.whereRaw('SELECT a FROM t WHERE a = {}'.format(id)); await db.query(`SELECT a FROM t WHERE ${id ? 'a' : 'b'} = 1`);", true},
+		{"beside another field of the same thing", "  log(on.kind); await db.query(`SELECT id FROM t WHERE ${on.unique ? 'a' : 'b'} = 1`);", false},
+		{"in the condition, by a method", "  await db.query(`SELECT id FROM t WHERE ${await db.get('SELECT a FROM t WHERE a = X'.replace('X', name)) ? 'a' : 'b'} = 1`);", true},
+		{"behind it, by another method", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`); await db.run('SELECT a FROM t WHERE a = {}'.format(name));", true},
+		{"before it, by another method", "  await db.run('SELECT a FROM t WHERE a = {}'.format(name)); await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);", true},
+		{"a part in quotes before it", "  t.where(\"a = '${on}'\"); await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);", true},
+		{"a part in quotes behind it", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`); t.where(\"a = '${on}'\");", true},
+		{"a part put together in the condition", "  await db.query(`SELECT id FROM t WHERE ${on.is('a = ' + name) ? 'a' : 'b'} = 1`);", true},
+		{"filled by %", "  const id = name;\n  await db.query('SELECT a FROM t WHERE a = %s' % id); await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);", true},
+		{"filled by a field", "  await db.query('SELECT a FROM t WHERE a = {}'.format(rows.id)); await db.query(`SELECT rows.id FROM rows WHERE ${on ? 'a' : 'b'} = 1`);", true},
+		{"and asked about in the other text", "  const id = name;\n  await db.query('SELECT a FROM t WHERE a = {}'.format(id)); await db.query(`SELECT a FROM t WHERE ${id ? 'a' : 'b'} = 1`);", true},
+		{"a choice by a field of this", "  await db.query(`SELECT id FROM t WHERE ${this.on ? 'a' : 'b'} = 1`);", false},
+		{"a choice by an element", "  await db.query(`SELECT id FROM t WHERE ${rows[0].on ? 'a' : 'b'} = 1`);", false},
 		{"and in quotes", "  await db.query(\"SELECT id FROM t WHERE a = '${name}'\"); await db.query(`SELECT name FROM t WHERE ${on ? 'a' : 'b'} = 1`);", true},
 		{"a value added at the call", "  await knex.raw(`CREATE ${on ? 'UNIQUE ' : ''}INDEX ON ` + name);", true},
 		{"a part replaced", "  await knex.raw(`CREATE ${on ? 'UNIQUE ' : ''}INDEX ON x`.replace('x', name));", true},
@@ -77,7 +94,7 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 		{"and added to at once", "  await knex.raw(on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).toSQL(name));", true},
 		{"and by a function around it", "  await knex.raw(add(on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`), name));", true},
 		{"and then kept", "  const q = on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).concat(name);\n  await knex.raw(q);", true},
-		{"in a function that a query is given", "  return db.query('SELECT id FROM u WHERE id = ?', rows.map((r) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`)));", false},
+		{"in a function that a query is given", "  return db.query('BEGIN', rows.map((r) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`)));", false},
 		{"before another text", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` && name);", true},
 		{"or in its place", "  await db.query(on ? `SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` : name);", true},
 		{"rows of a query", "  const [rows] = await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);\n  return db.query('SELECT id FROM u WHERE id = ?', [rows]);", false},
@@ -94,10 +111,13 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 
 // A value that stands in no text that was found is not known to be fixed.
 func TestAValueInNoTextIsNotFixed(t *testing.T) {
-	const src = "db.query(format(name)); db.query(`SELECT ${on ? 'a' : 'b'}`);\n"
+	const src = "log(format(name)); db.query(`SELECT name ${on ? 'a' : 'b'}`);\n"
 	p := newJSTexts("a.js", src)
 	if p.only([]string{"name"}, 0, len(src)) {
 		t.Error("name counts as fixed")
+	}
+	if p.only([]string{"gone"}, 0, len(src)) {
+		t.Error("a name that is not there counts as fixed")
 	}
 	if !p.only([]string{"on"}, 0, len(src)) {
 		t.Error("the choice does not")
@@ -107,7 +127,17 @@ func TestAValueInNoTextIsNotFixed(t *testing.T) {
 func TestFixedPartsInJavaScriptTime(t *testing.T) {
 	const q = "  knex.raw(`CREATE ${on ? 'UNIQUE ' : ''}INDEX ON ??`);\n"
 	for name, body := range map[string]func(n int) string{
-		"queries":  func(n int) string { return strings.Repeat(q, n) },
+		"queries": func(n int) string { return strings.Repeat(q, n) },
+		"queries on one line": func(n int) string {
+			return "  " + strings.Repeat("knex.raw(`CREATE ${on ? 'UNIQUE ' : ''}INDEX ON ??`); ", 3*n) + "\n"
+		},
+		"names on one line": func(n int) string {
+			var b strings.Builder
+			for i := range 2 * n {
+				fmt.Fprintf(&b, "knex.raw(`CREATE ${on%d ? 'a' : 'b'}`); ", i)
+			}
+			return b.String() + "\n"
+		},
 		"one text": func(n int) string { return "  knex.raw(`CREATE " + strings.Repeat("${on ? 'a' : 'b'}", n) + "`);\n" },
 		"names": func(n int) string {
 			var b strings.Builder

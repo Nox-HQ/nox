@@ -12,6 +12,8 @@ func TestAPythonQueryThatChangesLater(t *testing.T) {
 	for _, c := range []struct{ name, body string }{
 		{"added at the call", "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    return conn.execute(q + name)\n"},
 		{"added by a function within", "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    def g():\n        nonlocal q\n        q += name\n    g()\n    return conn.execute(q)\n"},
+		{"another query filled by format, on the same line", "    conn.execute('SELECT live FROM t WHERE a = {}'.format(name)); return conn.execute(f\"SELECT name FROM orders WHERE a = 1 {live}\")\n"},
+		{"another query filled by %, on the same line", "    conn.execute('SELECT live FROM t WHERE a = %s' % name); return conn.execute(f\"SELECT name FROM orders WHERE a = 1 {live}\")\n"},
 		{"filled by format later", "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    return conn.execute(q.format(name))\n"},
 		{"put into another text", "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    return conn.execute(f\"{q} AND c = {name}\")\n"},
 		{"given to a function that may add to it", "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    return conn.execute(add(q, name))\n"},
