@@ -1281,6 +1281,10 @@
           "kind": "http_body"
         },
         {
+          "call": "req.formData",
+          "kind": "http_body"
+        },
+        {
           "call": "request.text",
           "kind": "http_body"
         },
