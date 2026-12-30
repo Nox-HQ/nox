@@ -43,12 +43,15 @@ func newMergeRepo(t *testing.T) mergeRepo {
 		broken:  filepath.Join(outside, "broken"),
 		dirties: filepath.Join(outside, "dirties"),
 	}
-	for _, f := range []string{"before-merge.sh", "lib.sh", "versions.env", "triggered.sh", "windows-relevant.sh"} {
+	for _, f := range []string{"before-merge.sh", "lib.sh", "versions.env", "triggered.sh"} {
 		m.copy(f, "scripts/ci/"+f)
 	}
 	for _, s := range standIns {
 		m.executable("scripts/ci/"+s, standIn)
 	}
+	// The real classifier is a Go program of this module; here a change under
+	// core/ is the one that matters on Windows.
+	m.executable("scripts/ci/windows-relevant.sh", "#!/usr/bin/env bash\n[ -z \"$(git diff --name-only \"$1\" \"$2\" -- core)\" ] && exit 1\nexit 0\n")
 	// Each path-filtered workflow watches a directory named after it.
 	for _, w := range []string{"rule-diff", "treesitter", "macos-hardened-runtime"} {
 		m.write(".github/workflows/"+w+".yml", "on:\n  pull_request:\n    paths:\n      - '"+w+"/**'\njobs: {}\n")

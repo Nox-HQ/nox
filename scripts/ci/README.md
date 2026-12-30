@@ -21,6 +21,15 @@ call these scripts, so the same commands run on a developer's machine.
 | VS Code extension | `vscode.sh` |
 | Vee review | `vee review` on the head |
 
+`windows-relevant.sh` says yes for Go lines that touch the system (files,
+processes, permissions, paths compared as text), build tags, `go.mod`,
+`.gitattributes`, the workflow jobs that test on Windows with the scripts they
+run, and files whose line endings are not pinned. Comments, documentation and
+pinned data do not count, and whatever it cannot tell is a yes. It is a
+heuristic over changed lines: a Windows failure from slowness or chance, or from
+a line that only feeds such code, is found by the run on `main`. The rules are
+in [`winrel/`](winrel).
+
 `test-linux.sh` and `test-mac.sh` run without the race detector unless given
 `--race`. With `BASE`, a script skips when nothing its workflow watches changed
 since that commit.

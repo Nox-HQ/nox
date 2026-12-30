@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -73,50 +74,126 @@ func (r repo) exit(script string, args ...string) int {
 	return -1
 }
 
+// attributes pin line endings the way this repository does.
+const attributes = "* text=auto\n*.go text eol=lf\n*.json text eol=lf\n*.yaml text eol=lf\n*.yml text eol=lf\n*.sh text eol=lf\n*.env text eol=lf\n*.md text eol=lf\n*.svg binary\n"
+
+// windowsFlow is shaped like ci.yml: the test job takes its systems from the job
+// before it, and another job never runs on Windows.
+const windowsFlow = `on: pull_request
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '["ubuntu-latest","windows-latest"]'
+  test:
+    needs: pick
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.pick.outputs.os) }}
+    steps:
+      - run: scripts/ci/test.sh
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: scripts/ci/lint.sh
+`
+
 func TestWindowsRelevant(t *testing.T) {
 	const plain = "package a\n\nfunc F() int { return 1 }\n"
 	const relevant, not = 0, 1
+	type files = map[string]string
+	// src is a Go file that imports the packages and declares body.
+	src := func(body string, imports ...string) string {
+		out := "package a\n\n"
+		for _, i := range imports {
+			out += "import \"" + i + "\"\n"
+		}
+		return out + "\n" + body + "\n"
+	}
+	ci := files{
+		".github/workflows/ci.yml": windowsFlow,
+		"scripts/ci/test.sh":       ". \"$(dirname \"$0\")/lib.sh\"\ngo test ./...\n",
+		"scripts/ci/lib.sh":        "set -u\n",
+		"scripts/ci/lint.sh":       "lint\n",
+	}
+	edit := func(file, from, to string) files {
+		return files{file: strings.Replace(ci[file], from, to, 1)}
+	}
 	for _, tc := range []struct {
 		name          string
-		before, after map[string]string
+		before, after files
 		want          int
 	}{
-		{"documentation", nil, map[string]string{"docs/x.md": "x", "README.md": "y"}, not},
+		{"documentation", nil, files{"docs/x.md": "x", "README.md": "y", "CHANGELOG.md": "z"}, not},
 		{"nothing changed", nil, nil, not},
-		{"arithmetic in Go", map[string]string{"a.go": plain}, map[string]string{"a.go": "package a\n\nfunc F() int { return 2 }\n"}, not},
-		{"newline in a message", map[string]string{"a.go": plain}, map[string]string{"a.go": plain + "\nconst m = \"done\\n\"\n"}, not},
-		{"windows file", nil, map[string]string{"a_windows.go": plain}, relevant},
-		{"windows test file", nil, map[string]string{"a_windows_test.go": plain}, relevant},
-		{"other platform file", nil, map[string]string{"a_unix.go": plain}, relevant},
-		{"build tag", nil, map[string]string{"a.go": "//go:build !windows\n\n" + plain}, relevant},
-		{"file with a build tag", map[string]string{"a.go": "//go:build linux\n\n" + plain}, map[string]string{"a.go": "//go:build linux\n\n" + plain + "\nconst n = 2\n"}, relevant},
-		{"go.mod", nil, map[string]string{"go.mod": "module a\n"}, relevant},
-		{"go.sum", nil, map[string]string{"go.sum": "x\n"}, relevant},
-		{"workflow", nil, map[string]string{".github/workflows/a.yml": "x"}, relevant},
-		{"check script", nil, map[string]string{"scripts/ci/a.sh": "x"}, relevant},
-		{"line ending rules", nil, map[string]string{".gitattributes": "x"}, relevant},
-		{"files", nil, map[string]string{"a.go": "package a\n\nimport \"os\"\n\nvar _ = os.Args\n"}, relevant},
-		{"paths", nil, map[string]string{"a.go": "package a\n\nvar x = filepath.Join(a, b)\n"}, relevant},
-		{"processes", nil, map[string]string{"a.go": "package a\n\nvar x = exec.Command(\"ls\")\n"}, relevant},
-		{"signals", nil, map[string]string{"a.go": "package a\n\nvar x = syscall.SIGINT\n"}, relevant},
-		{"users", nil, map[string]string{"a.go": "package a\n\nvar x, _ = user.Current()\n"}, relevant},
-		{"permissions", nil, map[string]string{"a.go": "package a\n\nconst m = 0o755\n"}, relevant},
-		{"splitting lines", nil, map[string]string{"a.go": "package a\n\nvar x = strings.Split(s, \"\\n\")\n"}, relevant},
-		{"carriage return", nil, map[string]string{"a.go": "package a\n\nconst c = \"\\r\\n\"\n"}, relevant},
-		{"a call written inside a string", nil, map[string]string{"a.go": "package a\n\nconst s = \"os.system(x); exec.Command(y)\"\n"}, not},
-		{"a call named in a comment", nil, map[string]string{"a.go": "package a\n\n// like os.Open, but not\n"}, not},
-		{"a call after a quote rune", nil, map[string]string{"a.go": "package a\n\nvar x = c == '\"' && os.Args[0] == \"\"\n"}, relevant},
-		{"a variable called fs", nil, map[string]string{"a.go": "package a\n\nvar x = fs.Findings()\n"}, not},
-		{"walking a file system", nil, map[string]string{"a.go": "package a\n\nvar x = fs.WalkDir\n"}, relevant},
-		{"line ending in test input", nil, map[string]string{"a_test.go": "package a\n\nvar x = []string{\"\\n\", \"\\r\\n\"}\n"}, not},
-		{"removed line", map[string]string{"a.go": "package a\n\nvar x = filepath.Clean(y)\n"}, map[string]string{"a.go": "package a\n"}, relevant},
-		{"new testdata", nil, map[string]string{"core/testdata/x.md": "x"}, relevant},
-		{"changed testdata", map[string]string{"core/testdata/x.txt": "x"}, map[string]string{"core/testdata/x.txt": "y"}, not},
-		{"a kind of file nobody listed", nil, map[string]string{"rules/a.yaml": "x"}, relevant},
+		{"planning state", nil, files{".roady/state.json": "{}", ".roady/events.jsonl": "{}"}, not},
+		{"pictures and badges", nil, files{".github/nox-badge.svg": "<svg/>", "site/a.png": "p"}, not},
+		{"embedded data", nil, files{"core/catalog/catalog.json": "{}", "core/rules/a.yaml": "a: 1\n"}, not},
+		{"a file whose line endings are not pinned", nil, files{"core/a/words.txt": "x\n"}, relevant},
+		{"arithmetic in Go", files{"a.go": plain}, files{"a.go": src("func F() int { return 2 }")}, not},
+		{"only comments", files{"a.go": plain}, files{"a.go": plain + "\n// os.Open(filepath.Join(a, b))\n/*\nexec.Command(x)\n*/\n"}, not},
+		{"a call written inside a raw string", nil, files{"a.go": src("const s = `\nos.system(x)\nexec.Command(y)\n`", "os")}, relevant},
+		{"a sample in a test", nil, files{"a_test.go": src("const s = `\nos.system(x)\nexec.Command(y)\n`")}, not},
+
+		{"line endings in code that reads text", nil, files{"core/taint/a.go": src("var x = strings.Split(s, \"\\n\")\nvar y = strings.TrimSuffix(s, \"\\r\")", "strings")}, not},
+		{"a regular expression", nil, files{"a.go": src("var x = regexp.MustCompile(`a/b\\r?\\n`)", "regexp")}, not},
+
+		{"windows file", nil, files{"a_windows.go": plain}, relevant},
+		{"windows test file", nil, files{"a_windows_test.go": plain}, relevant},
+		{"other platform file", nil, files{"a_unix.go": plain}, relevant},
+		{"build tag", nil, files{"a.go": "//go:build !windows\n\n" + plain}, relevant},
+		{"file with a build tag", files{"a.go": "//go:build linux\n\n" + plain}, files{"a.go": "//go:build linux\n\n" + plain + "\nconst n = 2\n"}, relevant},
+		{"runtime.GOOS in a test", nil, files{"a_test.go": src("var x = runtime.GOOS", "runtime")}, relevant},
+		{"other use of runtime", nil, files{"a.go": src("var x = runtime.NumCPU()", "runtime")}, not},
+		{"go.mod", nil, files{"go.mod": "module a\n"}, relevant},
+		{"go.sum", nil, files{"go.sum": "x\n"}, relevant},
+		{"line ending rules", nil, files{".gitattributes": "* text\n"}, relevant},
+		{"a name Windows cannot check out", nil, files{"docs/a:b.md": "x"}, relevant},
+
+		{"files", nil, files{"a.go": src("var x = os.Args", "os")}, relevant},
+		{"paths", nil, files{"a.go": src("var x = filepath.Join(a, b)", "path/filepath")}, relevant},
+		{"processes", nil, files{"a.go": src("var x = exec.Command(\"ls\")", "os/exec")}, relevant},
+		{"a renamed import", nil, files{"a.go": "package a\n\nimport run \"os/exec\"\n\nvar x = run.Command(\"ls\")\n"}, relevant},
+		{"signals", nil, files{"a.go": src("var x = syscall.SIGINT", "syscall")}, relevant},
+		{"users", nil, files{"a.go": src("var x, _ = user.Current()", "os/user")}, relevant},
+		{"a variable called user", nil, files{"a.go": src("var x = user.Name")}, not},
+		{"permissions", nil, files{"a.go": src("const m = 0o755")}, relevant},
+		{"temporary folders", nil, files{"a.go": src("func f(t testing.TB) string { return t.TempDir() }", "testing")}, relevant},
+		{"removed line", files{"a.go": src("var x = filepath.Clean(y)", "path/filepath")}, files{"a.go": src("", "path/filepath")}, relevant},
+
+		{"a test writing into its temporary folder", nil, files{"a_test.go": src("func f(t *testing.T) { _ = os.WriteFile(filepath.Join(t.TempDir(), \"a\"), nil, 0o600) }", "os", "path/filepath", "testing")}, not},
+		{"a test running a program", nil, files{"a_test.go": src("var x = exec.Command(\"go\")", "os/exec")}, relevant},
+		{"a test of permissions", nil, files{"a_test.go": src("func f() { _ = os.Chmod(p, 0) }", "os")}, relevant},
+		{"a test checking a path built with a slash", nil, files{"a_test.go": src("func f() { if got != dir+\"/sub/a.go\" {} }\nvar _ = filepath.Base", "path/filepath")}, relevant},
+		{"a test giving an analyzer a path", nil, files{"a_test.go": src("var x = scan(\"src/a.py\", code)")}, not},
+		{"a test with a time bound", nil, files{"a_test.go": src("var x = time.Since(start)", "time")}, not},
+		{"the helper that judges timings", nil, files{"internal/testenv/growth.go": plain}, relevant},
+		{"editor extensions", nil, files{"editors/a/plugin.xml": "<x/>"}, not},
+		{"a variable called cases", nil, files{"a_test.go": src("func f() { cases[kind+\"/\"+name] = 1 }\nvar _ = filepath.Base", "path/filepath")}, not},
+
+		{"a path compared as text", nil, files{"a.go": src("func f(name string) bool { return strings.HasPrefix(name, \"vendor/\") }\nvar _ = filepath.WalkDir", "path/filepath", "strings")}, relevant},
+		{"a path field compared as text", nil, files{"a.go": src("func f() bool { return strings.Contains(a.Path, \"/node_modules/\") }", "strings")}, relevant},
+		{"a comment marker", files{"a.go": src("var _ = filepath.Base", "path/filepath", "strings")}, files{"a.go": src("var _ = filepath.Base\nfunc f() bool { return strings.HasPrefix(line, \"//\") }", "path/filepath", "strings")}, not},
+		{"a media type", files{"a.go": src("var _ = filepath.Base", "path/filepath")}, files{"a.go": src("var _ = filepath.Base\nfunc f() bool { return contentType == \"application/json\" }", "path/filepath")}, not},
+
+		{"new testdata", nil, files{"core/testdata/x.py": "x"}, relevant},
+		{"new testdata with pinned line endings", nil, files{"core/testdata/x.json": "{}"}, not},
+		{"changed testdata", files{"core/testdata/x.py": "x"}, files{"core/testdata/x.py": "y"}, not},
+
+		{"a workflow that cannot be read", nil, files{".github/workflows/a.yml": "\tx: ["}, relevant},
+		{"the job that tests on Windows", ci, edit(".github/workflows/ci.yml", "run: scripts/ci/test.sh", "run: scripts/ci/test.sh --plain"), relevant},
+		{"the job that picks the systems", ci, edit(".github/workflows/ci.yml", `"ubuntu-latest",`, ""), relevant},
+		{"another job of that workflow", ci, edit(".github/workflows/ci.yml", "run: scripts/ci/lint.sh", "run: scripts/ci/lint.sh -v"), not},
+		{"a comment in that job", ci, edit(".github/workflows/ci.yml", "    needs: pick", "    needs: pick # why"), not},
+		{"a script the Windows job calls", ci, files{"scripts/ci/test.sh": ci["scripts/ci/test.sh"] + "echo\n"}, relevant},
+		{"a script that script sources", ci, files{"scripts/ci/lib.sh": "set -eu\n"}, relevant},
+		{"a comment in such a script", ci, files{"scripts/ci/lib.sh": "# why\nset -u\n"}, not},
+		{"a script no Windows job calls", ci, files{"scripts/ci/lint.sh": "lint -v\n"}, not},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRepo(t)
-			r.write("keep", "k")
+			r.write(".gitattributes", attributes)
 			for p, c := range tc.before {
 				r.write(p, c)
 			}
