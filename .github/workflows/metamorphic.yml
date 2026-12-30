@@ -38,17 +38,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Build nox
-        run: make build
+        run: scripts/ci/metamorphic.sh build
 
       - name: Positive-control self-test
-        # A gate that cannot go red is worthless. This proves the harness
-        # flags a real finding-removing edit, ignores pure line shifts, and
-        # catches a planted HEALTHCHECK false negative.
-        run: python3 scripts/metamorphic/selftest.py --bin ./nox
+        run: scripts/ci/metamorphic.sh selftest
 
       - name: Metamorphic invariance sweep
-        # Exits non-zero on any surviving violation, writing a minimal repro.
-        run: python3 scripts/metamorphic/harness.py --bin ./nox --results metamorphic-out
+        run: scripts/ci/metamorphic.sh sweep
 
       - name: Upload repros on failure
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
