@@ -112,3 +112,51 @@ func TestGoFixedQueriesTime(t *testing.T) {
 		})
 	}
 }
+
+// What a query gives back is a text if the method only makes one, so its place decides.
+func TestWhereTheResultGoesInGo(t *testing.T) {
+	for want, places := range map[bool][][2]string{true: {
+		{"a field", "\tx.q = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(x.q + name)\n"},
+		{"a field that is added to", "\tx.q = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tx.q += name\n\tdb.Exec(x.q)\n"},
+		{"an entry", "\tx := T{q: s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)}\n"},
+		{"an element", "\tnames[0] = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"a list", "\tx := []string{s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)}\n"},
+		{"added to a variable", "\tq := \"\"\n\tq += s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(q)\n"},
+		{"added to a variable that no query gets", "\tq := \"\"\n\tq += s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"an argument of another call", "\tkeep(s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name))\n"},
+		{"a call on it", "\ts.Query(`SELECT id FROM orders WHERE shop = ?`+more, name).Run()\n"},
+		{"a field of it", "\tx := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name).Text\n"},
+		{"a channel", "\tc <- s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"the value of a function without a name", "\trun(func() string {\n\t\treturn s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\t})\n"},
+		{"its address", "\tx := &T{s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)}\n"},
+		{"where a pointer shows", "\t*x = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"a type of it", "\tx := T(s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name))\n"},
+		{"a loop over it", "\tfor x := range s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) {\n\t\trun(x)\n\t}\n"},
+		{"what a switch asks", "\tswitch x := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name); x {\n\t}\n\tswitch s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) {\n\t}\n"},
+		{"added at once", "\tx := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) + name\n"},
+		{"one of two values, and the query gets it", "\tx, q := 1, s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(q)\n"},
+		{"go", "\tgo run(s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name))\n"},
+	}, false: {
+		{"nothing", "\ts.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"return", "\treturn s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"a variable", "\tx := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"one that is there", "\tx = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"two variables", "\tx, err := (s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name))\n"},
+		{"declared", "\tvar x, err = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"nothing, by name", "\t_ = s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"compared", "\tif s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) == nil {\n\t\treturn\n\t}\n"},
+		{"in an if", "\tif _, err := s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name); err != nil {\n\t\treturn\n\t}\n"},
+		{"not", "\tif !s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) {\n\t\treturn\n\t}\n"},
+		{"tested", "\tif s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) {\n\t\treturn\n\t}\n"},
+		{"a loop while it is so", "\tfor s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name) {\n\t}\n"},
+		{"defer", "\tdefer s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+		{"one of two values, and the query gets the other", "\tq, x := ``, s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n\tdb.Exec(q)\n"},
+		{"return after a function without a name", "\trun(func() {})\n\treturn s.Query(`SELECT id FROM orders WHERE shop = ?`+more, name)\n"},
+	}} {
+		for _, p := range places {
+			if got := len(ScanFile("shop/page.go", lexctx.LangGo, goPage(p[1]))) > 0; got != want {
+				t.Errorf("the result goes to: %s: reported %v, want %v", p[0], got, want)
+			}
+		}
+	}
+}

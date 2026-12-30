@@ -24,7 +24,7 @@ type goFixed struct {
 	joined  map[goOwn]bool
 	run     map[goOwn]bool
 	given   map[string]bool   // the variables that a query gets
-	gives   map[ast.Node]bool // see givesText
+	closure map[ast.Node]bool // the returns of functions without a name
 }
 
 // anyOwn stands for every variable that only ever is a text of fixed parts. Many may share one text.
@@ -39,15 +39,22 @@ type goOwn struct {
 func (c *goConstants) fixedIn() *goFixed {
 	if c.fixed == nil {
 		c.fixed = &goFixed{parents: map[ast.Node]ast.Node{}, places: map[ast.Node]int{}, set: map[ast.Node]bool{}, idents: map[string][]*ast.Ident{}, clauses: map[ast.Node]map[string]bool{},
-			queries: map[ast.Node]map[string]bool{}, joined: map[goOwn]bool{}, run: map[goOwn]bool{}, given: map[string]bool{}, gives: map[ast.Node]bool{}}
-		stack := []ast.Node{nil}
+			queries: map[ast.Node]map[string]bool{}, joined: map[goOwn]bool{}, run: map[goOwn]bool{}, given: map[string]bool{}, closure: map[ast.Node]bool{}}
+		stack, closures := []ast.Node{nil}, 0
 		ast.Inspect(c.file, func(n ast.Node) bool {
 			if n == nil {
+				if _, ok := stack[len(stack)-1].(*ast.FuncLit); ok {
+					closures--
+				}
 				stack = stack[:len(stack)-1]
 				return true
 			}
 			c.fixed.parents[n], stack = stack[len(stack)-1], append(stack, n)
 			switch n := n.(type) {
+			case *ast.FuncLit:
+				closures++
+			case *ast.ReturnStmt:
+				c.fixed.closure[n] = closures > 0
 			case *ast.Ident:
 				c.fixed.idents[n.Name] = append(c.fixed.idents[n.Name], n)
 			case *ast.AssignStmt:
@@ -165,7 +172,7 @@ func (c *goConstants) goes(e ast.Expr) (to goTo, name string) {
 	switch at := at.(type) {
 	case *ast.CallExpr:
 		_, dropped := f.parents[at].(*ast.ExprStmt)
-		if c.isQuery(at) && !c.givesText(at) {
+		if c.isQuery(at) && c.isDropped(at) {
 			return toQuery, ""
 		} else if dropped && goLogCall.MatchString(calledName(at)) {
 			return toNothing, ""
@@ -197,41 +204,48 @@ func (c *goConstants) isQuery(call *ast.CallExpr) bool {
 	return method && goQueryCall.MatchString(calledName(call))
 }
 
-// givesText reports a call whose result a query gets, at once or by way of a variable: it made a
-// text and ran none, whatever its name.
-func (c *goConstants) givesText(call *ast.CallExpr) bool {
+// isDropped reports a query whose result goes to a place that is known to make no text of it: nothing
+// takes it, it is returned or tested, or it is all that variables are set to which no query gets.
+// Anywhere else the method may have made a text and run none, whatever its name.
+func (c *goConstants) isDropped(call *ast.CallExpr) bool {
 	f := c.fixedIn()
-	var passed []ast.Node
-	gives, known := false, false
-	for at := ast.Node(call); ; {
-		passed = append(passed, at)
-		from := at
-		at = f.parents[from]
-		if gives, known = f.gives[at]; known {
+	var value ast.Node = call
+	at := f.parents[value]
+	for back := 0; back < 100; back++ {
+		if _, paren := at.(*ast.ParenExpr); !paren {
 			break
 		}
-		switch set := at.(type) {
-		case *ast.CallExpr:
-			gives = set.Fun != from && c.isQuery(set)
-		case *ast.AssignStmt:
-			gives = slices.ContainsFunc(set.Lhs, func(e ast.Expr) bool {
-				id, ok := e.(*ast.Ident)
-				return ok && c.isGiven(id.Name)
-			})
-		case *ast.ValueSpec:
-			gives = slices.ContainsFunc(set.Names, func(id *ast.Ident) bool { return c.isGiven(id.Name) })
-		}
-		_, expr := at.(ast.Expr)
-		if _, function := at.(*ast.FuncLit); gives || !expr || function {
-			break
-		}
+		value, at = at, f.parents[at]
 	}
-	// What a part of an expression is said of holds for all that was passed on the way there.
-	for _, at := range passed[1:] {
-		f.gives[at] = gives
+	switch at := at.(type) {
+	case *ast.ExprStmt, *ast.DeferStmt, *ast.IfStmt, *ast.ForStmt:
+		return true
+	case *ast.ReturnStmt:
+		return !f.closure[at]
+	case *ast.BinaryExpr:
+		return goCompares[at.Op]
+	case *ast.UnaryExpr:
+		return at.Op == token.NOT
+	case *ast.AssignStmt:
+		set := at.Lhs
+		if len(set) == len(at.Rhs) {
+			set = set[f.places[value]:][:1]
+		}
+		return (at.Tok == token.ASSIGN || at.Tok == token.DEFINE) && !slices.ContainsFunc(set, func(e ast.Expr) bool {
+			id, ok := e.(*ast.Ident)
+			return !ok || c.isGiven(id.Name)
+		})
+	case *ast.ValueSpec:
+		set := at.Names
+		if len(set) == len(at.Values) {
+			set = set[f.places[value]:][:1]
+		}
+		return !slices.ContainsFunc(set, func(id *ast.Ident) bool { return c.isGiven(id.Name) })
 	}
-	return gives
+	return false
 }
+
+var goCompares = map[token.Token]bool{token.EQL: true, token.NEQ: true, token.LSS: true, token.LEQ: true, token.GTR: true, token.GEQ: true}
 
 // isGiven reports a name that a query gets somewhere in the file.
 func (c *goConstants) isGiven(name string) bool {

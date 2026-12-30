@@ -23,7 +23,7 @@ type jsTexts struct {
 	queries []int32            // the calls that run a query, in order
 	known   map[jsName]bool
 	given   map[string]bool           // the names that a query gets
-	gives   map[int32]bool            // see givesText
+	closure []bool                    // what is in a function without a name
 	blocks  map[string]map[int32]bool // that declare a const of a name
 }
 
@@ -40,7 +40,7 @@ func newJSTexts(path, src string) *jsTexts {
 	if tree == nil {
 		return nil
 	}
-	p := &jsTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, known: map[jsName]bool{}, given: map[string]bool{}, gives: map[int32]bool{}, blocks: map[string]map[int32]bool{}}
+	p := &jsTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, known: map[jsName]bool{}, given: map[string]bool{}, closure: make([]bool, len(tree.Nodes)), blocks: map[string]map[int32]bool{}}
 	for i := range p.nodes {
 		n := &p.nodes[i]
 		if n.Parent < 0 || !n.Named || n.Extra {
@@ -65,6 +65,15 @@ func newJSTexts(path, src string) *jsTexts {
 			continue
 		}
 		inText[i] = inText[n.Parent]
+		switch n.Kind {
+		case "arrow_function": // one that a variable is set to has its name
+			p.closure[i] = p.nodes[n.Parent].Kind != "variable_declarator"
+		case "function_expression", "generator_function":
+			p.closure[i] = true
+		case "function_declaration", "generator_function_declaration", "method_definition":
+		default:
+			p.closure[i] = p.closure[n.Parent]
+		}
 		if n.Kind == "call_expression" && p.isQuery(int32(i)) {
 			p.queries = append(p.queries, int32(i))
 		}
@@ -346,35 +355,51 @@ func (p *jsTexts) queried(i int32) bool {
 	if call < 0 || p.nodes[p.nodes[i].Parent].Kind != "arguments" {
 		return false
 	}
-	return !p.givesText(p.nodes[call].Parent)
+	return p.isDropped(call)
 }
 
-// givesText reports that what stands in at ends up in a query, at once or by way of a variable:
-// what a query gets is a text, so a call there made one and ran none.
-func (p *jsTexts) givesText(at int32) bool {
-	first, gives, known := at, false, false
-	for ; at >= 0 && !gives; at = p.nodes[at].Parent {
-		if gives, known = p.gives[at]; known {
-			break
-		}
-		switch p.nodes[at].Kind {
-		case "arguments":
-			gives = p.isQuery(p.nodes[at].Parent)
-		case "variable_declarator", "assignment_expression":
-			left := p.kids[at][0]
-			for i := left; !gives && int(i) < len(p.nodes) && p.nodes[i].Start < p.nodes[left].End; i++ {
-				kind := p.nodes[i].Kind
-				gives = (kind == "identifier" || kind == "shorthand_property_identifier_pattern") && p.isRun(p.text(i))
+// isDropped reports a query whose result goes to a place that is known to make no text of it: nothing
+// takes it, it is returned or tested, or it is all that variables are set to which no query gets.
+// Anywhere else the method may have made a text and run none, whatever its name.
+func (p *jsTexts) isDropped(value int32) bool {
+	at := p.nodes[value].Parent
+	for up := 0; up < 100 && (p.nodes[at].Kind == "await_expression" || p.nodes[at].Kind == "parenthesized_expression"); up++ {
+		value, at = at, p.nodes[at].Parent
+	}
+	switch p.nodes[at].Kind {
+	case "expression_statement":
+		return true
+	case "return_statement", "arrow_function":
+		return !p.closure[at]
+	case "if_statement", "while_statement", "do_statement", "ternary_expression":
+		return p.nodes[value].Field == "condition"
+	case "unary_expression":
+		return strings.HasPrefix(p.text(at), "!")
+	case "binary_expression":
+		return jsCompares[strings.Trim(p.src[p.nodes[p.kids[at][0]].End:p.nodes[p.kids[at][1]].Start], " \t\r\n")]
+	case "variable_declarator":
+		return p.setsOthers(p.kids[at][0])
+	case "assignment_expression":
+		return p.nodes[value].Field == "right" && p.nodes[p.nodes[at].Parent].Kind == "expression_statement" && p.setsOthers(p.kids[at][0])
+	}
+	return false
+}
+
+var jsCompares = map[string]bool{"==": true, "===": true, "!=": true, "!==": true, "<": true, "<=": true, ">": true, ">=": true}
+
+// setsOthers reports a left side of nothing but variables that no query gets.
+func (p *jsTexts) setsOthers(left int32) bool {
+	for i := left; int(i) < len(p.nodes) && p.nodes[i].Start < p.nodes[left].End; i++ {
+		switch p.nodes[i].Kind {
+		case "member_expression", "subscript_expression":
+			return false
+		case "identifier", "shorthand_property_identifier_pattern":
+			if p.isRun(p.text(i)) {
+				return false
 			}
 		}
-		if kind := p.nodes[at].Kind; kind == "statement_block" || kind == "program" || kind == "arrow_function" {
-			break
-		}
 	}
-	for ; first != at && first >= 0; first = p.nodes[first].Parent {
-		p.gives[first] = gives
-	}
-	return gives
+	return true
 }
 
 // isRun reports a name that a query gets somewhere in the file.

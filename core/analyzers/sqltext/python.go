@@ -21,17 +21,17 @@ import (
 
 // pyTexts answers for one Python file which names are such texts.
 type pyTexts struct {
-	src    string
-	nodes  []treesitter.Node
-	kids   [][]int32          // named ones without the comments
-	names  map[string][]int32 // the identifiers, in order
-	scope  []int32            // the function or class whose body holds each, or else the file
-	fixed  map[pyName]bool
-	run    map[pyName]bool // see onlyRun
-	toRun  map[string]bool // the names that a query gets
-	around map[int32]bool  // see fixedWhole
-	gives  map[int32]bool  // see givesText
-	whole  map[int32]bool  // the texts that were judged
+	src     string
+	nodes   []treesitter.Node
+	kids    [][]int32          // named ones without the comments
+	names   map[string][]int32 // the identifiers, in order
+	scope   []int32            // the function or class whose body holds each, or else the file
+	fixed   map[pyName]bool
+	run     map[pyName]bool // see onlyRun
+	toRun   map[string]bool // the names that a query gets
+	ownDict bool            // the file may have a dict that is not the one of the language
+	around  map[int32]bool  // see fixedWhole
+	whole   map[int32]bool  // the texts that were judged
 }
 
 // pyName is a name in a function.
@@ -46,7 +46,7 @@ func newPyTexts(path, src string) *pyTexts {
 	if tree == nil {
 		return nil
 	}
-	p := &pyTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, scope: make([]int32, len(tree.Nodes)), fixed: map[pyName]bool{}, run: map[pyName]bool{}, toRun: map[string]bool{}, around: map[int32]bool{}, gives: map[int32]bool{}, whole: map[int32]bool{}}
+	p := &pyTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, scope: make([]int32, len(tree.Nodes)), fixed: map[pyName]bool{}, run: map[pyName]bool{}, toRun: map[string]bool{}, around: map[int32]bool{}, whole: map[int32]bool{}}
 	for i := range p.nodes {
 		n := &p.nodes[i]
 		if n.Parent > 0 { // it comes before what it holds
@@ -64,7 +64,15 @@ func newPyTexts(path, src string) *pyTexts {
 			}
 			p.names[p.text(int32(i))] = append(p.names[p.text(int32(i))], int32(i))
 		}
+		p.ownDict = p.ownDict || n.Kind == "wildcard_import"
 	}
+	p.ownDict = p.ownDict || slices.ContainsFunc(p.names["dict"], func(i int32) bool {
+		switch at := p.nodes[i].Parent; p.nodes[at].Kind {
+		case "call", "type", "generic_type", "argument_list": // only these are sure to read it
+			return false
+		}
+		return true
+	})
 	return p
 }
 
@@ -153,34 +161,46 @@ func (p *pyTexts) toQuery(i int32) bool {
 	if call < 0 || !pyQueries[name] || p.nodes[p.kids[call][0]].Kind != "attribute" {
 		return false
 	}
-	return !p.givesText(p.nodes[call].Parent)
+	return p.isDropped(call)
 }
 
-// givesText reports that what stands in at ends up in a query, at once or by way of a variable:
-// what a query gets is a text, so a call there made one and ran none.
-func (p *pyTexts) givesText(at int32) bool {
-	first, gives, known := at, false, false
-	for ; at >= 0 && !gives; at = p.nodes[at].Parent {
-		if gives, known = p.gives[at]; known {
-			break
-		}
-		switch p.nodes[at].Kind {
-		case "argument_list":
-			gives = pyQueries[p.called(p.nodes[at].Parent)]
-		case "assignment", "named_expression":
-			left := p.kids[at][0]
-			for i := left; !gives && int(i) < len(p.nodes) && p.nodes[i].Start < p.nodes[left].End; i++ {
-				gives = p.nodes[i].Kind == "identifier" && p.isRun(p.text(i))
+// pyRows are methods of a cursor, which has run its query. A text has none of them.
+var pyRows = map[string]bool{"fetchone": true, "fetchall": true, "fetchmany": true}
+
+// isDropped reports a query whose result goes to a place that is known to make no text of it: nothing
+// takes it, it is returned or tested, or it is all that variables are set to which no query gets.
+// Anywhere else the method may have made a text and run none, whatever its name.
+func (p *pyTexts) isDropped(value int32) bool {
+	at := p.nodes[value].Parent
+	for up := 0; up < 100 && (p.nodes[at].Kind == "await" || p.nodes[at].Kind == "parenthesized_expression"); up++ {
+		value, at = at, p.nodes[at].Parent
+	}
+	switch p.nodes[at].Kind {
+	case "attribute":
+		return pyRows[p.text(p.kids[at][1])] && p.nodes[p.nodes[at].Parent].Kind == "call"
+	case "argument_list":
+		return !p.ownDict && p.text(p.kids[p.nodes[at].Parent][0]) == "dict"
+	case "expression_statement", "return_statement", "not_operator", "comparison_operator", "if_statement", "elif_clause", "while_statement":
+		return true
+	case "assignment":
+		return p.nodes[value].Field == "right" && p.nodes[p.nodes[at].Parent].Kind == "expression_statement" && p.setsOthers(p.kids[at][0])
+	}
+	return false
+}
+
+// setsOthers reports a left side of nothing but variables that no query gets.
+func (p *pyTexts) setsOthers(left int32) bool {
+	for i := left; int(i) < len(p.nodes) && p.nodes[i].Start < p.nodes[left].End; i++ {
+		switch p.nodes[i].Kind {
+		case "attribute", "subscript":
+			return false
+		case "identifier":
+			if p.isRun(p.text(i)) {
+				return false
 			}
 		}
-		if kind := p.nodes[at].Kind; kind == "block" || kind == "module" || kind == "lambda" {
-			break
-		}
 	}
-	for ; first != at && first >= 0; first = p.nodes[first].Parent {
-		p.gives[first] = gives
-	}
-	return gives
+	return true
 }
 
 // isRun reports a name that a query gets somewhere in the file.

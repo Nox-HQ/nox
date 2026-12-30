@@ -24,7 +24,7 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 		{"in a const", "  const table = on ? 'old_orders' : 'orders';\n  return db.all(`SELECT id FROM ${table} WHERE shop = ?`, [name]);", false},
 		{"in a const of two functions", "  const table = on ? 'old_orders' : 'orders';\n  return db.all(`SELECT id FROM ${table} WHERE shop = ?`, [name]);\n}\nfunction g() {\n  const table = 'a';\n  return table;", false},
 		{"joined with +", "  const table = on ? 'old_orders' : 'orders';\n  return db.all('SELECT id FROM ' + table + ' WHERE shop = ?', [name]);", false},
-		{"behind a condition", "  return on && name !== '' && db.all(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = ?`, [name]);", false},
+		{"behind a condition", "  return on && name !== '' && db.all(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = ?`, [name]);", true},
 		{"by a small function", "  return knex.raw(`EXTRACT(YEAR FROM ??.??${zone(name)})`, [name]);\n}\n" + zone + "{", false},
 		{"by a function of one line", "  return knex.raw(`EXTRACT(YEAR FROM ??.??${dir(name)})`, [name]);\n}\nconst dir = (a) => (a ? 'x' : 'y');\n{", false},
 
@@ -86,15 +86,15 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 		{"a part replaced", "  await knex.raw(`CREATE ${on ? 'UNIQUE ' : ''}INDEX ON x`.replace('x', name));", true},
 		{"joined with a value", "  await db.query([`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name].join(' '));", true},
 		{"given to a function at once", "  await db.query(add(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
-		{"given back by a method called query", "  await knex.raw(on.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
-		{"and in a variable", "  const q = on.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(q + ' LIMIT 1');", true},
-		{"and in brackets", "  const q = (on.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));\n  await knex.raw(q);", true},
-		{"and as one of two", "  const [q] = on.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(q);", true},
-		{"and within a condition", "  let q;\n  if ((q = on.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name))) await knex.raw(q);", true},
-		{"and added to at once", "  await knex.raw(on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).toSQL(name));", true},
-		{"and by a function around it", "  await knex.raw(add(on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`), name));", true},
-		{"and then kept", "  const q = on.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).concat(name);\n  await knex.raw(q);", true},
-		{"in a function that a query is given", "  return db.query('BEGIN', rows.map((r) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`)));", false},
+		{"given back by a method called query", "  await knex.raw(s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
+		{"and in a variable", "  const q = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(q + ' LIMIT 1');", true},
+		{"and in brackets", "  const q = (s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));\n  await knex.raw(q);", true},
+		{"and as one of two", "  const [q] = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(q);", true},
+		{"and within a condition", "  let q;\n  if ((q = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name))) await knex.raw(q);", true},
+		{"and added to at once", "  await knex.raw(s.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).toSQL(name));", true},
+		{"and by a function around it", "  await knex.raw(add(s.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`), name));", true},
+		{"and then kept", "  const q = s.raw(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`).concat(name);\n  await knex.raw(q);", true},
+		{"in a function that a query is given", "  return db.query('BEGIN', rows.map((r) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`)));", true},
 		{"before another text", "  await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` && name);", true},
 		{"or in its place", "  await db.query(on ? `SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1` : name);", true},
 		{"rows of a query", "  const [rows] = await db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = 1`);\n  return db.query('SELECT id FROM u WHERE id = ?', [rows]);", false},
@@ -105,6 +105,68 @@ func TestFixedPartsInJavaScript(t *testing.T) {
 			if got := len(ScanFile(file, lexctx.LangJavaScript, []byte(src))) > 0; got != c.reported {
 				t.Errorf("%s in %s: reported %v, want %v", c.name, file, got, c.reported)
 			}
+		}
+	}
+}
+
+// What a query gives back is a text if the method only makes one, so its place decides.
+func TestWhereTheResultGoesInJavaScript(t *testing.T) {
+	for _, c := range []struct {
+		place, body string
+		reported    bool
+	}{
+		{"a field", "  on.q = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"a field of another name", "  const r = {};\n  r.text = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(r.text);", true},
+		{"an entry", "  const r = { text: s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name) };\n  await knex.raw(r.text);", true},
+		{"an element", "  rows[0] = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"a list", "  const r = [s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)];", true},
+		{"added to a variable", "  let q = '';\n  q += s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  await knex.raw(q);", true},
+		{"added to a variable that no query gets", "  let q = '';\n  q += s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"an argument of another call", "  keep(s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
+		{"a call on it", "  s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name).then(run);", true},
+		{"a field of it", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name).text;", true},
+		{"yield", "  yield s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"the value of a function without a name", "  run(() => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
+		{"and one with a body", "  run(() => {\n    return s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  });", true},
+		{"and one with function", "  run(function () {\n    return s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  });", true},
+		{"one side of a condition", "  return on || s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"one side of a choice", "  return on ? s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name) : name;", true},
+		{"a loop over it", "  for (const r of s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) run(r);", true},
+		{"a second variable at once", "  let a, b;\n  a = b = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"a field taken out of it as another", "  ({ a: on.q } = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
+		{"a default", "  const { a = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name) } = on;", true},
+		{"part of a text", "  const r = `${s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)} LIMIT 1`;", true},
+		{"added at once", "  const r = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name) + name;", true},
+		{"typeof", "  const r = typeof s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"a const that is a function", "  const g = () => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"and one with a body", "  const g = async () => {\n    return await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  };", false},
+		{"and in brackets", "  let g = () => (s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", false},
+		{"a const that is an old function", "  const g = function () {\n    return s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);\n  };", true},
+		{"a field that is a function", "  on.g = () => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"an entry that is a function", "  const o = { g: () => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name) };", true},
+		{"a function within a const", "  const g = rows.map(() => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", true},
+		{"a function that a const one gives back", "  const g = () => () => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"a const one within brackets", "  const g = (() => s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name))();", true},
+		{"a default of a const one", "  const g = (a = s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) => a;", true},
+		{"thrown", "  throw s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", true},
+		{"nothing", "  s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"nothing, after await", "  await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"return", "  return await (s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name));", false},
+		{"a const", "  const r = await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"two at once", "  const { rows, fields } = await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"a variable", "  let r;\n  r = await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name);", false},
+		{"compared", "  if ((await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) === null) return;", false},
+		{"tested", "  if (await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) return;", false},
+		{"not", "  if (!s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) return;", false},
+		{"a loop while it is so", "  while (await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) run();", false},
+		{"chooses", "  return (await s.query(`SELECT id FROM t ${on ? 'a' : 'b'} WHERE a = 1`, name)) ? 1 : 2;", false},
+	} {
+		src := "function* f(knex, on, name, rows) {\n" + c.body + "\n}\n"
+		if strings.Contains(c.body, "await") {
+			src = "async " + src
+		}
+		if got := len(ScanFile("a.ts", lexctx.LangJavaScript, []byte(src))) > 0; got != c.reported {
+			t.Errorf("the result goes to: %s: reported %v, want %v", c.place, got, c.reported)
 		}
 	}
 }

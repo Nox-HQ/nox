@@ -87,7 +87,7 @@ func TestFixedPartsInPython(t *testing.T) {
 		reported   bool
 	}{
 		{"one of two", "    live = 'AND b IS NULL' if on else ''\n" + run, false},
-		{"in several lines", "    live = \"AND b IS NULL\" if on else \"\"\n    return dict(conn.execute(\n        \"SELECT shop FROM orders \"\n        f\"WHERE a != 'void' {live} GROUP BY shop\"))\n", false},
+		{"in several lines", "    live = \"AND b IS NULL\" if on else \"\"\n    return conn.execute(\n        \"SELECT shop FROM orders \"\n        f\"WHERE a != 'void' {live} GROUP BY shop\")\n", false},
 		{"set in an if", "    live = ''\n    if on:\n        live = 'AND b IS NULL'\n" + run, false},
 		{"added to", "    live = ''\n    if on:\n        live += ' AND b' ' IS NULL'\n        live = live + ' AND c = 1'\n" + run, false},
 		{"tested and handed on", "    live = ('AND b IS NULL')\n    if live and not live == 'a':\n        log(live, more=live)\n" + run, false},
@@ -196,12 +196,16 @@ func TestFixedPartsTime(t *testing.T) {
 			return strings.Repeat("    live = live + 'a'\n    b = live\n", n) + "    conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live} {b}\")\n"
 		},
 	} {
+		want := 0
+		if name == "one chain" {
+			want = 1 // what the first gives back is not known to be harmless
+		}
 		t.Run(name, func(t *testing.T) {
 			testenv.Linear(t, 400, func(n int) func() {
 				text := []byte("def page(conn, on):\n    live = 'a' if on else ''\n" + src(n))
 				return func() {
-					if got := ScanFile("shop/page.py", lexctx.LangPython, text); len(got) != 0 {
-						t.Fatalf("%d findings", len(got))
+					if got := ScanFile("shop/page.py", lexctx.LangPython, text); len(got) != want {
+						t.Fatalf("%d findings, want %d", len(got), want)
 					}
 				}
 			})

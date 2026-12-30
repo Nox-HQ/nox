@@ -12,7 +12,7 @@ import (
 // to its end, and the query is judged as in a whole file.
 func TestAFileThatEndsAnywhere(t *testing.T) {
 	const (
-		js = "const f = (db, on, name) => db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = ?`, [name])"
+		js = "function f(db, on, name) { return db.query(`SELECT id FROM t WHERE ${on ? 'a' : 'b'} = ?`, [name]) }"
 		py = "def f(db, on, name):\n    more = ' AND a = 1' if on else ''\n    db.execute(f\"SELECT id FROM orders WHERE b = ?{more}\", [name])"
 		gg = "package a\n\nfunc f(db *sql.DB, on bool) {\n\tmore := \"\"\n\tif on {\n\t\tmore = \" AND a = 1\"\n\t}\n\tdb.Query(\"SELECT id FROM orders WHERE b = 2\" + more) }"
 	)
