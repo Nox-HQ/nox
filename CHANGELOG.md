@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **SQLI-001 no longer reports a choice between fixed texts in JavaScript and TypeScript** ([#1633](https://github.com/Nox-HQ/nox/issues/1633)): `` `CREATE ${unique ? 'UNIQUE ' : ''}INDEX …` ``, the same kept in a `const`, and a small function in the file that returns nothing but such texts. If another part of the text is a value, or the text doesn't go to the query as it is, it is reported as before.
 - **A very long chain of method calls no longer holds up a scan** ([#1525](https://github.com/Nox-HQ/nox/issues/1525)). 500 calls in 2.5 KB took most of a minute, 4,000 now take half a second. No name of the chain is left out.
 
 - **SQLI-001 no longer reports fixed parts of a query in Python** ([#1563](https://github.com/Nox-HQ/nox/issues/1563)): `live = "AND b IS NULL" if on else ""`, and columns that are picked from a list in the code, `", ".join(c for c in ["id", "note"] if c in present)`. If anything else in the function can set the name, another part of the text is a value, or the query changes before it runs, it is reported as before.

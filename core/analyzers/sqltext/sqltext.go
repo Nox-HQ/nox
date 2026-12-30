@@ -244,8 +244,18 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 		seen[line] = true
 		out = append(out, finding(path, line, lang, vals))
 	}
+	script := sync.OnceValues(func() (*jsTexts, []int) {
+		if lang != lexctx.LangJavaScript {
+			return nil, nil
+		}
+		return newJSTexts(path, text), offsets(text)
+	})
 	if lang == lexctx.LangJavaScript || lang == lexctx.LangKotlin {
-		templates(lines, rawSink.MatchString(text), report)
+		templates(lines, rawSink.MatchString(text), func(line int, vals []string) {
+			if texts, at := script(); texts == nil || !texts.only(vals, at[line-1], at[line]) {
+				report(line, vals)
+			}
+		})
 	}
 	if !sqlText.MatchString(text) {
 		return out, true
@@ -269,6 +279,9 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 	})
 	fixed := func(vals []string, from, to int) bool {
 		if texts, at := python(); texts != nil {
+			return texts.only(vals, at[from], at[to+1])
+		}
+		if texts, at := script(); texts != nil {
 			return texts.only(vals, at[from], at[to+1])
 		}
 		return constants().only(vals, from+1, to+1)
