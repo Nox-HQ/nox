@@ -219,7 +219,7 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 			statement = i + 1
 		case 'i':
 			here := &blocks[len(blocks)-1]
-			if here.cases || !keywordAt(mask, i, "if") || !startsStatement(text, mask, i) {
+			if here.cases || !keywordAt(mask, i, "if") || !startsStatement(b.lang, text, mask, i) {
 				continue
 			}
 			if g, ok := b.bracedIf(text, mask, i, line); ok || b.all && g.or != "" {
@@ -247,7 +247,7 @@ func keywordAt(s string, i int, word string) bool {
 
 // startsStatement reports whether the `if` at i is a statement of the block around
 // it, not the body of another one or a part of an expression.
-func startsStatement(text, mask string, i int) bool {
+func startsStatement(lang lexctx.Lang, text, mask string, i int) bool {
 	p := i - 1
 	for p >= 0 && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n') {
 		p--
@@ -279,7 +279,7 @@ func startsStatement(text, mask string, i int) bool {
 			w--
 		}
 		word := mask[w+1 : p+1]
-		return word != "else" && word != "do" && word != "return"
+		return word != "else" && word != "do" && (word != "return" || lang == lexctx.LangJavaScript) // there it ends with its line
 	}
 	return mask[p] == ']' || strings.IndexByte("'\"`>", text[p]) >= 0
 }
