@@ -242,6 +242,9 @@ type Unit struct {
 	// engine/imported_names.go). All functions of a file share Imported.
 	Imported map[string]string
 	Rebound  map[string]bool
+	// OwnNumbers says that the file gives a function that makes a number, such as int,
+	// another meaning, or makes characters of numbers. No number counts as one there.
+	OwnNumbers bool
 	// QuoteImports are the imports proven to bind a shell quoting function or its module.
 	// An empty value marks a possible shadow of a known name.
 	QuoteImports map[string]string

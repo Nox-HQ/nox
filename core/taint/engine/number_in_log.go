@@ -1,0 +1,158 @@
+package engine
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint"
+)
+
+// A number holds no line break, so it forges no line of a log. That is said here and not
+// in the catalog, whose entries clear a value once any part of it went through the call:
+// Number(v) || v is still the text.
+
+// numberCalls are the functions of a language that always return a number.
+var numberCalls = map[string]*regexp.Regexp{
+	"python":     regexp.MustCompile(`\b(int|float)\s*\(`),
+	"javascript": regexp.MustCompile(`\b(Number|parseInt|parseFloat|Number\.parseInt|Number\.parseFloat)\s*\(`),
+}
+
+// toCharacter makes a character of a number, a line break of 10. In a file that does so
+// anywhere, no number counts as one.
+var toCharacter = map[lexctx.Lang]*regexp.Regexp{
+	lexctx.LangPython:     regexp.MustCompile(`\bchr\b|\bbytes\(|\bbytearray\(|%\d*c|:\w*c\}`),
+	lexctx.LangJavaScript: regexp.MustCompile(`\bfrom(?:CharCode|CodePoint)\b|\bBuffer\.from\(\s*\[`),
+}
+
+// ownNumber finds a name of numberCalls that a file gives a meaning: function Number(v),
+// from own import int, const { parseInt } = own. In doubt it counts as given.
+var ownNumber = map[lexctx.Lang]*regexp.Regexp{
+	lexctx.LangPython: regexp.MustCompile(`(?m)\b(?:def|class|as|for)\s+(int|float)\b|^\s*(?:from\s.*\bimport\b.*|import\s.*)\b(int|float)\b|^\s*(int|float)\s*=[^=]|` +
+		`^\s*(int|float)\s*,?\s*$|\bdef\s+\w+\((?:[^)]*,)?\s*(int|float)\s*[,=)]`),
+	lexctx.LangJavaScript: regexp.MustCompile(`\b(?:function\s*\*?|class|const|let|var|as|import)\s*(Number|parseInt|parseFloat)\b|` +
+		`[{,]\s*(Number|parseInt|parseFloat)\s*[,}]|:\s*(Number|parseInt|parseFloat)\s*[,}]?[^{}()]*\}\s*=|\b(Number|parseInt|parseFloat)\s*=[^=]`),
+}
+
+func attachOwnNumbers(units []taint.Unit, lang lexctx.Lang, content []byte) {
+	names := ownNumber[lang]
+	if names == nil || !names.Match(content) && !toCharacter[lang].Match(content) ||
+		!toCharacter[lang].Match(content) && !names.MatchString(blanked(content, lexctx.Classify(lang, content), true)) {
+		return
+	}
+	for i := range units {
+		units[i].OwnNumbers = true
+	}
+}
+
+// withoutNumbers is code with each call that makes a number blanked, and whether there
+// was one. A function of the file or an import under such a name makes none.
+func (e *StructuralEngine) withoutNumbers(lang, code string, summaries map[string]*funcSummary) (string, bool) {
+	calls := numberCalls[lang]
+	if calls == nil || e.ownNumbers || len(code) > besideLimit || !calls.MatchString(code) {
+		return code, false
+	}
+	var ends map[int]int
+	out := []byte(code)
+	found := false
+	for from := 0; ; {
+		m := calls.FindStringSubmatchIndex(code[from:])
+		if m == nil {
+			return string(out), found
+		}
+		start, open := from+m[0], from+m[1]-1
+		from = open + 1
+		name, _, _ := strings.Cut(code[start:open], ".")
+		name = strings.TrimSpace(name)
+		if before := strings.TrimRight(code[:start], anyBlank); strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "...") ||
+			start > 0 && isIdentPart(code[start-1]) || resolveLocalCallee(name, summaries) != nil {
+			continue
+		}
+		if ends == nil {
+			ends = bracketEnds(code)
+		}
+		if ends[open] == 0 {
+			continue // not closed
+		}
+		found = true
+		for i := start; i < ends[open]; i++ {
+			out[i] = ' '
+		}
+		from = ends[open]
+	}
+}
+
+// numberInLog reports whether v goes into the arguments of a call only as a number. With
+// v empty it is about a source that stands in the arguments itself.
+func (e *StructuralEngine) numberInLog(lang string, info taint.SinkArgInfo, v string, summaries map[string]*funcSummary) bool {
+	args := slices.Clone(info.PositionalArgs)
+	for _, arg := range info.KeywordArgs {
+		args = append(args, arg)
+	}
+	code := strings.Join(args, ",")
+	rest, found := e.withoutNumbers(lang, code, summaries)
+	if !found {
+		return false
+	}
+	if v == "" {
+		return !e.holdsSource(lang, code, rest, summaries)
+	}
+	return holdsWord(code, v) && !holdsWord(rest, v)
+}
+
+// numberForLog reports whether what st assigns holds a tainted value only as a number.
+func (e *StructuralEngine) numberForLog(lang string, st *taint.Statement, tainted map[string]taintInfo, summaries map[string]*funcSummary) bool {
+	rest, found := e.withoutNumbers(lang, st.Expr, summaries)
+	if !found || e.holdsSource(lang, st.Expr, rest, summaries) {
+		return false
+	}
+	return !slices.ContainsFunc(st.Reads, func(v string) bool {
+		ti, ok := tainted[v]
+		return ok && !ti.clears(taint.VulnLogInjection, st.Line) && (!holdsWord(st.Expr, v) || holdsWord(rest, v))
+	})
+}
+
+// calledName is a name with a bracket behind it.
+var calledName = regexp.MustCompile(`(\bnew\s+)?([\w$.]+)\s*\(`)
+
+// holdsSource reports whether rest, which is code without its numbers, reads a source:
+// itself, in a function of the file, or in one that nothing is known of. A call that was
+// given a number and nothing else, such as str(int(v)), reads none.
+func (e *StructuralEngine) holdsSource(lang, code, rest string, summaries map[string]*funcSummary) (found bool) {
+	var ends map[int]int
+	for _, m := range calledName.FindAllStringSubmatchIndex(rest, -1) {
+		name := rest[m[4]:m[5]]
+		if sum := resolveLocalCallee(name, summaries); sum != nil {
+			if sum.returnsSource != nil {
+				return true
+			}
+			continue
+		}
+		if ends == nil {
+			ends = bracketEnds(rest)
+		}
+		open, end := m[1]-1, ends[m[1]-1]
+		if end == 0 || aName.MatchString(rest[open:end]) {
+			return true // it is given something else
+		}
+		if rest[open:end] == code[open:end] && m[2] < 0 && !strings.Contains(name, ".") {
+			return true // no number: raw(), but not new Date() or now.toISOString()
+		}
+	}
+	e.walkInlineSources(lang, rest, quoteArgument{}, func(taint.Source, map[taint.VulnClass]bool) { found = true })
+	return found
+}
+
+// holdsWord reports whether name stands in code as a word of its own.
+func holdsWord(code, name string) bool {
+	for i := 0; ; i++ {
+		next := strings.Index(code[i:], name)
+		if next < 0 {
+			return false
+		}
+		if i += next; wordAt(code, name, i) {
+			return true
+		}
+	}
+}

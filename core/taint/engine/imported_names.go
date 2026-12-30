@@ -28,6 +28,7 @@ var requestModules = map[string][]string{
 // attachImported gives each function the names of the file's imports that mean the same in
 // it: not one that the function or the file gives another value, or a function of the file.
 func attachImported(units []taint.Unit, lang lexctx.Lang, content []byte) {
+	attachOwnNumbers(units, lang, content)
 	read := pythonAliases
 	switch lang {
 	case lexctx.LangPython:
