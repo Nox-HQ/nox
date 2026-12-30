@@ -1,0 +1,32 @@
+# Checks
+
+Every check that runs on a pull request is a script here. The GitHub workflows
+call these scripts, so the same commands run on a developer's machine.
+[`checks.yaml`](checks.yaml) holds the list of jobs and their counterparts, and
+`parity_test.go` fails when the two drift apart. Versions are in
+[`versions.env`](versions.env).
+
+| GitHub job | On a developer's machine |
+|---|---|
+| Lint | `lint.sh` (whole tree; GitHub reports new issues only) |
+| Test (ubuntu-latest) | `test-linux.sh --race` (Docker) |
+| Test (macos-latest) | `test-mac.sh --race` |
+| Test (windows-latest) | `windows-build.sh` compiles and vets only; `windows-relevant.sh BASE HEAD` says whether to wait for the run |
+| Build & Scan | `build-and-scan.sh` (Docker for the image) |
+| Nox PR Gate | `changelog.sh`, `build-and-scan.sh build`, `pr-gate.sh [BASE]` |
+| Metamorphic invariance | `metamorphic.sh` |
+| Rule behaviour diff | `rule-diff.sh [BASE]` (network, `gh`) |
+| Tree-sitter rebuild | `treesitter.sh [BASE]` (Docker) |
+| Signed darwin binary | `macos-hardened-runtime.sh [BASE]` (macOS) |
+| VS Code extension | `vscode.sh` |
+| Vee review | `vee review` on the head |
+
+`test-linux.sh` and `test-mac.sh` run without the race detector unless given
+`--race`. With `BASE`, a script skips when nothing its workflow watches changed
+since that commit.
+
+Uploads (SARIF, artifacts), the fuzz targets on main and the scheduled jobs
+happen on GitHub only.
+
+The scripts run code from the tree with your rights. Run them on changes you
+trust, not on a contribution you have not read.
