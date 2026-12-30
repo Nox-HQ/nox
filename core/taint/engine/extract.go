@@ -194,8 +194,8 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 	switch lang {
 	case lexctx.LangPython:
 		if treeFrontEnd("python") {
-			if lines, ok := pyTreeLines(content, regions); ok {
-				return extractPython(lines)
+			if units, ok := addressTreeUnits("python", content, regions, nil, nil, extractPython); ok {
+				return units
 			}
 		}
 		return extractPython(logicalLines(content, regions, false))
@@ -203,12 +203,15 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// JS statements are `;`-terminated and brace-delimited; only paren/array
 		// continuations should merge physical lines, and each logical line is
 		// then split on top-level semicolons into separate statements.
+		extract := func(lines []logicalLine) []unitDraft {
+			return withConstants(langJavaScript, splitSemicolons(lines), extractJavaScript)
+		}
 		if treeFrontEnd("javascript") {
-			if lines, ok := jsTreeLines(path, content, regions); ok {
-				return withConstants(langJavaScript, splitSemicolons(lines), extractJavaScript)
+			if units, ok := addressTreeUnits(jsGrammar(path), content, regions, jsStatementKinds, jsBodyKinds, extract); ok {
+				return units
 			}
 		}
-		return withConstants(langJavaScript, splitSemicolons(logicalLines(content, regions, true)), extractJavaScript)
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangGo:
 		// Go gets an AST-precise extractor (go/parser) rather than the lexctx line
 		// recognizer: nox is itself Go, so the pure-Go stdlib parser is free,
@@ -232,21 +235,23 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// Java uses the lexctx line/statement recognizer (no CGo tree-sitter): it is
 		// brace-delimited and `;`-terminated like JS, so it shares the
 		// logicalLines/splitSemicolons segmentation. See extract_java.go.
-		lines := logicalLines(content, regions, true)
+		extract := func(lines []logicalLine) []unitDraft {
+			return withConstants(langJava, splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))), extractJava)
+		}
 		if treeFrontEnd("java") {
-			if tl, ok := javaTreeLines(content, regions); ok {
-				lines = tl
+			if units, ok := addressTreeUnits("java", content, regions, javaStatementKinds, javaBodyKinds, extract); ok {
+				return units
 			}
 		}
-		return withConstants(langJava, splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))), extractJava)
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangRuby:
 		// Ruby uses the lexctx line/statement recognizer like Python. Its `{}` are
 		// block/hash delimiters (not statement bodies — those are `def...end`), so
 		// braces must NOT force line-merging, matching the JS convention. Ruby
 		// statements are newline-terminated, so no semicolon split is needed.
 		if treeFrontEnd("ruby") {
-			if lines, ok := rubyTreeLines(content, regions); ok {
-				return extractRuby(lines)
+			if units, ok := addressTreeUnits("ruby", content, regions, rubyStatementKinds, rubyBodyKinds, extractRuby); ok {
+				return units
 			}
 		}
 		return extractRuby(logicalLines(content, regions, true))
@@ -270,12 +275,13 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// C# is brace-delimited like JS: paren/array continuations merge physical
 		// lines, then each logical line splits on top-level semicolons into
 		// statements. Unlike JS it recognizes method headers for per-method units.
+		extract := func(lines []logicalLine) []unitDraft { return extractCSharp(splitSemicolons(lines)) }
 		if treeFrontEnd("csharp") {
-			if lines, ok := csharpTreeLines(content, regions); ok {
-				return extractCSharp(splitSemicolons(lines))
+			if units, ok := addressTreeUnits("csharp", content, regions, csharpStatementKinds, csharpBodyKinds, extract); ok {
+				return units
 			}
 		}
-		return extractCSharp(splitSemicolons(logicalLines(content, regions, true)))
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangCPP:
 		// C/C++ is brace-delimited and `;`-terminated like C#: paren/array
 		// continuations merge physical lines, then each logical line splits on

@@ -79,12 +79,6 @@ func SyntaxTree(path string, lang lexctx.Lang, content []byte) *treesitter.Tree 
 	return tree
 }
 
-// jsTreeLines returns the logical lines of a JavaScript-family source with the
-// tree's statement extents joined, or false when the parser declines it.
-func jsTreeLines(path string, content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines(jsGrammar(path), jsStatementKinds, jsBodyKinds, content, regions)
-}
-
 // treeJoinedLines returns the logical lines of a brace-delimited source with
 // the physical lines of each statement of stmtKinds joined, unless it holds a
 // node of bodyKinds; false when the parser declines the file. The grammar is

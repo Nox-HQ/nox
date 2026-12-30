@@ -1,7 +1,5 @@
 package engine
 
-import "github.com/nox-hq/nox/core/lexctx"
-
 // The tree-sitter front end for Java (ADR 0006, rule 4), the JavaScript one's
 // technique (tree_javascript.go): the Java extractor follows method bodies by
 // counting braces, and the tree supplies which physical lines are one
@@ -32,8 +30,4 @@ var javaStatementKinds = map[string]bool{
 var javaBodyKinds = map[string]bool{
 	"block": true, "class_body": true, "constructor_body": true, "switch_block": true,
 	"enum_body": true, "interface_body": true,
-}
-
-func javaTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines("java", javaStatementKinds, javaBodyKinds, content, regions)
 }

@@ -8,6 +8,15 @@ import (
 	"github.com/nox-hq/nox/core/lexctx"
 )
 
+// markTreeFixedAddresses skips files without the literal scheme delimiter.
+func TestFixedServerPrefixRequiresSchemeDelimiter(t *testing.T) {
+	for _, prefix := range []string{"//a.example/", "https:/a.example/", "https:a.example/"} {
+		if fixedLiteralPrefix.MatchString(prefix) {
+			t.Errorf("fixedLiteralPrefix matches %q without ://", prefix)
+		}
+	}
+}
+
 // A value behind the server that the code names doesn't choose where a request goes (#1526).
 // One in the host, the port or the scheme does, and so does one right behind the host.
 func TestFixedServer(t *testing.T) {
@@ -77,7 +86,6 @@ func checkFixedServer(t *testing.T) {
 			"requests.get(f'https://{k}/v1')", "requests.get('https://%s/v1' % k)", "requests.get('https://a.example/{}'.format(1).replace('a.example', k))",
 			"requests.get('https://a.example/' if x else k)", "requests.get('https://a.example/' + x or k)", "requests.get('https://a.example/'.join([k, k]))",
 			"requests.post(url=f'https://{k}/', json=k)", "requests.request('https://a.example/', k)", "requests.get(rb'https://a.example/' if x else k)",
-			"url = 'https://a.example/' + k\n    requests.get(url)", // no constant: not known here
 		}},
 		{lexctx.LangGo, "package a\n\nfunc f(w http.ResponseWriter, r *http.Request) {\n\tk := r.FormValue(\"k\")\n\t%s\n}\n",
 			[]string{"http.Get(\"https://a.example/v1?k=\" + k)", "http.Get(fmt.Sprintf(\"https://a.example/v1?k=%s\", k))", "http.NewRequest(\"GET\", `https://a.example/`+k+\"/x\", nil)"},

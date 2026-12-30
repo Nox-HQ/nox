@@ -12,16 +12,15 @@ import (
 )
 
 // An address goes to the server the code names if it begins with a text that holds the
-// scheme, the host and the first `/`, `?` or `#` behind it (#1526). Two forms count: such
-// an address written in the call, and a constant that holds one and whose name comes up
-// for the first time in the call. Everything else is judged as before.
+// scheme, the host and the first `/`, `?` or `#` behind it (#1526).
+const fixedAuthority = `https?://[A-Za-z0-9.-]+(?::\d+)?`
 
-// fixedServer is the begin of such a text. In Ruby, `#{`, `#@` and `#$` put a value there.
-const fixedServer = `https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?]|#[^{@$])`
+// In Ruby, `#{`, `#@` and `#$` can put a value where a fragment would start.
+const fixedServer = fixedAuthority + `(?:[/?]|#[^{@$])`
 
 var (
-	fixedServerRe = regexp.MustCompile("^[\"'`]" + fixedServer)
-	goServerRe    = regexp.MustCompile("^" + fixedServer)
+	fixedServerRe      = regexp.MustCompile("^[\"'`]" + fixedServer)
+	fixedLiteralPrefix = regexp.MustCompile("^" + fixedAuthority + "[/?#]")
 	// textMark stands before a text and only says how it is read. In JavaScript, f`…` is a call.
 	textMark = map[langKind]*regexp.Regexp{
 		langPython: regexp.MustCompile(`^[fFrRuU]{1,2}`), langCSharp: regexp.MustCompile(`^(?:\$@?|@\$?)`), langScala: regexp.MustCompile(`^(?:s|f|raw)`),
@@ -89,18 +88,30 @@ func emptyBrackets(code string) string {
 
 // goGoesToFixedServer is the same for Go, also of fmt.Sprintf.
 func goGoesToFixedServer(e ast.Expr) bool {
-	switch e := e.(type) {
-	case *ast.BinaryExpr:
-		return e.Op == token.ADD && goGoesToFixedServer(e.X)
-	case *ast.BasicLit:
-		text, err := strconv.Unquote(e.Value)
-		return err == nil && goServerRe.MatchString(text)
-	case *ast.CallExpr:
-		if s, ok := e.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Sprintf" && len(e.Args) > 0 {
+	e = goAddressLead(e)
+	if call, ok := e.(*ast.CallExpr); ok {
+		if s, ok := call.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Sprintf" && len(call.Args) > 0 {
 			pkg, ok := s.X.(*ast.Ident)
-			format, literal := e.Args[0].(*ast.BasicLit)
-			return ok && literal && pkg.Name == "fmt" && goGoesToFixedServer(format)
+			return ok && pkg.Name == "fmt" && goFixedAddressLiteral(call.Args[0])
 		}
+	}
+	return goFixedAddressLiteral(e)
+}
+
+func goAddressLead(e ast.Expr) ast.Expr {
+	for {
+		add, ok := e.(*ast.BinaryExpr)
+		if !ok || add.Op != token.ADD {
+			return e
+		}
+		e = add.X
+	}
+}
+
+func goFixedAddressLiteral(e ast.Expr) bool {
+	if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		text, err := strconv.Unquote(lit.Value)
+		return err == nil && fixedLiteralPrefix.MatchString(text)
 	}
 	return false
 }
