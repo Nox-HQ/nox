@@ -258,3 +258,53 @@ func assertCleanerFinding(t *testing.T, file, src string, want bool) {
 		t.Errorf("reported %v, want %v\n%s", got, want, src)
 	}
 }
+
+// A method that takes something out of the quoted text takes the quoting away with it.
+func TestQuotedTextThatIsCutAfterwards(t *testing.T) {
+	for _, tc := range []struct {
+		file, use string
+		want      bool
+	}{
+		{"a.py", `Q(V).replace("'", "")`, true},
+		{"a.py", `Q(V).strip("'")`, true},
+		{"a.py", `Q(V).encode()[1:-1]`, true},
+		{"a.py", `Q(V).encode().strip(b"'")`, true},
+		{"a.py", `str(Q(V))[1:-1]`, true},
+		{"a.py", `"ls " + str(Q(V)).replace("'", "")`, true},
+		{"a.py", `"ls {}".format(Q(V)).replace("'", "")`, true},
+		{"a.py", `Q(V).split("'")[1]`, true},
+		{"a.py", `undo(str(Q(V)))`, true},
+		{"a.py", `undo("ls " + str(Q(V)))`, true},
+		{"a.py", `Q(V).strip()`, false},
+		{"a.py", `str(str(Q(V)))`, false},
+		{"a.py", `("ls " + str(Q(V)))`, false},
+		{"a.py", `Q(V).encode()`, false},
+		{"a.py", `str(Q(V)).encode()`, false},
+		{"a.py", `"ls {}".format(Q(V)).strip()`, false},
+		{"a.js", `Q([V]).replace(/'/g, '')`, true},
+		{"a.js", `Q([V]).trim().slice(1, -1)`, true},
+		{"a.js", `Q([V]).split("'")[1]`, true},
+		{"a.js", `Q([V])?.slice(1, -1)`, true},
+		{"a.js", `Q([V]).trim()`, false},
+		{"a.js", `Q([V]).toString()`, false},
+	} {
+		head, forms := "import os, sys\nv = sys.argv[1]\n", [][2]string{
+			{"from shlex import quote as q\n", "q"}, {"from shlex import quote\n", "quote"}, {"import shlex\n", "shlex.quote"},
+		}
+		call, source := "os.system(%s)\n", "sys.argv[1]"
+		if tc.file == "a.js" {
+			head, forms = "const { exec } = require('child_process')\nconst v = process.argv[2]\n", [][2]string{
+				{"const { quote: q } = require('shell-quote')\n", "q"}, {"const { quote } = require('shell-quote')\n", "quote"},
+			}
+			call, source = "exec(%s)\n", "process.argv[2]"
+		}
+		for _, form := range forms {
+			for _, value := range []string{"v", source} {
+				use := strings.NewReplacer("Q", form[1], "V", value).Replace(tc.use)
+				t.Run(use, func(t *testing.T) {
+					assertCleanerFinding(t, tc.file, form[0]+head+strings.Replace(call, "%s", use, 1), tc.want)
+				})
+			}
+		}
+	}
+}

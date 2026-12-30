@@ -131,8 +131,11 @@ func (arg quoteArgument) inside(c callChain) quoteArgument {
 var (
 	quoteLeft    = regexp.MustCompile(`^\s*(?:(?:[\w.]+\s*)?\+\s*)*$`)
 	quoteRight   = regexp.MustCompile(`^\s*(?:\+\s*(?:[\w.]+\s*)?)*$`)
-	quoteSlice   = regexp.MustCompile(`^\.\s*(?:slice|substring|substr)\s*\(`)
+	quoteMethod  = regexp.MustCompile(`^\??\.\s*(\w+)\s*\(`)
 	quoteKeyword = regexp.MustCompile(`^\s*[A-Za-z_]\w*\s*=\s*`)
+	// Methods of a text that can take quotes out of it. strip and trim do so only
+	// with an argument of their own.
+	quoteUndo = wordSet("replace replaceAll slice substring substr split rsplit splitlines partition rpartition translate removeprefix removesuffix strip lstrip rstrip match charAt at")
 	// The lexical call scanner may mistake these before '(' for a callee.
 	quoteNonCalls = wordSet("and assert await case catch delete do elif else for if in instanceof is lambda match new not or return switch throw typeof void while with yield")
 )
@@ -140,13 +143,9 @@ var (
 // quoteDamaged recognizes an index or slice, or a call receiving the quoted
 // value. Other uses retain the ordinary sanitizer behavior.
 func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callChain) bool {
-	cut := func(after string) bool {
-		after = strings.TrimLeft(after, anyBlank)
-		return strings.HasPrefix(after, "[") || lang == "javascript" && quoteSlice.MatchString(after)
-	}
 	code := arg.expr
 	start, end := c.start, c.end
-	if cut(code[end:]) {
+	if quoteCut(code[end:]) {
 		return true
 	}
 	if len(code) > besideLimit || !strings.ContainsAny(code[:start], "([{") {
@@ -165,7 +164,12 @@ func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callCh
 			_, shadowed := e.quoteImports[callee]
 			literalMethod := strings.HasSuffix(before, ".") && (callee == "format" || callee == "join")
 			if literalMethod || !shadowed && (joinsText(before, callee) || lang == "python" && callee == "dict") {
-				return false
+				if quoteCut(code[closed+1:]) {
+					return true // str(quote(v))[1:-1]
+				}
+				// The wrapper's result may go on to another function.
+				start, end = len(before), closed+1
+				continue
 			}
 			left = left[strings.LastIndexByte(left, ',')+1:]
 			right, _, _ = strings.Cut(right, ",")
@@ -177,12 +181,44 @@ func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callCh
 		if !quoteLeft.MatchString(left) || !quoteRight.MatchString(right) {
 			return false
 		}
-		if cut(code[closed+1:]) {
+		if quoteCut(code[closed+1:]) {
 			return true
 		}
 		start, end = open, closed+1
 	}
 	return false
+}
+
+// quoteCut reports whether what follows a quoted text takes something out of it,
+// also behind methods that keep it: quote(v).encode()[1:-1].
+func quoteCut(after string) bool {
+	for {
+		after = strings.TrimLeft(after, anyBlank)
+		if strings.HasPrefix(after, "[") {
+			return true
+		}
+		m := quoteMethod.FindStringSubmatchIndex(after)
+		if m == nil {
+			return false
+		}
+		name, args := after[m[2]:m[3]], after[m[1]:]
+		depth, end := 1, 0
+		for ; end < len(args) && depth > 0; end++ {
+			switch args[end] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth--
+			}
+		}
+		if depth > 0 {
+			return false
+		}
+		if quoteUndo[name] && (end > 1 || !strings.HasSuffix(name, "strip")) {
+			return true
+		}
+		after = args[end:]
+	}
 }
 
 // A bracketed sibling is one operand. Its operators and commas are at
