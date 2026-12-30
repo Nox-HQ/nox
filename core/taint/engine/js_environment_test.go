@@ -61,7 +61,7 @@ func TestTheEnvironmentOfAProgramInJavaScript(t *testing.T) {
 		{"beside an address in a text", "log('see https://a.example/net')\nexec('git status', { env: process.env })\n", false},
 		{"with one of the command line by its key", "exec('git status', { env: { ...process.env, A: process['argv'][2] } })\n", true},
 		{"and in the other quotes", "const { [\"argv\"]: all } = process\nexec('git status', { env: { ...process.env, A: all[2] } })\n", true},
-		{"with one of a file, a known limit", "const { readFileSync } = require('fs')\nexec('git status', { env: { ...process.env, A: readFileSync('a', 'utf8') } })\n", false},
+		{"with one of a file", "const { readFileSync } = require('fs')\nexec('git status', { env: { ...process.env, A: readFileSync('a', 'utf8') } })\n", true},
 		{"with one that Node reads from the command line", "const { values } = require('util').parseArgs({ strict: false })\nexec('git status', { env: { ...process.env, A: values.a } })\n", true},
 		{"with one that a package reads from there", "const { program } = require('commander')\nprogram.parse()\nexec('git status', { env: { ...process.env, A: program.opts().a } })\n", true},
 		{"and one by another name", "import cli from 'yargs-parser'\nconst a = cli(process.title).a\nexec('git status', { env: { ...process.env, A: a } })\n", true},

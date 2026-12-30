@@ -235,6 +235,11 @@ type Unit struct {
 	// Elsewhere says that the file may read from a request, the network or the command
 	// line (JavaScript).
 	Elsewhere bool
+	// Imported are the names that the imports of the file give, with what they stand for, and
+	// Rebound those of them that mean something else in this function (see
+	// engine/imported_names.go). All functions of a file share Imported.
+	Imported map[string]string
+	Rebound  map[string]bool
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope

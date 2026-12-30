@@ -58,7 +58,7 @@ func (e *StructuralEngine) ownEnvironment(unit *taint.Unit, sink *taint.Sink, in
 			return false
 		}
 		rest, ok := withoutEnv(arg)
-		if !ok || slices.Contains(jsNames.FindAllString(rest, -1), name) {
+		if !ok || slices.Contains(aName.FindAllString(rest, -1), name) {
 			return false
 		}
 		if inline {
@@ -103,7 +103,4 @@ func withoutEnv(object string) (string, bool) {
 	return "", false
 }
 
-var (
-	envProperty = regexp.MustCompile(`^\s*env\s*(?::|$)`)
-	jsNames     = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
-)
+var envProperty = regexp.MustCompile(`^\s*env\s*(?::|$)`)

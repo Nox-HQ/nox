@@ -110,6 +110,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			units[i].Elsewhere = elsewhere
 		}
 	}
+	attachImported(units, lang, content)
 	return units
 }
 
@@ -265,6 +266,10 @@ type StructuralEngine struct {
 	// bound are the names of catalog functions that the function at hand uses for a value of
 	// its own (see function_names.go).
 	bound map[string]bool
+	// imported are the names of the file's imports, rebound those that mean something else
+	// in the function at hand (see imported_names.go).
+	imported map[string]string
+	rebound  map[string]bool
 }
 
 // NewStructuralEngine returns the engine backed by cat, or the embedded default
@@ -1544,6 +1549,11 @@ func (e *StructuralEngine) resolveSource(lang string, st *taint.Statement) (tain
 			return s, true
 		}
 	}
+	for _, name := range sortedReads(st.Reads) {
+		if s, ok := e.importedSource(lang, name); ok {
+			return s, true
+		}
+	}
 	return taint.Source{}, false
 }
 
@@ -1902,7 +1912,7 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 	}
 	for _, c := range topLevelCalls(code) {
 		// The call itself may be a source (request.args.get(...), r.FormValue(...)).
-		if s, ok := e.sourceForChain(lang, c.callee); ok {
+		if s, ok := e.sourceCalled(lang, calledIn(lang, code, c)); ok {
 			return s, map[taint.VulnClass]bool{}, true
 		}
 		// Otherwise recurse into the call's arguments; a wrapping sanitizer clears
@@ -1973,7 +1983,7 @@ func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint
 	}
 	calls, rest := topLevelCallsRest(code)
 	for _, c := range calls {
-		if s, ok := e.sourceForChain(lang, c.callee); ok {
+		if s, ok := e.sourceCalled(lang, calledIn(lang, code, c)); ok {
 			visit(s, map[taint.VulnClass]bool{})
 			continue
 		}

@@ -450,6 +450,14 @@ func ofValue(code string, start int) bool {
 	return start > 0 && code[start-1] == '.' && (start < 2 || code[start-2] != '.')
 }
 
+// calledIn is the name that a call in the code stands for.
+func calledIn(lang, code string, c callChain) string {
+	if (lang == "python" || lang == "javascript") && ofValue(code, c.start) {
+		return valueMethod + c.callee
+	}
+	return c.callee
+}
+
 // extractCalls finds every `chain(args)` in code and returns the normalized
 // callee plus both argument views. raw must be byte-aligned to code (same length
 // and offsets) so argument slices line up. Nested calls are all reported.

@@ -78,7 +78,7 @@ import (
 
 // pyImport matches Python's two import forms, capturing module, names and alias.
 var (
-	pyPlainImport = regexp.MustCompile(`^\s*import\s+([A-Za-z_][\w.]*)(?:\s+as\s+([A-Za-z_]\w*))?\s*$`)
+	pyPlainImport = regexp.MustCompile(`^\s*import\s+([A-Za-z_][\w., \t]*?)\s*(?:#.*)?$`)
 	pyFromImport  = regexp.MustCompile(`^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+(.+)$`)
 
 	// jsRequire matches `const x = require('mod')` and
@@ -195,9 +195,10 @@ func pythonAliases(content []byte) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(string(content), "\n") {
 		if m := pyPlainImport.FindStringSubmatch(line); m != nil {
-			module, alias := m[1], m[2]
-			if alias != "" {
-				out[alias] = module
+			for _, part := range strings.Split(m[1], ",") { // import sys as s, os
+				if module, alias := splitAs(part); alias != "" {
+					out[alias] = module
+				}
 			}
 			continue
 		}
