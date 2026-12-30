@@ -25,6 +25,21 @@ call these scripts, so the same commands run on a developer's machine.
 `--race`. With `BASE`, a script skips when nothing its workflow watches changed
 since that commit.
 
+## When to run what
+
+A correction on the way gets the fast tests: `test-mac.sh`, `lint.sh` and the
+self-scan. The strict run happens once, on the commit that is merged:
+
+```bash
+git fetch origin main
+scripts/ci/before-merge.sh "$(git rev-parse HEAD)"
+```
+
+It runs every check above that can run on a Mac, `-race` on macOS and Linux
+included, records one line per check outside the tree, and after a failure goes
+on where it stopped. It ends by saying whether the Windows test on GitHub has to
+pass before the merge.
+
 Uploads (SARIF, artifacts), the fuzz targets on main and the scheduled jobs
 happen on GitHub only.
 
