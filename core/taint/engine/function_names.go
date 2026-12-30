@@ -23,10 +23,10 @@ func (e *StructuralEngine) within(lang string, u *taint.Unit) *StructuralEngine 
 			bound[name] = true
 		}
 	}
-	if len(bound) == 0 && len(u.Imported) == 0 {
+	if len(bound) == 0 && len(u.Imported) == 0 && len(u.QuoteImports) == 0 {
 		return e
 	}
-	return &StructuralEngine{cat: e.cat, bound: bound, imported: u.Imported, rebound: u.Rebound}
+	return &StructuralEngine{cat: e.cat, bound: bound, imported: u.Imported, rebound: u.Rebound, quoteImports: u.QuoteImports}
 }
 
 // sourceRead is sourceForChain for a name that is read, not called. A function's name is a

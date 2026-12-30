@@ -61,10 +61,10 @@ func TestImportedNamesInArguments(t *testing.T) {
 		{"a function that imports something else by it", "a.py", "import sys as s\n" + py + "def f():\n    from settings import all as s\n    os.system(s.argv[1])\n", "", false},
 		{"a method of a value", "a.py", "from builtins import input as ask\n" + py + "os.system(all[0].ask('x'))\n", "", false},
 
-		{"cleaned by a renamed function, as before", "a.py", "import sys\n" + py + "from shlex import quote as q\nos.system(q(sys.argv[1]))\n", "", true},
+		{"cleaned by a renamed function", "a.py", "import sys\n" + py + "from shlex import quote as q\nos.system(q(sys.argv[1]))\n", "", false},
 		{"and cut", "a.py", "import sys\n" + py + "from shlex import quote as q\nos.system(q(sys.argv[1])[1:-1])\n", "", true},
 		{"and handed to a function", "a.py", "import sys\n" + py + "from shlex import quote as q\ndef run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(undo(q(v)))\n", "", true},
-		{"and in JavaScript", "a.js", js + "const { quote: q } = require('shell-quote')\nexec(q([process.argv[2]]))\n", "", true},
+		{"and in JavaScript", "a.js", js + "const { quote: q } = require('shell-quote')\nexec(q([process.argv[2]]))\n", "", false},
 		{"cleaned by its ordinary name", "a.py", "import sys as s, shlex\n" + py + "os.system(shlex.quote(s.argv[1]))\n", "", false},
 		{"both mentions cleaned", "a.py", "import sys\n" + py + "import shlex\ndef run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(shlex.quote(v) + ' ' + shlex.quote(v))\n", "", false},
 		{"cleaned inside another call", "a.py", "import sys\n" + py + "import shlex\ndef run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(str(shlex.quote(v)))\n", "", false},
@@ -153,7 +153,7 @@ func TestNoMentionIsNotClean(t *testing.T) {
 		"x.v.lower(shlex.quote(v))":  true,
 		"shlex.quote(v) + x.v.end()": true,
 	} {
-		if got := e.everyMentionCleaned("python", code, "v", taint.VulnCommandInjection); got != want {
+		if got := e.everyMentionCleaned("python", code, "v", taint.VulnCommandInjection, quoteArgument{}); got != want {
 			t.Errorf("%s: clean %v, want %v", code, got, want)
 		}
 	}
@@ -201,7 +201,7 @@ func TestANameBeforeItsValueIsNoMention(t *testing.T) {
 		{"dart", "{v: htmlEscape.convert(v)}", taint.VulnXSS, false},
 		{"csharp", "$\" {HttpUtility.HtmlEncode(v)} {v:x}\"", taint.VulnXSS, false},
 	} {
-		if got := e.everyMentionCleaned(c.lang, c.code, "v", c.class); got != c.clean {
+		if got := e.everyMentionCleaned(c.lang, c.code, "v", c.class, quoteArgument{}); got != c.clean {
 			t.Errorf("%s: %s: clean %v, want %v", c.lang, c.code, got, c.clean)
 		}
 	}

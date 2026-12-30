@@ -635,7 +635,7 @@ func (e *StructuralEngine) rawReturns(lang string, u *taint.Unit, pass *passResu
 			continue
 		}
 		if isSource {
-			cleared := e.bindingCleared(lang, st.Returned)
+			cleared := e.sourcesCleared(lang, st.Returned, quoteArgument{})
 			add(func(c taint.VulnClass) bool { return cleared[c] })
 		}
 		for _, call := range st.Calls {
@@ -753,7 +753,7 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		if src, ok := e.resolveSource(lang, st); ok {
 			cleared := map[taint.VulnClass]bool{}
 			if e.onlyWrapped(lang, st.Returned, st.Returns) {
-				maps.Copy(cleared, e.bindingCleared(lang, st.Returned))
+				maps.Copy(cleared, e.sourcesCleared(lang, st.Returned, quoteArgument{}))
 			}
 			found = &taintInfo{src: src, srcLine: st.Line, cleared: cleared}
 		} else {

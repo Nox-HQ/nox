@@ -35,7 +35,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	// record a call exactly as written — so `from os import system; system(x)`
 	// matched nothing. Expanding through the file's imports is what lets an
 	// ordinary import idiom be recognised. Additions only; see imports.go.
-	applyImportAliases(drafts, importAliases(lang, content))
+	aliases := importAliases(lang, content)
+	applyImportAliases(drafts, aliases)
 	if lang == lexctx.LangPython {
 		// Mass assignment through **mapping: see mass_assignment.go.
 		applyKwargsSplats(drafts)
@@ -111,6 +112,10 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		}
 	}
 	attachImported(units, lang, content)
+	quotes := withUnproven(lang, quoteImports(filePath, lang, content, aliases), aliases)
+	for i := range units {
+		units[i].QuoteImports = quotes
+	}
 	return units
 }
 
@@ -268,8 +273,9 @@ type StructuralEngine struct {
 	bound map[string]bool
 	// imported are the names of the file's imports, rebound those that mean something else
 	// in the function at hand (see imported_names.go).
-	imported map[string]string
-	rebound  map[string]bool
+	imported     map[string]string
+	rebound      map[string]bool
+	quoteImports map[string]string
 }
 
 // NewStructuralEngine returns the engine backed by cat, or the embedded default
@@ -444,10 +450,6 @@ func (e *StructuralEngine) forwardPass(
 
 		applyHostAllowlists(unit, hosts, st.Line, tainted)
 
-		// inlineCleared maps a variable to the classes for which a sanitizer call
-		// in THIS statement neutralizes it — the `os.system(shlex.quote(user))`
-		// case, where the sanitizer wraps the tainted value at the sink itself
-		// rather than in a prior assignment.
 		inlineCleared, everCleared := e.inlineSanitized(lang, st)
 
 		// 1) Catalog sink check: for each call that resolves to a catalog sink,
@@ -708,7 +710,7 @@ func (e *StructuralEngine) forwardPass(
 				var clean map[taint.VulnClass]bool
 				if expr := st.Returned; strings.Contains(expr, "(") {
 					for _, class := range allVulnClasses {
-						if e.everyMentionCleaned(lang, expr, v, class) {
+						if e.everyMentionCleaned(lang, expr, v, class, quoteArgument{}) {
 							if clean == nil {
 								clean = map[taint.VulnClass]bool{}
 							}
@@ -760,11 +762,11 @@ func (e *StructuralEngine) forwardPass(
 		// ATTRIBUTE chains (request.args, req.query), so both are consulted. A
 		// sanitizer wrapping the source on this same line clears its classes.
 		if src, ok := e.resolveSource(lang, st); ok {
-			cleared := e.bindingCleared(lang, st.Expr)
+			cleared := e.sourcesCleared(lang, st.Expr, quoteArgument{})
 			for class := range e.helperBindingCleared(lang, st.Expr, st.Line, &src, tainted, summaries) {
 				cleared[class] = true
 			}
-			// bindingCleared reasons about the RHS EXPRESSION: it clears only the
+			// sourcesCleared reasons about the RHS EXPRESSION: it clears only the
 			// classes cleared on every path from the expression root to a source,
 			// which is what distinguishes `int(src())` from `int(src()) + src()`
 			// and from a sanitizer sitting beside the source rather than around it.
@@ -1027,7 +1029,7 @@ func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnC
 	if lang == "go" {
 		code = goKey.ReplaceAllString(code, "$1") // of a struct or a map, as far as this can tell
 	}
-	return v != "" && e.everyMentionCleaned(lang, code, v, class)
+	return v != "" && e.everyMentionCleaned(lang, code, v, class, commandArgument(lang, code))
 }
 
 // helperClears reports whether every mention of v in the arguments of a sink call
@@ -1380,14 +1382,19 @@ func sortedReads(reads []string) []string {
 
 // inlineSanitized returns, per variable, the vuln classes a sanitizer call in
 // this statement neutralizes for it. It handles sanitizers applied at the sink
-// call site (os.system(shlex.quote(user))) rather than in a prior assignment.
+// call site rather than in a prior assignment. Shell quoters are checked in
+// the argument itself because another operation can undo their quoting.
 // A variable read by a sanitizer call is considered cleared for every class that
 // sanitizer covers. ever also counts the calls before the last one of a sanitizer.
 func (e *StructuralEngine) inlineSanitized(lang string, st *taint.Statement) (out, ever map[string]map[taint.VulnClass]bool) {
 	out, ever = map[string]map[taint.VulnClass]bool{}, map[string]map[taint.VulnClass]bool{}
-	decoded := htmlDecoded(st)
+	decoded, unproven := htmlDecoded(st), e.callsUnprovenQuote(st)
 	for _, call := range callsOf(st, st.Calls) {
+		quote := shellQuoters[lang]
 		for _, c := range e.sanitizerClasses(lang, call.name) {
+			if c == taint.VulnCommandInjection && quote != "" && !unproven && (call.name == quote || strings.HasSuffix(call.name, "."+quote)) {
+				continue
+			}
 			for _, v := range call.args.TaintedArgVars {
 				if c == taint.VulnXSS && decoded[v] {
 					continue
@@ -1734,12 +1741,13 @@ func (e *StructuralEngine) inlineSourceOperands(lang string, info taint.SinkArgI
 // function returns there.
 func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[string]*funcSummary) (taintInfo, bool) {
 	returned, found := returnedInto(code, summaries)
-	src, cleared, ok := e.scanInlineSource(lang, code)
+	arg := commandArgument(lang, code)
+	src, cleared, ok := e.scanInlineSource(lang, code, arg)
 	if !ok {
 		return returned, found
 	}
 	if len(cleared) > 0 && lang != "shell" {
-		cleared = e.bindingCleared(lang, code) // of every source in it, not only the first
+		cleared = e.sourcesCleared(lang, code, arg) // of every source in it, not only the first
 	}
 	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
 	if found {
@@ -1899,7 +1907,7 @@ func withInlineOperands(info taint.SinkArgInfo, inline map[string]inlineOperand)
 // identifiers (PHP superglobals). Nesting is respected by recursing only into a
 // call's own arguments, so a source is never matched outside the sanitizer that
 // wraps it.
-func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, map[taint.VulnClass]bool, bool) {
+func (e *StructuralEngine) scanInlineSource(lang, code string, arg quoteArgument) (taint.Source, map[taint.VulnClass]bool, bool) {
 	if lang == "shell" {
 		return e.scanShellInlineSource(lang, code)
 	}
@@ -1913,8 +1921,8 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 		}
 		// Otherwise recurse into the call's arguments; a wrapping sanitizer clears
 		// the inner source's classes.
-		if s, cleared, ok := e.scanInlineSource(lang, c.codeArgs); ok {
-			for _, class := range e.sanitizerClasses(lang, c.callee) {
+		if s, cleared, ok := e.scanInlineSource(lang, c.codeArgs, arg.inside(c)); ok {
+			for _, class := range e.argumentSanitizers(lang, c, arg) {
 				cleared[class] = true
 			}
 			return s, cleared, true
@@ -1935,15 +1943,15 @@ func (e *StructuralEngine) scanInlineSource(lang, code string) (taint.Source, ma
 	return taint.Source{}, nil, false
 }
 
-// bindingCleared returns the sanitizer classes cleared on EVERY source in a
+// sourcesCleared returns the sanitizer classes cleared on EVERY source in a
 // binding's expression: the intersection over all sources reachable in it of
 // the classes wrapped around each. One unwrapped source is enough to keep the
 // assignee fully tainted (`int(source('a')) + source('b')`), and a sanitizer
 // beside the source rather than around it clears nothing. An expression the
 // extractor could not carry (Expr == "") clears nothing.
-func (e *StructuralEngine) bindingCleared(lang, expr string) map[taint.VulnClass]bool {
+func (e *StructuralEngine) sourcesCleared(lang, expr string, arg quoteArgument) map[taint.VulnClass]bool {
 	var out map[taint.VulnClass]bool
-	e.walkInlineSources(lang, expr, func(_ taint.Source, cleared map[taint.VulnClass]bool) {
+	e.walkInlineSources(lang, expr, arg, func(_ taint.Source, cleared map[taint.VulnClass]bool) {
 		if out == nil {
 			out = make(map[taint.VulnClass]bool, len(cleared))
 			for class := range cleared {
@@ -1969,7 +1977,7 @@ func (e *StructuralEngine) bindingCleared(lang, expr string) map[taint.VulnClass
 // all of its sources to decide what is cleared, a sink argument needs one.
 // Shell expansions never reach a binding this way (the shell extractor has
 // its own assignment model), so shell is not walked.
-func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint.Source, map[taint.VulnClass]bool)) {
+func (e *StructuralEngine) walkInlineSources(lang, code string, arg quoteArgument, visit func(taint.Source, map[taint.VulnClass]bool)) {
 	if lang == "shell" {
 		return
 	}
@@ -1983,8 +1991,8 @@ func (e *StructuralEngine) walkInlineSources(lang, code string, visit func(taint
 			visit(s, map[taint.VulnClass]bool{})
 			continue
 		}
-		wrapping := e.sanitizerClasses(lang, c.callee)
-		e.walkInlineSources(lang, c.codeArgs, func(s taint.Source, cleared map[taint.VulnClass]bool) {
+		wrapping := e.argumentSanitizers(lang, c, arg)
+		e.walkInlineSources(lang, c.codeArgs, arg.inside(c), func(s taint.Source, cleared map[taint.VulnClass]bool) {
 			for _, class := range wrapping {
 				cleared[class] = true
 			}
@@ -2150,7 +2158,7 @@ func topLevelCallsRest(code string) (calls []callChain, rest string) {
 		}
 		codeArgs, end := balancedArgs(code, j)
 		if callee := normalizeCallee(chain); callee != "" {
-			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs, start: start, end: end})
+			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: codeArgs, start: start, end: end, argsStart: j + 1})
 		}
 		for k := start; k < end; k++ {
 			blanked[k] = ' '
