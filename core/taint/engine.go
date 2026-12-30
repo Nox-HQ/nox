@@ -207,6 +207,8 @@ type Unit struct {
 	Line     int
 	Language string
 	Stmts    []Statement
+	// IterationScopes records lexical boundaries in a supplemental JavaScript iteration unit.
+	IterationScopes []ScopeEvent
 	// Params are the positional parameter names of this function, in declaration
 	// order, so the interprocedural summary pass can map a caller's argument
 	// position to the parameter the callee reasons over. Empty for the module
@@ -245,6 +247,32 @@ type Unit struct {
 	CheckScopes []CheckScope
 }
 
+// ScopeEvent takes effect before the statement at Before.
+type ScopeEvent struct {
+	Before int
+	Kind   ScopeEventKind
+	Name   string // for a declaration
+	Offset int    // byte offset of an if, for a check
+}
+
+// ScopeEventKind tells the forward pass how the visible bindings change.
+type ScopeEventKind uint8
+
+const (
+	// ScopeEnter begins a lexical block.
+	ScopeEnter ScopeEventKind = iota
+	// ScopeEnterFunction begins an inline callback with captured names.
+	ScopeEnterFunction
+	// ScopeEnterLoop begins a loop that may run zero times.
+	ScopeEnterLoop
+	// ScopeLeave ends the innermost scope.
+	ScopeLeave
+	// ScopeDeclare binds a name in the innermost scope.
+	ScopeDeclare
+	// ScopeCheck applies the recognized check at this byte offset.
+	ScopeCheck
+)
+
 // CheckScope is an if on Line whose condition may hold a check. Useless: its branch
 // stops nothing. Otherwise it stands in the block of another if, whose header is
 // Within, and which goes from line From to line Until.
@@ -260,12 +288,14 @@ type CheckScope struct {
 type FixedValue struct {
 	Line, Until int
 	Var         string
+	Offset      int // byte offset of the if
 }
 
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
 // code names.
 type HostAllowlist struct {
-	Line int
+	Line   int
+	Offset int // byte offset of the if
 	// Until is the last line of the block the guard stands in, where it stops
 	// counting; 0 when it counts to the end of the function.
 	Until int

@@ -46,8 +46,9 @@ type unitDraft struct {
 	// boundTypes are the types of C# parameters without their attributes.
 	boundTypes map[string]string
 	// connections: see taint.Unit.Connections.
-	connections map[string]bool
-	stmts       []stmtDraft
+	connections     map[string]bool
+	stmts           []stmtDraft
+	iterationScopes []taint.ScopeEvent
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
 	guards []stmtDraft
@@ -207,7 +208,10 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 			return withConstants(langJavaScript, splitSemicolons(lines), extractJavaScript)
 		}
 		if treeFrontEnd("javascript") {
-			if units, ok := addressTreeUnits(jsGrammar(path), content, regions, jsStatementKinds, jsBodyKinds, extract); ok {
+			tree, lines := treeAndLogicalLines(jsGrammar(path), content, regions, jsStatementKinds, jsBodyKinds)
+			if tree != nil {
+				units := append(extract(lines), jsIterationUnits(tree, content, regions)...)
+				markTreeFixedAddresses(tree, string(content), units)
 				return units
 			}
 		}

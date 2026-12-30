@@ -40,7 +40,7 @@ func fixedListChecks(lang lexctx.Lang, content []byte) []fixedListCheck {
 		v, list, ok := lists.leftWith(&g)
 		if ok && (g.set.to == "" || g.set.to == v && lists.plain(g.set.literal)) {
 			v = strings.TrimPrefix(v, "$") // as the PHP extractor names it
-			out = append(out, fixedListCheck{taint.FixedValue{Line: g.line, Until: g.until, Var: v}, list})
+			out = append(out, fixedListCheck{taint.FixedValue{Line: g.line, Offset: g.pos, Until: g.until, Var: v}, list})
 		}
 	}
 	return out

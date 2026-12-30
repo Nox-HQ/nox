@@ -183,7 +183,7 @@ func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v
 			parsed = addressesOf(lang, content)
 		}
 		if parsed.always(v, g.pos) {
-			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v, Parsed: true})
+			out = append(out, taint.HostAllowlist{Line: g.line, Offset: g.pos, Until: g.until, Var: v, Parsed: true})
 		}
 	}
 	return out
