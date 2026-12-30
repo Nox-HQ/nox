@@ -112,7 +112,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		}
 	}
 	attachImported(units, lang, content)
-	quotes := quoteImports(filePath, lang, content, aliases)
+	quotes := withUnproven(lang, quoteImports(filePath, lang, content, aliases), aliases)
 	for i := range units {
 		units[i].QuoteImports = quotes
 	}
@@ -1388,11 +1388,11 @@ func sortedReads(reads []string) []string {
 // sanitizer covers. ever also counts the calls before the last one of a sanitizer.
 func (e *StructuralEngine) inlineSanitized(lang string, st *taint.Statement) (out, ever map[string]map[taint.VulnClass]bool) {
 	out, ever = map[string]map[taint.VulnClass]bool{}, map[string]map[taint.VulnClass]bool{}
-	decoded := htmlDecoded(st)
+	decoded, unproven := htmlDecoded(st), e.callsUnprovenQuote(st)
 	for _, call := range callsOf(st, st.Calls) {
 		quote := shellQuoters[lang]
 		for _, c := range e.sanitizerClasses(lang, call.name) {
-			if c == taint.VulnCommandInjection && quote != "" && (call.name == quote || strings.HasSuffix(call.name, "."+quote)) {
+			if c == taint.VulnCommandInjection && quote != "" && !unproven && (call.name == quote || strings.HasSuffix(call.name, "."+quote)) {
 				continue
 			}
 			for _, v := range call.args.TaintedArgVars {

@@ -125,6 +125,7 @@ func (e *StructuralEngine) mentions(lang, code, v string, class taint.VulnClass)
 		arg = commandArgument(lang, code)
 	}
 	open := []bracket{{text: true}}
+	asked := conditions(lang, code)
 	for i := 0; i < len(code); i++ {
 		switch c := code[i]; {
 		case strings.IndexByte("([{", c) >= 0:
@@ -138,7 +139,7 @@ func (e *StructuralEngine) mentions(lang, code, v string, class taint.VulnClass)
 			for end < len(code) && isIdentPart(code[end]) {
 				end++
 			}
-			if code[i:end] == v && !isMember(code[:i]) {
+			if code[i:end] == v && !isMember(code[:i]) && !isLabel(lang, code[:i], code[end:]) && (len(asked) == 0 || asked[i] == 0) {
 				out = append(out, e.mention(lang, code, i, end, open[len(open)-1], class))
 			}
 			i = end - 1
@@ -193,6 +194,87 @@ func (e *StructuralEngine) bracket(lang, code string, at, end int, around bracke
 		}
 	}
 	return around
+}
+
+// conditions are the parts of an expression that only choose between two others: between
+// if and else in Python, before the ? in JavaScript. Each byte has the number of
+// conditions around it.
+func conditions(lang, code string) (around []int) {
+	mark := func(from, to int) {
+		if around == nil {
+			around = make([]int, len(code)+1)
+		}
+		around[from]++
+		around[to]--
+	}
+	defer func() {
+		for i := 1; i < len(around); i++ {
+			around[i] += around[i-1]
+		}
+	}()
+	if lang != "python" && lang != "javascript" {
+		return nil
+	}
+	starts := []int{-1} // per open bracket: where the condition at hand began
+	if lang == "javascript" {
+		starts[0] = 0
+	}
+	for i := 0; i < len(code); i++ {
+		at := &starts[len(starts)-1]
+		switch c := code[i]; {
+		case strings.IndexByte("([{", c) >= 0:
+			next := -1
+			if lang == "javascript" {
+				next = i + 1
+			}
+			starts = append(starts, next)
+		case strings.IndexByte(")]}", c) >= 0:
+			if len(starts) > 1 {
+				starts = starts[:len(starts)-1]
+			}
+		case isIdentStart(c):
+			end := i + 1
+			for end < len(code) && isIdentPart(code[end]) {
+				end++
+			}
+			switch word := code[i:end]; {
+			case lang == "python" && word == "if":
+				*at = end
+			case lang == "python" && word == "else" && *at >= 0:
+				mark(*at, i)
+				*at = -1
+			}
+			i = end - 1
+		case lang == "python" && c == ',':
+			*at = -1
+		case lang == "javascript" && (c == ',' || c == ':' || c == ';'):
+			*at = i + 1
+		case lang == "javascript" && c == '=' && !strings.HasPrefix(code[i:], "==") && (i == 0 || strings.IndexByte("=!<>", code[i-1]) < 0):
+			*at = i + 1 // an assignment or an arrow
+		case lang == "javascript" && c == '?':
+			if i+1 < len(code) && (code[i+1] == '?' || code[i+1] == '.') {
+				i++ // a ?? b, a?.b
+				continue
+			}
+			mark(*at, i)
+			*at = i + 1
+		}
+	}
+	return around
+}
+
+// isLabel reports whether the name between before and after only names what follows it:
+// f(v=quote(v)) in Python, { v: quote([v]) } in JavaScript.
+func isLabel(lang, before, after string) bool {
+	before, after = strings.TrimRight(before, anyBlank), strings.TrimLeft(after, anyBlank)
+	switch lang {
+	case "python":
+		return strings.HasPrefix(after, "=") && !strings.HasPrefix(after, "==") &&
+			(strings.HasSuffix(before, "(") || strings.HasSuffix(before, ","))
+	case "javascript":
+		return strings.HasPrefix(after, ":") && (strings.HasSuffix(before, "{") || strings.HasSuffix(before, ","))
+	}
+	return false
 }
 
 // isMember reports whether the name after before belongs to another value: o.p, $o->p.

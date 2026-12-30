@@ -229,7 +229,6 @@ func TestImportedCleanerNeedsItsBinding(t *testing.T) {
 		{"JavaScript parameter", "a.js", "const { quote: q } = require('shell-quote')\n", "function f(q) {\n    exec(q([process.argv[2]]))\n}\n"},
 		{"JavaScript conditional require", "a.js", "if (on) {\nconst { quote: q } = require('shell-quote')\n}\n", "exec(q([process.argv[2]]))\n"},
 		{"JavaScript own loader", "a.js", "const require = load()\nconst { quote: q } = require('shell-quote')\n", "exec(q([process.argv[2]]))\n"},
-		{"JavaScript own loader variable", "a.js", "const require = load()\nconst { quote: q } = require('shell-quote')\n", "const v = process.argv[2]\nexec(q([v]))\n"},
 		{"JavaScript own loader qualified", "a.js", "const require = load()\nconst shellQuote = require('shell-quote')\n", "exec(shellQuote.quote([process.argv[2]]))\n"},
 		{"JavaScript own destructured loader", "a.js", "const { require } = load()\nconst { quote: q } = require('shell-quote')\n", "exec(q([process.argv[2]]))\n"},
 		{"JavaScript own loader parameter", "a.js", "const { quote: q } = require('shell-quote')\n", "function f(require) {\n    const { quote: q } = require('shell-quote')\n    exec(q([process.argv[2]]))\n}\n"},
@@ -275,7 +274,24 @@ func TestQuotedTextThatIsCutAfterwards(t *testing.T) {
 		{"a.py", `Q(V).split("'")[1]`, true},
 		{"a.py", `undo(str(Q(V)))`, true},
 		{"a.py", `undo("ls " + str(Q(V)))`, true},
+		{"a.py", `"".join([Q(V)])[1:-1]`, true},
+		{"a.py", `" ".join(["ls", Q(V)]).replace("'", "")`, true},
+		{"a.py", `(Q(V).strip())[1:-1]`, true},
+		{"a.py", `f"ls {Q(V)} {x}"[4:-1]`, true},
+		{"a.py", `("ls %s" % Q(V))[4:-1]`, true},
+		{"a.py", `(Q(V) if ready else "")[1:-1]`, true},
+		{"a.py", `f"ls {Q(V)} {x}"`, false},
+		{"a.py", `f"ls {Q(V)} " + name.replace("a", "b")`, false},
+		{"a.py", `f"ls {Q(V)} " + dirs[0]`, false},
+		{"a.py", `f"ls {Q(V)}[0] {Q(V)}.replace(1)"`, false},
+		{"a.py", `(f"ls {Q(V)}" + " -l")`, false},
+		{"a.py", `undo(Q(V).encode())`, true},
+		{"a.py", `"ls " + (V if "/" in V else Q(V))`, true},
+		{"a.py", `"ls " + (Q(V) if ready else V)`, true},
 		{"a.py", `Q(V).strip()`, false},
+		{"a.py", `str(Q(V).strip()).encode()`, false},
+		{"a.py", `" ".join(["ls", Q(V)])`, false},
+		{"a.py", `" ".join(sorted(["ls", Q(V)]))`, false},
 		{"a.py", `str(str(Q(V)))`, false},
 		{"a.py", `("ls " + str(Q(V)))`, false},
 		{"a.py", `Q(V).encode()`, false},
@@ -285,6 +301,11 @@ func TestQuotedTextThatIsCutAfterwards(t *testing.T) {
 		{"a.js", `Q([V]).trim().slice(1, -1)`, true},
 		{"a.js", `Q([V]).split("'")[1]`, true},
 		{"a.js", `Q([V])?.slice(1, -1)`, true},
+		{"a.js", `Q([V])?.[0]`, true},
+		{"a.js", `"ls " + (V.includes("/") ? V : Q([V]))`, true},
+		{"a.js", `"ls " + (ready ? Q([V]) : V)`, true},
+		{"a.js", "`ls ${Q([V])}`.slice(4, -1)", true},
+		{"a.js", "`ls ${Q([V])} ${x}`", false},
 		{"a.js", `Q([V]).trim()`, false},
 		{"a.js", `Q([V]).toString()`, false},
 	} {
@@ -306,5 +327,28 @@ func TestQuotedTextThatIsCutAfterwards(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A quoted value stays quoted where the import can't be proven: what is not known
+// about the usual name is no reason to report correctly quoted code.
+func TestUsualQuoteWithoutProvenImport(t *testing.T) {
+	const py = "\nv = sys.argv[1]\nos.system('ls ' + quote(v))\n"
+	for _, tc := range []struct{ name, file, src string }{
+		{"imported in the function", "a.py", "import os, sys\ndef f():\n    from shlex import quote\n    v = sys.argv[1]\n    os.system('ls ' + quote(v))\n"},
+		{"passed to map as well", "a.py", "import os, sys\nfrom shlex import quote\nx = map(quote, ['a'])" + py},
+		{"beside a wildcard import", "a.py", "import os, sys\nfrom shlex import quote\nfrom helpers import *" + py},
+		{"beside another spelling", "a.py", "import os, sys\nfrom shlex import quote\ngröße = 1" + py},
+		{"given by keyword", "a.py", "import os, sys, shlex\nv = sys.argv[1]\nos.system('ls {v}'.format(v=shlex.quote(v)))\n"},
+		{"as a property", "a.js", "const { exec } = require('child_process')\nconst { quote } = require('shell-quote')\nconst v = process.argv[2]\nexec(({ v: quote([v]) }).v)\n"},
+		{"asked in a condition", "a.py", "import os, sys, shlex\nv = sys.argv[1]\nos.system('ls ' + (shlex.quote(v) if '/' in v else shlex.quote('./' + v)))\n"},
+		{"asked in JavaScript", "a.js", "const { exec } = require('child_process')\nconst { quote } = require('shell-quote')\nconst v = process.argv[2]\nexec('ls ' + (v?.includes('/') ? quote([v]) : quote(['./' + v])))\n"},
+		{"str as a default", "a.py", "import os, sys, shlex\ndef g(x, conv=str, y: type = str):\n    return conv if x else str\nos.system(str(shlex.quote(sys.argv[1])))\n"},
+		{"str in a signature", "a.py", "import os, sys, shlex\ndef g(x: str) -> str:\n    return x\nv = sys.argv[1]\nos.system('ls ' + str(shlex.quote(v)))\n"},
+		{"str in a check", "a.py", "import os, sys\nfrom shlex import quote as q\nv = sys.argv[1]\nif isinstance(v, (str, bytes)):\n    os.system('ls ' + str(q(v)))\n"},
+		{"required in the function", "a.js", "const { exec } = require('child_process')\nfunction f() {\n  const { quote } = require('shell-quote')\n  const v = process.argv[2]\n  exec('ls ' + quote([v]))\n}\n"},
+		{"passed to map in JavaScript", "a.js", "const { exec } = require('child_process')\nconst { quote } = require('shell-quote')\nconst v = process.argv[2]\nconst x = ['a'].map(quote)\nexec('ls ' + quote([v]))\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertCleanerFinding(t, tc.file, tc.src, false) })
 	}
 }

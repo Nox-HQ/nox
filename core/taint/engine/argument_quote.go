@@ -63,7 +63,7 @@ func quoteImports(path string, lang lexctx.Lang, content []byte, aliases aliasTa
 			return nil // the alias table cannot resolve this spelling
 		}
 		parent := tree.Nodes[n.Parent]
-		if lang == lexctx.LangPython && (local == "str" || local == "dict") && !callHead(n, parent) {
+		if lang == lexctx.LangPython && (local == "str" || local == "dict") && !callHead(n, parent) && !pythonRead(n, parent) {
 			out[local] = "" // a possible binding for a normally transparent wrapper
 		}
 		if lang == lexctx.LangJavaScript && local == "require" && !callHead(n, parent) {
@@ -100,6 +100,47 @@ func quoteDeclaration(lang lexctx.Lang, kind string, declaration []byte) map[str
 
 func callHead(n, parent treesitter.Node) bool {
 	return n.Field == "function" && (parent.Kind == "call" || parent.Kind == "call_expression")
+}
+
+var pythonReads = wordSet("type generic_type type_parameter union_type argument_list keyword_argument tuple list set dictionary pair comparison_operator binary_operator boolean_operator subscript attribute return_statement conditional_expression")
+
+// pythonRead reports whether a name is only read where it stands, as str in x: str
+// or isinstance(x, str).
+func pythonRead(n, parent treesitter.Node) bool {
+	return pythonReads[parent.Kind] || parent.Kind == "assignment" && n.Field == "right" ||
+		(parent.Kind == "default_parameter" || parent.Kind == "typed_default_parameter") && n.Field == "value"
+}
+
+// quoteUnproven marks an import of the shell quoting function that may mean
+// something else by the time it is called.
+const quoteUnproven = "?"
+
+// withUnproven adds the imports that quoteImports could not prove.
+func withUnproven(lang lexctx.Lang, proven map[string]string, aliases aliasTable) map[string]string {
+	quoter := shellQuoters[lang.String()]
+	module, _, _ := strings.Cut(quoter, ".")
+	for local, name := range aliases.names {
+		if _, known := proven[local]; quoter == "" || known || name != quoter && name != module {
+			continue
+		}
+		if proven == nil {
+			proven = map[string]string{}
+		}
+		proven[local] = quoteUnproven
+	}
+	return proven
+}
+
+// callsUnprovenQuote reports whether a statement calls the quoting function by such
+// a name. It clears as it always did: not knowing is no reason to report quoted code.
+func (e *StructuralEngine) callsUnprovenQuote(st *taint.Statement) bool {
+	for _, call := range st.Calls {
+		head, _, _ := strings.Cut(call, ".")
+		if e.quoteImports[head] == quoteUnproven {
+			return true
+		}
+	}
+	return false
 }
 
 func quoteReference(nodes []treesitter.Node, n, parent treesitter.Node, module bool) bool {
@@ -145,17 +186,36 @@ var (
 func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callChain) bool {
 	code := arg.expr
 	start, end := c.start, c.end
-	if quoteCut(code[end:]) {
+	cut, kept := quoteCut(code[end:])
+	if cut {
 		return true
 	}
-	if len(code) > besideLimit || !strings.ContainsAny(code[:start], "([{") {
+	end += kept
+	if len(code) > besideLimit {
+		// Too long to look around in. Only the usual name clears there, as it always did.
+		quote := shellQuoters[lang]
+		return c.callee != quote && !strings.HasSuffix(c.callee, "."+quote)
+	}
+	if !strings.ContainsAny(code[:start], "([{") {
 		return false
 	}
 	arg.pairBrackets()
+	mixed := false // the quoted value is an item of a list or a part of a larger text
 	for open := int(arg.inner[start]); open >= 0; open = int(arg.inner[open]) {
 		closed := int(arg.closing[open])
-		if code[open] != '(' || closed < end {
+		if closed < end {
 			return false
+		}
+		if code[open] != '(' {
+			if code[open] == '{' {
+				closed = arg.textEnd(closed)
+			}
+			cut, kept := quoteCut(code[closed+1:])
+			if cut {
+				return true
+			}
+			mixed, start, end = true, open, closed+1+kept
+			continue
 		}
 		callee, before := calleeBefore(code[:open])
 		left, right := arg.joinPart(open+1, start), arg.joinPart(end, closed)
@@ -164,12 +224,16 @@ func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callCh
 			_, shadowed := e.quoteImports[callee]
 			literalMethod := strings.HasSuffix(before, ".") && (callee == "format" || callee == "join")
 			if literalMethod || !shadowed && (joinsText(before, callee) || lang == "python" && callee == "dict") {
-				if quoteCut(code[closed+1:]) {
+				cut, kept := quoteCut(code[closed+1:])
+				if cut {
 					return true // str(quote(v))[1:-1]
 				}
 				// The wrapper's result may go on to another function.
-				start, end = len(before), closed+1
+				start, end = len(before), closed+1+kept
 				continue
+			}
+			if mixed {
+				return false // sorted([quote(v)]): what it does with the items is not known
 			}
 			left = left[strings.LastIndexByte(left, ',')+1:]
 			right, _, _ = strings.Cut(right, ",")
@@ -178,28 +242,52 @@ func (e *StructuralEngine) quoteDamaged(lang string, arg quoteArgument, c callCh
 			}
 			return quoteLeft.MatchString(left) && quoteRight.MatchString(right)
 		}
-		if !quoteLeft.MatchString(left) || !quoteRight.MatchString(right) {
-			return false
-		}
-		if quoteCut(code[closed+1:]) {
+		mixed = mixed || !quoteLeft.MatchString(left) || !quoteRight.MatchString(right)
+		cut, kept := quoteCut(code[closed+1:])
+		if cut {
 			return true
 		}
-		start, end = open, closed+1
+		start, end = open, closed+1+kept
 	}
 	return false
 }
 
+// textEnd returns the end of the f-string or template whose part ends at closed, or
+// closed where no text goes on there.
+func (arg quoteArgument) textEnd(closed int) int {
+	for i := closed + 1; i < len(arg.expr); i++ {
+		switch arg.expr[i] {
+		case '{':
+			if arg.closing[i] <= int32(i) {
+				return closed
+			}
+			i = int(arg.closing[i])
+		case '"', '\'', '`':
+			for i+1 < len(arg.expr) && arg.expr[i+1] == arg.expr[i] {
+				i++
+			}
+			return i
+		case '[', '.':
+			return i - 1 // the quotes of an f-string are blanked
+		case ' ', '\t', '\n', '\r': // also what stands for the text itself
+		default:
+			return closed
+		}
+	}
+	return closed
+}
+
 // quoteCut reports whether what follows a quoted text takes something out of it,
-// also behind methods that keep it: quote(v).encode()[1:-1].
-func quoteCut(after string) bool {
+// also behind methods that keep it: quote(v).encode()[1:-1]. kept is the length of those.
+func quoteCut(code string) (cut bool, kept int) {
 	for {
-		after = strings.TrimLeft(after, anyBlank)
-		if strings.HasPrefix(after, "[") {
-			return true
+		after := strings.TrimLeft(code[kept:], anyBlank)
+		if strings.HasPrefix(strings.TrimPrefix(after, "?."), "[") {
+			return true, kept
 		}
 		m := quoteMethod.FindStringSubmatchIndex(after)
 		if m == nil {
-			return false
+			return false, kept
 		}
 		name, args := after[m[2]:m[3]], after[m[1]:]
 		depth, end := 1, 0
@@ -212,12 +300,12 @@ func quoteCut(after string) bool {
 			}
 		}
 		if depth > 0 {
-			return false
+			return false, kept
 		}
 		if quoteUndo[name] && (end > 1 || !strings.HasSuffix(name, "strip")) {
-			return true
+			return true, kept
 		}
-		after = args[end:]
+		kept = len(code) - len(args) + end
 	}
 }
 
