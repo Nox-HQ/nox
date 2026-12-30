@@ -70,6 +70,9 @@ func quoteImports(path string, lang lexctx.Lang, content []byte, aliases aliasTa
 			// A CommonJS load in this file may go through the file's own loader.
 			return nil
 		}
+		if parent.Kind == "attribute" && n.Field == "attribute" {
+			continue // the quote of shlex.quote is no name of the file
+		}
 		b, ok := bindings[local]
 		if ok && (n.Start < b.start || n.End > b.end) &&
 			(n.Start < b.end || !quoteReference(tree.Nodes, n, parent, b.name == module)) {
@@ -145,7 +148,8 @@ func (e *StructuralEngine) callsUnprovenQuote(st *taint.Statement) bool {
 
 func quoteReference(nodes []treesitter.Node, n, parent treesitter.Node, module bool) bool {
 	if !module {
-		return callHead(n, parent)
+		// Handed to a function, as in map(quote, args), the name keeps its meaning.
+		return callHead(n, parent) || parent.Kind == "argument_list" || parent.Kind == "arguments"
 	}
 	return (parent.Kind == "attribute" || parent.Kind == "member_expression") && n.Field == "object" &&
 		callHead(parent, nodes[parent.Parent])

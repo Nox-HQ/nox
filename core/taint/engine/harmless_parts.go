@@ -83,15 +83,30 @@ func (e *StructuralEngine) withoutNumbers(lang, code string, summaries map[strin
 	}
 }
 
-// numberInLog reports whether v goes into the arguments of a call only as a number. With
-// v empty it is about a source that stands in the arguments itself.
-func (e *StructuralEngine) numberInLog(lang string, info taint.SinkArgInfo, v string, summaries map[string]*funcSummary) bool {
+// withoutHarmless is code with each part blanked that can do no harm of class, whatever
+// goes into it, and whether there was one: a number in a log, a quoted list in a command.
+func (e *StructuralEngine) withoutHarmless(lang, code string, class taint.VulnClass, summaries map[string]*funcSummary) (string, bool) {
+	switch class {
+	case taint.VulnLogInjection:
+		return e.withoutNumbers(lang, code, summaries)
+	case taint.VulnCommandInjection:
+		return e.withoutQuotedLists(lang, code)
+	}
+	return code, false
+}
+
+// harmlessInCall reports whether v goes into the arguments of a call only in such a part.
+// With v empty it is about a source that stands in the arguments itself.
+func (e *StructuralEngine) harmlessInCall(lang string, info taint.SinkArgInfo, v string, class taint.VulnClass, summaries map[string]*funcSummary) bool {
+	if class == taint.VulnCommandInjection && unsafeAround(info.Text) {
+		return false
+	}
 	args := slices.Clone(info.PositionalArgs)
 	for _, arg := range info.KeywordArgs {
 		args = append(args, arg)
 	}
 	code := strings.Join(args, ",")
-	rest, found := e.withoutNumbers(lang, code, summaries)
+	rest, found := e.withoutHarmless(lang, code, class, summaries)
 	if !found {
 		return false
 	}
@@ -116,9 +131,9 @@ func (e *StructuralEngine) numberForLog(lang string, st *taint.Statement, tainte
 // calledName is a name with a bracket behind it.
 var calledName = regexp.MustCompile(`(\bnew\s+)?([\w$.]+)\s*\(`)
 
-// holdsSource reports whether rest, which is code without its numbers, reads a source:
+// holdsSource reports whether rest, which is code without its harmless parts, reads a source:
 // itself, in a function of the file, or in one that nothing is known of. A call that was
-// given a number and nothing else, such as str(int(v)), reads none.
+// given such a part and nothing else, as str(int(v)), reads none.
 func (e *StructuralEngine) holdsSource(lang, code, rest string, summaries map[string]*funcSummary) (found bool) {
 	var ends map[int]int
 	for _, m := range calledName.FindAllStringSubmatchIndex(rest, -1) {

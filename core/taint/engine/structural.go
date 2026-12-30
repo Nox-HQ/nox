@@ -718,9 +718,9 @@ func (e *StructuralEngine) forwardPass(
 							string(sink.VulnClass)))
 					continue
 				}
-				if sink.VulnClass == taint.VulnLogInjection && e.numberInLog(lang, info, sourceVar, summaries) {
+				if e.harmlessInCall(lang, info, sourceVar, sink.VulnClass, summaries) {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
-						"the value is made a number at the call, which holds no line break"))
+						"the value goes into the call only as a number, or as a list whose items are all quoted"))
 					continue
 				}
 				if helperClears(info, v, sink.VulnClass, summaries) {
