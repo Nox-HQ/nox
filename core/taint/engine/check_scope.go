@@ -151,15 +151,20 @@ func (e *StructuralEngine) everyMentionCleaned(lang, code, v string, class taint
 	if containsWord(rest, v) {
 		return false
 	}
+	mentioned := false // x.v.lower() does not
 	for _, c := range calls {
-		if containsWord(c.callee, v) {
-			return false // s.trim() is s
+		if of, _, _ := strings.Cut(c.callee, "."); of == v && of != c.callee {
+			return false // s.trim() is s, and shlex.s(v) is not
 		}
-		if containsWord(c.codeArgs, v) && !slices.Contains(e.sanitizerClasses(lang, c.callee), class) && !e.everyMentionCleaned(lang, c.codeArgs, v, class) {
+		if !containsWord(c.codeArgs, v) {
+			continue
+		}
+		mentioned = true
+		if !slices.Contains(e.sanitizerClasses(lang, c.callee), class) && !e.everyMentionCleaned(lang, c.codeArgs, v, class) {
 			return false
 		}
 	}
-	return true
+	return mentioned
 }
 
 // helperBindingCleared returns the classes that a function of the file clears of every

@@ -44,7 +44,9 @@ func TestImportedNamesInArguments(t *testing.T) {
 		{"a module whose name begins like the function", "a.py", "from input_helpers import input as ask\n" + py + "os.system(ask('x'))\n", "", false},
 		{"one that ends like it", "a.py", "from my.six.moves import input as ask\n" + py + "os.system(ask('x'))\n", "", false},
 		{"one with the name of its member", "a.py", "import sys, shlex\n" + py + "def run(c):\n    os.system(c)\nquote = sys.argv[1]\nrun(shlex.quote(quote))\n", "", false},
+		{"one that is asked for something else", "a.py", "import sys, shlex\n" + py + "def run(c):\n    os.system(c)\nv = sys.argv[1]\nrun(v.strip(shlex.quote(v)))\n", "", true},
 		{"by the require that Node makes", "a.mjs", "import { createRequire } from 'module'\nconst require = createRequire(import.meta.url)\nconst p = require('process')\n" + js + "exec(p.argv[2])\n", "", true},
+		{"and by its ordinary name", "a.py", "import sys, shlex\n" + py + "os.system(shlex.quote(sys.argv[1]) + sys.argv[2])\n", "", true},
 		{"a function that another one imports", "a.py", py + "def ask():\n    from builtins import input as id\n    return id('x')\ndef run(a):\n    os.system(id(a))\n", "", false},
 		{"beside a module of a like path", "a.js", "const p = require('process')\nconst dep = require('./p')\n" + js + "exec(p.argv[2])\n", "", true},
 		{"beside a file that is opened", "a.py", "import sys as s\n" + py + "with open(s.argv[1]) as f:\n    f.read()\ntry:\n    run()\nexcept s.Bad as e:\n    pass\nos.system(s.argv[2])\n", "", true},
@@ -131,4 +133,25 @@ func TestImportedNamesAreLinear(t *testing.T) {
 		src := []byte("const p = require('process')\n" + strings.Repeat("f((a, b", n) + strings.Repeat("))", n) + "\n" + strings.Repeat("(((a ", n))
 		return func() { boundOnOneLine(lexctx.LangJavaScript, src) }
 	})
+}
+
+// A name that only stands for a part of something else is no mention, and none is not clean.
+func TestNoMentionIsNotClean(t *testing.T) {
+	e := NewStructuralEngine(nil)
+	for code, want := range map[string]bool{
+		"shlex.quote(v)":             true,
+		"shlex.quote(v) + v":         false,
+		"shlex.v(v)":                 false,
+		"x.v.lower()":                false,
+		"x.v()":                      false,
+		"str(x.v.lower())":           false,
+		"shlex.quote(x.v())":         true,
+		"v.strip()":                  false,
+		"x.v.lower(shlex.quote(v))":  true,
+		"shlex.quote(v) + x.v.end()": true,
+	} {
+		if got := e.everyMentionCleaned("python", code, "v", taint.VulnCommandInjection); got != want {
+			t.Errorf("%s: clean %v, want %v", code, got, want)
+		}
+	}
 }

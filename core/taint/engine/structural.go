@@ -1013,28 +1013,13 @@ type argSinkAt struct {
 }
 
 // slotSanitizes reports whether, in one argument's code, the variable v is
-// passed through a sanitizer for class -- `helper(Util.escape(v))`. A direct
+// passed, wherever it stands, through a sanitizer for class -- `helper(Util.escape(v))`. A direct
 // sink already honours a wrapping sanitizer; a local helper did not, so a
 // value escaped on its way into the helper was reported by the helper's own
 // sink. Found on Jenkins' FormFieldValidator: error(msg) escapes before it
 // writes.
 func (e *StructuralEngine) slotSanitizes(lang, code, v string, class taint.VulnClass) bool {
-	if v == "" {
-		return false
-	}
-	for _, c := range topLevelCalls(code) {
-		if containsWord(c.codeArgs, v) {
-			for _, cl := range e.sanitizerClasses(lang, c.callee) {
-				if cl == class {
-					return true
-				}
-			}
-		}
-		if e.slotSanitizes(lang, c.codeArgs, v, class) {
-			return true
-		}
-	}
-	return false
+	return v != "" && e.everyMentionCleaned(lang, code, v, class)
 }
 
 // helperClears reports whether every mention of v in the arguments of a sink call
@@ -1744,6 +1729,9 @@ func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[
 	src, cleared, ok := e.scanInlineSource(lang, code)
 	if !ok {
 		return returned, found
+	}
+	if len(cleared) > 0 && lang != "shell" {
+		cleared = e.bindingCleared(lang, code) // of every source in it, not only the first
 	}
 	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
 	if found {
