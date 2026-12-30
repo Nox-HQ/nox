@@ -261,6 +261,18 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 			return neighbors(path, pkg)
 		})
 	})
+	python := sync.OnceValues(func() (*pyTexts, []int) {
+		if lang != lexctx.LangPython {
+			return nil, nil
+		}
+		return newPyTexts(path, text), offsets(text)
+	})
+	fixed := func(vals []string, from, to int) bool {
+		if texts, at := python(); texts != nil {
+			return texts.only(vals, at[from], at[to+1])
+		}
+		return constants().only(vals, from+1, to+1)
+	}
 	for i := 0; i < len(lines); {
 		if !candidate(lines, i) {
 			i++
@@ -268,7 +280,7 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 		}
 		stmt, end := statement(lines, i)
 		vals := values(stmt)
-		if len(vals) == 0 || constants().only(vals, i+1, end+1) {
+		if len(vals) == 0 || fixed(vals, i, end) {
 			i++
 			continue
 		}

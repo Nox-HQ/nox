@@ -1,9 +1,12 @@
 package sqltext
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/internal/testenv"
 )
 
 // A part of a query that only ever is text from the code is no value (#1559). One that can be
@@ -59,7 +62,7 @@ func TestFixedPartsInGo(t *testing.T) {
 		if c.name == "a parameter" {
 			params += ", more string"
 		}
-		src := "package shop\n\nfunc page(ctx context.Context, db *sql.DB, shop string, " + params + ") (*sql.Rows, error) {\n" + c.body + "}\n"
+		src := "package shop\n\nimport \"fmt\"\n\nfunc page(ctx context.Context, db *sql.DB, shop string, " + params + ") (*sql.Rows, error) {\n" + c.body + "}\n"
 		if got := len(ScanFile("shop/page.go", lexctx.LangGo, []byte(src))) > 0; got != c.reported {
 			t.Errorf("%s: reported %v, want %v", c.name, got, c.reported)
 		}
@@ -72,5 +75,136 @@ func TestFixedPartsInGo(t *testing.T) {
 	src = "package shop\n\nvar more string\n\nfunc page(ctx context.Context, db *sql.DB, shop string) (*sql.Rows, error) {\n\tif shop == \"\" {\n\t\tmore := \"\"\n\t\t_ = more\n\t}\n" + run + "}\n"
 	if len(ScanFile("shop/page.go", lexctx.LangGo, []byte(src))) == 0 {
 		t.Error("a variable of the package beside one of the function is not reported")
+	}
+}
+
+// The same in Python, with columns that are picked from a list in the code (#1563).
+func TestFixedPartsInPython(t *testing.T) {
+	const run = "    return conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live} GROUP BY shop\")\n"
+	const cols = "    return conn.execute(f\"SELECT {live} FROM orders WHERE id = ?\", (name,))\n"
+	for _, c := range []struct {
+		name, body string
+		reported   bool
+	}{
+		{"one of two", "    live = 'AND b IS NULL' if on else ''\n" + run, false},
+		{"in several lines", "    live = \"AND b IS NULL\" if on else \"\"\n    return dict(conn.execute(\n        \"SELECT shop FROM orders \"\n        f\"WHERE a != 'void' {live} GROUP BY shop\"))\n", false},
+		{"set in an if", "    live = ''\n    if on:\n        live = 'AND b IS NULL'\n" + run, false},
+		{"added to", "    live = ''\n    if on:\n        live += ' AND b' ' IS NULL'\n        live = live + ' AND c = 1'\n" + run, false},
+		{"tested and handed on", "    live = ('AND b IS NULL')\n    if live and not live == 'a':\n        log(live, more=live)\n" + run, false},
+		{"joined with +", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(\"SELECT id FROM orders WHERE a = 1 \" + live + \" GROUP BY shop\")\n", false},
+		{"with a remark", "    live = 'AND b IS NULL' if on else ''  # live\n" + run, false},
+		{"columns of a list", "    live = ', '.join(c for c in ['id', 'shop'] if c in names)\n" + cols, false},
+		{"and in brackets", "    live = ', '.join([c for c in ('id', 'shop')])\n" + cols, false},
+		{"a list that is joined", "    live = ', '.join(['id', 'shop'])\n" + cols, false},
+		{"from another variable", "    first = 'id' if on else 'shop'\n    live = first + ', note'\n" + cols, false},
+
+		{"a value on one side", "    live = name if on else ''\n" + run, true},
+		{"and on the other", "    live = '' if on else name\n" + run, true},
+		{"a value in the text", "    live = f'AND b = {name}' if on else ''\n" + run, true},
+		{"a value put in", "    live = 'AND b = %s' % name\n" + run, true},
+		{"a value by format", "    live = 'AND b = {}'.format(name)\n" + run, true},
+		{"a value added later", "    live = 'AND b IS NULL' if on else ''\n    live += name\n" + run, true},
+		{"beside a value", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live} AND c = '{name}'\")\n", true},
+		{"beside a value behind it", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(\"SELECT id FROM orders WHERE a = 1 \" + live + name)\n", true},
+		{"beside a value by format", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(\"SELECT id FROM orders WHERE a = 1 {} {}\".format(live, name))\n", true},
+		{"beside a value by %", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(\"SELECT id FROM orders WHERE a = 1 %s %s\" % (live, name))\n", true},
+		{"beside a width", "    live = 'AND b IS NULL' if on else ''\n    return conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live:{name}}\")\n", true},
+		{"by a loop", "    live = ''\n    for live in names:\n        pass\n" + run, true},
+		{"by a loop in brackets", "    live = ''\n    for (live) in names:\n        pass\n" + run, true},
+		{"by a list", "    live = ''\n    [run(f\"SELECT id FROM orders WHERE a = 1 {live}\") for live in names]\n" + run, true},
+		{"by :=", "    live = ''\n    if (live := name):\n        pass\n" + run, true},
+		{"in brackets", "    live = ''\n    (live) = name\n" + run, true},
+		{"one of two values", "    live = ''\n    live, b = name, 1\n" + run, true},
+		{"the rest of them", "    live = ''\n    a, *live = names\n" + run, true},
+		{"two at once", "    live = ''\n    b = live = name\n" + run, true},
+		{"by with", "    live = ''\n    with name as live:\n        pass\n" + run, true},
+		{"by except", "    live = ''\n    try:\n        pass\n    except OSError as live:\n        pass\n" + run, true},
+		{"by an import", "    live = ''\n    from settings import live\n" + run, true},
+		{"by an import with as", "    live = ''\n    import settings as live\n" + run, true},
+		{"by match", "    live = ''\n    match name:\n        case live:\n            pass\n" + run, true},
+		{"in a function within", "    live = ''\n    def g():\n        nonlocal live\n        live = name\n    g()\n" + run, true},
+		{"a parameter within", "    live = ''\n    def g(live):\n    " + run + "    return g(name)\n", true},
+		{"a parameter of a lambda", "    live = ''\n    g = lambda live: conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live}\")\n    return g(name)\n", true},
+		{"set in a class within", "    class A:\n        live = ''\n" + run, true},
+		{"set in a function within", "    def g():\n        live = ''\n        return live\n    g()\n" + run, true},
+		{"used in a class within", "    live = ''\n    class A:\n        if on:\n            live = 'a'\n        rows = conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live}\")\n    return A\n", true},
+		{"set around the function", "    live = ''\n    def g():\n    " + run + "    return g()\n", true},
+		{"all in a function within", "    def g():\n        live = 'AND b IS NULL' if on else ''\n    " + run + "    return g()\n", false},
+		{"in letters that are the same to Python", "    live = ''\n    ｌive = name\n" + run, true},
+		{"used in a default, which is worked out outside", "    def g(rows=conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live}\")):\n        live = ''\n        return live or rows\n    return g()\n", true},
+		{"columns by way of an attribute", "    live = ', '.join(on.c for on.c in ['id', 'shop'])\n" + cols, true},
+		{"a global one", "    global live\n    live = ''\n" + run, true},
+		{"no variable of the function", run, true},
+		{"only declared", "    live: str\n" + run, true},
+		{"in a circle", "    live = other\n    other = live\n" + run, true},
+		{"an attribute", "    live = ''\n    return conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live.b}\")\n", true},
+		{"columns of a parameter", "    live = ', '.join(c for c in names if c in ['id'] or on)\n" + cols, true},
+		{"a value in the list", "    live = ', '.join(c for c in ['id', name] if c)\n" + cols, true},
+		{"columns that are changed", "    live = ', '.join(c + name for c in ['id', 'shop'])\n" + cols, true},
+		{"another name", "    live = ', '.join(name for c in ['id', 'shop'])\n" + cols, true},
+		{"a value in a list that is joined", "    live = ', '.join(['id', name])\n" + cols, true},
+		{"what a function gives, joined", "    live = ', '.join(c(c, ['id']))\n" + cols, true},
+		{"nothing joined", "    live = ', '.join()\n" + cols, true},
+		{"two loops", "    live = ', '.join(c for c in ['id', 'shop'] for c in names)\n" + cols, true},
+		{"joined by a value", "    live = name.join(c for c in ['id', 'shop'])\n" + cols, true},
+		{"by another method", "    live = ', '.format(c for c in ['id', 'shop'])\n" + cols, true},
+		{"a list in a variable", "    all = ['id']\n    all.append(name)\n    live = ', '.join(c for c in all)\n" + cols, true},
+	} {
+		src := "import sqlite3\n\n\ndef page(conn, on, name, names):\n" + c.body
+		if got := len(ScanFile("shop/page.py", lexctx.LangPython, []byte(src))) > 0; got != c.reported {
+			t.Errorf("%s: reported %v, want %v", c.name, got, c.reported)
+		}
+	}
+	// A variable of the file may be set anywhere, and a parameter is what a caller gives.
+	for _, head := range []string{"live = ''\nif conn:\n", "live = ''\n\ndef page(conn):\n", "def page(conn, live=''):\n", "def page(conn, *live):\n", "def page(conn, live: str = ''):\n    live = 'a' if live else ''\n"} {
+		if len(ScanFile("shop/page.py", lexctx.LangPython, []byte(head+run))) == 0 {
+			t.Errorf("not reported: %s", head)
+		}
+	}
+}
+
+// Many queries, names that lean on each other, and one long text.
+func TestFixedPartsTime(t *testing.T) {
+	for name, src := range map[string]func(n int) string{
+		"queries": func(n int) string {
+			return strings.Repeat("    conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live}\")\n", n)
+		},
+		"one text": func(n int) string {
+			return "    conn.execute(f\"SELECT id FROM orders WHERE a = 1 " + strings.Repeat("{live}", n) + "\")\n"
+		},
+		"long sum": func(n int) string {
+			return "    b = live" + strings.Repeat(" + live", 30*n) + "\n    conn.execute(f\"SELECT id FROM orders WHERE a = 1 {b}\")\n"
+		},
+		"one query, run often": func(n int) string {
+			return "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n" + strings.Repeat("    conn.execute(q)\n", n)
+		},
+		"one query, often in a text": func(n int) string {
+			return "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    conn.execute(f\"" + strings.Repeat("{q}", 4*n) + "\")\n"
+		},
+		"many queries in one text": func(n int) string {
+			var set, all strings.Builder
+			for i := range n {
+				fmt.Fprintf(&set, "    q%d = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n", i)
+				fmt.Fprintf(&all, "{q%d}", i)
+			}
+			return set.String() + "    conn.execute(f\"" + all.String() + "\")\n"
+		},
+		"one chain": func(n int) string {
+			return "    q = f\"SELECT id FROM orders WHERE a = 1 {live}\"\n    conn" + strings.Repeat(".execute(q)", n) + "\n"
+		},
+		"names": func(n int) string {
+			return strings.Repeat("    live = live + 'a'\n    b = live\n", n) + "    conn.execute(f\"SELECT id FROM orders WHERE a = 1 {live} {b}\")\n"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testenv.Linear(t, 400, func(n int) func() {
+				text := []byte("def page(conn, on):\n    live = 'a' if on else ''\n" + src(n))
+				return func() {
+					if got := ScanFile("shop/page.py", lexctx.LangPython, text); len(got) != 0 {
+						t.Fatalf("%d findings", len(got))
+					}
+				}
+			})
+		})
 	}
 }
