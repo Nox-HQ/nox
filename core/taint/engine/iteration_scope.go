@@ -16,8 +16,8 @@ type iterationScope struct {
 	loops    []map[string]iterationUndo
 	undo     []iterationUndo
 	writes   map[string]iterationWrite
-	hosts    map[int]taint.HostAllowlist
-	values   map[int]taint.FixedValue
+	hosts    map[taint.CheckOffset]taint.HostAllowlist
+	values   map[taint.CheckOffset]taint.FixedValue
 }
 
 type iterationFrame struct {
@@ -47,8 +47,8 @@ func scopeOf(unit *taint.Unit) *iterationScope {
 	}
 	s := &iterationScope{
 		events: unit.IterationScopes, writes: map[string]iterationWrite{},
-		hosts:  make(map[int]taint.HostAllowlist, len(unit.HostAllowlists)),
-		values: make(map[int]taint.FixedValue, len(unit.FixedValues)),
+		hosts:  make(map[taint.CheckOffset]taint.HostAllowlist, len(unit.HostAllowlists)),
+		values: make(map[taint.CheckOffset]taint.FixedValue, len(unit.FixedValues)),
 	}
 	for _, h := range unit.HostAllowlists {
 		s.hosts[h.Offset] = h
@@ -159,7 +159,7 @@ func saveIterationValue(saved map[string]iterationUndo, old iterationUndo) map[s
 	return saved
 }
 
-func (s *iterationScope) check(offset int, unit *taint.Unit, state map[string]taintInfo) {
+func (s *iterationScope) check(offset taint.CheckOffset, unit *taint.Unit, state map[string]taintInfo) {
 	if check, ok := s.values[offset]; ok {
 		if t, found := state[check.Var]; found {
 			s.remember(check.Var, state)
@@ -168,7 +168,13 @@ func (s *iterationScope) check(offset int, unit *taint.Unit, state map[string]ta
 		}
 	}
 	if check, ok := s.hosts[offset]; ok {
-		s.clearHost(check.Var, state)
+		if check.Folder != "" {
+			if _, tainted := state[check.Folder]; !tainted {
+				s.clearClass(check.Var, taint.VulnPathTraversal, state)
+			}
+			return
+		}
+		s.clearClass(check.Var, taint.VulnSSRF, state)
 		if write := s.writes[check.Var]; check.Parsed && write.count == 1 {
 			st := &unit.Stmts[write.at-1]
 			// A check also covers the original text if that same variable
@@ -177,7 +183,7 @@ func (s *iterationScope) check(offset int, unit *taint.Unit, state map[string]ta
 			if len(m) == 2 && !st.Conditional {
 				name := strings.TrimSpace(m[1])
 				if slices.Contains(st.Reads, name) && s.writes[name].at < write.at {
-					s.clearHost(name, state)
+					s.clearClass(name, taint.VulnSSRF, state)
 				}
 			}
 		}
@@ -200,10 +206,10 @@ func (s *iterationScope) assigned(st *taint.Statement, i int, state map[string]t
 	s.writes[name] = write
 }
 
-func (s *iterationScope) clearHost(name string, state map[string]taintInfo) {
-	if t, ok := state[name]; ok && !t.cleared[taint.VulnSSRF] {
+func (s *iterationScope) clearClass(name string, class taint.VulnClass, state map[string]taintInfo) {
+	if t, ok := state[name]; ok && !t.cleared[class] {
 		s.remember(name, state)
 		s.undo = append(s.undo, iterationUndo{name: name, value: t, write: s.writes[name], was: true})
-		state[name] = withClass(t, taint.VulnSSRF, true)
+		state[name] = withClass(t, class, true)
 	}
 }

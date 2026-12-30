@@ -49,6 +49,7 @@ type unitDraft struct {
 	connections     map[string]bool
 	stmts           []stmtDraft
 	iterationScopes []taint.ScopeEvent
+	folderGuards    []taint.HostAllowlist
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
 	guards []stmtDraft

@@ -251,8 +251,8 @@ type Unit struct {
 type ScopeEvent struct {
 	Before int
 	Kind   ScopeEventKind
-	Name   string // for a declaration
-	Offset int    // byte offset of an if, for a check
+	Name   string      // for a declaration
+	Offset CheckOffset // position of the guard for a check
 }
 
 // ScopeEventKind tells the forward pass how the visible bindings change.
@@ -283,19 +283,29 @@ type CheckScope struct {
 	Within      string
 }
 
+// CheckOffset identifies a guard by its byte position, including at the start
+// of a file. Its zero value means a producer did not record a position.
+type CheckOffset struct{ encoded int }
+
+// CheckAt records the byte position of a guard.
+func CheckAt(offset int) CheckOffset { return CheckOffset{encoded: offset + 1} }
+
+// Known reports whether the check has a recorded byte position.
+func (o CheckOffset) Known() bool { return o.encoded > 0 }
+
 // FixedValue is one check against a fixed list: after Line, up to and including
 // Until, Var is one of the code's own literals.
 type FixedValue struct {
 	Line, Until int
 	Var         string
-	Offset      int // byte offset of the if
+	Offset      CheckOffset
 }
 
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
 // code names.
 type HostAllowlist struct {
 	Line   int
-	Offset int // byte offset of the if
+	Offset CheckOffset
 	// Until is the last line of the block the guard stands in, where it stops
 	// counting; 0 when it counts to the end of the function.
 	Until int

@@ -48,7 +48,7 @@ func folderChecks(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
 	for _, g := range leavingIfs(lang, content) {
 		m := csharpInFolder.FindStringSubmatch(strings.Join(strings.Fields(g.cond), " "))
 		if m != nil && leavesEmpty(g.body) {
-			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: m[1], Folder: m[2]})
+			out = append(out, taint.HostAllowlist{Line: g.line, Offset: taint.CheckAt(g.pos), Until: g.until, Var: m[1], Folder: m[2]})
 		}
 	}
 	if len(out) > maxFolderChecks {
@@ -120,4 +120,77 @@ func harmless(u *taint.Unit, lines []string, g taint.HostAllowlist, name string,
 		}
 	}
 	return true
+}
+
+// folderGuard recognizes a JavaScript folder comparison separately from
+// line-based partial sanitizers. Only the path and only the code reached
+// after a rejecting guard get the exemption.
+func (j *jsIterationTree) folderGuard(i, condition int) (check taint.HostAllowlist, recognized bool) {
+	c := j.unparen(condition)
+	if j.nodes[c].Kind != "unary_expression" || j.nodes[j.field(c, "operator")].Kind != "!" {
+		return check, false
+	}
+	call := j.unparen(j.field(c, "argument"))
+	if j.nodes[call].Kind != "call_expression" {
+		return check, false
+	}
+	path, method := j.method(call)
+	if method != "startsWith" || j.nodes[path].Kind != "identifier" {
+		return check, false
+	}
+	args := j.field(call, "arguments")
+	prefix := j.firstNamed(args)
+	if j.nodes[prefix].Kind != "binary_expression" || j.nodes[j.field(prefix, "operator")].Kind != "+" {
+		return check, false
+	}
+	folder, sep := j.field(prefix, "left"), j.field(prefix, "right")
+	if j.nodes[folder].Kind != "identifier" || j.nodes[sep].Kind != "member_expression" ||
+		j.text(j.field(sep, "object")) != "path" || j.text(j.field(sep, "property")) != "sep" {
+		return check, false
+	}
+	name := j.text(path)
+	binding := j.names[name]
+	if base := j.names[j.text(folder)]; base != nil && base.request {
+		return check, true // the request chose the folder, also before the loop
+	}
+	if binding == nil || !binding.canonical || j.field(i, "alternative") != 0 || !j.rejectsFolder(i) {
+		return check, true
+	}
+	for c := j.facts[prefix].next; c != 0; c = j.facts[c].next {
+		if j.nodes[c].Named && !j.nodes[c].Extra {
+			return check, true
+		}
+	}
+	return taint.HostAllowlist{
+		Line: j.facts[i].row, Offset: taint.CheckAt(int(j.nodes[i].Start)), Var: name, Folder: j.text(folder),
+	}, true
+}
+
+func (j *jsIterationTree) unparen(i int) int {
+	for j.nodes[i].Kind == "parenthesized_expression" {
+		i = j.firstNamed(i)
+	}
+	return i
+}
+
+func (j *jsIterationTree) rejectsFolder(i int) bool {
+	switch j.nodes[j.nodes[i].Parent].Kind {
+	case "statement_block", "switch_case", "switch_default":
+	default:
+		return false
+	}
+	end := j.field(i, "consequence")
+	if j.nodes[end].Kind == "statement_block" {
+		block := end
+		for child := j.facts[block].first; child != 0; child = j.facts[child].next {
+			if j.nodes[child].Named && !j.nodes[child].Extra {
+				end = child
+			}
+		}
+	}
+	switch j.nodes[end].Kind {
+	case "continue_statement", "return_statement", "throw_statement":
+		return true
+	}
+	return false
 }

@@ -57,7 +57,20 @@ func jsIterationUnits(tree *treesitter.Tree, content []byte, regions []lexctx.Re
 		}
 		j.facts[p].hasBody = j.facts[p].hasBody || j.facts[i].hasBody || jsFunctionScope(j.nodes[i].Kind)
 	}
-	j.walk(0, nil, false)
+	for i := 1; i < len(j.nodes); i++ {
+		parent := int(j.nodes[i].Parent)
+		owner := j.facts[parent].function
+		if jsFunctionScope(j.nodes[i].Kind) {
+			owner = i
+		}
+		j.facts[i].function = owner
+		if name := j.varPattern(i); name != 0 {
+			j.namesOf(name, -1, func(name string, _ int) {
+				j.facts[owner].vars = append(j.facts[owner].vars, name)
+			})
+		}
+	}
+	j.walk(0, nil, jsIterationPath{})
 	out := make([]unitDraft, 0, len(j.units))
 	for _, u := range j.units {
 		if len(u.stmts) > u.seeds {
@@ -79,6 +92,7 @@ type jsIterationTree struct {
 	bindings          []jsPreviousBinding
 	writes            []jsCollectionWrite
 	functions         int
+	hidden            []jsHiddenSpan
 	catalog           *taint.Catalog
 	units             []*jsIterationBody
 }
@@ -88,6 +102,8 @@ type jsIterationNode struct {
 	named       int // first named child, excluding extras
 	row         int
 	hasBody     bool
+	function    int
+	vars        []string
 	value       jsCollection
 }
 
@@ -95,12 +111,14 @@ type jsIterationNode struct {
 // the same when taking its properties, elements or a subset of its elements.
 // An index or predicate does not contribute any of its own text to the result.
 type jsCollection struct {
-	path    string
-	parts   int
-	source  bool
-	number  bool
-	numbers bool // elements are numbers
-	indexed bool // entries of an array have a numeric first item
+	path      string
+	parts     int
+	source    bool
+	number    bool
+	numbers   bool // elements are numbers
+	indexed   bool // entries of an array have a numeric first item
+	canonical bool // a path produced by path.resolve
+	request   bool // a source stands somewhere in the expression, as in path.join(root, req.body.dir)
 }
 
 type jsPreviousBinding struct {
@@ -219,22 +237,97 @@ func (j *jsIterationTree) params(i int) int {
 	return j.field(i, "parameters")
 }
 
-func (j *jsIterationTree) walk(i int, body *jsIterationBody, conditional bool) {
+func (j *jsIterationTree) varPattern(i int) int {
+	switch j.nodes[i].Kind {
+	case "variable_declarator":
+		if j.nodes[j.nodes[i].Parent].Kind == "variable_declaration" {
+			return j.field(i, "name")
+		}
+	case "for_in_statement":
+		if kind := j.field(i, "kind"); kind != 0 && j.nodes[kind].Kind == "var" {
+			return j.field(i, "left")
+		}
+	}
+	return 0
+}
+
+type jsIterationPath struct {
+	conditional bool // a write to collection state may be skipped
+	weak        bool // a write to iteration-unit state may be skipped
+	effect      bool // the expression is used as a statement
+}
+
+func (j *jsIterationTree) childPath(i, c int, path jsIterationPath) jsIterationPath {
+	switch j.nodes[i].Kind {
+	case "if_statement", "for_statement", "while_statement", "do_statement", "switch_case", "switch_default", "catch_clause", "ternary_expression":
+		path.conditional, path.weak = true, true
+	case "try_statement":
+		if j.nodes[c].Field == "body" {
+			path.conditional, path.weak = true, true
+		}
+	case "binary_expression":
+		shortCircuit := j.shortCircuit(i)
+		path.effect = path.effect && shortCircuit
+		if shortCircuit && j.nodes[c].Field == "right" {
+			path.conditional, path.weak = true, true
+		}
+		return path
+	case "expression_statement":
+		path.effect = true
+		return path
+	case "parenthesized_expression":
+		return path
+	}
+	path.effect = false
+	return path
+}
+
+func (j *jsIterationTree) shortCircuit(i int) bool {
+	if j.nodes[i].Kind == "binary_expression" {
+		switch j.nodes[j.field(i, "operator")].Kind {
+		case "&&", "||", "??":
+			return true
+		}
+	}
+	return false
+}
+
+// A standalone short-circuit expression is recorded operand by operand by
+// walk. This records an ordinary expression that has not been split.
+func (j *jsIterationTree) expressionStatement(body *jsIterationBody, i int, weak bool) {
+	i = j.unparen(i)
+	if !j.shortCircuit(i) {
+		j.statement(body, i, weak)
+	}
+}
+
+func (j *jsIterationTree) walk(i int, body *jsIterationBody, path jsIterationPath) {
 	kind := j.nodes[i].Kind
 	function := jsFunctionScope(kind)
 	loop := kind == "for_in_statement"
 	callback, from := j.callback(i)
-	if function || loop || kind == "statement_block" || kind == "catch_clause" || kind == "for_statement" {
+	if function || loop || kind == "statement_block" || kind == "catch_clause" || kind == "for_statement" || kind == "switch_body" {
 		defer j.restore(len(j.bindings))
+	}
+	if loop {
+		if pattern := j.varPattern(i); pattern != 0 {
+			defer j.joinVarLoop(len(j.bindings))
+		}
 	}
 	if function {
 		j.functions++
 		defer j.leaveFunction(len(j.writes))
+		defer j.hide(i)
 	}
-	if function && !callback || kind == "catch_clause" {
+	if function && !callback {
 		body = nil
 	}
-	if function || kind == "catch_clause" {
+	if function || i == 0 {
+		for _, name := range j.facts[i].vars {
+			j.bind(name, jsCollection{})
+		}
+	}
+	if function {
 		if name := j.functionName(i); name != "" {
 			j.bind(name, jsCollection{})
 		}
@@ -248,31 +341,52 @@ func (j *jsIterationTree) walk(i int, body *jsIterationBody, conditional bool) {
 	}
 	if body != nil {
 		switch kind {
-		case "statement_block":
+		case "statement_block", "catch_clause", "switch_case", "switch_default":
 			body.scope(taint.ScopeEnter, "", 0)
 			defer body.scope(taint.ScopeLeave, "", 0)
-		case "for_statement", "while_statement":
+		case "for_statement", "while_statement", "do_statement":
 			body.scope(taint.ScopeEnterLoop, "", 0)
 			defer body.scope(taint.ScopeLeave, "", 0)
 		}
 	}
+	if kind == "catch_clause" {
+		j.namesOf(j.field(i, "parameter"), -1, func(name string, _ int) {
+			j.bind(name, jsCollection{})
+			if body != nil {
+				body.scope(taint.ScopeDeclare, name, 0)
+			}
+		})
+	}
 
+	split := body != nil && path.effect && j.shortCircuit(i)
 	for c := j.facts[i].first; c != 0; c = j.facts[c].next {
 		if j.nodes[c].Field == "body" && (loop || function) {
 			active := j.iterationBody(i, body, callback, from)
-			j.walk(c, active, false)
+			// A loop may be skipped, but statements within the same round see
+			// each other's writes. The iteration scope joins at the loop exit.
+			expression := function && j.nodes[c].Kind != "statement_block"
+			j.walk(c, active, jsIterationPath{conditional: loop, effect: expression})
 			if active != nil {
-				if j.nodes[c].Kind != "statement_block" && function {
-					j.statement(active, c, false)
+				if expression {
+					j.expressionStatement(active, c, false)
 				}
 				active.scope(taint.ScopeLeave, "", 0)
 			}
 			continue
 		}
-		j.walk(c, body, conditional || kind == "if_statement" || kind == "for_statement" || kind == "while_statement" || kind == "ternary_expression")
+		child := j.childPath(i, c, path)
+		j.walk(c, body, child)
+		if split && (j.nodes[c].Field == "left" || j.nodes[c].Field == "right") {
+			j.expressionStatement(body, c, child.weak)
+		}
 	}
 
-	j.facts[i].value = j.expression(i)
+	value := j.expression(i)
+	value.request = value.request || value.source
+	for c := j.facts[i].first; c != 0 && !value.request && !function; c = j.facts[c].next {
+		value.request = j.facts[c].value.request
+	}
+	j.facts[i].value = value
 	if body != nil && kind == "member_expression" && j.facts[i].value.number {
 		object := j.field(i, "object")
 		if object != 0 && j.nodes[object].Kind == "identifier" {
@@ -281,50 +395,61 @@ func (j *jsIterationTree) walk(i int, body *jsIterationBody, conditional bool) {
 	}
 	switch kind {
 	case "variable_declarator":
-		value := j.value(j.field(i, "value"))
-		name := j.field(i, "name")
+		rhs, name := j.field(i, "value"), j.field(i, "name")
+		value := j.value(rhs)
 		simple := name != 0 && j.nodes[name].Kind == "identifier"
+		functionScoped := j.varPattern(i) != 0
 		j.namesOf(name, -1, func(name string, _ int) {
 			var v jsCollection
 			if simple || value.source {
 				v = value
+			}
+			if functionScoped {
+				if rhs != 0 {
+					j.assign(name, v, path.conditional)
+				}
+				return
 			}
 			j.bind(name, v)
 			if body != nil {
 				body.scope(taint.ScopeDeclare, name, 0)
 			}
 		})
+		if functionScoped && rhs == 0 {
+			return
+		}
 	case "assignment_expression", "augmented_assignment_expression":
 		if left := j.field(i, "left"); left != 0 && j.nodes[left].Kind == "identifier" {
-			name := j.text(left)
-			if binding := j.names[name]; binding != nil {
-				previous := *binding
-				var value jsCollection
-				if kind == "assignment_expression" {
-					value = j.value(j.field(i, "right"))
-					if conditional && previous.source {
-						if !value.source {
-							value = previous
-						}
-						value.indexed = value.indexed && previous.indexed
-					}
-				}
-				if j.functions > 0 {
-					j.writes = append(j.writes, jsCollectionWrite{binding, previous})
-				}
-				*binding = value
+			var value jsCollection
+			if kind == "assignment_expression" {
+				value = j.value(j.field(i, "right"))
 			}
+			j.assign(j.text(left), value, path.conditional && kind == "assignment_expression")
 		}
 	}
 	if body == nil {
 		return
 	}
 	switch kind {
-	case "expression_statement", "variable_declarator", "return_statement", "throw_statement":
-		j.statement(body, i, conditional)
+	case "expression_statement":
+		expr := j.unparen(j.firstNamed(i))
+		if j.nodes[expr].Kind == "assignment_expression" {
+			j.expressionStatement(body, expr, path.weak)
+		} else if !j.shortCircuit(expr) {
+			j.statement(body, i, path.weak)
+		}
+	case "variable_declarator", "return_statement", "throw_statement":
+		j.statement(body, i, path.weak)
 	case "if_statement":
 		c := j.field(i, "condition")
 		if c != 0 && !j.facts[c].hasBody {
+			if check, folder := j.folderGuard(i, c); folder {
+				if check.Offset.Known() {
+					body.folderGuards = append(body.folderGuards, check)
+					body.scope(taint.ScopeCheck, "", int(j.nodes[i].Start))
+				}
+				return
+			}
 			ll := j.line(c)
 			ll.line, ll.code = j.facts[i].row, "if "+ll.code
 			ll.raw = "if " + ll.raw
@@ -333,6 +458,36 @@ func (j *jsIterationTree) walk(i int, body *jsIterationBody, conditional bool) {
 			body.guards = append(body.guards, guard)
 			body.scope(taint.ScopeCheck, "", int(j.nodes[i].Start))
 		}
+	}
+}
+
+// Loop-header var bindings have a definite value within a round. A later
+// statement sees that value or the binding it had before the loop ran.
+func (j *jsIterationTree) joinVarLoop(from int) {
+	for k := len(j.bindings) - 1; k >= from; k-- {
+		bind := j.bindings[k]
+		value := *j.names[bind.name]
+		j.restore(k)
+		j.assign(bind.name, value, true)
+	}
+}
+
+func (j *jsIterationTree) assign(name string, value jsCollection, weak bool) {
+	if binding := j.names[name]; binding != nil {
+		previous := *binding
+		canonical := value.canonical && (!weak || previous.canonical)
+		request := value.request || weak && previous.request
+		if weak && previous.source {
+			if !value.source {
+				value = previous
+			}
+			value.indexed = value.indexed && previous.indexed
+		}
+		if j.functions > 0 {
+			j.writes = append(j.writes, jsCollectionWrite{binding, previous})
+		}
+		value.canonical, value.request = canonical, request
+		*binding = value
 	}
 }
 
@@ -434,6 +589,9 @@ func (j *jsIterationTree) callValue(i int) jsCollection {
 			return j.value(arg)
 		}
 	}
+	if obj != 0 && j.nodes[obj].Kind == "identifier" && j.text(obj) == "path" && method == "resolve" {
+		return jsCollection{canonical: true}
+	}
 	if j.builtin(obj, "JSON") && method == "parse" {
 		return j.value(arg)
 	}
@@ -491,6 +649,7 @@ func (j *jsIterationTree) functionName(i int) string {
 
 func (j *jsIterationTree) iterationBody(i int, active *jsIterationBody, callback bool, from jsCollection) *jsIterationBody {
 	var bind int
+	functionScoped := j.varPattern(i) != 0
 	if j.nodes[i].Kind == "for_in_statement" {
 		bind = j.field(i, "left")
 		declared := false
@@ -521,6 +680,9 @@ func (j *jsIterationTree) iterationBody(i int, active *jsIterationBody, callback
 			if name := j.functionName(i); name != "" {
 				active.scope(taint.ScopeDeclare, name, 0)
 			}
+			for _, name := range j.facts[i].vars {
+				active.scope(taint.ScopeDeclare, name, 0)
+			}
 			j.namesOf(j.params(i), -1, func(name string, _ int) {
 				active.scope(taint.ScopeDeclare, name, 0)
 			})
@@ -530,28 +692,33 @@ func (j *jsIterationTree) iterationBody(i int, active *jsIterationBody, callback
 	}
 	row := j.facts[i].row
 	j.namesOf(bind, -1, func(name string, index int) {
-		if active != nil && !callback {
+		if active != nil && !callback && !functionScoped {
 			active.scope(taint.ScopeDeclare, name, 0)
 		}
 		if from.numbers || from.indexed && index == 0 && j.nodes[bind].Kind == "array_pattern" {
 			j.bind(name, jsCollection{number: true})
+			if active != nil && functionScoped {
+				active.stmts = append(active.stmts, stmtDraft{line: row, assigns: name})
+				active.seeds++
+			}
 			return
 		}
 		j.bind(name, jsCollection{path: from.path, source: from.source})
-		if !from.source || active == nil {
-			return
+		if active != nil && (from.source || functionScoped) {
+			st := stmtDraft{line: row, assigns: name}
+			if from.source {
+				st.chains, st.fieldBinding = []string{from.path}, true
+			}
+			active.stmts = append(active.stmts, st)
+			active.seeds++
 		}
-		active.stmts = append(active.stmts, stmtDraft{
-			line: row, assigns: name, chains: []string{from.path}, fieldBinding: true,
-		})
-		active.seeds++
 	})
 	return active
 }
 
 func (b *jsIterationBody) scope(kind taint.ScopeEventKind, name string, offset int) {
 	b.iterationScopes = append(b.iterationScopes, taint.ScopeEvent{
-		Before: len(b.stmts), Kind: kind, Name: name, Offset: offset,
+		Before: len(b.stmts), Kind: kind, Name: name, Offset: taint.CheckAt(offset),
 	})
 }
 
@@ -565,15 +732,44 @@ func (j *jsIterationTree) maskNumber(i int) {
 	j.masked[n.Start], j.code[n.Start] = '0', '0'
 }
 
+type jsHiddenSpan struct{ start, end uint32 }
+
+// Children have already been analyzed. Keep only the outermost hidden spans
+// so later statements don't reread nested functions.
+func (j *jsIterationTree) hide(i int) {
+	n := j.nodes[i]
+	for len(j.hidden) > 0 && j.hidden[len(j.hidden)-1].start >= n.Start {
+		j.hidden = j.hidden[:len(j.hidden)-1]
+	}
+	j.hidden = append(j.hidden, jsHiddenSpan{n.Start, n.End})
+}
+
 func (j *jsIterationTree) line(i int) logicalLine {
 	n := j.nodes[i]
-	return logicalLine{line: j.facts[i].row, raw: string(j.masked[n.Start:n.End]), code: string(j.code[n.Start:n.End])}
+	if !j.facts[i].hasBody {
+		return logicalLine{line: j.facts[i].row, raw: string(j.masked[n.Start:n.End]), code: string(j.code[n.Start:n.End])}
+	}
+	first, last := len(j.hidden), len(j.hidden)
+	for first > 0 && j.hidden[first-1].start >= n.Start {
+		first--
+	}
+	// The tree provides original line numbers. In the logical statement one
+	// blank is enough to stand for a hidden span, regardless of its physical lines.
+	var raw, code bytes.Buffer
+	at := n.Start
+	for _, span := range j.hidden[first:last] {
+		raw.Write(j.masked[at:span.start])
+		code.Write(j.code[at:span.start])
+		raw.WriteByte(' ')
+		code.WriteByte(' ')
+		at = span.end
+	}
+	raw.Write(j.masked[at:n.End])
+	code.Write(j.code[at:n.End])
+	return logicalLine{line: j.facts[i].row, raw: raw.String(), code: code.String()}
 }
 
 func (j *jsIterationTree) statement(body *jsIterationBody, i int, weak bool) {
-	if j.facts[i].hasBody {
-		return // another function has its own variables and statements
-	}
 	ll := j.line(i)
 	if j.nodes[i].Kind == "variable_declarator" {
 		ll.raw, ll.code = "const "+ll.raw, "const "+ll.code
@@ -606,13 +802,17 @@ func attachJSIterationChecks(units []taint.Unit, hosts []taint.HostAllowlist, va
 	if len(units) == 0 {
 		return
 	}
-	hostAt := make(map[int]taint.HostAllowlist)
+	hostAt := make(map[taint.CheckOffset]taint.HostAllowlist)
 	for _, h := range hosts {
-		hostAt[h.Offset] = h
+		if h.Offset.Known() {
+			hostAt[h.Offset] = h
+		}
 	}
-	valueAt := make(map[int]taint.FixedValue)
+	valueAt := make(map[taint.CheckOffset]taint.FixedValue)
 	for _, v := range values {
-		valueAt[v.Offset] = v.FixedValue
+		if v.Offset.Known() {
+			valueAt[v.Offset] = v.FixedValue
+		}
 	}
 	for i := range units {
 		u := &units[i]

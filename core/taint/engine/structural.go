@@ -99,6 +99,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			Language:        lang.String(),
 			Stmts:           stmts,
 			IterationScopes: d.iterationScopes,
+			HostAllowlists:  d.folderGuards,
 			Params:          append([]string(nil), d.params...),
 			Connections:     d.connections,
 			Guards:          guards,
@@ -106,7 +107,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	}
 	hosts := append(hostAllowlistsFor(lang, content), folderChecks(lang, content)...)
 	attachHostAllowlists(units[:baseUnits], hosts)
-	dropUnprovenFolders(lang, units, content)
+	if lang == lexctx.LangCSharp {
+		dropUnprovenFolders(lang, units, content)
+	}
 	attachAllowlistSelects(units, allowlistSelects(content))
 	fixed := fixedListChecks(lang, content)
 	attachFixedLists(units[:baseUnits], fixed)
