@@ -1,7 +1,5 @@
 package engine
 
-import "github.com/nox-hq/nox/core/lexctx"
-
 // The tree-sitter front end for Ruby (ADR 0006, rule 4), narrower than the
 // other languages'. Ruby statements end at the newline, so the line segmenter
 // joins a line to the next only inside an open bracket, and a bracketless
@@ -41,8 +39,4 @@ var rubyBodyKinds = map[string]bool{
 	"method": true, "singleton_method": true, "class": true, "module": true,
 	"begin": true, "if": true, "unless": true, "case": true, "while": true,
 	"until": true, "for": true, "then": true, "else": true, "do": true,
-}
-
-func rubyTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines("ruby", rubyStatementKinds, rubyBodyKinds, content, regions)
 }
