@@ -46,7 +46,6 @@ type addressSyntax struct {
 	reflective       bool
 	ownURL           bool
 	ownJavaURI       bool
-	ownCSharpURI     bool
 	importsURI       bool
 }
 
@@ -282,13 +281,6 @@ func (s *addressSyntax) checkAddressNames() {
 			if s.tree.Language == "java" {
 				s.checkJavaURI(i, name)
 			}
-		case "Uri":
-			if s.tree.Language == "csharp" && n.Field == "name" {
-				switch s.tree.Nodes[s.parent(i)].Kind {
-				case "class_declaration", "record_declaration", "struct_declaration":
-					s.ownCSharpURI = true
-				}
-			}
 		}
 	}
 }
@@ -482,11 +474,6 @@ func (s addressSyntax) fixedObject(i int) bool {
 		if name := s.text(receiver); name != "java.net.URI" && (name != "URI" || !s.importsURI) {
 			return false
 		}
-	case "object_creation_expression":
-		typ := s.field(i, "type")
-		if s.ownCSharpURI || s.reflective || typ < 0 || s.text(typ) != "global::System.Uri" || s.field(i, "initializer") >= 0 {
-			return false
-		}
 	default:
 		return false
 	}
@@ -502,9 +489,6 @@ func (s addressSyntax) fixedObject(i int) bool {
 			}
 			only = j
 		}
-	}
-	if only >= 0 && s.tree.Nodes[only].Kind == "argument" {
-		only = s.onlyChild(only)
 	}
 	return only >= 0 && s.fixedText(only)
 }

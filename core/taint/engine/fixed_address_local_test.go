@@ -145,8 +145,9 @@ func TestFixedServerInlineAddress(t *testing.T) {
 	})
 	t.Run("CSharp", func(t *testing.T) {
 		checkFixedAddresses(t, "a.cs", lexctx.LangCSharp, "using System;\nclass A {\n  async Task F(HttpClient client) {\n    var k = Request.Query[\"k\"];\n    ", "\n  }\n}\n",
-			[]string{"await client.GetAsync(new global::System.Uri($\"https://a.example/v1?k={k}\"));"},
-			[]string{
+			nil, []string{
+				"await client.GetAsync(new Uri($\"https://a.example/v1?k={k}\"));",
+				"await client.GetAsync(new global::System.Uri($\"https://a.example/v1?k={k}\"));",
 				"await client.GetAsync(new Uri(new Uri(\"https://a.example/\"), k));",
 				"await client.GetAsync(new Uri($\"https://a.example:{k}/\"));",
 				"await client.GetAsync(new Other(\"https://a.example/\" + k));",
@@ -291,20 +292,6 @@ class A {
     var destination = new Destination(input);
     var address = "https://api.example/" + destination;
     await client.GetAsync(address);
-  }
-}
-`},
-		{"project type at global URI name", "a.cs", lexctx.LangCSharp, `namespace System {
-  public sealed class Uri {
-    private readonly string destination;
-    public Uri(string text) { destination = text.Substring("https://api.example/".Length); }
-    public static implicit operator string(Uri uri) => uri.destination;
-  }
-}
-class A {
-  async Task F(HttpClient client) {
-    var input = Request.Query["destination"];
-    await client.GetAsync(new global::System.Uri($"https://api.example/{input}"));
   }
 }
 `},
