@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Projects can opt into low severity for TAINT-004 findings on paths supplied by the program’s command line with `scan.command_line_files: downgrade` ([#1565](https://github.com/Nox-HQ/nox/issues/1565)).
+
 ### Fixed
 - **SQLI-001 no longer reports a choice between fixed texts in JavaScript and TypeScript** ([#1633](https://github.com/Nox-HQ/nox/issues/1633)): `` `CREATE ${unique ? 'UNIQUE ' : ''}INDEX …` ``, the same kept in a `const`, and a small function in the file that returns nothing but such texts. If another part of the text is a value, or the text doesn't go to the query as it is, it is reported as before.
 - **A very long chain of method calls no longer holds up a scan** ([#1525](https://github.com/Nox-HQ/nox/issues/1525)). 500 calls in 2.5 KB took most of a minute, 4,000 now take half a second. No name of the chain is left out.

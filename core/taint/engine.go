@@ -343,6 +343,8 @@ type Flow struct {
 	// flow is reported per sink and rule (ADR 0007); each caller that reaches
 	// it is a separate injection point, so its path is kept here, not dropped.
 	OtherPaths [][]CallStep
+	// NonArgvSource is a catalog source other than argv observed reaching this path.
+	NonArgvSource SourceKind
 }
 
 // CallStep is one call on an interprocedural flow's path: the call at Line
