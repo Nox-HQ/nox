@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SQLI-001 no longer reports an optional clause in Go** ([#1559](https://github.com/Nox-HQ/nox/issues/1559)): `more := ""`, and in an `if` `more = " AND id < ?"`. Every place in the function that sets the variable has to be a text written out in the code; one that is anything else, and the query is reported as before.
 - **CMDI-001 follows shell options through parentheses and Python `dict` copies** ([#1616](https://github.com/Nox-HQ/nox/issues/1616)). `spawn(cmd, [], (opts))`, `subprocess.run(cmd, **(opts))` and `dict(base, cwd=workdir)` now carry the shell setting, **so new findings can show up**.
 - **CMDI-001 knows when a JavaScript computed key names another option** ([#1618](https://github.com/Nox-HQ/nox/issues/1618)). With `const shell = "windowsHide"`, `opts[shell] = true` sets `windowsHide`. If the key might still be `shell`, the finding stays.
 - **JavaScript: TAINT-006 knows a host that is checked against a list** ([#1604](https://github.com/Nox-HQ/nox/issues/1604)): `if (!HOSTS.has(u.hostname)) { throw … }`, also with `includes` and `indexOf`, if the list holds only fixed text and `u` is a `const` or `let` that is never given anything but a `new URL(…)`. The list has to stand in the same file, which may only ask or copy it. One that is exported, handed over or filled doesn't count.

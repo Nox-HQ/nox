@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -73,7 +74,84 @@ func inFunction(fn ast.Node) goNames {
 		}
 		return true
 	})
+	for name := range fixedTexts(fn) {
+		n[name] = true
+	}
 	return n
+}
+
+// fixedTexts returns the variables that a function declares and that only ever are text from
+// the code, such as an optional clause (#1559). Every place that sets the name counts, in
+// whatever block or order, and in doubt it is none: what a call gives, another variable, an
+// address that is taken.
+func fixedTexts(fn ast.Node) map[string]bool {
+	own, other := map[string]bool{}, map[string]bool{}
+	note := func(e, value ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if !literal(value, id.Name) {
+				other[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			if n.Obj == nil {
+				other[n.Name] = true // from another file, whatever the function calls so elsewhere
+			}
+		case *ast.Field:
+			for _, id := range n.Names {
+				note(id, nil)
+			}
+		case *ast.ValueSpec:
+			typ, named := n.Type.(*ast.Ident)
+			for i, id := range n.Names {
+				own[id.Name] = true
+				switch {
+				case n.Type != nil && (!named || typ.Name != "string" || typ.Obj != nil), len(n.Values) > 0 && len(n.Values) != len(n.Names):
+					note(id, nil)
+				case len(n.Values) > 0:
+					note(id, n.Values[i])
+				default:
+					note(id, empty)
+				}
+			}
+		case *ast.AssignStmt:
+			for i, e := range n.Lhs {
+				if id, ok := e.(*ast.Ident); ok && n.Tok == token.DEFINE {
+					own[id.Name] = true
+				}
+				if len(n.Lhs) == len(n.Rhs) {
+					note(e, n.Rhs[i])
+				} else {
+					note(e, nil)
+				}
+			}
+		case *ast.RangeStmt:
+			note(n.Key, nil)
+			note(n.Value, nil)
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				note(n.X, nil)
+			}
+		}
+		return true
+	})
+	maps.DeleteFunc(own, func(name string, _ bool) bool { return other[name] })
+	return own
+}
+
+// literal reports a text that is written out, if need be behind or before what the variable own was.
+func literal(e ast.Expr, own string) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.Ident:
+		return e.Name == own
+	case *ast.BinaryExpr:
+		return literal(e.X, own) && literal(e.Y, own)
+	}
+	return false
 }
 
 // goText is a name joined to other text: the outermost expression around it that joins,
@@ -102,7 +180,10 @@ type goConstants struct {
 // does not parse.
 func newGoConstants(content []byte, others func(pkg string) goNames) *goConstants {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, "", content, 0) // fixedTexts asks what a name belongs to
+	if err != nil {                                  // it may only be nested too deep for that
+		f, err = parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	}
 	if err != nil {
 		return nil
 	}
