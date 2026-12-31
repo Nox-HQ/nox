@@ -97,9 +97,7 @@ func runCIGate(args []string) int {
 	// have to download the report and diff it against the baseline by hand.
 	// Only the findings that failed the gate are named — a baselined or
 	// low-severity finding the gate ignored is not listed as if it were open.
-	if !r.Pass {
-		printCIGateFindings(in.Findings, *github)
-	}
+	printCIGateFindings(r.Counted, *github)
 
 	if !r.Pass {
 		return 1
@@ -112,26 +110,9 @@ func runCIGate(args []string) int {
 // The same bound printStagedFindings uses for a staged scan.
 const ciGateFindingsLimit = 10
 
-// printCIGateFindings names the findings the gate counted: the active
-// critical/high ones and the active code-security ones at any severity. The
-// two sets overlap — a critical HARDEN finding is counted twice — so a finding
-// is named once, in the order the scan reported it. A long list is cut after
-// ciGateFindingsLimit and the output says how many more there are.
-func printCIGateFindings(fs []findings.Finding, github bool) {
-	var counted []findings.Finding
-	for i := range fs {
-		f := &fs[i]
-		if !f.Status.IsActive() {
-			continue
-		}
-		if f.Severity == findings.SeverityCritical || f.Severity == findings.SeverityHigh ||
-			policy.IsCodeSecurityFamily(f.RuleID) {
-			counted = append(counted, *f)
-		}
-	}
-	if len(counted) == 0 {
-		return
-	}
+// printCIGateFindings names the findings that failed the gate. A long list is
+// cut after ciGateFindingsLimit and the output says how many more there are.
+func printCIGateFindings(counted []findings.Finding, github bool) {
 	shown := counted
 	if len(shown) > ciGateFindingsLimit {
 		shown = shown[:ciGateFindingsLimit]

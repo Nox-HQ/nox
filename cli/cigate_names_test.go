@@ -142,3 +142,23 @@ func TestCIGatePassingNamesNoFindings(t *testing.T) {
 		t.Errorf("passing gate named a baselined finding it does not count\n%s", out)
 	}
 }
+
+// A gate that failed for another reason does not blame the findings that it
+// only reports: without a baseline they gate nothing.
+func TestCIGateFailedForAnotherReasonNamesNoFindings(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "findings.json")
+	if err := os.WriteFile(input, []byte(`{"findings":[
+		{"RuleID":"SEC-001","Severity":"critical","Status":"new","Location":{"FilePath":"app.go","StartLine":42}}
+	],"meta":{"degradations":[{"kind":"required-analyzer","detail":"x","impact":"y"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := captureCLI(t, func() int {
+		return runCIGate([]string{"--input", input, "--baseline", filepath.Join(t.TempDir(), "none.json")})
+	})
+	if code != 1 || !strings.Contains(out, "DEGRADED") {
+		t.Fatalf("exit %d, want a gate failed by the degradation\n%s", code, out)
+	}
+	if strings.Contains(out, "app.go:42") {
+		t.Errorf("the gate named a finding that did not fail it\n%s", out)
+	}
+}

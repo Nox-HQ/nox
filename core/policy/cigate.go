@@ -94,13 +94,6 @@ func (d Degradation) Blocks() bool { return !d.Advisory }
 // read.
 var codeSecurityFamilies = regexp.MustCompile(`^(HARDEN|PERM|CRYPTO|MEMSAFE|PROTO)-`)
 
-// IsCodeSecurityFamily reports whether ruleID belongs to a family that gates
-// at any severity. It is the predicate EvaluateCI counts with, exported so
-// the CLI can name the findings it counted without re-deriving the list.
-func IsCodeSecurityFamily(ruleID string) bool {
-	return codeSecurityFamilies.MatchString(ruleID)
-}
-
 // CIGateResult is what the gate decided and why.
 type CIGateResult struct {
 	// Pass is false when any check failed.
@@ -114,6 +107,22 @@ type CIGateResult struct {
 	NetNewHigh   int
 	Baselined    int
 	CodeSecurity int
+	// Counted are the findings that failed the gate, each once and in the
+	// order of the report. It is empty when the gate failed for another reason.
+	Counted []findings.Finding
+}
+
+// counted returns the active findings of the kinds that failed the gate.
+func counted(fs []findings.Finding, codeSecurity, high bool) []findings.Finding {
+	var out []findings.Finding
+	for i := range fs {
+		f := &fs[i]
+		if f.Status.IsActive() && (codeSecurity && codeSecurityFamilies.MatchString(f.RuleID) ||
+			high && (f.Severity == findings.SeverityCritical || f.Severity == findings.SeverityHigh)) {
+			out = append(out, *f)
+		}
+	}
+	return out
 }
 
 // EvaluateCI runs the gate.
@@ -183,6 +192,7 @@ func EvaluateCI(in CIGate) CIGateResult {
 		r = fail(r, fmt.Sprintf("%d net-new code-security finding(s). These gate at any "+
 			"severity — they are the families gosec used to fail the build on. Remediate, "+
 			"or accept explicitly with a baseline entry or a VEX statement.", r.CodeSecurity))
+		r.Counted = counted(in.Findings, true, false)
 	}
 
 	if r.Baselined == 0 && !in.Strict && in.BaselineExists {
@@ -202,6 +212,7 @@ func EvaluateCI(in CIGate) CIGateResult {
 	if r.NetNewHigh > 0 {
 		r = fail(r, fmt.Sprintf("%d net-new critical/high finding(s) above the committed "+
 			"baseline.", r.NetNewHigh))
+		r.Counted = counted(in.Findings, true, true)
 	}
 	return r
 }
