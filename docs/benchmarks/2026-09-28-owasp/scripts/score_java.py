@@ -1,4 +1,4 @@
-"""Score nox and Semgrep p/default on the OWASP Benchmark for Java 1.2:
+"""Score nox on the OWASP Benchmark for Java 1.2:
 per category TPR - FPR (Youden), a case counts as flagged when a finding in its
 file carries the category's CWE."""
 import json,re,csv,collections,sys
@@ -21,12 +21,6 @@ def hits(pairs):
         if m and c: h[m.group(1)].add(c)
     return h
 nox=hits((f['Location']['FilePath'],nox_cwe(f)) for f in json.load(open(f'{out}/findings.json'))['findings'])
-sg=[]
-for r in json.load(open('semgrep.json'))['results']:
-    for c in (r['extra'].get('metadata') or {}).get('cwe') or []:
-        m=re.match(r'CWE-(\d+)',c)
-        if m: sg.append((r['path'],{338:330,916:328}.get(int(m.group(1)),int(m.group(1)))))
-sg=hits(sg)
 def score(h):
     per=collections.defaultdict(lambda:[0,0,0,0])
     for t,(cat,vuln,cwe) in exp.items():
@@ -34,11 +28,11 @@ def score(h):
         if vuln: k[0 if flagged else 1]+=1
         else: k[2 if flagged else 3]+=1
     return per
-N,G=score(nox),score(sg)
-print(f"{'category':13} {'cases':>5}  {'nox TPR/FPR':>13} {'score':>6}   {'semgrep TPR/FPR':>15} {'score':>6}")
-tn=tg=0
+N=score(nox)
+print(f"{'category':13} {'cases':>5}  {'nox TPR/FPR':>13} {'score':>6}")
+tn=0
 for cat in sorted(N,key=lambda c:-sum(N[c])):
     def s(k): tpr=k[0]/max(1,k[0]+k[1]); fpr=k[2]/max(1,k[2]+k[3]); return tpr,fpr,(tpr-fpr)*100
-    x=s(N[cat]); y=s(G[cat]); tn+=x[2]; tg+=y[2]
-    print(f"{cat:13} {sum(N[cat]):5}  {x[0]*100:5.0f}%/{x[1]*100:4.0f}% {x[2]:6.0f}   {y[0]*100:7.0f}%/{y[1]*100:4.0f}% {y[2]:6.0f}")
-print(f"{'AVERAGE':13} {'':5}  {'':13} {tn/len(N):6.1f}   {'':15} {tg/len(N):6.1f}")
+    x=s(N[cat]); tn+=x[2]
+    print(f"{cat:13} {sum(N[cat]):5}  {x[0]*100:5.0f}%/{x[1]*100:4.0f}% {x[2]:6.0f}")
+print(f"{'AVERAGE':13} {'':5}  {'':13} {tn/len(N):6.1f}")

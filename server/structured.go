@@ -134,6 +134,10 @@ type fingerprintLookupOutput struct {
 	Status      findings.Status     `json:"status,omitempty"`
 	Message     string              `json:"message,omitempty"`
 	Location    *findings.Location  `json:"location,omitempty"`
+	// Matches is how many findings the fingerprint names, and Open how many of them
+	// nothing accepts. A rule with a fixed message gives all its findings in a file one.
+	Matches int `json:"matches,omitempty"`
+	Open    int `json:"open,omitempty"`
 }
 
 // rulesOutput is the rule-catalog listing returned by "rules". The catalog is

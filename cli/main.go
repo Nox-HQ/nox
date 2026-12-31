@@ -29,6 +29,8 @@ var (
 	version = "dev"
 	commit  = "none"
 	date    = "unknown"
+	// committed is the commit's time where the build time is not known.
+	committed string
 )
 
 // Build identifies the binary: the version, commit and date a release build
@@ -45,8 +47,8 @@ func Main(b Build, args []string) int {
 	if !ok {
 		info = nil
 	}
-	s := stampFromBuildInfo(buildStamp{b.Version, b.Commit, b.Date}, info)
-	version, commit, date = s.version, s.commit, s.date
+	s := stampFromBuildInfo(buildStamp{version: b.Version, commit: b.Commit, date: b.Date}, info)
+	version, commit, date, committed = s.version, s.commit, s.date, s.committed
 
 	// Route slog to stderr at warn level. Nothing configured a handler before,
 	// so every slog.Warn the pipeline emits about degraded checks — including
@@ -223,7 +225,7 @@ func run(args []string) int {
 	}
 
 	if versionFlag {
-		fmt.Printf("nox %s (commit: %s, built: %s)\n", version, commit, date)
+		fmt.Println("nox", buildStamp{version, commit, date, committed})
 		return 0
 	}
 
@@ -320,7 +322,7 @@ func run(args []string) int {
 	case "uri":
 		return runURI(remaining[1:])
 	case "version":
-		fmt.Printf("nox %s (commit: %s, built: %s)\n", version, commit, date)
+		fmt.Println("nox", buildStamp{version, commit, date, committed})
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", command)
@@ -875,6 +877,9 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 		if summary := familySummary(activeFindings); summary != "" {
 			fmt.Printf("[families] %s\n", summary)
 		}
+		if result.CommandLineFiles != "" {
+			fmt.Printf("[config] scan.command_line_files=%s\n", result.CommandLineFiles)
+		}
 		if offlineFlag {
 			fmt.Println("[offline] zero-network guarantee: no OSV, no API, no token, no telemetry (recorded in findings.json meta)")
 		}
@@ -1070,6 +1075,14 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	gating := gatingFindings(result.PolicyResult, activeFindings)
 	if stagedFlag {
 		printStagedFindings(os.Stderr, gating, verbose)
+		if !quiet {
+			if notice := result.FileOmissions.Notice(); notice != "" {
+				fmt.Println(notice)
+			}
+			for _, line := range result.FileOmissions.Lines() {
+				fmt.Println(line)
+			}
+		}
 	}
 
 	if !quiet {

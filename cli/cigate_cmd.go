@@ -22,9 +22,10 @@ family at any severity, and net-new critical/high above a committed baseline.
 
 The gate is deliberately asymmetric about baselines. A repository with none is
 report-only, so adopting the gate never breaks a build that was passing. A
-repository whose baseline matches NOTHING is an error — that is fingerprint
-drift, not a clean repository, and treating it like an absent baseline silently
-deletes the gate.
+repository whose baseline matches NOTHING while a critical or high finding is
+open is an error — that is fingerprint drift, and treating it like an absent
+baseline silently deletes the gate. With none open, the baseline is only out of
+date, which is a warning.
 
 Flags:
   --input     findings.json to read (default .nox/reports/findings.json, or ./findings.json from an older scan)
@@ -66,6 +67,9 @@ func runCIGate(args []string) int {
 	if err == nil {
 		in.FindingsWritten = true
 		in.Findings = rep.Findings
+		for _, n := range rep.Meta.SourceFiles {
+			in.SourceFiles += n
+		}
 		for _, d := range rep.Meta.Degradations {
 			in.Degradations = append(in.Degradations, policy.Degradation{
 				Kind: d.Kind, Detail: d.Detail, Impact: d.Impact, Advisory: d.Advisory,

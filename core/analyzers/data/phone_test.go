@@ -3,7 +3,7 @@ package data
 import "testing"
 
 // DATA-004 reports a US phone number in configuration as personal data. On the
-// 2026-09-27 head-to-head all 32 of its findings were numbers no person has:
+// 2026-09-27 benchmark all 32 of its findings were numbers no person has:
 // 28 x +1 415 555 0123 in openai-python's API reference ("such as
 // tel:+14155550123"), in the 555-0100..0199 range the North American
 // Numbering Plan reserves for fiction, and 4 x 1234567890 in llama_index.

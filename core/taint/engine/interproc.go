@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"maps"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/nox-hq/nox/core/taint"
 )
@@ -57,19 +60,20 @@ import (
 // RuleID/CWE/VulnClass, and the intermediate function chain that leads to it.
 type argSink struct {
 	sink taint.Sink
-	// via is the chain of local functions between the summarized function and the
-	// sink, nearest-caller first. Empty when the sink is directly in the body.
-	via []string
+	// chain is the local functions and the calls between the summarized function
+	// and the sink (ADR 0007: reported at the sink), nil when it is in the body.
+	chain *sinkWay
 	// file, line and fn locate the sink statement itself, which may be in a
-	// helper several calls down or another file; path is the calls from the
-	// summarized function to it (ADR 0007: reported at the sink).
+	// helper several calls down or another file.
 	file string
 	line int
 	fn   string
-	path []taint.CallStep
 	// parsed: the sink is reached by an object the function parsed from
 	// the parameter's text (taint.Flow.WholeParsed).
 	parsed bool
+	// environment: see taint.Flow.EnvironmentOnly.
+	environment   bool
+	nonArgvSource taint.SourceKind
 }
 
 // funcSummary is the interprocedural summary of one locally-defined function.
@@ -87,6 +91,9 @@ type funcSummary struct {
 	// before reaching any sink or return. Used to suppress a caller flow whose
 	// sink class the helper already neutralized.
 	sanitizesClass map[int]map[taint.VulnClass]bool
+	// checksClass is the same, whatever else the function returns: one that returns the
+	// content of the file has checked its path all the same.
+	checksClass map[int]map[taint.VulnClass]bool
 	// returnVia[i] is the local-function chain a tainted return value of
 	// parameter i passed through (for Via provenance when the return is later
 	// sunk). Nearest-caller first.
@@ -94,10 +101,58 @@ type funcSummary struct {
 	// returnsParsed[i]: the value returned for parameter i is an object
 	// parsed from its text -- whole, whatever the caller passed.
 	returnsParsed map[int]bool
+	// returnsNonArgv is a source other than argv in anything the function returns.
+	returnsNonArgv taint.SourceKind
+	// textReturn names the value a helper returns directly in its only statement.
+	textReturn string
 	// returnsSource is set when the function returns a value tainted by a real
 	// source it reads itself -- a getter such as `function input() { return
 	// $_GET['q']; }` -- whatever its arguments. Nil when it does not.
 	returnsSource *taintInfo
+	// returnsRaw are the classes for which the function may return a source of its own
+	// that nothing has cleaned, on one way or beside its arguments. Whatever it does to
+	// an argument, the result is not clean of them.
+	returnsRaw map[taint.VulnClass]bool
+	// returnsArgv says that every return is a list which starts a fixed program.
+	returnsArgv bool
+}
+
+// sinkWay is the way from a function to a sink through the calls between: a list in
+// which each caller adds one entry in front and shares the rest. Summaries are computed
+// again in every round, and a copy of the whole way for each sink in each of them made a
+// long chain of calls take minutes.
+type sinkWay struct {
+	via  []string        // the functions, nearest caller first
+	step *taint.CallStep // the call; nil in the function the sink is in
+	next *sinkWay
+	// calls is how many calls the way has.
+	calls int
+}
+
+// maxWay is the most calls on the way to a sink that a summary holds. Without a bound,
+// each function of a chain would hold the sinks of all below it.
+const maxWay = 64
+
+// written returns the chain as a flow carries it.
+func (c *sinkWay) written() (via []string, path []taint.CallStep) {
+	for ; c != nil; c = c.next {
+		via = append(via, c.via...)
+		if c.step != nil {
+			path = append(path, *c.step)
+		}
+	}
+	return via, path
+}
+
+// chain is how the flow at i gets to its sink, nil when that is in the function itself.
+func (r *passResult) chain(i int) *sinkWay {
+	if i < len(r.chains) && r.chains[i] != nil {
+		return r.chains[i]
+	}
+	if via := r.flows[i].Via; len(via) > 0 {
+		return &sinkWay{via: via}
+	}
+	return nil
 }
 
 // newFuncSummary returns an empty summary for name.
@@ -107,8 +162,10 @@ func newFuncSummary(name string) *funcSummary {
 		sinksArg:         map[int][]argSink{},
 		returnsTaintedIf: map[int]bool{},
 		sanitizesClass:   map[int]map[taint.VulnClass]bool{},
+		checksClass:      map[int]map[taint.VulnClass]bool{},
 		returnVia:        map[int][]string{},
 		returnsParsed:    map[int]bool{},
+		returnsRaw:       map[taint.VulnClass]bool{},
 	}
 }
 
@@ -146,20 +203,61 @@ func (e *StructuralEngine) AnalyzeFileWithSuppressions(units []taint.Unit) ([]ta
 
 	var flows []taint.Flow
 	var suppressed []taint.Suppression
-	seen := map[flowKey]struct{}{}
+	seen := map[flowKey]int{}
+	type site struct {
+		file, rule string
+		line       int
+	}
+	type refusal struct {
+		file, rule, call string
+		line             int
+	}
+	var sites map[site]bool
+	var refused map[refusal]bool
+	if units[len(units)-1].IterationScopes != nil {
+		sites, refused = map[site]bool{}, map[refusal]bool{}
+	}
 	for i := range units {
 		res := e.forwardPass(lang, &units[i], nil, summaries)
-		suppressed = append(suppressed, res.suppressed...)
+		for j := range res.suppressed {
+			sup := &res.suppressed[j]
+			at := refusal{sup.FilePath, sup.RuleID, sup.SinkCall, sup.SinkLine}
+			if units[i].IterationScopes == nil || !refused[at] {
+				suppressed = append(suppressed, *sup)
+			}
+			if refused != nil {
+				refused[at] = true
+			}
+		}
 		for j := range res.flows {
 			f := &res.flows[j]
+			at := site{f.FilePath, f.Sink.RuleID, f.SinkLine}
+			if units[i].IterationScopes != nil && sites[at] {
+				// The iteration unit supplements the ordinary units, also with what
+				// else goes into a path beside argv.
+				if other := (taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}).nonArgv(); e.TrackCommandLinePaths && other != "" {
+					for k := range flows {
+						if o := &flows[k]; at == (site{o.FilePath, o.Sink.RuleID, o.SinkLine}) {
+							o.NonArgvSource = cmp.Or(o.NonArgvSource, other)
+						}
+					}
+				}
+				continue
+			}
 			k := flowKey{f.SinkLine, f.SinkCall, f.SourceLine, f.SourceVar, f.Sink.RuleID, 0}
 			if len(f.Path) > 0 {
 				k.callLine = f.Path[0].Line
 			}
-			if _, dup := seen[k]; dup {
+			if at, dup := seen[k]; dup {
+				if e.TrackCommandLinePaths {
+					flows[at].NonArgvSource = cmp.Or(flows[at].NonArgvSource, taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}.nonArgv())
+				}
 				continue
 			}
-			seen[k] = struct{}{}
+			seen[k] = len(flows)
+			if sites != nil {
+				sites[at] = true
+			}
 			flows = append(flows, *f)
 		}
 	}
@@ -186,10 +284,14 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		line       int
 	}
 	direct := map[at]bool{}
+	nonArgv := map[at]taint.SourceKind{} // of every flow, kept or not
 	for i := range flows {
-		if len(flows[i].Path) == 0 {
-			direct[at{flows[i].FilePath, flows[i].Sink.RuleID, flows[i].SinkLine}] = true
+		f := &flows[i]
+		k := at{f.FilePath, f.Sink.RuleID, f.SinkLine}
+		if len(f.Path) == 0 {
+			direct[k] = true
 		}
+		nonArgv[k] = cmp.Or(nonArgv[k], taintInfo{src: f.Source, nonArgvSource: f.NonArgvSource}.nonArgv())
 	}
 	taken := map[at]int{}
 	out := flows[:0:0]
@@ -213,6 +315,10 @@ func onePerSink(flows []taint.Flow) []taint.Flow {
 		}
 		taken[k] = len(out)
 		out = append(out, *f)
+	}
+	for i := range out {
+		f := &out[i]
+		f.NonArgvSource = nonArgv[at{f.FilePath, f.Sink.RuleID, f.SinkLine}]
 	}
 	return out
 }
@@ -273,6 +379,9 @@ func (e *StructuralEngine) paramSQLFlows(lang string, units []taint.Unit, summar
 			continue
 		}
 		for _, param := range u.Params {
+			if u.Connections[param] {
+				continue // no text
+			}
 			seed := map[string]taintInfo{param: {
 				src:     taint.Source{Call: u.FuncName + ":" + param, Kind: SourceParameter},
 				cleared: map[taint.VulnClass]bool{},
@@ -282,7 +391,7 @@ func (e *StructuralEngine) paramSQLFlows(lang string, units []taint.Unit, summar
 				f := res.flows[j]
 				k := sinkAt{f.SinkLine, f.Sink.RuleID}
 				if f.Sink.VulnClass != taint.VulnSQLInjection || f.Source.Kind != SourceParameter ||
-					f.Source.Call != u.FuncName+":"+param || len(f.Via) > 0 || !f.SQLBuilt ||
+					f.Source.Call != u.FuncName+":"+param || res.chain(j) != nil || !f.SQLBuilt ||
 					atSink[k] || throughFn[u.FuncName+"\x00"+f.Sink.RuleID] {
 					continue
 				}
@@ -343,20 +452,24 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 	// last one's summary is kept. Each is compared with its own answer of the round
 	// before: compared with its namesake's, the two would never settle.
 	last := make([]*funcSummary, len(units))
+	named := make(map[string]int, len(units))
 	for i := range units {
 		last[i] = summaries[units[i].FuncName]
+		named[units[i].FuncName]++
 	}
+	order := calleesFirst(units, summaries)
 	var changing map[string]bool
 	for iter := 0; iter < maxFixpointIterations; iter++ {
 		changing = map[string]bool{}
-		for i := range units {
+		for _, i := range order {
 			u := &units[i]
-			if u.FuncName == "" {
-				continue
-			}
 			next := e.summarize(lang, u, summaries)
 			if unsure[u.FuncName] {
 				next.sanitizesClass = map[int]map[taint.VulnClass]bool{}
+				next.checksClass = map[int]map[taint.VulnClass]bool{}
+			}
+			if named[u.FuncName] > 1 {
+				next.returnsArgv = false // the call can mean the other one
 			}
 			if !summaryEqual(last[i], next) {
 				changing[u.FuncName] = true
@@ -371,6 +484,41 @@ func (e *StructuralEngine) refine(lang string, units []taint.Unit, summaries map
 		}
 	}
 	return changing
+}
+
+// calleesFirst is the order in which one round settles most summaries: a function after
+// those it calls. Functions of one name stay together, in the order of the file. In file
+// order a chain of calls, written from the top down, needed a round for each call in it.
+func calleesFirst(units []taint.Unit, summaries map[string]*funcSummary) []int {
+	named := map[string][]int{}
+	for i := range units {
+		if name := units[i].FuncName; name != "" {
+			named[name] = append(named[name], i)
+		}
+	}
+	order := make([]int, 0, len(units))
+	seen := make(map[string]bool, len(named))
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, i := range named[name] {
+			for j := range units[i].Stmts {
+				for _, call := range units[i].Stmts[j].Calls {
+					if sum := resolveLocalCallee(call, summaries); sum != nil {
+						visit(sum.name)
+					}
+				}
+			}
+		}
+		order = append(order, named[name]...)
+	}
+	for i := range units {
+		visit(units[i].FuncName)
+	}
+	return order
 }
 
 // withCallers returns the named functions and every function of units that
@@ -412,6 +560,12 @@ func withCallers(units []taint.Unit, summaries map[string]*funcSummary, named ma
 func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[string]*funcSummary) *funcSummary {
 	sum := newFuncSummary(u.FuncName)
 	sum.params = u.Params
+	if len(u.Stmts) == 1 {
+		st := &u.Stmts[0]
+		if len(st.Returns) == 1 && wholeExpr(st.Returned) == st.Returns[0] {
+			sum.textReturn = st.Returns[0]
+		}
+	}
 	// Unseeded: is the function a GETTER of a source -- does every return in
 	// it return a value a source it reads itself taints? One return of
 	// request data among others returning constants or computed values
@@ -419,6 +573,14 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 	// and literals otherwise) is not a getter, and summarizing it as one
 	// tainted every call. The first source in line order names the summary.
 	sum.returnsSource = e.getterSource(lang, u, summaries)
+	for i := range u.Stmts {
+		if st := &u.Stmts[i]; st.IsReturn {
+			if sum.returnsArgv = st.ReturnsArgv; !sum.returnsArgv {
+				break
+			}
+		}
+	}
+	var pass *passResult // any of them shows the function's own sources
 	for idx, param := range u.Params {
 		// Seed: parameter `param` is tainted by a synthetic "parameter" source.
 		seed := map[string]taintInfo{
@@ -434,7 +596,12 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			},
 		}
 		res := e.forwardPass(lang, u, seed, summaries)
+		pass = &res
+		if e.TrackCommandLinePaths {
+			sum.returnsNonArgv = cmp.Or(sum.returnsNonArgv, e.returnedNonArgv(lang, u, &res, summaries))
+		}
 
+		held := map[sinkSeen]bool{}
 		for fi := range res.flows {
 			f := &res.flows[fi]
 			// The flow is this parameter's when the seed is its source. Its
@@ -458,7 +625,19 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			if f.SourceVar != param && f.ThroughCall && !f.WholeParsed {
 				continue
 			}
-			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, via: f.Via, file: f.FilePath, line: f.SinkLine, fn: f.FuncName, path: f.Path, parsed: f.WholeParsed})
+			// A caller takes the first way to a sink; another adds nothing.
+			same := sinkSeen{argSinkAt{file: f.FilePath, rule: f.Sink.RuleID, line: f.SinkLine}, f.Sink.Call, f.Sink.VulnClass, f.WholeParsed}
+			if held[same] {
+				for i := range sum.sinksArg[idx] {
+					if as := &sum.sinksArg[idx][i]; as.file == f.FilePath && as.line == f.SinkLine && as.sink.RuleID == f.Sink.RuleID {
+						as.environment = as.environment && f.EnvironmentOnly
+						as.nonArgvSource = cmp.Or(as.nonArgvSource, f.NonArgvSource)
+					}
+				}
+				continue
+			}
+			held[same] = true
+			sum.sinksArg[idx] = append(sum.sinksArg[idx], argSink{sink: f.Sink, chain: res.chain(fi), file: f.FilePath, line: f.SinkLine, fn: f.FuncName, parsed: f.WholeParsed, environment: f.EnvironmentOnly, nonArgvSource: f.NonArgvSource})
 		}
 		// Did the parameter's taint reach a return unsanitized? A value is judged as
 		// it was at its return and as it was at the end: in a loop, what is set
@@ -479,18 +658,97 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 			// Classes the value was sanitized for on the way to every return: one
 			// path that returns it raw leaves the caller with a raw value (#1408).
 			cls := map[taint.VulnClass]bool{}
-			for c, v := range ti.cleared {
-				if (cleared == nil || cleared[c]) && (!own(last) || last.cleared[c]) {
-					cls[c] = v
+			for _, c := range allVulnClasses {
+				if (cleared == nil || cleared[c]) && (res.returnedClean[i][c] || ti.cleared[c] && (!own(last) || last.cleared[c])) {
+					cls[c] = true
 				}
 			}
 			cleared = cls
 		}
 		if len(cleared) > 0 {
 			sum.sanitizesClass[idx] = cleared
+			sum.checksClass[idx] = maps.Clone(cleared)
+		}
+	}
+	if e.TrackCommandLinePaths && pass == nil { // a function without parameters
+		res := e.forwardPass(lang, u, nil, summaries)
+		sum.returnsNonArgv = e.returnedNonArgv(lang, u, &res, summaries)
+	}
+	sum.returnsRaw = e.rawReturns(lang, u, pass, summaries)
+	for idx, cleared := range sum.sanitizesClass {
+		maps.DeleteFunc(cleared, func(c taint.VulnClass, _ bool) bool { return sum.returnsRaw[c] })
+		if len(cleared) == 0 {
+			delete(sum.sanitizesClass, idx)
 		}
 	}
 	return sum
+}
+
+// returnedNonArgv is a source other than argv in any return of u.
+func (e *StructuralEngine) returnedNonArgv(lang string, u *taint.Unit, res *passResult, summaries map[string]*funcSummary) (kind taint.SourceKind) {
+	for _, ti := range res.returnedAs {
+		kind = cmp.Or(kind, ti.nonArgv()) // as it was at its return
+	}
+	for i := range u.Stmts {
+		if st := &u.Stmts[i]; len(st.Returns) > 0 || st.Returned != "" {
+			kind = cmp.Or(kind, nonArgvReads(st.Returns, res.state), e.readNonArgv(lang, st), helpersNonArgv(st, summaries))
+		}
+	}
+	return kind
+}
+
+// rawReturns are the classes for which a return of u carries a source that is not one of
+// its parameters and that nothing has cleaned. pass is a pass over u, if there was one.
+func (e *StructuralEngine) rawReturns(lang string, u *taint.Unit, pass *passResult, summaries map[string]*funcSummary) map[taint.VulnClass]bool {
+	raw := map[taint.VulnClass]bool{}
+	add := func(clean func(taint.VulnClass) bool) {
+		for _, c := range allVulnClasses {
+			if !clean(c) {
+				raw[c] = true
+			}
+		}
+	}
+	reads := false
+	for i := range u.Stmts {
+		st := &u.Stmts[i]
+		_, isSource := e.resolveSource(lang, st)
+		reads = reads || isSource
+		if !st.IsReturn {
+			continue
+		}
+		if isSource {
+			cleared := e.sourcesCleared(lang, st.Returned, quoteArgument{})
+			add(func(c taint.VulnClass) bool { return cleared[c] })
+		}
+		for _, call := range st.Calls {
+			if own := resolveLocalCallee(call, summaries); own != nil {
+				maps.Copy(raw, own.returnsRaw)
+			}
+		}
+	}
+	if pass == nil && reads {
+		res := e.forwardPass(lang, u, map[string]taintInfo{}, summaries)
+		pass = &res
+	}
+	if pass == nil {
+		return raw
+	}
+	for i, v := range pass.returned {
+		for _, ti := range []taintInfo{pass.returnedAs[i], pass.state[v]} {
+			if ti.src.Call != "" && ti.src.Kind != SourceParameter {
+				add(func(c taint.VulnClass) bool { return pass.returnedClean[i][c] || ti.cleared[c] })
+			}
+		}
+	}
+	return raw
+}
+
+// sinkSeen is a sink as a caller of the summary tells it from another.
+type sinkSeen struct {
+	at     argSinkAt
+	call   string
+	class  taint.VulnClass
+	parsed bool
 }
 
 // summaryEqual reports whether two summaries are equivalent, so the fixpoint
@@ -500,11 +758,24 @@ func summaryEqual(a, b *funcSummary) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
+	if (a.returnsNonArgv != "") != (b.returnsNonArgv != "") {
+		return false
+	}
+	if a.returnsArgv != b.returnsArgv {
+		return false
+	}
 	if (a.returnsSource == nil) != (b.returnsSource == nil) {
 		return false
 	}
-	if a.returnsSource != nil && a.returnsSource.src.Call != b.returnsSource.src.Call {
-		return false
+	if a.returnsSource != nil {
+		if a.returnsSource.src.Call != b.returnsSource.src.Call ||
+			(a.returnsSource.nonArgvSource != "") != (b.returnsSource.nonArgvSource != "") {
+			return false
+		}
+		a, b := a.returnsSource.logText, b.returnsSource.logText
+		if (a == nil) != (b == nil) || a != nil && (a.src.Call != b.src.Call || a.line != b.line || a.file != b.file) {
+			return false
+		}
 	}
 	if len(a.returnsTaintedIf) != len(b.returnsTaintedIf) {
 		return false
@@ -516,7 +787,10 @@ func summaryEqual(a, b *funcSummary) bool {
 	}
 	// What a function clears can shrink from one round to the next: a return is
 	// found raw only once the function it goes through is known (#1408).
-	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) {
+	if !maps.EqualFunc(a.sanitizesClass, b.sanitizesClass, maps.Equal) || !maps.EqualFunc(a.checksClass, b.checksClass, maps.Equal) {
+		return false
+	}
+	if !maps.Equal(a.returnsRaw, b.returnsRaw) {
 		return false
 	}
 	if len(a.sinksArg) != len(b.sinksArg) {
@@ -529,7 +803,8 @@ func summaryEqual(a, b *funcSummary) bool {
 		}
 		for i := range av {
 			if av[i].sink.RuleID != bv[i].sink.RuleID || av[i].sink.Call != bv[i].sink.Call ||
-				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed {
+				av[i].file != bv[i].file || av[i].line != bv[i].line || av[i].parsed != bv[i].parsed ||
+				av[i].environment != bv[i].environment || (av[i].nonArgvSource != "") != (bv[i].nonArgvSource != "") {
 				return false
 			}
 		}
@@ -568,11 +843,24 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		returns++
 		var found *taintInfo
 		if src, ok := e.resolveSource(lang, st); ok {
-			found = &taintInfo{src: src, srcLine: st.Line, cleared: map[taint.VulnClass]bool{}}
+			cleared := map[taint.VulnClass]bool{}
+			if e.onlyWrapped(lang, st.Returned, st.Returns) {
+				maps.Copy(cleared, e.sourcesCleared(lang, st.Returned, quoteArgument{}))
+			}
+			found = &taintInfo{src: src, srcLine: st.Line, cleared: cleared}
 		} else {
 			for _, rv := range sortedReads(st.Returns) {
 				if ti, ok := res.state[rv]; ok && ti.src.Kind != SourceParameter {
 					c := cloneTaintInfo(ti)
+					if c.logText != nil {
+						if !newBesideView(lang, &taint.Statement{Expr: st.Returned}).holds(rv) {
+							c.logText = nil
+						} else if c.logText.file == "" {
+							origin := *c.logText
+							origin.file = u.FilePath
+							c.logText = &origin
+						}
+					}
 					found = &c
 					break
 				}
@@ -581,8 +869,14 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		if found == nil {
 			return nil
 		}
+		if e.TrackCommandLinePaths && found.src.Kind == taint.SourceArgv {
+			found.nonArgvSource = cmp.Or(found.nonArgvSource, nonArgvReads(st.Returns, res.state), e.readNonArgv(lang, st), helpersNonArgv(st, summaries))
+		}
 		if first == nil {
 			first = found
+		} else {
+			merged := e.weakMerge(*first, *found) // one return with the raw value is enough
+			first = &merged
 		}
 	}
 	if returns == 0 {
@@ -592,6 +886,49 @@ func (e *StructuralEngine) passGetterSource(lang string, u *taint.Unit, summarie
 		first.srcFile = u.FilePath
 	}
 	return first
+}
+
+// onlyWrapped reports an expression that is one source with nothing but calls of one argument
+// around it: str(int(request.args["a"])). Whatever stands beside a source could be raw, so a
+// return with more in it counts as raw, and so does x.format(int(request.args["a"])).
+func (e *StructuralEngine) onlyWrapped(lang, code string, reads []string) bool {
+	for {
+		code = strings.TrimSpace(code)
+		at := 0
+		for at < len(code) && (isIdentPart(code[at]) || code[at] == '.') {
+			at++
+		}
+		switch {
+		case at == 0:
+			return false
+		case at == len(code):
+			return true
+		case code[at] == '[': // the key is a literal, blanked here
+			return strings.TrimSpace(code[at+1:]) == "]"
+		case code[at] != '(':
+			return false
+		}
+		args, end := balancedArgs(code, at)
+		if end != len(code) {
+			return false
+		}
+		if _, ok := e.sourceForChain(lang, code[:at]); ok {
+			return true
+		}
+		if root, _, ok := strings.Cut(code[:at], "."); ok && slices.Contains(reads, root) {
+			return false
+		}
+		code = ""
+		for _, arg := range splitTopLevelArgs(args) {
+			if strings.IndexFunc(arg, unicode.IsLetter) < 0 {
+				continue // the base of a number
+			}
+			if code != "" {
+				return false
+			}
+			code = arg
+		}
+	}
 }
 
 // mayReturnASource reports whether u has a return, and every return either

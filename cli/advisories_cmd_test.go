@@ -468,7 +468,7 @@ func TestInstallCIWorkflowHasNoIAC013(t *testing.T) {
 	}
 }
 
-// The template carries nox:ignore waivers for IAC-155, IAC-308 and IAC-314 that
+// The template carries nox:ignore waivers for IAC-155 and IAC-314 that
 // only take effect in the RENDERED workflow, so the repository's own audit
 // excludes the template (.nox.yaml) instead of reporting them as unused. This
 // is the guard that keeps that exclusion honest: every one of those waivers
@@ -500,11 +500,11 @@ func TestInstallCIWorkflowWaiversAreLive(t *testing.T) {
 	for _, f := range res.Findings.Findings() {
 		if f.Status == findings.StatusSuppressed {
 			suppressed[f.RuleID] = true
-		} else if f.RuleID == "IAC-155" || f.RuleID == "IAC-308" || f.RuleID == "IAC-314" {
+		} else if f.RuleID == "IAC-155" || f.RuleID == "IAC-314" {
 			t.Errorf("%s fires unwaived at %s:%d", f.RuleID, f.Location.FilePath, f.Location.StartLine)
 		}
 	}
-	for _, id := range []string{"IAC-155", "IAC-308", "IAC-314"} {
+	for _, id := range []string{"IAC-155", "IAC-314"} {
 		if !suppressed[id] {
 			t.Errorf("the template waives %s but it suppressed nothing in the rendered workflow: the waiver is stale", id)
 		}

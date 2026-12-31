@@ -4,7 +4,7 @@ import "testing"
 
 // DATA-001 is CWE-359, exposure of private personal information. A role
 // mailbox (support@, hello@, noreply@) belongs to an organisation rather than
-// a person wherever it appears, and on the 2026-09-27 head-to-head two of them
+// a person wherever it appears, and on the 2026-09-27 benchmark two of them
 // were 309 of the rule's 328 findings: support@crewai.com in OpenAPI contact
 // blocks and hello@neatlogs.com in docs, repeated in every versioned copy.
 func TestARoleMailboxIsNotPersonalData(t *testing.T) {

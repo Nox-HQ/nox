@@ -13,7 +13,7 @@ on:
   schedule:
     # Weekly Mon 03:00 UTC.
     - cron: '0 3 * * 1'
-  workflow_dispatch: # nox:ignore IAC-308,IAC-155 -- remediation is run on demand as well as on schedule; it opens a PR, which is where review happens
+  workflow_dispatch: # nox:ignore IAC-155 -- remediation is run on demand as well as on schedule; it opens a PR, which is where review happens
     inputs:
       include-major:
         description: 'Apply major-version bumps too (off by default; review manually).'
@@ -26,25 +26,33 @@ permissions:
 
 jobs:
   remediate:
-    # Pinned to a commit, not @main: secrets: inherit hands this repository's
-    # secrets to whatever the called workflow is (IAC-013, IAC-508). Move the
-    # SHA deliberately when Nox-HQ/.github changes nox-remediate.yml.
-    uses: Nox-HQ/.github/.github/workflows/nox-remediate.yml@9390b992c89e882b4a8354be6668681d63dadaf8 # main 2026-12-13
-    secrets: inherit
+    # Pinned to a commit, not @main: the called workflow gets a token that can
+    # write (IAC-013). Move the SHA deliberately when Nox-HQ/.github changes
+    # nox-remediate.yml.
+    uses: Nox-HQ/.github/.github/workflows/nox-remediate.yml@87d2644d51ece3cee1fcda347993c09c905291ea # main 2026-12-28
+    # This one alone, not `inherit`: the release and signing secrets are none of
+    # its business (IAC-508).
+    secrets:
+      NOX_TOKEN: ${{ secrets.NOX_TOKEN }}
     with:
       include-major: ${{ inputs.include-major || false }}
+      # The run only proposes. It changes workflows and the release's build, so a
+      # person reads and merges the pull request.
+      auto-merge: false
+      # First the other places that name nox's release follow the pin that the
+      # run has raised in actions/remediate/action.yml, this file included. Then
       # nox's own suite is the gate on its own dependency upgrades.
-      verify-cmd: 'go test ./... -count=1'
+      verify-cmd: 'go run ./internal/releasepins && go test ./... -count=1'
       # nox updates its own dependencies with a nox that can do it safely.
       # The org default (1.28.0) predates what that takes: refusing an upgrade
       # target with a known advisory (it would move grpc 1.83.2 -> 1.84.0, the
       # bump Dependabot shipped in #699), keeping package.json intact on npm
       # upgrades, reading fix.outdated.directories/hold from .nox.yaml, and
-      # refreshing base images and composite actions. Bump both lines together;
-      # the sha256 is of nox_<version>_linux_amd64.tar.gz, checked on download.
-      # The Action pins in README.md, MARKETPLACE.md, docs/ and examples/ move
-      # in the same change, to that release's commit: cli/docs_pins_test.go
-      # fails until they name this version.
+      # refreshing base images and composite actions. The sha256 is of
+      # nox_<version>_linux_amd64.tar.gz, checked on download. Don't edit these
+      # two lines: change the pin in actions/remediate/action.yml and run
+      # `go run ./internal/releasepins`, which moves them and every documented
+      # pin. A test there fails while one of them stays behind.
       nox-version: '1.70.0'
       nox-sha256: '5ab377a72bbdf0da4ee4eeb068e3b516357e3e363db2491534e14aea72c8135e'
       outdated-fixes: true

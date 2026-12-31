@@ -33,12 +33,14 @@ import (
 	"github.com/nox-hq/nox/core/fix"
 	"github.com/nox-hq/nox/core/hypothesize"
 	"github.com/nox-hq/nox/core/plugincap"
+	"github.com/nox-hq/nox/core/report"
 	"github.com/nox-hq/nox/core/rules"
 )
 
 // Input is everything an assessment is built from. Plain data, so the builder
 // can be tested without running a scan.
 type Input struct {
+	FileOmissions report.FileOmissions
 	// Findings are the findings the caller reports on: active, and already
 	// narrowed by any severity or confidence threshold the user asked for.
 	Findings []findings.Finding
@@ -93,6 +95,7 @@ func FromScan(r *nox.ScanResult, active []findings.Finding, target, findingsPath
 	in.Leads = r.Leads
 	in.LeadChecks = r.LeadChecks
 	in.Degradations = r.Degradations
+	in.FileOmissions = r.FileOmissions
 	if r.Inventory != nil {
 		in.Packages = len(r.Inventory.Packages())
 	}
@@ -216,6 +219,7 @@ type Limit struct {
 
 // Report is a built assessment.
 type Report struct {
+	FileOmissions report.FileOmissions
 	// Issues are sorted most important first.
 	Issues []Issue
 	// FindingCount is how many findings the issues stand for in total.
@@ -246,7 +250,7 @@ type Report struct {
 
 // Build derives an assessment from in. Deterministic: same input, same report.
 func Build(in Input) Report {
-	r := Report{FindingCount: len(in.Findings)}
+	r := Report{FindingCount: len(in.Findings), FileOmissions: in.FileOmissions}
 	r.Issues = issues(in)
 	for _, is := range r.Issues {
 		if is.Attention {
@@ -255,7 +259,7 @@ func Build(in Input) Report {
 		}
 	}
 	r.Checked, r.NotChecked = coverage(in)
-	r.DependenciesUnverified = in.Scope.Has(nox.ScopeDeps) && hasKind(in.Degradations, "lockfile_parse")
+	r.DependenciesUnverified = nox.HasUnverifiedDependencies(in.Scope, in.Degradations)
 	r.Undetermined = undetermined(in.Findings)
 	r.Verify = verifications(in)
 	r.Leads = in.Leads
@@ -712,6 +716,7 @@ func hasKind(ds []nox.Degradation, kind string) bool {
 // words. The producer's Impact text follows it; its Detail, which names
 // plugins, files and errors, stays behind --verbose.
 var kindHeadlines = map[string]string{
+	"sql_reading":        "Some Go files were read for SQL queries only line by line (SQLI-001)",
 	"osv_lookup":         "Known-vulnerability lookup for dependencies did not complete",
 	"advisory_detail":    "Some dependency severities could not be fetched; a severity gate may not see them",
 	"lockfile_parse":     "Some dependency lockfiles could not be read",

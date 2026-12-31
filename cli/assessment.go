@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/nox-hq/nox-core/degrade"
 	nox "github.com/nox-hq/nox/core"
 	"github.com/nox-hq/nox/core/assess"
 	"github.com/nox-hq/nox/core/change"
@@ -103,14 +104,15 @@ func scanTargetChecker(cfg *nox.ScanConfig, offline, noOSV bool) fix.Checker {
 // project did not enable) is a choice, not a failure; when the assessment is
 // shown it says so in plain words, so the full line, with every plugin name,
 // moves behind --verbose. Without an assessment it prints as before, since it
-// would otherwise not be said at all.
+// would otherwise not be said at all. A hint about a waiver always prints: it names
+// the statement or the finding, which the assessment does not.
 func degradationsToPrint(ds []nox.Degradation, assessmentShown, verbose bool) []nox.Degradation {
 	if !assessmentShown || verbose {
 		return ds
 	}
 	out := make([]nox.Degradation, 0, len(ds))
 	for _, d := range ds {
-		if d.Blocks() {
+		if d.Blocks() || d.Kind == degrade.Suppression {
 			out = append(out, d)
 		}
 	}

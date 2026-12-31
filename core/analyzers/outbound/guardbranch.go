@@ -15,9 +15,6 @@ import (
 // counts too.
 func branchDecides(w string, depth []int, kw, reqStart int) bool {
 	indent := lineIndent(w, kw)
-	if !isIdentByte(w[reqStart]) {
-		reqStart++ // the match starts at the byte before the call
-	}
 	first := true
 	for plain := false; ; {
 		body := kw

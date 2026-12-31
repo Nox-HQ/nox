@@ -1,6 +1,9 @@
 package engine
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // argInfo analyzes a call's raw argument text into the argument-shape evidence
 // the engine needs for the catalog's per-sink notes: positional argument count,
@@ -14,11 +17,19 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	// the CODE args (literals blanked) so identifiers inside strings never leak.
 	rawParts := splitTopLevelArgs(c.rawArgs)
 	codeParts := splitTopLevelArgs(c.codeArgs)
-	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs}
+	info := sinkArgDraft{argCount: countPositional(rawParts, codeParts), argsCode: c.codeArgs, argsRaw: c.rawArgs, alone: c.alone}
+
+	info.fixedNames = lang == langRuby && namesFixed(c.codeArgs)
 
 	for _, p := range rawParts {
 		if isShellTrue(lang, p) {
 			info.shellTrue = true
+		}
+	}
+	for _, p := range rawParts {
+		// Whatever the list says, this is the program that runs.
+		if name, value, ok := keywordParts(p); ok && name == "executable" && namesShellProgram(value) {
+			info.shellProgram = true
 		}
 	}
 	// The program is the first positional argument, read RAW so the string
@@ -27,7 +38,7 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 		if isKeywordArg(p) {
 			continue
 		}
-		info.shellProgram = namesShellProgram(p)
+		info.shellProgram = info.shellProgram || namesShellProgram(p)
 		break
 	}
 	// The SQL text of the first positional argument, read from the literal
@@ -40,7 +51,19 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	}
 
 	seen := map[string]struct{}{}
+	next := len(c.codeArgs) - len(strings.TrimLeft(c.codeArgs, " \t\r\n")) // where the next argument starts
+	fixedServer := func(idx, from, to int) bool {
+		if idx == 0 {
+			from = 0 // a text at the very beginning is blank
+		}
+		if idx == len(codeParts)-1 {
+			to = len(c.codeArgs)
+		}
+		return len(c.codeArgs) == len(c.rawArgs) && goesToFixedServer(lang, c.codeArgs[from:to], c.rawArgs[from:to])
+	}
 	for idx, p := range codeParts {
+		from, to := next, next+len(p)
+		next = to + 1
 		if strings.TrimSpace(p) == "" {
 			// A string literal is blank in the code view. It still occupies
 			// its position: skipping it shifted every later slot down by one,
@@ -86,8 +109,14 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 			}
 			info.keywordArgs[name] = value
 			info.keywordVars[name] = freeIdentifiers(lang, value)
+			if fixedServer(-1, to-len(value), to) {
+				info.fixedServerNames = append(info.fixedServerNames, name)
+			}
 		}
 		if !isKeywordArg(p) {
+			if fixedServer(idx, from, to) {
+				info.fixedServer = append(info.fixedServer, len(info.positionalVars))
+			}
 			info.positionalVars = append(info.positionalVars, append([]string(nil), slotVars...))
 			// Record the slot's code text (literals already blanked) so the engine
 			// can detect a source used directly as this argument — sink(source()).
@@ -103,6 +132,10 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 			}
 		}
 	}
+	if (lang == langJava || lang == langKotlin) && len(rawParts) > 0 && hostTemplate.MatchString(rawParts[0]) {
+		// get("https://{host}/", x): one of the values behind it names the host.
+		info.firstArgTainted = info.firstArgTainted || len(info.taintedArgVars) > 0
+	}
 	sortStrings(info.taintedArgVars)
 	// Role-awareness for LLM prompt sinks: if this call is chat-message-shaped
 	// (a messages=[{role,content}] list or a system= parameter), map each argument
@@ -112,6 +145,9 @@ func argInfo(lang langKind, c callChain) sinkArgDraft {
 	info.promptRoles, info.promptStaticSystem = detectPromptRoles(lang, c.rawArgs, c.codeArgs)
 	return info
 }
+
+// hostTemplate is an address with a value to fill in before its path.
+var hostTemplate = regexp.MustCompile(`^\s*"\w+://[^/?#"]*\{`)
 
 // firstArgViews returns the first top-level argument of a call in both its
 // code view and its raw text, cut at the same offset. It needs the two views
@@ -342,6 +378,9 @@ var shellPrograms = map[string]bool{
 	"pwsh": true, "env": true,
 }
 
+// literalPrefix is what Python allows before a text: r'/bin/sh'.
+var literalPrefix = regexp.MustCompile(`^[rRbBuU]{1,2}(["'])`)
+
 // namesShellProgram reports whether a call's first positional argument names a
 // shell, either directly (`spawn("sh", …)`) or as the head of an argv vector
 // (`subprocess.run(["sh", "-c", …])`).
@@ -362,7 +401,7 @@ func namesShellProgram(raw string) bool {
 			arg = inner
 		}
 	}
-	return shellPrograms[shellBasename(unquoteLiteral(arg))]
+	return shellPrograms[shellBasename(unquoteLiteral(literalPrefix.ReplaceAllString(strings.TrimSpace(arg), "$1")))]
 }
 
 // unquoteLiteral strips one layer of surrounding quotes, returning "" when the

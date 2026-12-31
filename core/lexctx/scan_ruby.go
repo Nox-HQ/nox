@@ -485,8 +485,9 @@ func percentCloser(open byte) byte {
 // only appears in an operand position (after `=`, `(`, `,`, a newline, etc.),
 // never after an identifier/number/close-bracket (where `<<` is left-shift).
 func isHeredocStart(content []byte, i int, prev byte) bool {
-	// After an operand, `<<` is the shift operator (e.g. `list << item`).
-	if isRubyIdentByte(prev) {
+	// After an operand, `<<` is the shift operator (e.g. `list << item`). In
+	// `execute <<~SQL` the word before is a method called without parentheses.
+	if isRubyIdentByte(prev) && !isBareHeredocArg(content, i) {
 		return false
 	}
 	switch prev {
@@ -506,6 +507,16 @@ func isHeredocStart(content []byte, i int, prev byte) bool {
 		return j+1 < n && isRubyIdentStart(content[j+1])
 	}
 	return isRubyIdentStart(content[j])
+}
+
+// isBareHeredocArg reports whether the `<<` at i, behind a word, opens a heredoc:
+// after a space, with `~` or `-`, and with a name in capitals or quotes right behind.
+func isBareHeredocArg(content []byte, i int) bool {
+	if i == 0 || content[i-1] != ' ' || i+3 >= len(content) || content[i+2] != '~' && content[i+2] != '-' {
+		return false
+	}
+	c := content[i+3]
+	return c >= 'A' && c <= 'Z' || c == '"' || c == '\'' || c == '`'
 }
 
 // scanRubyHeredoc classifies a heredoc opening at start. The `<<ID` (and any

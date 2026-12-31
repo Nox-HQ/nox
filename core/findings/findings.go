@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1195,12 +1196,16 @@ func (fs *FindingSet) OverrideSeverityByRuleIDAndPath(ruleID, pathPattern string
 
 // OverrideSeverityByRulePatternsAndPaths changes the severity of findings that match
 // any of the given rule patterns (with wildcard support) AND any of the given path patterns.
-// This enables conditional severity overrides (e.g., downgrade all VULN-* findings in node_modules to info).
-func (fs *FindingSet) OverrideSeverityByRulePatternsAndPaths(rulePatterns, pathPatterns []string, severity Severity) {
+// This enables conditional severity overrides. Listed reasons are superseded by the override.
+func (fs *FindingSet) OverrideSeverityByRulePatternsAndPaths(rulePatterns, pathPatterns []string, severity Severity, supersededReasons ...string) {
 	for i := range fs.items {
 		finding := &fs.items[i]
 		if matchRulePatterns(finding.RuleID, rulePatterns) && matchAnyPattern(finding.Location.FilePath, pathPatterns) {
 			finding.Severity = severity
+			if slices.Contains(supersededReasons, finding.Metadata["severity_reason"]) {
+				delete(finding.Metadata, "severity_reason")
+				delete(finding.Metadata, "usual_severity")
+			}
 		}
 	}
 }
@@ -1283,6 +1288,15 @@ func (fs *FindingSet) SetMetadata(i int, key, value string) {
 		fs.items[i].Metadata = map[string]string{}
 	}
 	fs.items[i].Metadata[key] = value
+}
+
+// SetSeverity replaces finding i's severity. For a scan stage that knows more
+// about the project than the analyzer did (core.rateOwnWorkflows).
+func (fs *FindingSet) SetSeverity(i int, s Severity) {
+	if i < 0 || i >= len(fs.items) {
+		return
+	}
+	fs.items[i].Severity = s
 }
 
 // SetMessage replaces finding i's message. For a scan stage that establishes

@@ -9,7 +9,7 @@ import (
 // without a data: prefix — "image/png": "iVBORw0KGgo…", "data": "/9j/4AAQ…".
 // Any long enough base64 run contains any short vendor prefix, so rules like
 // SEC-048 (NuGet, oy2 + 43) fired inside them: 157 findings on the 2026-09-27
-// head-to-head benchmark, in llama_index notebooks and vercel/ai fixtures.
+// benchmark, in llama_index notebooks and vercel/ai fixtures.
 func TestAMatchInsideABase64ImageIsImageData(t *testing.T) {
 	token := "oy2" + strings.Repeat("aB3dE5fG7h", 5)[:43]
 	filler := strings.Repeat("AAAAQABAAD", 12)

@@ -33,6 +33,7 @@ type imagePkg struct {
 type imagePin struct {
 	line            int
 	binary, version string
+	op              string // how it is written: "=", or apk's ">=", ">" or "~"
 	baseVersion     string // the source package's version in the base image
 }
 
@@ -63,6 +64,9 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 			"its distribution packages were NOT checked")
 	}
 	pinned := a.applyPins(dockerfile, ref, &contents, steps)
+	for k, pin := range a.applyFloors(dockerfile, ref, &contents, steps) {
+		pinned[k] = pin
+	}
 	a.noteBlindSteps(dockerfile, ref, steps)
 
 	// The binaries each source package is installed as, for the steps that
@@ -108,8 +112,9 @@ type appliedPin struct {
 // cannot apply is recorded as a degradation saying what was not checked.
 func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, steps stageSteps) map[[2]string]appliedPin {
 	last := steps.lastPins()
+	out := map[[2]string]appliedPin{}
 	if len(last) == 0 {
-		return nil
+		return out
 	}
 	versions := make(map[string]string, len(last))
 	for b, p := range last {
@@ -119,11 +124,10 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 		a.degradations.AddAdvisory(degrade.Lockfile,
 			fmt.Sprintf("%s"+ImageDegradationMarker+"%s: lists no dpkg packages, so the build's pinned apt packages cannot be applied to it", dockerfile, ref),
 			"the pinned packages were NOT checked")
-		return nil
+		return out
 	}
 	var changes []image.DebChange
 	*contents, changes = contents.WithDebVersions(versions)
-	out := map[[2]string]appliedPin{}
 	var absent []string
 	for _, ch := range changes {
 		pin := last[ch.Binary]
@@ -139,7 +143,7 @@ func (a *Analyzer) applyPins(dockerfile, ref string, contents *image.Contents, s
 				fmt.Sprintf("%s is checked at the base image's version, %s", ch.Source, ch.SourceBefore))
 		case ch.SourceAfter != ch.SourceBefore:
 			out[[2]string{ch.Source, ch.SourceAfter}] = appliedPin{
-				imagePin: imagePin{line: pin.line, binary: ch.Binary, version: ch.Version, baseVersion: ch.SourceBefore},
+				imagePin: imagePin{line: pin.line, op: "=", binary: ch.Binary, version: ch.Version, baseVersion: ch.SourceBefore},
 				seq:      pin.seq,
 			}
 		}
@@ -165,7 +169,7 @@ func (a *Analyzer) noteBlindSteps(dockerfile, ref string, steps stageSteps) {
 	a.degradations.AddAdvisory(degrade.Lockfile,
 		fmt.Sprintf("%s"+ImageDegradationMarker+"%s: the build changes its packages without naming their versions (%s)", dockerfile, ref, capList(what, "; ")),
 		"the packages those steps install or upgrade were NOT checked, and a finding against the base image's version of a package they upgrade may be fixed in the built image; "+
-			"pin the version (apt-get install name=version) for nox to check it")
+			"pin the version (apt-get install name=version) or set the lowest one (apk add 'name>=version') for nox to check it")
 }
 
 // blindNote says, on a finding, which steps may have changed the package
@@ -222,8 +226,8 @@ func addImageRemediation(meta map[string]string, imageRef, pkg, fixVer string, p
 	meta["remediation_action"] = "manual"
 	if pin != nil {
 		meta["remediation_note"] = fmt.Sprintf(
-			"%s is at the version the Dockerfile pins %s to (%s=%s, line %d). Raise that pin to the release built from %s %s or later.",
-			pkg, pin.binary, pin.binary, pin.version, pin.line, pkg, fixVer)
+			"%s is at the version the Dockerfile pins %s to (%s%s%s, line %d). Raise that pin to the release built from %s %s or later.",
+			pkg, pin.binary, pin.binary, pin.op, pin.version, pin.line, pkg, fixVer)
 		return
 	}
 	meta["remediation_note"] = fmt.Sprintf(

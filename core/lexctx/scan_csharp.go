@@ -14,12 +14,10 @@ package lexctx
 //     literal byte and does NOT escape the closing quote), a doubled `""` is a
 //     literal quote (not a close), and they CAN span many lines — this is the
 //     usual carrier of a base64/data-URI blob or a Windows path.
-//   - interpolated strings `$"..."` (escapes like an ordinary string) and
-//     interpolated-verbatim strings `$@"..."` / `@$"..."` (verbatim rules,
-//     doubled-quote literal, multi-line). Interpolation holes `{ ... }` are
-//     conservatively kept as STRING: treating a hole's expression as string
-//     never surfaces a false positive (it only ever fails to reveal a match
-//     hiding in code, which is the safe degrade for this classifier).
+//   - interpolated strings `$"..."` (escapes like an ordinary string), verbatim
+//     `$@"..."` / `@$"..."` and raw `$"""..."""`. The expression in `{ }` is code,
+//     the text, the braces and a format (`:N2`) are string (#1455). `{{` and `}}`
+//     are plain braces; after `$$` an expression stands in `{{ }}`, and so on.
 //   - raw string literals `"""..."""` (C# 11): a run of three-or-more double
 //     quotes opens the literal, which is closed by a run of the SAME length,
 //     may span many lines, and treats interior quotes and `//` as literal.
@@ -32,8 +30,23 @@ func scanCSharp(content []byte) []Region {
 	var b regionBuilder
 	i := 0
 	n := len(content)
+	var open []csharpText // the texts whose { } the scan is in, the innermost last
 	for i < n {
 		c := content[i]
+		if len(open) > 0 {
+			t := &open[len(open)-1]
+			if t.endsAt(content, i) {
+				closed := *t
+				open = open[:len(open)-1]
+				i = scanCSharpFormat(content, i, closed, &open, &b)
+				continue
+			}
+			t.count(c)
+		}
+		if t, body, ok := csharpInterpolated(content, i); ok {
+			i = scanCSharpText(content, i, body, t, &open, &b)
+			continue
+		}
 		switch {
 		case c == '/' && i+1 < n && content[i+1] == '/':
 			// `//` line comment and `///` doc comment both run to end of line.
@@ -56,21 +69,6 @@ func scanCSharp(content []byte) []Region {
 			end := scanCSharpVerbatim(content, i+2)
 			b.emit(i, end, KindString)
 			i = end
-		case c == '@' && i+2 < n && content[i+1] == '$' && content[i+2] == '"':
-			// Interpolated-verbatim string `@$"..."` — verbatim quoting rules.
-			end := scanCSharpVerbatim(content, i+3)
-			b.emit(i, end, KindString)
-			i = end
-		case c == '$' && i+2 < n && content[i+1] == '@' && content[i+2] == '"':
-			// Interpolated-verbatim string `$@"..."` — verbatim quoting rules.
-			end := scanCSharpVerbatim(content, i+3)
-			b.emit(i, end, KindString)
-			i = end
-		case c == '$' && i+1 < n && content[i+1] == '"':
-			// Interpolated string `$"..."` — ordinary-escape quoting rules.
-			end := scanCSharpQuoted(content, i+2)
-			b.emit(i, end, KindString)
-			i = end
 		case c == '"':
 			// Ordinary string literal `"..."`.
 			end := scanCSharpQuoted(content, i+1)
@@ -88,8 +86,143 @@ func scanCSharp(content []byte) []Region {
 	return b.finish(n)
 }
 
-// scanCSharpQuoted returns the offset just past an ordinary or interpolated
-// string literal whose body begins at bodyStart (the byte after the opening
+// csharpText is an interpolated string literal: how it ends, and where the scan is in
+// the expression of its `{ }`.
+type csharpText struct {
+	verbatim bool // `$@"`: no escapes, `""` is a quote
+	quotes   int  // of a raw literal, 3 or more; else 0
+	braces   int  // that open an expression: the number of `$` of a raw literal, else 1
+	depth    int  // brackets open in the expression
+	alias    bool // the next byte is the second `:` of `::`
+}
+
+// csharpInterpolated reports an interpolated string literal that opens at i, and
+// where its text begins.
+func csharpInterpolated(content []byte, i int) (t csharpText, body int, ok bool) {
+	n := len(content)
+	j := i
+	for j < n && content[j] == '$' {
+		j++
+	}
+	dollars := j - i
+	if j < n && content[j] == '@' && dollars < 2 {
+		t.verbatim = true
+		j++
+		if dollars == 0 && j < n && content[j] == '$' {
+			dollars = 1
+			j++
+		}
+	}
+	if dollars == 0 || j >= n || content[j] != '"' {
+		return t, 0, false
+	}
+	t.braces = 1
+	run := j
+	for run < n && content[run] == '"' {
+		run++
+	}
+	if !t.verbatim && run-j >= 3 {
+		t.quotes, t.braces = run-j, dollars
+		return t, run, true
+	}
+	return t, j + 1, true
+}
+
+// endsAt reports whether the expression ends at i: with the literal's closing braces,
+// or with the `:` of a format.
+func (t *csharpText) endsAt(content []byte, i int) bool {
+	if t.depth > 0 {
+		return false
+	}
+	if content[i] == ':' {
+		if t.alias {
+			t.alias = false
+			return false
+		}
+		t.alias = i+1 < len(content) && content[i+1] == ':'
+		return !t.alias
+	}
+	return content[i] == '}'
+}
+
+func (t *csharpText) count(c byte) {
+	switch c {
+	case '(', '[', '{':
+		t.depth++
+	case ')', ']', '}':
+		t.depth = max(t.depth-1, 0)
+	}
+}
+
+// scanCSharpFormat classifies what follows an expression, a format and the closing
+// braces, and the text after it.
+func scanCSharpFormat(content []byte, from int, t csharpText, open *[]csharpText, b *regionBuilder) int {
+	i, n := from, len(content)
+	for i < n && content[i] != '}' && content[i] != '"' && (content[i] != '\n' || t.quotes > 0 || t.verbatim) {
+		i++
+	}
+	for k := 0; k < t.braces && i < n && content[i] == '}'; k++ {
+		i++
+	}
+	return scanCSharpText(content, from, i, t, open, b)
+}
+
+// scanCSharpText classifies an interpolated string literal, or the rest of one after
+// a `{ }`. Its opening is at from, its text at i. It returns the offset past the
+// literal, or past the `{` of an expression: the literal is then added to open, and
+// the scan goes on with code. An ordinary literal ends at a newline at the latest.
+func scanCSharpText(content []byte, from, i int, t csharpText, open *[]csharpText, b *regionBuilder) int {
+	n := len(content)
+	plain := !t.verbatim && t.quotes == 0
+	for i < n {
+		c := content[i]
+		if c == '\\' && plain {
+			i += 2
+			continue
+		}
+		if c == '\n' && plain {
+			b.emit(from, i, KindString)
+			return i
+		}
+		if c != '"' && c != '{' {
+			i++
+			continue
+		}
+		run := i
+		for run < n && content[run] == c {
+			run++
+		}
+		length := run - i
+		switch {
+		case c == '"' && t.quotes > 0:
+			i = run
+			if length < t.quotes {
+				continue
+			}
+		case c == '"' && t.verbatim && length%2 == 0:
+			i = run
+			continue
+		case c == '"' && t.verbatim:
+			i = run
+		case c == '"':
+			i++
+		case t.quotes == 0 && length%2 == 0, length < t.braces:
+			i = run
+			continue
+		default:
+			b.emit(from, run, KindString)
+			*open = append(*open, t)
+			return run
+		}
+		b.emit(from, i, KindString)
+		return i
+	}
+	b.emit(from, n, KindString)
+	return n
+}
+
+// scanCSharpQuoted returns the offset just past an ordinary string literal
+// whose body begins at bodyStart (the byte after the opening
 // quote). Backslash escapes are honored (`\"`, `\\`); a newline ends the scan
 // because a non-verbatim C# string may not span a line, so a runaway quote
 // cannot swallow real code.
@@ -111,8 +244,8 @@ func scanCSharpQuoted(content []byte, bodyStart int) int {
 	return n
 }
 
-// scanCSharpVerbatim returns the offset just past a verbatim (or interpolated-
-// verbatim) string literal whose body begins at bodyStart (the byte after the
+// scanCSharpVerbatim returns the offset just past a verbatim string literal
+// whose body begins at bodyStart (the byte after the
 // opening quote). Verbatim strings process NO escapes — a backslash is an
 // ordinary byte — a doubled `""` is a literal quote (consumed, not a close),
 // and they may span multiple lines. An unterminated verbatim string runs to EOF.

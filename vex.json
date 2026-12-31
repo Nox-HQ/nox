@@ -1,9 +1,9 @@
 {
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://github.com/Nox-HQ/nox/vex.json",
-  "author": "Nox Maintainers <security@nox-hq.dev>",
+  "author": "Nox Maintainers",
   "timestamp": "2026-12-11T00:00:00Z",
-  "version": 2,
+  "version": 3,
   "tooling": "nox vex (manual)",
   "statements": []
 }

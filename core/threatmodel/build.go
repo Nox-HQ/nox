@@ -77,11 +77,18 @@ type builder struct {
 	infraPerFile map[string]int
 	// resources are the inventory's elements by file, in declaration order.
 	resources map[string][]*elem
+	// notDeployed are the example, demo, documentation and test files whose
+	// infrastructure the model leaves out.
+	notDeployed map[string]bool
 }
 
 func newBuilder(in Input) *builder {
-	b := &builder{in: in, elems: map[string]*elem{}, flows: map[string]*Flow{}, infraPerFile: map[string]int{}, resources: map[string][]*elem{}}
+	b := &builder{in: in, elems: map[string]*elem{}, flows: map[string]*Flow{}, infraPerFile: map[string]int{}, resources: map[string][]*elem{}, notDeployed: map[string]bool{}}
 	for _, f := range in.Report.Findings {
+		if _, ok := iacRules[f.RuleID]; ok && infra.NotDeployed(f.Location.FilePath) {
+			b.notDeployed[f.Location.FilePath] = true
+			continue // about an example, not about the system
+		}
 		if f.Status.IsActive() {
 			b.active = append(b.active, f)
 		} else {
@@ -261,6 +268,12 @@ func (b *builder) collectRoutes() {
 	var order []string
 	for _, r := range rep.Routes {
 		name := r.Method + " " + r.Path
+		if r.Handler != "" {
+			name = "handler `" + r.Handler + "`"
+			if r.Loopback {
+				name += " on loopback listener"
+			}
+		}
 		e := b.add(Element{
 			ID: "route:" + name, Kind: KindRoute, Name: name, Zone: ZoneApplication,
 			Location: loc(r.FilePath, r.Line),
@@ -289,6 +302,15 @@ func (b *builder) collectRoutes() {
 			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
 				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
 				Statement: "authentication middleware `" + r.Authn + "` is on the route's chain; nox reads middleware by name and does not evaluate that it works",
+			}})
+		case r.Handler != "":
+			where := "it is served without a router and answers every path"
+			if r.Loopback {
+				where += ", on a loopback address that only processes of this machine can reach"
+			}
+			e.obs = append(e.obs, obs{Spoofing, LimitedEvidence, Evidence{
+				Artifact: artFindings, Ref: loc(r.FilePath, r.Line),
+				Statement: where + "; nox saw no check of the caller in its ServeHTTP, and does not read what that calls",
 			}})
 		case r.AuthnUnseen:
 			// The reader could not trace the router to where it is served
@@ -514,10 +536,14 @@ func (b *builder) mcpObservations(e *elem, path string) {
 	case "npx", "uvx", "bunx", "pipx":
 		var pkg string
 		for _, a := range args {
-			if !strings.HasPrefix(a, "-") && !strings.Contains(a, mcpconfig.Hidden) {
-				pkg = a
-				break
+			if strings.HasPrefix(a, "-") {
+				continue
 			}
+			// A hidden argument can be the package, so none after it is named.
+			if !strings.Contains(a, mcpconfig.Hidden) {
+				pkg = a
+			}
+			break
 		}
 		if pkg != "" && !pinnedVersion.MatchString(pkg) {
 			e.obs = append(e.obs, obs{Tampering, LimitedEvidence, Evidence{

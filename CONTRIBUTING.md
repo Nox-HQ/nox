@@ -106,8 +106,20 @@ Nox has a gRPC-based plugin system with an SDK for building custom security anal
    the version and date. Include anything that ships inside the binary — a
    dependency bump that arrives as a `chore` commit still changes the artifact,
    and someone auditing the release should not have to read the git log to find
-   it.
-2. Merge it, then tag that commit and push:
+   it. `relicta plan`, `relicta bump` and `relicta notes` can propose the version
+   and draft the notes; `.relicta.yaml` keeps them from tagging, pushing and
+   publishing. Don't run `relicta publish`: it writes to `CHANGELOG.md` whatever
+   the configuration says.
+2. Merge it, and check the release commit before you tag it. The push skips the
+   dependency audit, so start the workflow once by hand; that run has every check:
+
+   ```bash
+   gh workflow run ci.yml --ref main
+   ```
+
+   "Fuzz Tests" and "Nox dependency CVE audit" both have to be **green on that
+   commit**. Skipped doesn't count: GitHub shows a skipped check like one that has
+   nothing to say. Then tag the commit and push:
 
    ```bash
    git tag -s vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z

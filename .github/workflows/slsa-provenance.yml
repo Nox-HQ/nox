@@ -16,7 +16,7 @@ on:
   # It remains for BACKFILL only. Dispatch it ON THE TAG, or the new
   # attestation has the same defect:
   #   gh workflow run slsa-provenance.yml --ref vX.Y.Z -f tag=vX.Y.Z
-  workflow_dispatch: # nox:ignore IAC-308 -- provenance can be regenerated for an existing release on demand
+  workflow_dispatch: # provenance can be regenerated for an existing release on demand
     inputs:
       tag:
         description: "Must equal the tag this run is dispatched on (--ref vX.Y.Z). Leave blank to use that tag."

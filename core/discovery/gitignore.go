@@ -9,71 +9,71 @@ import (
 	"syscall"
 )
 
-// LoadGitignore reads ignore patterns from the standard set of locations git
-// itself consults: every .gitignore from the scan target up to the repo
-// root (so `nox scan apps/api` still honors the project-root .gitignore
-// that lists `node_modules/`), the optional .noxignore convenience file,
-// the per-repo .git/info/exclude, and the global excludesfile (resolved
-// from $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore).
-//
-// Missing files are treated as empty. If no enclosing .git directory is
-// found, only the target's own .gitignore + .noxignore are loaded.
-func LoadGitignore(root string) ([]string, error) {
-	var patterns []string
+const (
+	noxignoreSource   = ".noxignore"
+	gitSettingsSource = "git's own ignore settings"
+	scanExcludeSource = "scan.exclude"
+	scanIncludeSource = "scan.include"
+)
 
+type ignoreFile struct {
+	source   string
+	patterns []string
+}
+
+// LoadGitignore returns the legacy flattened list. The walker keeps the
+// source of each pattern so the git index can override only Git's rules.
+func LoadGitignore(root string) ([]string, error) {
+	files, err := loadIgnoreFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	var patterns []string
+	for _, file := range files {
+		patterns = append(patterns, file.patterns...)
+	}
+	return patterns, nil
+}
+
+func loadIgnoreFiles(root string) ([]ignoreFile, error) {
 	absTarget, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
 	repoRoot := findRepoRoot(absTarget)
+	var files []ignoreFile
+	var readErr error
+	load := func(path, source string, optional bool) {
+		patterns, err := loadIgnoreFile(path)
+		if err != nil && !optional {
+			readErr = errors.Join(readErr, err)
+		}
+		if len(patterns) > 0 {
+			files = append(files, ignoreFile{source, patterns})
+		}
+	}
 
-	// Walk the ancestor chain from the repo root down to (but not
-	// including) the target, loading each .gitignore. Parent patterns
-	// apply to paths underneath them, which is the standard git
-	// semantic. Loading top-down means a deeper .gitignore can override
-	// with negation (`!`) patterns.
-	if repoRoot != "" && repoRoot != absTarget {
+	if repoRoot != "" {
 		for _, dir := range ancestorChain(repoRoot, absTarget) {
-			p, err := loadIgnoreFile(filepath.Join(dir, ".gitignore"))
+			path := filepath.Join(dir, ".gitignore")
+			rel, err := filepath.Rel(absTarget, path)
 			if err != nil {
 				return nil, err
 			}
-			patterns = append(patterns, p...)
+			load(path, filepath.ToSlash(rel), false)
 		}
 	}
-
-	for _, name := range []string{".gitignore", ".noxignore"} {
-		p, err := loadIgnoreFile(filepath.Join(root, name))
-		if err != nil {
-			return nil, err
-		}
-		patterns = append(patterns, p...)
-	}
-
-	// info/exclude lives at the repo root. In a linked worktree `.git` is a
-	// gitdir-pointer file (not a directory), and git keeps info/exclude in the
-	// shared common dir — so resolve the real path rather than blindly joining
-	// `.git/info/exclude`, which would ENOTDIR and discard every pattern above.
-	gitInfoDir := absTarget
+	load(filepath.Join(absTarget, ".gitignore"), ".gitignore", false)
+	load(filepath.Join(absTarget, noxignoreSource), noxignoreSource, false)
 	if repoRoot != "" {
-		gitInfoDir = repoRoot
-	}
-	if excludePath := gitInfoExcludePath(gitInfoDir); excludePath != "" {
-		p, err := loadIgnoreFile(excludePath)
-		if err != nil {
-			return nil, err
-		}
-		patterns = append(patterns, p...)
-	}
-
-	if globalPath := globalGitignorePath(); globalPath != "" {
-		gp, err := loadIgnoreFile(globalPath)
-		if err == nil {
-			patterns = append(patterns, gp...)
+		if path := gitInfoExcludePath(repoRoot); path != "" {
+			load(path, gitSettingsSource, false)
 		}
 	}
-
-	return patterns, nil
+	if path := globalGitignorePath(); path != "" {
+		load(path, gitSettingsSource, true)
+	}
+	return files, readErr
 }
 
 // findRepoRoot walks upward from an absolute start path looking for the

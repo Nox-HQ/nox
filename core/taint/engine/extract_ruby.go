@@ -25,7 +25,7 @@ func extractRuby(lines []logicalLine) []unitDraft {
 	// Only these join across units; a plain local never does.
 	shared := map[string]bool{}
 
-	for _, ll := range lines {
+	for _, ll := range followRubyChains(joinOpenedShells(lines)) {
 		code := ll.code
 		trimmed := strings.TrimSpace(code)
 		if trimmed == "" {
@@ -71,6 +71,43 @@ func extractRuby(lines []logicalLine) []unitDraft {
 		out = append(out, *u)
 	}
 	return joinSharedState(out, shared)
+}
+
+// maxShellChain is how many lines are joined to the one that opens a shell. Each writes out
+// the text so far again, and a very long chain of calls takes the engine long as well.
+const maxShellChain = 20
+
+// joinOpenedShells joins the lines of a call chain that opens a shell, since the commands
+// the shell gets as input stand behind it: `IO.popen("sh", "w")` and `.write(v)` on the next
+// line, or the dot at the end of the first. Every other chain stays apart (tree_ruby.go).
+func joinOpenedShells(lines []logicalLine) []logicalLine {
+	out := make([]logicalLine, 0, len(lines))
+	joined := 0 // to the last one of out
+	for _, ll := range lines {
+		next := strings.TrimLeft(ll.code, " \t")
+		if next == "" {
+			continue // a comment may stand between
+		}
+		if n := len(out) - 1; n >= 0 && joined < maxShellChain && opensShell(out[n]) {
+			head := strings.TrimRight(out[n].code, " \t")
+			dotBehind := strings.HasSuffix(head, ".") && !strings.HasSuffix(head, "..")
+			if dotBehind || opensWithMemberAccess(next, []string{"&."}) {
+				// Cut both views at the same places: they are aligned.
+				out[n].code = head + next
+				out[n].raw = out[n].raw[:len(head)] + ll.raw[len(ll.code)-len(next):]
+				joined++
+				continue
+			}
+		}
+		out, joined = append(out, ll), 0
+	}
+	return out
+}
+
+// opensShell reports whether a line has IO.popen("sh") or IO.popen(["sh"]).
+func opensShell(ll logicalLine) bool {
+	at := strings.Index(ll.code, "popen(")
+	return at >= 0 && namesShellProgram(ll.raw[at+len("popen"):])
 }
 
 // rubyDefHeader returns the method name and its positional parameter names when

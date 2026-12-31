@@ -9,12 +9,8 @@ import (
 
 func javaTreeUnits(t *testing.T, src string) []unitDraft {
 	t.Helper()
-	content := []byte(src)
-	lines, ok := javaTreeLines(content, lexctx.Classify(lexctx.LangJava, content))
-	if !ok {
-		t.Fatal("the parser declined the source")
-	}
-	return extractJava(splitSemicolons(joinChainContinuations(lines, joinAlways)))
+	t.Setenv("NOX_TAINT_TREESITTER", "java")
+	return extractUnitsAt("A.java", lexctx.LangJava, []byte(src))
 }
 
 func TestJavaTreeJoinsAStatementAcrossLines(t *testing.T) {

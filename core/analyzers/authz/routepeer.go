@@ -29,8 +29,9 @@ import (
 //
 // COUNTEREXAMPLES, as in jvmpeer.go: a route declared public, one whose path
 // or handler names a sign-in, reset, token, callback or own-record flow, one
-// whose handler reads the caller or checks access itself, and one whose
-// handler could not be read or calls no data method.
+// whose handler reads the caller or checks access itself, one that proves the
+// signature of its sender first (signature.go), and one whose handler could not
+// be read or calls no data method.
 
 var (
 	// peerWriteMethods are the methods that change state.
@@ -132,7 +133,7 @@ func peerRouteReported(v routeView) bool {
 	}
 	for _, sm := range peerDataCallRe.FindAllStringSubmatch(body, -1) {
 		if !peerNotDataRe.MatchString(sm[1]) {
-			return true
+			return v.signed == nil || !v.signed()
 		}
 	}
 	return false

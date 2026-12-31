@@ -385,7 +385,8 @@ func (b *besideView) bracketHandsOn(open int) bool {
 	switch b.expr[open] {
 	case '(':
 		if word != "" {
-			return handingOnCalls[word] || valueWords[word]
+			owner := b.lastWord(strings.TrimSuffix(strings.TrimSuffix(before, word), "."))
+			return handingOnCalls[word] || valueWords[word] || handingOnCalls[owner+"."+word]
 		}
 		if strings.HasSuffix(before, "!") {
 			return false // a truth value

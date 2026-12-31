@@ -3,6 +3,8 @@ package rules
 import (
 	"testing"
 	"time"
+
+	"github.com/nox-hq/nox/internal/testtiming"
 )
 
 // FuzzScanFile fuzzes arbitrary content through the rule engine with a
@@ -52,9 +54,9 @@ func FuzzScanFile(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, content []byte, path string) {
 		// Must not panic regardless of input.
-		start := time.Now()
+		took := testtiming.Stopwatch()
 		_, _ = engine.ScanFile(path, content)
-		elapsed := time.Since(start)
+		elapsed := took()
 
 		// ...and must not HANG on any input either.
 		//
@@ -75,8 +77,8 @@ func FuzzScanFile(f *testing.F) {
 		// failure stops being a bare timeout with nothing attached.
 		//
 		// The bound is deliberately enormous — six orders of magnitude above the
-		// microseconds a real scan of a fuzz-sized input takes — so a loaded
-		// runner cannot trip it. A tight bound on a path that normally costs
+		// microseconds a real scan of a fuzz-sized input takes — and it is one of
+		// CPU time, so a loaded runner cannot trip it. A tight bound on a path that normally costs
 		// nothing is how you manufacture a flake; only a genuine stall reaches
 		// this.
 		if elapsed > maxScanFileDuration {

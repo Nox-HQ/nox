@@ -46,6 +46,7 @@ func TestRetired_OneFindingPerCondition(t *testing.T) {
 		// fires only where the document IS a workflow (document_kind.go), and a
 		// lone step line in an arbitrary YAML file is not one.
 		{"set-output", "ci.yml", ghaWorkflow("      - run: echo \"::set-output name=v::1\""), "IAC-017", "IAC-312"},
+		{"manual trigger", "ci.yml", "on:\n  workflow_dispatch:\njobs:\n  a:\n    runs-on: x\n", "IAC-155", "IAC-308"},
 		{"continue-on-error", "ci.yml", ghaWorkflow("      - continue-on-error: true"), "IAC-018", "IAC-310"},
 		{"publicly accessible", "rds.tf", "  publicly_accessible = true\n", "IAC-036", "IAC-283"},
 		{"azure http", "storage.tf", "  enable_https_traffic_only = false\n", "IAC-042", "IAC-321"},

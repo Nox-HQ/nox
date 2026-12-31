@@ -3,6 +3,7 @@ package archiveextract
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,10 +59,16 @@ type goFile struct {
 	// sinkParams: for a function in this file, the parameters whose value
 	// reaches a goSink inside it, directly or through another such function.
 	sinkParams map[string]map[int]bool
+	// tree holds the other packages of the module, nil for a file on its own.
+	tree *goTree
 }
 
-// ScanGo reports archive extraction in one Go file.
+// ScanGo reports archive extraction in one Go file on its own.
 func ScanGo(path string, content []byte) []findings.Finding {
+	return scanGo(path, content, nil)
+}
+
+func scanGo(path string, content []byte, tree *goTree) []findings.Finding {
 	if source.IsTestPath(path) {
 		return nil
 	}
@@ -75,6 +82,7 @@ func ScanGo(path string, content []byte) []findings.Finding {
 		zip:   source.ImportAliases(file, "archive/zip"),
 		funcs: map[string]*ast.FuncDecl{},
 		pkgs:  map[string]string{},
+		tree:  tree,
 	}
 	if len(g.tar) == 0 && len(g.zip) == 0 {
 		return nil
@@ -404,6 +412,52 @@ func (g *goFile) sinks(body *ast.BlockStmt, tainted, entries map[string]bool) []
 	return out
 }
 
+// imported returns the declarations of a function of another package of the
+// module that ce calls.
+func (g *goFile) imported(ce *ast.CallExpr) []*ast.FuncDecl {
+	sel, ok := ce.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || g.pkgs[id.Name] == "" {
+		return nil
+	}
+	return g.tree.function(g.pkgs[id.Name], sel.Sel.Name)
+}
+
+// checkedElsewhere reports whether ce hands the entry's path to a function of
+// another package that checks its text, whichever file the build picks, and
+// obeys its answer, a bool or an error.
+func (g *goFile) checkedElsewhere(ce *ast.CallExpr, answer string, tainted, entries map[string]bool) bool {
+	if answer == "" {
+		return false
+	}
+	callees := g.imported(ce)
+	for _, callee := range callees {
+		found := false
+		if answerOf(callee) != answer {
+			return false
+		}
+		for n, a := range ce.Args {
+			found = found || (g.mentions(a, tainted, entries) || isEntry(a, entries)) && checksParam(callee, n)
+		}
+		if !found {
+			return false
+		}
+	}
+	return len(callees) > 0
+}
+
+func (g *goFile) resolvedElsewhere(ce *ast.CallExpr) bool {
+	for _, callee := range g.imported(ce) {
+		if !resolvesLinks(callee.Body) {
+			return false
+		}
+	}
+	return true
+}
+
 // checksText reports whether body makes a containment check on a path's
 // text: a prefix, relative-path or locality test, or a comparison with "..".
 func checksText(body ast.Node) bool {
@@ -503,10 +557,20 @@ func (g *goFile) extraction(path string, fd *ast.FuncDecl) (findings.Finding, bo
 	resolved := resolvesLinks(fd.Body)
 	// A helper the extraction hands an entry or a derived path to is part of
 	// it: nox's own registry code checked in validateTarEntry(hdr, dst).
+	refused := refusals(fd.Body, sinks)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		ce, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
+		}
+		for _, callee := range g.imported(ce) {
+			links = links || slices.ContainsFunc(ce.Args, func(a ast.Expr) bool {
+				return g.mentions(a, tainted, entries) || isEntry(a, entries)
+			}) && createsLinks(callee.Body)
+		}
+		if g.checkedElsewhere(ce, refused[ce], tainted, entries) {
+			checked = true
+			resolved = resolved || g.resolvedElsewhere(ce)
 		}
 		callee, ok := g.funcs[g.key(ce)]
 		if !ok || callee == fd {

@@ -95,6 +95,10 @@ func (b *builder) collectResources() {
 	}
 	for i := range inv.Resources {
 		r := inv.Resources[i]
+		if r.NotDeployed || infra.NotDeployed(r.File) { // an older report doesn't say
+			b.notDeployed[r.File] = true
+			continue
+		}
 		kind, zone := kindOfClass(r.Class)
 		attrs := map[string]string{
 			"file": r.File, "kind": r.Kind, "name": r.Name, "class": r.Class, "basis": "inventory",

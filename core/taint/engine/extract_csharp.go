@@ -1,6 +1,10 @@
 package engine
 
-import "strings"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 // extractCSharp turns C# logical lines into unit drafts. C# is brace-delimited
 // like JS, but — unlike the module-scoped JS recognizer — it recognizes METHOD
@@ -29,18 +33,36 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	// ends. methodDepth is -1 when not inside a recognized method.
 	depth := 0
 	methodDepth := -1
+	var declared csharpTypes
+	returned := func(ll logicalLine) (stmtDraft, bool) { return csharpReturned(ll), true }
+	// A function within a method ends where it does, and the method goes on behind it.
+	type around struct {
+		unit  *unitDraft
+		depth int
+		short bool
+	}
+	var outer []around
+	short, ends := false, false // a method without braces ends with its semicolon
+	enter := func(u *unitDraft) {
+		outer = append(outer, around{cur, methodDepth, short})
+		cur, methodDepth, short = u, depth, false
+	}
 	leave := func() {
-		if methodDepth >= 0 && depth <= methodDepth {
-			cur = module
-			methodDepth = -1
+		for len(outer) > 0 && depth <= methodDepth && (ends || !short) {
+			cur, methodDepth, short = outer[len(outer)-1].unit, outer[len(outer)-1].depth, outer[len(outer)-1].short
+			outer = outer[:len(outer)-1]
 		}
 	}
 
 	for _, ll := range lines {
+		if m := csharpUsing.FindStringSubmatchIndex(ll.code); m != nil {
+			ll.code, ll.raw = blankRange(ll.code, m[2], m[3]), blankRange(ll.raw, m[2], min(m[3], len(ll.raw)))
+		}
 		trimmed := strings.TrimSpace(ll.code)
 		if trimmed == "" {
 			continue
 		}
+		ends = ll.ended || strings.HasSuffix(trimmed, ";")
 		before := depth
 		depthHere := before - (len(trimmed) - len(strings.TrimLeft(trimmed, "}")))
 		jb.enter(depthHere)
@@ -51,16 +73,46 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 		// carry its opening `{` on the same line (K&R vs Allman brace style); the
 		// body's `{` is counted by braceDelta whichever line it lands on. A
 		// `return ...;` line is never a header (`return new Foo(x)`).
-		if !strings.HasPrefix(trimmed, "return") {
-			if name, params, ok := csharpMethodHeader(trimmed); ok {
-				u := &unitDraft{funcName: name, params: params, headerLine: ll.line,
-					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(trimmed)))}
+		if attrs, member := declared.member(trimmed, depthHere, ends); member != "" && !strings.HasPrefix(member, "return") {
+			header, body, isExpression := csharpExpressionBody(member)
+			if !isExpression {
+				header = member
+			}
+			// A short function within a method uses its variables: it is read as part of it.
+			if name, params, ok := csharpMethodHeader(header); ok && (!isExpression || cur == module) {
+				bound, slots := csharpRequestBound(header, declared.isAction(header, attrs))
+				if slices.Contains(attrs, "NonAction") {
+					bound = nil // no request gets here
+				}
+				u := &unitDraft{funcName: name, params: params, headerLine: ll.line, requestBound: bound, connections: csharpConnections(header),
+					textless: textlessParams(langCSharp, splitTopLevelArgs(headerParamList(header))), boundTypes: textlessParams(langCSharp, slots)}
 				units = append(units, u)
-				cur = u
-				methodDepth = depth
+				if isExpression {
+					at := strings.Index(ll.code, member) + body
+					u.lines = append(u.lines, ll.code)
+					u.stmts = append(u.stmts, csharpRead(blankLine(ll, at), returned)...)
+					enter(u) // it may go on: => new Order {
+					depth += braceDelta(trimmed)
+					short = true
+					leave()
+					continue
+				}
+				enter(u)
 				depth += braceDelta(trimmed)
+				if ends || strings.Contains(trimmed, "{") { // all of it on this line, or no body at all
+					leave()
+				}
 				continue
 			}
+		}
+		// The header stood on the line before.
+		if strings.HasPrefix(trimmed, "=>") && methodDepth == depth && !short {
+			short = true
+			cur.lines = append(cur.lines, ll.code)
+			cur.stmts = append(cur.stmts, csharpRead(blankLine(ll, strings.Index(ll.code, "=>")+len("=>")), returned)...)
+			depth += braceDelta(trimmed)
+			leave()
+			continue
 		}
 		cur.lines = append(cur.lines, ll.code)
 		depth += braceDelta(trimmed)
@@ -116,10 +168,21 @@ func extractCSharp(lines []logicalLine) []unitDraft {
 	types := readTypeNames(lines)
 	for _, u := range units {
 		markTextless(langCSharp, u, types.holdsNoText)
+		// A number, a date or a GUID can carry no path, quote or command, only a port.
+		for name := range u.requestBound {
+			if types.holdsNoText(u.boundTypes[name]) {
+				u.requestBound[name] = requestBoundNumber
+			}
+		}
+		seedRequestBoundParams(u)
 		out = append(out, *u)
 	}
 	return out
 }
+
+// csharpUsing is a declaration that is cleaned up at the end of its block:
+// `using var cmd = new SqlCommand(q, c);`. Beside that, it is one like any other.
+var csharpUsing = regexp.MustCompile(`^\s*((?:await\s+)?using\s)\s*(?:[\w.]+(?:<[^=;()]*>)?\??)\s+\w+\s*=[^=>]`)
 
 // csharpStatement recognizes one statement under the branch model: dropped in
 // an arm that cannot run, conditional in one that may not.
@@ -132,16 +195,19 @@ func csharpStatement(cur *unitDraft, jb *javaBranches, ll logicalLine, arm branc
 		return
 	}
 	ll = jb.rewriteJavaTernary(ll)
-	st, ok := csharpReturnStatement(ll)
-	if !ok {
-		st, ok = recognizeStatement(langCSharp, ll)
+	stmts := csharpRead(ll, func(ll logicalLine) (stmtDraft, bool) {
+		if st, ok := csharpReturnStatement(ll); ok {
+			return st, true
+		}
+		return recognizeStatement(langCSharp, ll)
+	})
+	for i := range stmts {
+		stmts[i].conditional = state == branchMaybe
 	}
-	if !ok {
-		return
+	if len(stmts) > 0 {
+		cur.stmts = append(cur.stmts, stmts...)
+		jb.learn(ll, stmts[0].assigns)
 	}
-	st.conditional = state == branchMaybe
-	cur.stmts = append(cur.stmts, st)
-	jb.learn(ll, st.assigns)
 }
 
 // csharpMethodHeader returns the method name and its positional parameter names
@@ -341,15 +407,24 @@ func csharpReturnStatement(ll logicalLine) (stmtDraft, bool) {
 			exprRaw = blankRange(exprRaw, kw, kw+len("return"))
 		}
 	}
-	inner := logicalLine{line: ll.line, code: exprCode, raw: exprRaw}
-	st, ok := recognizeStatement(langCSharp, inner)
+	return csharpReturned(logicalLine{line: ll.line, code: exprCode, raw: exprRaw}), true
+}
+
+// csharpReturned is the statement that returns the expression of a line.
+func csharpReturned(ll logicalLine) stmtDraft {
+	st, ok := recognizeStatement(langCSharp, ll)
 	if !ok {
-		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true}, true
+		return stmtDraft{line: ll.line, sinkArgs: map[string]sinkArgDraft{}, isReturn: true}
 	}
 	st.assigns = ""
 	st.returns = append([]string(nil), st.reads...)
 	st.isReturn = true
-	return st, true
+	return st
+}
+
+// blankLine is ll with everything before at blanked.
+func blankLine(ll logicalLine, at int) logicalLine {
+	return logicalLine{line: ll.line, code: blankRange(ll.code, 0, at), raw: blankRange(ll.raw, 0, min(at, len(ll.raw)))}
 }
 
 // csharpHeaderStatement returns the statement a `using (...)` or

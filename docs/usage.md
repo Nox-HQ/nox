@@ -730,6 +730,10 @@ nox fix --content
 nox fix --content --write
 ```
 
+The `version` input of nox's own action goes with its pin, because it decides which nox
+is installed. For any other action, the output names a `version` or `*-version` input that
+stays at its value; check whether the two belong together.
+
 `--content` rewrites the flagged line to its one unambiguous secure value
 (Kubernetes hardening flips, Terraform encryption/HTTPS/ACL, Dockerfile
 `ADD`→`COPY`, …). It is template-free and uses no LLM — rules that need a value
@@ -1197,7 +1201,7 @@ Exclude patterns follow gitignore syntax:
 | `dist/` | Exclude the `dist` directory |
 | `testdata/` | Exclude test data directories |
 
-Exclude patterns from `.nox.yaml` are combined with `.gitignore` patterns. Both are applied during file discovery.
+The walk applies `scan.exclude` to tracked and untracked files. Git ignore rules apply only to untracked files.
 
 **Nested repositories and worktrees.** The parent's `.gitignore` keeps applying beneath a directory it ignores:
 
@@ -1501,6 +1505,17 @@ enabled), verified under the key built into nox; `signature_key_path` overrides
 it and `scan.mcp_feed.disabled: true` opts out. See
 [docs/mcp-advisory-feed.md](mcp-advisory-feed.md).
 
+### SQL queries in Go (SQLI-001)
+
+SQLI-001 has two levels in Go. A query that the lines alone show, such as text in quotes joined
+in the call that runs it, is high. One that nox finds only through the syntax of the file, mostly
+in backticks or kept with `:=` first, is **medium**: nox doesn't check where the joined text comes
+from, so it can be a request or a harmless table name. Medium doesn't mean safe. To stop a build
+for these as well, set `fail_on` to `medium`.
+
+If the syntax of a file takes too long to follow, nox reads only its lines, and the scan says so.
+That is for files built to be slow: ordinary ones stay far below the limit.
+
 ### Conditional Severity
 
 Override severity based on rule patterns and paths:
@@ -1547,6 +1562,34 @@ scan:
 
 Tune precedence: `disabled` wins; otherwise `override` (if set) replaces the
 defaults; otherwise the defaults plus `extend` apply.
+
+### Files named on the command line
+
+Set `scan.command_line_files: downgrade` for programs that open paths selected
+by the person running them, with that person's permissions.
+
+```yaml
+scan:
+  command_line_files: downgrade
+```
+
+With `downgrade`, the project vouches that whoever names a file on the command
+line is entitled to open it. Nox takes that on trust and keeps argv-sourced
+TAINT-004 findings at low severity. A finding keeps its usual severity if Nox
+traces another catalog source, such as a request, standard input, or the
+environment, to the same path. Nox uses the sources and flows it already models,
+including cross-file calls it can resolve in the source call graph. A source
+outside that model, such as an untracked module global, does not prevent the
+downgrade.
+
+The scan summary and JSON report record the project setting. Each adjusted
+finding carries the reason, including in `nox explain`. Explicit rule severity
+overrides take precedence. The default value is `report`.
+
+Use `report` for programs that run with more rights than the person who starts
+them, or that other services start with arguments supplied by their own users.
+A web server passing a request parameter to a command-line program is one
+example.
 
 ### Context-gated severity (non-production downgrade)
 
@@ -1602,7 +1645,28 @@ __tests__/
 node_modules/
 ```
 
-The `.noxignore` patterns are combined with `.gitignore` and `.nox.yaml exclude` patterns.
+Put `.noxignore` in the folder you scan. Its rules apply to both tracked and
+untracked files. A tracked file listed only in `.gitignore` is still scanned.
+
+Use `!` to bring a path back. For example, put `web/` and then `!web/keep.py`
+on separate lines to scan just `keep.py` from that folder. A `.noxignore`
+exception can also bring back an untracked file listed in `.gitignore`.
+It still has to pass `scan.exclude` and `scan.include`.
+
+The terminal, findings JSON, SARIF, HTML and MCP reports say what the walk
+left out and which setting left it out. They count files the walk reached and
+name folders it skipped without opening. They show up to 20 folder names
+across all sources and give the number of remaining folders. Git ignores
+are listed together on one line in the text reports. The repository's
+`.git/info/exclude` and the user's default global ignore file share the label
+"git's own ignore settings." Only exclusions from `.noxignore`, `scan.exclude`
+or `scan.include` qualify the headline. Unverified dependencies are still
+reported.
+
+When `--changed-since` selects changed paths, the counts and folders cover
+those paths. The rules also apply in linked worktrees. A scan that names a single
+file still scans that file directly. `--no-respect-gitignore` skips both
+ignore files and keeps the scan settings from `.nox.yaml`.
 
 ### Rule Overrides
 
@@ -3249,6 +3313,8 @@ IaC rules detect security misconfigurations in container definitions, cloud infr
 | IAC-016 | Medium | Medium | CWE-284 | GitHub Actions workflow uses self-hosted runner |
 | IAC-017 | Medium | High | CWE-77 | Workflow uses deprecated set-output command |
 | IAC-018 | Low | Medium | CWE-755 | Workflow step suppresses failures with continue-on-error |
+
+IAC-013 is medium for a reusable workflow of the repository's own organisation, because only people the organisation already trusts can move that ref. nox takes the organisation from the git remote `origin` on github.com, and the finding says so. The remote is part of the scanned folder, like `.nox.yaml` and `nox:ignore`, so don't rely on this rating for a folder a stranger gives you. In GitHub Actions, the owner Actions reports counts where the two differ.
 
 #### Docker Compose (IAC-019 – IAC-021, IAC-049)
 

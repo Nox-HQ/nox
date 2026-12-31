@@ -38,6 +38,8 @@ type CIGate struct {
 	Strict bool
 	// Degradations are the scan's incomplete checks.
 	Degradations []Degradation
+	// SourceFiles is how many source files the scan read, by its report.
+	SourceFiles int
 	// Findings are every finding the scan reported, suppressed ones included:
 	// the gate needs to see what a baseline accepted in order to tell an
 	// accepted finding from a baseline that accepted nothing.
@@ -196,8 +198,14 @@ func EvaluateCI(in CIGate) CIGateResult {
 	}
 
 	if r.Baselined == 0 && !in.Strict && in.BaselineExists {
-		r = fail(r, DeadBaseline)
-		return r
+		// Had the fingerprints moved, what they accepted would be open again. With no
+		// critical or high finding open, the baseline is only out of date (#1542) -
+		// provided the scan read something.
+		if r.NetNewHigh == 0 && in.SourceFiles+len(in.Findings) > 0 {
+			r.Warnings = append(r.Warnings, OutdatedBaseline)
+			return r
+		}
+		return fail(r, DeadBaseline)
 	}
 	if r.Baselined == 0 && !in.Strict {
 		// No baseline committed: report-only, so adopting the gate never breaks
@@ -238,6 +246,11 @@ const DeadBaseline = ".nox/baseline.json exists but matched 0 of this scan's fin
 	"Run `nox baseline migrate --prune` to re-fingerprint while preserving each entry's " +
 	"triage reason; if nothing migrates, the baselined findings are genuinely gone and " +
 	"the file should be rebuilt entry by entry."
+
+// OutdatedBaseline is the message when nothing is left of what a baseline accepted.
+const OutdatedBaseline = ".nox/baseline.json matches none of this scan's findings, and no " +
+	"critical or high finding is open. Its entries are out of date: remove them with " +
+	"`nox baseline migrate --prune`."
 
 func fail(r CIGateResult, msg string) CIGateResult {
 	r.Pass = false

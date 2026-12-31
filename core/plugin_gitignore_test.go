@@ -10,6 +10,38 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 )
 
+func TestPluginFindingsOnPathsTheWalkerCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "bundle.zip"), "")
+	mustWrite(t, filepath.Join(dir, ".noxignore"), "excluded/\n")
+	for _, path := range []string{"link.py", "pipe", "bundle.zip/inner.py", "missing.py", "excluded/virtual.py"} {
+		t.Run(path, func(t *testing.T) {
+			switch path {
+			case "link.py":
+				if err := os.Symlink("bundle.zip", filepath.Join(dir, path)); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			case "pipe":
+				mkfifo, err := exec.LookPath("mkfifo")
+				if err != nil {
+					t.Skip("mkfifo unavailable")
+				}
+				if out, err := exec.Command(mkfifo, filepath.Join(dir, path)).CombinedOutput(); err != nil {
+					t.Fatalf("mkfifo: %v\n%s", err, out)
+				}
+			}
+			in := []findings.Finding{{Location: findings.Location{FilePath: path}}}
+			want := 0
+			if path == "excluded/virtual.py" {
+				want = 1
+			}
+			if _, dropped := dropIgnoredPluginFindings(in, dir, ScanOptions{}); dropped != want {
+				t.Errorf("dropped %d findings, want %d", dropped, want)
+			}
+		})
+	}
+}
+
 // #830: a plugin walks the workspace itself, so the files the core walk leaves
 // out because .gitignore covers them came back as plugin findings. On tokenops,
 // nox/triage-agent reported 475 findings from an agent worktree under the

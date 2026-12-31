@@ -204,7 +204,10 @@ func noxHome() string {
 // "provenance unknown" and falls back to the strict default policy.
 func trackForPlugin(ctx context.Context, client *registry.Client, name string) registry.Track {
 	entries, err := client.Search(ctx, name)
-	if err != nil {
+	// An *IncompleteError still carries the entries the registries that
+	// answered returned, so the track can be read from them; only a total
+	// failure leaves nothing to look at.
+	if err != nil && !registry.IsIncomplete(err) {
 		return ""
 	}
 	for i := range entries {
