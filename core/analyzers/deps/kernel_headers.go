@@ -59,17 +59,13 @@ func hasKernelPackage(c image.Contents) bool {
 	return false
 }
 
-// kernelHeaders names the header packages a kernel source is installed as, or
-// "" when the rule does not apply: another package, binaries that are not
-// known (rpm, a package list alone), or one that is not headers.
+// kernelHeaders names the packages a kernel source is installed as, or "" for
+// another package and for binaries that are not known (rpm, a package list
+// alone). Ask it only of an image without a kernel package (hasKernelPackage):
+// there, every one of them is headers.
 func kernelHeaders(source string, binaries []string) string {
 	if !isKernelSource(source) || len(binaries) == 0 {
 		return ""
-	}
-	for _, b := range binaries {
-		if !isKernelHeaderPackage(b) {
-			return ""
-		}
 	}
 	names := slices.Clone(binaries)
 	slices.Sort(names)
