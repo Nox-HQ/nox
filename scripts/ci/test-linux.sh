@@ -34,7 +34,7 @@ trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 # The arguments reach test.sh as positional parameters of a fixed script, so
 # none is parsed by a shell again.
 git archive --format=tar HEAD | docker run --rm -i --name "$name" --init \
-  --cpus "${NOX_CI_CPUS:-4}" \
+  --cpus "${NOX_CI_CPUS:-4}" --label "nox-ci.run=${NOX_CI_RUN:-}" \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   -e HOME=/tmp/home -e CI=true -e NOX_REQUIRE_PNPM=1 -e NOX_TEST_P="${NOX_TEST_P:-2}" \
   -e GOMAXPROCS="${GOMAXPROCS:-${NOX_CI_CPUS:-4}}" \
