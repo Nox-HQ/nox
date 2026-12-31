@@ -74,7 +74,7 @@ func kernelHeaders(source string, binaries []string) string {
 
 // reQuotedInstall matches an install inside one word: sh -c '…' is a shell
 // nox does not read.
-var reQuotedInstall = regexp.MustCompile(`(?s)\b(?:apt-get|apt|aptitude)\b.*\b(?:install|satisfy)\b|\bapk\b.*\badd\b|\bdpkg\b.*\s(?:-i|--install)\b`)
+var reQuotedInstall = regexp.MustCompile(`(?s)\b(?:apt-get|apt|aptitude)\b.*\b(?:install|satisfy)\b|\bapk\b.*\badd\b|\bdpkg\b.*\s(?:-[A-Za-z]*i[A-Za-z]*|--install|--unpack)\b`)
 
 // mayAddKernel reports whether a RUN command may install a kernel in the built
 // image, which nox does not read: it names a linux-* package that is not
@@ -100,7 +100,7 @@ func mayAddKernel(sc shellCmd) bool {
 	case "apk":
 		values = apkValueOptions
 	case "dpkg":
-		return slices.ContainsFunc(cmd[1:], func(w shellWord) bool { return w.text == "-i" || w.text == "--install" })
+		return dpkgInstalls(cmd[1:])
 	default:
 		return false
 	}
