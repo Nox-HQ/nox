@@ -345,6 +345,10 @@ type fileScan struct {
 // scanArtifact scans one file. For a file the content rules skip, only the tool
 // grants are read.
 func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) {
+	return a.scanArtifactWithKeyMentionCheck(artifact, true)
+}
+
+func (a *Analyzer) scanArtifactWithKeyMentionCheck(artifact discovery.Artifact, checkKeyMention bool) (*fileScan, error) {
 	var files srcfile.Reader
 	defer files.Close()
 	out := &fileScan{}
@@ -366,6 +370,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		return &fileScan{grants: out.grants}, nil
 	}
 
+	defer lexctx.Pin(content)()
 	// Scan for AI security rule violations.
 	results, err := a.ScanFile(artifact.Path, content)
 	if err != nil {
@@ -534,6 +539,10 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		if results[i].RuleID == "AI-049" && isSQLStatementExec(content, &results[i]) {
 			a.refute(candidate, evidence.KindHeuristic,
 				"the call executes a SQL statement, so the AI token the rule gated on is a column name inside the query text")
+			continue
+		}
+		if checkKeyMention && results[i].RuleID == "AI-007" && keyMentionInConcatenation(lang, regions(), content, &results[i]) {
+			a.refute(candidate, evidence.KindHeuristic, "the key name occurs in the message text and the concatenated names do not indicate credentials")
 			continue
 		}
 		// Survived every refiner above. Record what that means: the match

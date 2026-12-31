@@ -206,8 +206,9 @@ Finland), the legal basis (consent) and your rights. With contribution off, a sc
 contribution request and says nothing about it. An observation without a
 `consent_version` is never sent.
 
-A contribution that fails is recorded as a degradation and never fails the
-scan. Only `nox scan` contributes — `diff`, `bench` and `intel preview` derive
+A contribution that fails, or that is not made because the terms are not
+accepted, is recorded as an advisory degradation: it never fails the scan or
+`nox ci-gate`. Only `nox scan` contributes — `diff`, `bench` and `intel preview` derive
 observations and send nothing.
 
 Why contribute: independence is counted in distinct reporters, not

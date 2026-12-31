@@ -62,11 +62,17 @@ var jsBodyKinds = map[string]bool{"statement_block": true, "class_body": true}
 // SyntaxTree returns the tree of a JavaScript, TypeScript or Python file, for rules that
 // read a file on their own; nil when the parser declines it.
 func SyntaxTree(path string, lang lexctx.Lang, content []byte) *treesitter.Tree {
-	grammar := "python"
+	if lang != lexctx.LangJavaScript && lang != lexctx.LangPython {
+		return nil
+	}
+	return FileSyntaxTree(path, lang, content)
+}
+
+// FileSyntaxTree parses one file with the shared parser.
+func FileSyntaxTree(path string, lang lexctx.Lang, content []byte) *treesitter.Tree {
+	grammar := lang.String()
 	if lang == lexctx.LangJavaScript {
 		grammar = jsGrammar(path)
-	} else if lang != lexctx.LangPython {
-		return nil
 	}
 	p := sharedTreeParser()
 	if p == nil {

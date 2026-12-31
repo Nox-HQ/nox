@@ -64,7 +64,7 @@ func contributeOutcomes(ctx context.Context, cfg *ScanConfig, opts ScanOptions, 
 		return false, 0
 	}
 	if !ic.Contribute {
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			"scan.intelligence.outcomes is set but scan.intelligence.contribute is not",
 			"no outcome report was sent: outcome reports ride on contribution and its terms. "+
 				"The scan's own findings are unaffected")
@@ -77,14 +77,14 @@ func contributeOutcomes(ctx context.Context, cfg *ScanConfig, opts ScanOptions, 
 	switch status, rec := intel.LoadOutcomeConsent(ic.ReporterSaltPath); status {
 	case intel.ConsentGranted:
 	case intel.ConsentStale:
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("outcome reports are paused: you accepted outcome terms %s and the current terms are %s",
 				rec.TermsVersion, intel.OutcomeTermsVersion),
 			"no outcome report was sent; read the new terms with `nox intel consent outcomes show` "+
 				"and accept them with `nox intel consent outcomes accept`")
 		return false, 0
 	default:
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			"scan.intelligence.outcomes is set but this machine has not accepted the outcome terms",
 			"no outcome report was sent; read the terms with `nox intel consent outcomes show` and "+
 				"accept them with `nox intel consent outcomes accept`")
@@ -98,7 +98,7 @@ func contributeOutcomes(ctx context.Context, cfg *ScanConfig, opts ScanOptions, 
 			why = "this is a shallow clone, whose apparent first commit changes with every fetch; " +
 				"in CI, fetch the full history (actions/checkout: fetch-depth: 0)"
 		}
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("no outcome report was sent: %v", err),
 			why+". Nothing left this environment for it. The scan's own findings are unaffected")
 		return false, 0
@@ -107,14 +107,14 @@ func contributeOutcomes(ctx context.Context, cfg *ScanConfig, opts ScanOptions, 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := intel.NewClient(endpoint, intelHTTPClient()).SubmitOutcome(ctx, report); err != nil {
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("the outcome report was not accepted: %v", err),
 			"this scan's outcome was not recorded; the scan's own findings are unaffected")
 		// A refused report still left the machine.
 		return true, len(report.Findings)
 	}
 	if skipped > 0 {
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("the outcome report left out %d of its dependency findings", skipped),
 			"their values were outside what the service accepts, or the report was over its size bound; "+
 				"`nox intel preview --outcomes` shows what was sent")

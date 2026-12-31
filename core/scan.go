@@ -1675,7 +1675,8 @@ const degradeTaintExtraction = degrade.Kind("taint_extraction")
 //
 // Failure is recorded, never propagated. A scan that failed because an upload
 // did would make opting in actively hostile, and would give operators a reason
-// to switch off the thing that makes corroboration possible at all.
+// to switch off the thing that makes corroboration possible at all. So it is
+// advisory, whatever the reason: no finding is missing, and no gate fails.
 func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptions, fs []findings.Finding, deg *degrade.Degradations) int {
 	ic := cfg.Scan.Intelligence
 	endpoint := ic.ResolvedEndpoint()
@@ -1692,14 +1693,14 @@ func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptio
 	switch status, rec := intel.LoadConsent(ic.ReporterSaltPath); status {
 	case intel.ConsentGranted:
 	case intel.ConsentStale:
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("contribution is paused: you accepted terms %s and the current terms are %s",
 				rec.TermsVersion, intel.TermsVersion),
 			"nothing was contributed; read the new terms with `nox intel consent show` "+
 				"and accept them with `nox intel consent accept`. The scan's own findings are unaffected")
 		return 0
 	default:
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			"scan.intelligence.contribute is set but this machine has not accepted the contribution terms",
 			"nothing was contributed; read the terms with `nox intel consent show` and "+
 				"accept them with `nox intel consent accept`. The scan's own findings are unaffected")
@@ -1711,7 +1712,7 @@ func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptio
 		// Without a stable identifier the observations would be unattributed
 		// and could never corroborate, so sending them anyway would add volume
 		// without adding evidence.
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("reporter identity unavailable: %v", err),
 			"no observations were contributed; this scan added nothing to the "+
 				"intelligence network, and nothing left this environment")
@@ -1720,7 +1721,7 @@ func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptio
 
 	delKey, err := intel.DeletionKey(ic.ReporterSaltPath)
 	if err != nil {
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("deletion key unavailable: %v", err),
 			"no observations were contributed; they could not have been erased later")
 		return 0
@@ -1744,7 +1745,7 @@ func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptio
 	if ic.Attested {
 		token := strings.TrimSpace(os.Getenv("NOX_INTEL_TOKEN"))
 		if token == "" {
-			deg.Add(degrade.IntelContribution,
+			deg.AddAdvisory(degrade.IntelContribution,
 				"scan.intelligence.attested is set but NOX_INTEL_TOKEN is not",
 				"nothing was contributed: an attested contribution needs the organisation token, and an "+
 					"anonymous one could not count as an independent source. The scan's own findings are unaffected")
@@ -1754,7 +1755,7 @@ func contributeObservations(ctx context.Context, cfg *ScanConfig, opts ScanOptio
 	}
 	res := client.Contribute(ctx, obs)
 	if res.FirstError != nil {
-		deg.Add(degrade.IntelContribution,
+		deg.AddAdvisory(degrade.IntelContribution,
 			fmt.Sprintf("%d of %d observations were not accepted: %v",
 				res.Rejected, res.Submitted, res.FirstError),
 			"this scan contributed less than it intended; the scan's own findings "+

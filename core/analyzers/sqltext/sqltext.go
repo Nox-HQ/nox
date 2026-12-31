@@ -230,19 +230,31 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 
 // scanFile is ScanFile with the names a Go file's neighbors declare, by file and package.
 // all is false if the second reading of a Go file was too much work, see maxWork.
-func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) (out []findings.Finding, all bool) {
+var scanFile = func(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) ([]findings.Finding, bool) {
+	return scanWithTextProof(path, lang, content, neighbors, true)
+}
+
+func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames, prove bool) (out []findings.Finding, all bool) {
 	if !langs[lang] || skipped(path) {
 		return nil, true
 	}
 	text := string(content)
 	lines := strings.Split(text, "\n")
 	seen := map[int]bool{}
-	report := func(line int, vals []string) {
-		if seen[line] {
-			return
+	proof := sync.OnceValue(func() *textProof { return readTextConstants(path, text, lang) })
+	starts := sync.OnceValue(func() []int { return offsets(text) })
+	if prove && lang != lexctx.LangGo {
+		defer func() {
+			out = slices.DeleteFunc(out, func(f findings.Finding) bool { return !seen[f.Location.StartLine] })
+		}()
+	}
+	report := func(line int, vals []string, from, to int, prefix ...string) {
+		keep, reported := seen[line]
+		if !reported {
+			out = append(out, finding(path, line, lang, vals))
 		}
-		seen[line] = true
-		out = append(out, finding(path, line, lang, vals))
+		seen[line] = keep || !prove || lang == lexctx.LangGo ||
+			!proof().onlyQueryText(starts()[from], starts()[to+1], append(vals, prefix...))
 	}
 	script := sync.OnceValues(func() (*jsTexts, []int) {
 		if lang != lexctx.LangJavaScript {
@@ -253,7 +265,7 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 	if lang == lexctx.LangJavaScript || lang == lexctx.LangKotlin {
 		templates(lines, rawSink.MatchString(text), func(line int, vals []string) {
 			if texts, at := script(); texts == nil || !texts.only(vals, at[line-1], at[line]) {
-				report(line, vals)
+				report(line, vals, line-1, line-1)
 			}
 		})
 	}
@@ -298,11 +310,11 @@ func scanFile(path string, lang lexctx.Lang, content []byte, neighbors func(file
 			continue
 		}
 		if runsHere(lines, i, stmt) {
-			report(i+1, vals)
+			report(i+1, vals, i, end)
 		} else if at := flowsToSink(lines, i, end); at > 0 {
 			// Reported where the query runs: that is the line a taint flow
 			// reports, so the yield to TAINT-001 holds.
-			report(at, vals)
+			report(at, vals, at-1, at-1, assign.FindStringSubmatch(lines[i])[1])
 		}
 		i = end + 1
 	}
