@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nox-hq/nox/core/parallel"
 	"github.com/nox-hq/nox/core/source"
@@ -160,6 +161,8 @@ func (inv *Inventory) WriteFile(path string) error {
 // extracts an inventory of AI components.
 type Analyzer struct {
 	engine *rules.Engine
+	// logCalls holds AI-006 and AI-007 for calls over several lines.
+	logCalls *rules.Engine
 	// deg collects visible degradations for MCP/agent config parse failures
 	// hit while building the tool permission matrix. A nil collector silently
 	// discards them (see degrade.Degradations), so tests and library callers
@@ -220,7 +223,8 @@ func NewAnalyzer(opts ...Option) *Analyzer {
 		rs.Add(r)
 	}
 	a := &Analyzer{
-		engine: rules.NewEngine(rs),
+		engine:   rules.NewEngine(rs),
+		logCalls: newLogCallEngine(aiRules),
 	}
 	for _, o := range opts {
 		o(a)
@@ -374,6 +378,16 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 	// comments are dropped here because a code pattern in a comment is never a
 	// real code path.
 	lang := lexctx.LangFromPath(artifact.Path)
+	overLines, err := a.logCallsOverLines(artifact.Path, lang, content)
+	if err != nil {
+		return nil, fmt.Errorf("scanning artifact %s: %w", artifact.Path, err)
+	}
+	onOneLine := len(results) // the calls over lines behind them are known to be code
+	results = append(results, overLines...)
+	// Read once for a file, and only when a finding asks.
+	regions := sync.OnceValue(func() []lexctx.Region { return lexctx.Classify(lang, content) })
+	modelless := sync.OnceValue(func() noModel { return readNoModel(artifact.Path, content) })
+	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
 		// Each drop below records WHY before it drops, exactly as the
 		// secrets refiners do. The kinds differ and the difference is the
@@ -392,7 +406,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 			out.findings = append(out.findings, results[i])
 			continue
 		}
-		if suppressNonCode(lang, content, &results[i]) && !isToolMetadataMatch(artifact.Path, content, &results[i]) {
+		if i < onOneLine && suppressNonCode(lang, content, &results[i]) && !isToolMetadataMatch(artifact.Path, content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"the match lies outside code — in a comment, a string literal or an embedded blob")
 			continue
@@ -425,6 +439,20 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 				"the address is one entry of a literal collection of network addresses, the shape of a deny-list rather than a fetch target")
 			continue
 		}
+		// AI-017 is about a model call. A variable that a document sets is a
+		// setting someone is told about; see doc_assignment.go.
+		if results[i].RuleID == "AI-017" && isDocument(artifact.Path) && setsVariable(content, &results[i]) {
+			a.refute(candidate, evidence.KindHeuristic,
+				"the line of a document sets a variable and calls no model")
+			continue
+		}
+		// AI-031 is about an agent's tools; see tool_list.go.
+		if results[i].RuleID == "AI-031" {
+			if why := notAShellToolList(regions, content, &results[i], namesAgent); why != "" {
+				a.refute(candidate, evidence.KindHeuristic, why)
+				continue
+			}
+		}
 		// AI-002 (prompt string concatenation of user input) fires on any
 		// interpolated-format-string-plus-user-variable shape, but that shape
 		// is just as common in a parameterised SQL call as in a real prompt.
@@ -442,7 +470,7 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 		// (CWE-532). A call whose arguments are all constant text logs no
 		// value at all, so the word "prompt" in its message is a sentence,
 		// not a leak — see logsOnlyConstantText.
-		if (results[i].RuleID == "AI-006" || results[i].RuleID == "AI-007") && logsOnlyConstantText(lang, content, &results[i]) {
+		if (results[i].RuleID == "AI-006" || results[i].RuleID == "AI-007") && logsOnlyConstantText(regions(), content, &results[i]) {
 			a.refute(candidate, evidence.KindStatic,
 				"every argument to the logging call is constant text, so the call logs no value and there is no prompt to leak")
 			continue
@@ -451,6 +479,13 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) (*fileScan, error) 
 			a.refute(candidate, evidence.KindStatic,
 				"the call puts a text together in memory and writes it nowhere")
 			continue
+		}
+		// A terminal prompts a person, and every HTTP client has a response; see log_no_model.go.
+		if results[i].RuleID == "AI-006" {
+			if why := logsNoModel(modelless(), content, &results[i]); why != "" {
+				a.refute(candidate, evidence.KindHeuristic, why)
+				continue
+			}
 		}
 		// AI-045 is about an agent, and AI-049 about code: a file that instructs an agent
 		// holds both, as the agent runs its code blocks. In any other document the words

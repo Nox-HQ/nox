@@ -16,8 +16,7 @@ import (
 // key) matches its provider-specific rule AND a stack of generic
 // high-entropy/keyword rules that all fire on the same span. Per-rule scoring
 // sees each of those as a legitimate hit, but a human sees ONE issue inflated
-// 5-8x. gitleaks/trufflehog collapse such overlaps to the most-specific match;
-// we do the same. When several findings overlap on the same line, we keep the
+// 5-8x. Such overlaps are collapsed to the most-specific match. When several findings overlap on the same line, we keep the
 // single highest-specificity finding and suppress the rest.
 
 // ruleSpecificity ranks a rule ID from most to least specific. A higher score
@@ -448,8 +447,7 @@ func matchedValue(content []byte, f *findings.Finding) string {
 // authoritative owner of that token shape. When several provider rules match
 // the SAME token span, only the owner rule(s) are kept and the redundant
 // aliases (typically Gitleaks-imported duplicates that fire on the same prefix)
-// are dropped. This encodes the one-rule-per-secret-type discipline that
-// gitleaks/trufflehog enforce by construction; nox accumulated multiple rules
+// are dropped. This encodes the one-rule-per-secret-type discipline: nox accumulated multiple rules
 // per token over successive imports, so we resolve the winner here.
 //
 // The prefix is matched case-sensitively against the matched value (leading

@@ -217,6 +217,7 @@ type ScanSettings struct {
 	MCPFeed              MCPFeedConfig           `yaml:"mcp_feed"`
 	Entropy              EntropyConfig           `yaml:"entropy"`
 	GeneratedPaths       GeneratedPathsConfig    `yaml:"generated_paths"`
+	CommandLineFiles     string                  `yaml:"command_line_files"`
 	SAST                 SASTConfig              `yaml:"sast"`
 	// ContextDowngrade gates the context-gated SAST severity refinement: a
 	// code-pattern finding (AI-*, MCP-*, AGENT-*, IAC-*, TAINT-*, SLOP-*,
@@ -882,6 +883,9 @@ func LoadScanConfig(root string) (*ScanConfig, error) {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
 
+	if setting := cfg.Scan.CommandLineFiles; setting != "" && setting != "report" && setting != "downgrade" {
+		return nil, fmt.Errorf("parsing %s: scan.command_line_files: got %q, want report or downgrade", path, setting)
+	}
 	applyRequiredPluginsEnv(&cfg)
 	return &cfg, nil
 }

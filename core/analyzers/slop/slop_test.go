@@ -2,9 +2,12 @@ package slop
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nox-hq/nox/core/reasoning"
 
 	"github.com/nox-hq/nox/core/discovery"
 )
@@ -97,6 +100,45 @@ import './local';
 		if hasPkg(pkgs, real) {
 			t.Errorf("false positive: %q flagged; got %v", real, pkgs)
 		}
+	}
+}
+
+// node: names a module of Node itself, some of which have no other name (#1615).
+func TestScanModuleOfNodeIsNoPackage(t *testing.T) {
+	for _, c := range []struct {
+		spec, pkg string // pkg is what is reported, if anything
+	}{
+		{"node:test", ""}, {"node:test/reporters", ""}, {"node:sqlite", ""}, {"node:sea", ""},
+		{"node:fs", ""}, {"node:one-of-tomorrow", ""},
+		{"test", "test"}, {"sqlite", "sqlite"}, {"test/reporters", "test"}, {"node", "node"}, {"node-test", "node-test"},
+	} {
+		for _, form := range []string{"import x from '%s';\n", "import '%s';\n", "const x = require('%s');\n", "const x = await import('%s');\n"} {
+			src := fmt.Sprintf(form, c.spec)
+			pkgs := findingsFor(t, map[string]string{"package.json": `{"dependencies":{"express":"^4"}}`, "a.mjs": src})
+			if c.pkg == "" && len(pkgs) > 0 || c.pkg != "" && !hasPkg(pkgs, c.pkg) {
+				t.Errorf("%q: got %v, want %q", src, pkgs, c.pkg)
+			}
+		}
+	}
+}
+
+// Why it is none is on record, for those with another name as well.
+func TestAModuleOfNodeIsRecorded(t *testing.T) {
+	a, store := NewAnalyzer(), reasoning.New()
+	a.RecordReasoningTo(store)
+	if _, err := a.ScanArtifacts(context.Background(), writeTree(t, map[string]string{"a.mjs": "import 'node:test';\nimport 'node:fs';\nimport 'fs';\n"})); err != nil {
+		t.Fatal(err)
+	}
+	reasons := 0
+	for _, s := range store.Subjects() {
+		for _, c := range store.About(s).Claims {
+			if c.Refutes() {
+				reasons++
+			}
+		}
+	}
+	if reasons != 3 {
+		t.Errorf("%d reasons on record, want one for each of 3 imports", reasons)
 	}
 }
 

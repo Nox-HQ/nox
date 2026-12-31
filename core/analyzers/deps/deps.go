@@ -382,7 +382,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Confidence:  findings.ConfidenceLow,
 		Tags:        []string{"dependency", "typosquatting", "supply-chain"},
 		Remediation: "Verify the package name is correct. The name is suspiciously similar to a popular package, which may indicate a typosquatting attack.",
-		References:  []string{"https://snyk.io/blog/typosquatting-attacks/"},
+		References:  []string{"https://owasp.org/www-project-top-10-ci-cd-security-risks/CICD-SEC-03-Dependency-Chain-Abuse"},
 		Metadata:    map[string]string{"cwe": "CWE-1357"},
 	})
 	rs.Add(&rules.Rule{

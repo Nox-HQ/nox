@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -32,8 +33,8 @@ import (
 // Either alone is not a defence. A guard whose branch logs and continues
 // validates nothing, and a condition that compares the host to a variable
 // pins it to whatever the variable holds. Both are required here, and a
-// comparison this does not recognize (an allowlist Set, a regex test) leaves
-// the finding as it was: unrecognized is not refuted.
+// comparison this does not recognize (a regex test) leaves the finding as it
+// was: unrecognized is not refuted.
 //
 // It clears SSRF only. A host pinned to a literal says nothing about the path a
 // shell command interpolates or the query an SQL statement concatenates.
@@ -42,7 +43,7 @@ import (
 func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
 	switch lang {
 	case lexctx.LangJavaScript:
-		return guardHostAllowlists(lang, content, jsTerm, jsHostProps)
+		return jsHostAllowlists(content)
 	case lexctx.LangPython:
 		return guardHostAllowlists(lang, content, pyTerm, pyHostProps)
 	case lexctx.LangShell:
@@ -164,16 +165,25 @@ func pyTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-// guardHostAllowlists reads the guards written as an if.
+// guardHostAllowlists reads the guards written as an if. Each counts only for a variable that
+// is always a parsed address.
 func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
+	var parsed addresses
 	for _, g := range leavingIfs(lang, content) {
 		if g.set.to != "" {
 			continue
 		}
 		cond := strings.Join(strings.Fields(g.cond), " ")
-		if v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps); ok {
-			out = append(out, taint.HostAllowlist{Line: g.line, Until: g.until, Var: v})
+		v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps)
+		if !ok {
+			continue
+		}
+		if parsed == nil {
+			parsed = addressesOf(lang, content)
+		}
+		if parsed.always(v, g.pos) {
+			out = append(out, taint.HostAllowlist{Line: g.line, Offset: taint.CheckAt(g.pos), Until: g.until, Var: v, Parsed: true})
 		}
 	}
 	return out
@@ -198,36 +208,60 @@ func attachHostAllowlists(units []taint.Unit, guards []taint.HostAllowlist) {
 	}
 }
 
-// urlParsers are calls whose result is the parsed form of their argument, so a
-// guard on the result pins the argument's host too (`p = urlparse(u)` then
-// `if p.hostname != …: sys.exit()` then `urlopen(u)`).
-var urlParsers = map[string]bool{
-	"URL": true, "new URL": true, "URL.parse": true, "url.parse": true,
-	"urlparse": true, "urlsplit": true, "parse.urlparse": true, "parse.urlsplit": true,
-	"urllib.parse.urlparse": true, "urllib.parse.urlsplit": true,
+// parsedFrom is a call with what it is given. That it parses is known by then.
+var parsedFrom = regexp.MustCompile(`^(?:new\s+)?[\w.\s]+\(\s*(?:url\s*=\s*)?(.*)\)$`)
+
+// hostAllowlistClears returns the variables whose SSRF taint the guard clears.
+func hostAllowlistClears(unit *taint.Unit, g *taint.HostAllowlist) []string {
+	if g.Parsed {
+		return parsedAddress(unit, g)
+	}
+	return []string{g.Var}
 }
 
-// hostAllowlistClears returns the variables whose SSRF taint the guard clears:
-// the checked variable, and the variable it was parsed from.
-func hostAllowlistClears(unit *taint.Unit, g taint.HostAllowlist) []string {
-	out := []string{g.Var}
-	var assign *taint.Statement
+// setsHost reports what a parser is given beside the text, unless that leaves the host alone.
+func setsHost(option string) bool {
+	name, _, named := strings.Cut(strings.TrimSpace(option), "=")
+	switch strings.TrimSpace(name) {
+	case "scheme", "allow_fragments":
+		return !named
+	}
+	return name != ""
+}
+
+// parsedAddress returns what a check of a host clears: the variable, and the text it was
+// parsed from, if that is a variable by itself, the only one, and the same by then.
+func parsedAddress(unit *taint.Unit, g *taint.HostAllowlist) []string {
+	from, times := "", 0
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
-		if st.Line < g.Line && st.Assigns == g.Var {
-			assign = st
+		if st.Line >= g.Line {
+			continue
+		}
+		if st.Assigns == from {
+			from = ""
+		}
+		if st.Assigns != g.Var {
+			continue
+		}
+		times++
+		if m := parsedFrom.FindStringSubmatch(strings.TrimRight(strings.TrimSpace(st.Expr), "; \t")); len(m) == 2 {
+			given := strings.TrimSpace(m[1])
+			if unit.Language == lexctx.LangPython.String() {
+				given = m[1]
+				if text := splitTop(m[1], ","); !slices.ContainsFunc(text[1:], setsHost) {
+					given = strings.TrimSpace(text[0])
+				}
+			}
+			if slices.Contains(st.Reads, given) {
+				from = given
+			}
 		}
 	}
-	if assign == nil {
-		return out
+	if from == "" || times != 1 {
+		return []string{g.Var}
 	}
-	for _, c := range assign.Calls {
-		if urlParsers[c] || urlParsers[strings.TrimPrefix(c, "new ")] {
-			out = append(out, assign.Reads...)
-			break
-		}
-	}
-	return out
+	return []string{g.Var, from}
 }
 
 // hostNow is where the pass stands with one guard of unit.HostAllowlists.
@@ -243,11 +277,18 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 	for i := range now {
 		g, n := &unit.HostAllowlists[i], &now[i]
 		over := g.Until > 0 && line > g.Until
+		class := taint.VulnSSRF
+		if g.Folder != "" {
+			class = taint.VulnPathTraversal
+		}
 		if !n.begun && !over && line > g.Line {
 			n.begun = true
-			for _, v := range hostAllowlistClears(unit, *g) {
-				if ti, ok := tainted[v]; ok && !ti.cleared[taint.VulnSSRF] {
-					tainted[v] = withSSRF(ti, true)
+			if _, chosen := tainted[g.Folder]; chosen {
+				continue // by the request
+			}
+			for _, v := range hostAllowlistClears(unit, g) {
+				if ti, ok := tainted[v]; ok && !ti.cleared[class] {
+					tainted[v] = withClass(ti, class, true)
 					n.cleared = append(n.cleared, v)
 				}
 			}
@@ -255,7 +296,7 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 		if over {
 			for _, v := range n.cleared {
 				if ti, ok := tainted[v]; ok {
-					tainted[v] = withSSRF(ti, false)
+					tainted[v] = withClass(ti, class, false)
 				}
 			}
 			n.cleared = nil
@@ -263,11 +304,11 @@ func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[
 	}
 }
 
-func withSSRF(ti taintInfo, cleared bool) taintInfo {
+func withClass(ti taintInfo, class taint.VulnClass, cleared bool) taintInfo {
 	c := cloneTaintInfo(ti)
 	if c.cleared == nil {
 		c.cleared = map[taint.VulnClass]bool{}
 	}
-	c.cleared[taint.VulnSSRF] = cleared
+	c.cleared[class] = cleared
 	return c
 }

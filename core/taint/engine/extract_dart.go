@@ -126,6 +126,16 @@ func extractDart(lines []logicalLine) []unitDraft {
 		closesFun := funDepth >= 0 && before > funDepth && depth <= funDepth
 
 		if isDartStructuralLine(trimmed) {
+			if line, ok := behindCondition(ll); ok {
+				st, ok := dartReturnStatement(line)
+				if !ok {
+					st, ok = recognizeStatement(langDart, line)
+				}
+				if ok {
+					st.conditional = true
+					cur.stmts = append(cur.stmts, st)
+				}
+			}
 			if closesFun {
 				funDepth = -1
 			}

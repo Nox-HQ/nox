@@ -123,7 +123,8 @@ type ScanResult struct {
 	// scan (language name → deep|standard|off). It is the auditable answer to
 	// "what depth did this scan give each language?" and is copied into the
 	// report meta so the decision is visible in the artifact, not just in config.
-	SASTProfile map[string]string
+	SASTProfile      map[string]string
+	CommandLineFiles string
 	// SourceFiles counts the source files the scan read, by language: the
 	// evidence that a clean code check had code to check. See
 	// report.Meta.SourceFiles.
@@ -247,6 +248,8 @@ type ScanResult struct {
 	// the access-control middleware it could see on each. Descriptive context
 	// for a system model; never a finding.
 	Routes []report.Route
+	// UnreadRoutes are registrations whose path the reader does not know.
+	UnreadRoutes []report.Place
 }
 
 // Lead is one thing a scan found worth verifying by hand or at runtime,
@@ -333,6 +336,7 @@ func authzRoutes(a *authz.Analyzer) []report.Route {
 		out = append(out, report.Route{
 			Method: r.Method, Path: r.Path, FilePath: r.FilePath, Line: r.Line,
 			Authn: r.Authn, Authz: r.Authz, Reader: r.Reader, AuthnUnseen: r.AuthnUnseen,
+			Handler: r.Handler, Loopback: r.Loopback,
 		})
 	}
 	return out
@@ -805,7 +809,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	archiveAnalyzer := archiveextract.NewAnalyzer()
 	csvinjectAnalyzer := csvinject.NewAnalyzer()
 	xmlentityAnalyzer := xmlentity.NewAnalyzer()
-	sqltextAnalyzer := sqltext.NewAnalyzer()
+	sqltextAnalyzer := sqltext.NewAnalyzer(sqltext.WithDegradations(notes.degradationsOf("sqltext")))
 	deserialAnalyzer := deserial.NewAnalyzer()
 	codeevalAnalyzer := codeeval.NewAnalyzer()
 	credstoreAnalyzer := credstore.NewAnalyzer()
@@ -823,6 +827,10 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	taintflowAnalyzer := taintflow.NewAnalyzer()
 	notes.reasonsOf("taintflow", taintflowAnalyzer.RecordReasoningTo)
 	taintflowAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
+	commandLineFiles := cfg.Scan.CommandLineFiles == "downgrade"
+	if _, explicit := cfg.Scan.Rules.SeverityOverride["TAINT-004"]; commandLineFiles && !explicit {
+		taintflowAnalyzer.TrackCommandLinePaths()
+	}
 	agentflowAnalyzer := agentflow.NewAnalyzer()
 	authzAnalyzer := authz.NewAnalyzer()
 	authzAnalyzer.EnableOptIn(cfg.Scan.Rules.Enable)
@@ -1224,6 +1232,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		recordWithheld(reasons, allFindings, "parameter SQL finding superseded by a cross-file flow from a source", supersede)
 	}
 
+	if commandLineFiles {
+		taintflow.DowngradeCommandLinePaths(allFindings)
+	}
 	if aiInventory == nil {
 		aiInventory = &ai.Inventory{}
 	}
@@ -1486,9 +1497,13 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	var leads []Lead
 	var leadChecks []string
 	var routes []report.Route
+	var unreadRoutes []report.Place
 	if opts.Scopes.RunsAnalyzer("authz") {
 		leads, leadChecks = authzLeads(authzAnalyzer)
 		routes = authzRoutes(authzAnalyzer)
+		for _, r := range authzAnalyzer.UnreadRoutes() {
+			unreadRoutes = append(unreadRoutes, report.Place{FilePath: r.FilePath, Line: r.Line})
+		}
 	}
 
 	var infrastructure *infra.Inventory
@@ -1503,6 +1518,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Leads:              leads,
 		LeadChecks:         leadChecks,
 		Routes:             routes,
+		UnreadRoutes:       unreadRoutes,
 		Capabilities:       capabilities,
 		Coverage:           coverage,
 		CompetenceProfiles: competenceProfiles,
@@ -1522,6 +1538,9 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		Degradations:       degradations.Items(),
 		SASTProfile:        cfg.Scan.SAST.ResolvedProfile(),
 		SourceFiles:        sourceFilesByLanguage(artifacts),
+	}
+	if commandLineFiles {
+		res.CommandLineFiles = cfg.Scan.CommandLineFiles
 	}
 	res.AdvisoryLookupSkipped = !vulnLookupEnabled
 	res.FeedsRequested = feedsRequested.list()
@@ -2018,17 +2037,25 @@ func refineFindings(allFindings *findings.FindingSet, cfg *ScanConfig, opts Scan
 		})
 	}
 
+	// Before the overrides below, which are the project's own word.
+	owner, ownerSource := repositoryOwner(target)
+	rateOwnWorkflows(allFindings, owner, ownerSource)
+
 	// conditional_severity overrides based on rule + path.
+	var supersededReasons []string
+	if cfg.Scan.CommandLineFiles == "downgrade" {
+		supersededReasons = []string{taintflow.CommandLineSeverityReason}
+	}
 	for _, cs := range cfg.Scan.ConditionalSeverity {
 		if len(cs.Rules) > 0 && len(cs.Paths) > 0 {
-			allFindings.OverrideSeverityByRulePatternsAndPaths(cs.Rules, cs.Paths, findings.Severity(cs.Severity))
+			allFindings.OverrideSeverityByRulePatternsAndPaths(cs.Rules, cs.Paths, findings.Severity(cs.Severity), supersededReasons...)
 		}
 	}
 
 	// Context-gated SAST severity: downgrade code-pattern findings located in
 	// non-production trees (tests, examples, docs, vendored/generated/minified
-	// code) by one level. The deterministic, path-based analogue of Snyk's
-	// reachability gating — the same finding is far less actionable in throwaway
+	// code) by one level. Deterministic and based on
+	// the path alone — the same finding is far less actionable in throwaway
 	// code than in shipping source. Scoped to code-pattern families only (never
 	// SEC-*/VULN-*/CONT-*/LIC-, see ContextDowngradeRulePatterns) and gated by
 	// scan.context_downgrade (default on). Runs before dedup/sort; it changes

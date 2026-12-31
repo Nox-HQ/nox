@@ -62,6 +62,35 @@ type Resource struct {
 	// evaluate (a variable, a template) is recorded as "dynamic" and never
 	// compared.
 	Properties map[string]string `json:"properties,omitempty"`
+	// NotDeployed marks a resource in an example, a demo, documentation or a
+	// test, see NotDeployed.
+	NotDeployed bool `json:"not_deployed,omitempty"`
+}
+
+// notDeployedDirs hold manifests that show or test something. build/ and dist/
+// are not among them: a project's own Dockerfile often stands there.
+var notDeployedDirs = map[string]bool{
+	"example": true, "examples": true, "demo": true, "demos": true, "sample": true, "samples": true,
+	"doc": true, "docs": true, "test": true, "tests": true, "testdata": true, "fixtures": true,
+	"vendor": true, "node_modules": true,
+}
+
+// NotDeployed reports whether a file is an example, a demo, documentation or a
+// test by its path: a folder of that name, or a name such as x.example.yaml.
+func NotDeployed(file string) bool {
+	parts := strings.Split(strings.ToLower(strings.ReplaceAll(file, "\\", "/")), "/")
+	name := parts[len(parts)-1]
+	for _, dir := range parts[:len(parts)-1] {
+		if notDeployedDirs[dir] {
+			return true
+		}
+	}
+	for _, word := range strings.Split(name, ".")[1:] {
+		if word == "example" || word == "sample" {
+			return true
+		}
+	}
+	return false
 }
 
 // ID is the stable identity of a resource: kind, namespace, name and file, never
@@ -122,6 +151,7 @@ func (inv *Inventory) Normalize() {
 	seen := map[string]int{}
 	for i := range inv.Resources {
 		r := &inv.Resources[i]
+		r.NotDeployed = NotDeployed(r.File)
 		seen[r.ID()]++
 		if n := seen[r.ID()]; n > 1 {
 			r.Name += "#" + strconv.Itoa(n)

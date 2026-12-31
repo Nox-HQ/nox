@@ -4278,8 +4278,7 @@ func builtinSecretRules() []*rules.Rule {
 			// A credential-named key bound to a quoted, random-looking value
 			// that no vendor format describes: a GigaChat key (base64 of
 			// client_id:secret), a MonsterAPI key (a UUID). The 2026-09-27
-			// head-to-head found both only through gitleaks' generic-api-key,
-			// which reported them among 169 findings. It shipped opt-in at 27%
+			// benchmark has both, and only a generic rule finds them. It shipped opt-in at 27%
 			// precision on the benchmark; the published-key, example and
 			// sequential-digit filters in isRandomLookingValue took it to 6 of
 			// 10, and it is on by default at medium severity and low

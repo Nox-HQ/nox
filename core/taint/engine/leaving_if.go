@@ -21,7 +21,15 @@ type leavingIf struct {
 	// set is what the branch does instead of leaving, or empty.
 	set   literalSet
 	line  int // 1-based line the branch ends on
+	pos   int // where the if stands in the file
 	until int // 1-based last line of the block the guard stands in
+	// For allIfs: the line it begins on, its branch, whether an else
+	// follows, and the header of the block it stands in with its line.
+	at        int
+	body      string
+	otherwise bool
+	within    string
+	from      int
 }
 
 const (
@@ -60,9 +68,19 @@ var leaves = map[lexctx.Lang]*regexp.Regexp{
 
 var jvmLeaves = regexp.MustCompile(`^(?:return|throw|continue)\b|^System\.exit\s*\(`)
 
-func leavingIfs(lang lexctx.Lang, content []byte) []leavingIf {
+func leavingIfs(lang lexctx.Lang, content []byte) []leavingIf { return readIfs(lang, content, false) }
+
+// allIfs returns, in the languages whose checks are read, the ifs that do not leave too.
+func allIfs(lang lexctx.Lang, content []byte) []leavingIf {
+	if lang == lexctx.LangRuby {
+		return nil
+	}
+	return readIfs(lang, content, true)
+}
+
+func readIfs(lang lexctx.Lang, content []byte, all bool) []leavingIf {
 	regions := lexctx.Classify(lang, content)
-	b := branches{lang: lang, leaves: leaves[lang]}
+	b := branches{lang: lang, leaves: leaves[lang], all: all}
 	mask, text := blanked(content, regions, true), blanked(content, regions, false)
 	b.abort = lang == lexctx.LangPython && importsAbort.MatchString(mask) && !strings.Contains(mask, "def abort")
 	b.panic = lang == lexctx.LangGo && !strings.Contains(mask, "func panic")
@@ -97,6 +115,7 @@ type branches struct {
 	lang         lexctx.Lang
 	leaves       *regexp.Regexp
 	abort, panic bool // the framework's abort, Go's own panic
+	all          bool // read ifs that do not leave, too
 }
 
 // leave reports whether a branch's last statement leaves, or which variable it sets to
@@ -175,6 +194,8 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 	type block struct {
 		cases bool  // the body of a switch, whose cases have no braces
 		ifs   []int // guards standing directly in it
+		head  string
+		line  int
 	}
 	var out []leavingIf
 	blocks := []block{{}}
@@ -186,7 +207,7 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 		case ';':
 			statement = i + 1
 		case '{':
-			blocks = append(blocks, block{cases: casesRe.MatchString(mask[max(statement, i-200):i])})
+			blocks = append(blocks, block{cases: casesRe.MatchString(mask[max(statement, i-200):i]), head: strings.TrimSpace(mask[max(statement, i-200):i]), line: line})
 			statement = i + 1
 		case '}':
 			for _, k := range blocks[len(blocks)-1].ifs {
@@ -198,10 +219,11 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 			statement = i + 1
 		case 'i':
 			here := &blocks[len(blocks)-1]
-			if here.cases || !keywordAt(mask, i, "if") || !startsStatement(text, mask, i) {
+			if here.cases || !keywordAt(mask, i, "if") || !startsStatement(b.lang, text, mask, i) {
 				continue
 			}
-			if g, ok := b.bracedIf(text, mask, i, line); ok {
+			if g, ok := b.bracedIf(text, mask, i, line); ok || b.all && g.or != "" {
+				g.within, g.from, g.pos = here.head, here.line, i
 				here.ifs = append(here.ifs, len(out))
 				out = append(out, g)
 			}
@@ -215,6 +237,8 @@ func (b *branches) bracedIfs(text, mask string) []leavingIf {
 	return out
 }
 
+var elseNext = regexp.MustCompile(`^[\s;}]*(?:else|elif)`)
+
 func keywordAt(s string, i int, word string) bool {
 	end := i + len(word)
 	return strings.HasPrefix(s[i:], word) && (i == 0 || !isIdentByte(s[i-1]) && s[i-1] != '.' && s[i-1] != '$') &&
@@ -223,7 +247,7 @@ func keywordAt(s string, i int, word string) bool {
 
 // startsStatement reports whether the `if` at i is a statement of the block around
 // it, not the body of another one or a part of an expression.
-func startsStatement(text, mask string, i int) bool {
+func startsStatement(lang lexctx.Lang, text, mask string, i int) bool {
 	p := i - 1
 	for p >= 0 && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n') {
 		p--
@@ -255,7 +279,7 @@ func startsStatement(text, mask string, i int) bool {
 			w--
 		}
 		word := mask[w+1 : p+1]
-		return word != "else" && word != "do" && word != "return"
+		return word != "else" && word != "do" && (word != "return" || lang == lexctx.LangJavaScript) // there it ends with its line
 	}
 	return mask[p] == ']' || strings.IndexByte("'\"`>", text[p]) >= 0
 }
@@ -316,6 +340,7 @@ func (b *branches) bracedIf(text, mask string, at, line int) (leavingIf, bool) {
 	}
 	set, ok := b.leave(text[body:end], mask[body:end])
 	return leavingIf{
+		at: line, body: mask[body:end], otherwise: elseNext.MatchString(mask[end:min(len(mask), end+200)]),
 		cond: text[from:to], or: "||", and: "&&", set: set,
 		line: line + strings.Count(mask[at:end], "\n"),
 	}, ok
@@ -325,6 +350,11 @@ func (b *branches) bracedIf(text, mask string, at, line int) (leavingIf, bool) {
 // follow it by convention.
 func (b *branches) indentedIfs(text, mask string) []leavingIf {
 	type open struct{ indent, at int }
+	type head struct {
+		indent, line int
+		code         string
+	}
+	var heads []head // the lines the current one stands under
 	var out []leavingIf
 	var stack []open
 	starts := lineStartsOf([]byte(mask))
@@ -341,8 +371,21 @@ func (b *branches) indentedIfs(text, mask string) []leavingIf {
 		indent := len(code) - len(trimmed)
 		goesOn := depth > 0
 		depth = max(0, depth+bracketBalance(code))
+		if goesOn && b.all && len(heads) > 0 {
+			heads[len(heads)-1].code += code
+		}
 		if goesOn || strings.TrimSpace(trimmed) == "" {
 			continue
+		}
+		for len(heads) > 0 && heads[len(heads)-1].indent >= indent {
+			heads = heads[:len(heads)-1]
+		}
+		var under head
+		if len(heads) > 0 {
+			under = heads[len(heads)-1]
+		}
+		if b.all {
+			heads = append(heads, head{indent, l + 1, trimmed})
 		}
 		for len(stack) > 0 && stack[len(stack)-1].indent > indent {
 			out[stack[len(stack)-1].at].until = l
@@ -355,7 +398,8 @@ func (b *branches) indentedIfs(text, mask string) []leavingIf {
 		} else {
 			g, ok = b.pythonIf(text, mask, starts, l, indent)
 		}
-		if ok {
+		if ok || b.all && g.or != "" && g.line > 0 {
+			g.at, g.within, g.from = l+1, under.code, under.line
 			stack = append(stack, open{indent, len(out)})
 			out = append(out, g)
 		}
@@ -400,9 +444,17 @@ func (b *branches) pythonIf(text, mask string, starts []int, l, indent int) (lea
 	if colon < 0 {
 		return leavingIf{}, false
 	}
-	g := leavingIf{cond: text[at+2 : colon], or: " or ", and: " and "}
+	g := leavingIf{cond: text[at+2 : colon], or: " or ", and: " and ", pos: at}
 	var ok bool
 	g.line, g.set, ok = b.indentedBranch(text, mask, starts, l, indent, colon+1)
+	if b.all && g.line > 0 {
+		end := len(mask)
+		if g.line < len(starts) {
+			end = starts[g.line]
+		}
+		g.body = mask[colon+1 : end]
+		g.otherwise = elseNext.MatchString(mask[end:min(len(mask), end+200)])
+	}
 	return g, ok
 }
 
@@ -470,7 +522,7 @@ func (b *branches) rubyIf(text, mask string, starts []int, l, indent int) (leavi
 	if l+1 < len(starts) {
 		end = starts[l+1] - 1
 	}
-	g := leavingIf{or: "||", and: "&&", line: l + 1}
+	g := leavingIf{or: "||", and: "&&", line: l + 1, pos: at}
 	for _, word := range []string{"if", "unless"} {
 		if !keywordAt(mask, at, word) {
 			continue
@@ -489,6 +541,7 @@ func (b *branches) rubyIf(text, mask string, starts []int, l, indent int) (leavi
 		return leavingIf{}, false
 	}
 	m := ms[len(ms)-1]
+	g.pos = at + m[2]
 	g.cond = strings.TrimSpace(text[at+m[1] : end])
 	if mask[at+m[2]:at+m[3]] == "unless" {
 		g.cond = "!(" + g.cond + ")"

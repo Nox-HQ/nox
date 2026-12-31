@@ -8,8 +8,8 @@ Secondary: DevSecOps engineers at AI-using SaaS.
 
 > AI app developers who ship LLM features and need a security
 > baseline that knows about prompt injection, embedding leakage,
-> agent tool-use lattices, and MCP server hardening — without paying
-> a per-developer SaaS bill or sending source code to a vendor.
+> agent tool-use lattices, and MCP server hardening — and that runs
+> on their own machine.
 
 Concrete: someone writing `client.chat.completions.create(...)` in
 production this quarter.
@@ -22,17 +22,15 @@ production this quarter.
 > nox is the open-source security scanner
 > that detects OWASP LLM Top 10 risks (prompt injection, embedding
 > leakage, agent over-privilege) alongside traditional secrets,
-> IaC, and dependency scanning,
-> unlike commercial scanners that bolted AI on as an afterthought
-> or LLM firewalls that only catch runtime issues.
-> We built it because static analyzers stop at SQL injection and
-> runtime guards miss the prompt that ships with the code.
+> IaC, and dependency scanning.
+> We built it because the prompt that ships with the code can be
+> checked like the rest of the code.
 
 ## One-line claims (use across landing page / HN / tweet)
 
 - "OWASP LLM Top 10 detection in 30 seconds. Apache 2.0. No SaaS."
 - "30+ AI security rules. Cross-file taint. Polyglot AIBOM."
-- "The first security scanner that knows what your LangChain agent can do."
+- "A security scanner that knows what your LangChain agent can do."
 
 ## Three-demo arc (ordered by emotional payoff)
 
@@ -72,14 +70,12 @@ and agent-lattice detection
 
 **Body:**
 
-Hey HN. I've been writing security tools for a few years and kept
-running into the same gap: every static analyzer stops at SQL
-injection / XSS / hardcoded secrets, and every "AI security" tool
-is either a runtime firewall or a SaaS dashboard for vulnerability
-counts. Nothing detects prompt injection at the call site.
+Hey HN. LLM features bring their own mistakes: a prompt built from
+user input, secrets in a vector store, an agent with more tools than
+it needs. Many of them are visible in the code, at the call site.
 
-Nox is what I built to close the gap. It's an open-source scanner
-(Apache 2.0, Go binary, no SaaS) that ships with:
+Nox is an open-source scanner (Apache 2.0, Go binary, runs locally)
+that checks for them. It ships with:
 
 - **OWASP LLM Top 10 baseline** as 30+ static rules — prompt
   injection (AI-PI-*), embedding leakage to vector DB (AI-EMBED-*),
@@ -108,7 +104,6 @@ nox scan examples/ai-app
 
 Repo: https://github.com/nox-hq/nox
 Marketplace: https://nox-hq.dev/plugins
-Migration from Snyk: docs/migration-from-snyk.md
 
 Looking for feedback on rule precision (we shipped TAINT-AI cross-
 file detection 2 weeks ago) and what AI-specific rule families
@@ -141,22 +136,21 @@ GitHub Action available, MCP server for Claude/Cursor included.
 
 7/ Repo + marketplace: github.com/nox-hq/nox
 
-## Comparison page outline
+## Capability overview outline
 
-| Capability | nox | Snyk | Semgrep | LLM-firewall |
-|---|---|---|---|---|
-| Prompt injection static rules | ✓ (AI-PI-*) | partial (Python only, beta) | partial (community) | runtime only |
-| Embedding leakage detection | ✓ | — | — | — |
-| Agent tool-use lattice | ✓ | — | — | — |
-| MCP server hardening | ✓ (MCP-001..008) | — | — | — |
-| Cross-file AI taint flow | ✓ (TAINT-AI-*) | — | — | — |
-| Polyglot AIBOM | ✓ | partial (Python SBOM) | — | — |
-| OSV remediation auto-fix | ✓ (`nox fix`) | ✓ | — | — |
-| Open source license | Apache 2.0 | proprietary | Apache 2.0 (Pro = commercial) | proprietary |
-| Per-seat pricing | $0 | $$$ | $$ | $$$ |
-| Source ever leaves your machine | never (offline) | yes | yes (cloud rules) | yes (proxy) |
+| Capability | nox |
+|---|---|
+| Prompt injection static rules | AI-PI-* |
+| Embedding leakage detection | AI-EMBED-* |
+| Agent tool-use lattice | AI-AGENT-* |
+| MCP server hardening | MCP-001..008 |
+| Cross-file AI taint flow | TAINT-AI-* |
+| Polyglot AIBOM | `ai.inventory.json` |
+| OSV remediation auto-fix | `nox fix` |
+| License | Apache 2.0 |
+| Source code | stays on your machine |
 
-Numbers redacted until bench publishes. Don't quote rule counts; quote outcomes.
+Don't quote rule counts; quote outcomes.
 
 ## Bench publication plan
 
@@ -178,17 +172,15 @@ Numbers redacted until bench publishes. Don't quote rule counts; quote outcomes.
 
 ## Channels (week 2-4)
 
-- Comparison page on marketplace site
+- Capability overview on marketplace site
 - Loom demo video (script in docs/loom-demo-script.md)
-- Snyk migration walkthrough blog post
 - Conference CFP submissions (BSides AI, AppSec Days)
 - Outreach to LangChain / LlamaIndex teams for partner blog
 - Outreach to Anthropic / OpenAI security teams for endorsement
 
 ## Anti-goals
 
-- DON'T pitch nox as a Snyk replacement first. Lead with the AI
-  wedge; Snyk-replacement is the carry-along.
+- DON'T compare nox with other products. Describe what it checks.
 - DON'T claim numbers we haven't measured. Bench output anchors
   every claim.
 - DON'T sell to enterprise procurement before the AI app dev

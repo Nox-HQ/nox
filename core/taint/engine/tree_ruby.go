@@ -1,7 +1,5 @@
 package engine
 
-import "github.com/nox-hq/nox/core/lexctx"
-
 // The tree-sitter front end for Ruby (ADR 0006, rule 4), narrower than the
 // other languages'. Ruby statements end at the newline, so the line segmenter
 // joins a line to the next only inside an open bracket, and a bracketless
@@ -24,7 +22,8 @@ import "github.com/nox-hq/nox/core/lexctx"
 // one statement read the tainted `ids` and called the `Arel.sql` sink, which
 // the line segmenter, reading the calls one per line, kept apart. Over forem and
 // mastodon that added 20 false positives for one true positive and moved 32
-// findings to the first line of their chain. A binary expression holds no call
+// findings to the first line of their chain. ruby_chain.go follows such a chain
+// line by line instead. A binary expression holds no call
 // chain of its own, so it adds no such pair.
 // A binary that holds a block or a keyword body keeps the line segmenter's
 // handling, which follows its `end`.
@@ -40,8 +39,4 @@ var rubyBodyKinds = map[string]bool{
 	"method": true, "singleton_method": true, "class": true, "module": true,
 	"begin": true, "if": true, "unless": true, "case": true, "while": true,
 	"until": true, "for": true, "then": true, "else": true, "do": true,
-}
-
-func rubyTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines("ruby", rubyStatementKinds, rubyBodyKinds, content, regions)
 }

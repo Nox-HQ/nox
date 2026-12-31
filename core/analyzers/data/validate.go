@@ -197,7 +197,7 @@ var sshAlgorithmNames = map[string]bool{
 // roleMailboxes are local parts that name a function rather than a person.
 // DATA-001 is CWE-359, exposure of private personal information, and a role
 // mailbox belongs to an organisation wherever it appears: on the 2026-09-27
-// head-to-head, support@crewai.com and hello@neatlogs.com alone were 309 of
+// benchmark, support@crewai.com and hello@neatlogs.com alone were 309 of
 // the rule's 328 findings. Matched whole, so supporter.jane@ is still a person.
 var roleMailboxes = map[string]bool{
 	"support": true, "hello": true, "hi": true, "info": true, "contact": true,
@@ -214,7 +214,7 @@ var roleMailboxes = map[string]bool{
 //
 // isReportablePhoneMatch rejects numbers no person has. The North American
 // Numbering Plan reserves 555-0100 through 555-0199 for fictional use, which
-// is why documentation uses them: on the 2026-09-27 head-to-head, 28 of the
+// is why documentation uses them: on the 2026-09-27 benchmark, 28 of the
 // rule's 32 findings were +1 415 555 0123 in openai-python's API reference.
 // The other 4 were 1234567890. A run of consecutive or identical digits is a
 // placeholder in the same way.

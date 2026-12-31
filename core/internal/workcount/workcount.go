@@ -44,6 +44,8 @@ const (
 	// Rescan is bytes read to look through a file for one finding, call or
 	// name: a second search for the same thing has to come from an index.
 	Rescan
+	// NameLookup is bytes of the names a call chain is looked up under.
+	NameLookup
 	numKinds
 )
 
@@ -107,6 +109,8 @@ func (k Kind) String() string {
 		return "cookie scan bytes"
 	case Rescan:
 		return "rescanned bytes"
+	case NameLookup:
+		return "looked-up name bytes"
 	}
 	return "unknown"
 }

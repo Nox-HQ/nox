@@ -28,7 +28,7 @@ func extractGo(content []byte) []unitDraft {
 	// SkipObjectResolution: we never need go/ast's identifier-object linking, and
 	// skipping it is faster and more tolerant. ParseComments is off — comments are
 	// not code and carry no flow. On error we still use the (partial) file.
-	file, _ := parser.ParseFile(fset, "src.go", content, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, "src.go", content, parser.SkipObjectResolution)
 	if file == nil {
 		return nil
 	}
@@ -45,6 +45,9 @@ func extractGo(content []byte) []unitDraft {
 			ex.roles.enterFunc(d)
 			ex.consts = goFuncConsts(d.Body, fileConsts)
 			ex.body = d.Body
+			if err == nil {
+				ex.fixedAddresses = goFixedLocals(d)
+			}
 			ex.textless = u.textless
 			ex.requestMaps = map[string]bool{}
 			if d.Body != nil {
@@ -55,6 +58,7 @@ func extractGo(content []byte) []unitDraft {
 			// Package-level var declarations with call/source initializers fold into
 			// the module unit so a top-level tainted assignment is still tracked.
 			ex.textless = nil
+			ex.fixedAddresses = nil
 			ex.walkGenDecl(module, d)
 		}
 	}
@@ -82,7 +86,8 @@ type goExtractor struct {
 	consts goConstEnv
 	cond   int
 	// body is the function being walked, for the slice-literal model.
-	body *ast.BlockStmt
+	body           *ast.BlockStmt
+	fixedAddresses map[*ast.Ident]bool
 	// textless are that function's parameters that may hold no text.
 	textless map[string]string
 	// requestMaps are the locals holding a request map (see isRequestMap).
@@ -353,6 +358,7 @@ func (ex *goExtractor) emitReturn(u *unitDraft, st *ast.ReturnStmt) {
 	finalizeStmt(&out)
 	// The returned variables are exactly the free identifiers of the expressions.
 	out.returns = append([]string(nil), out.reads...)
+	out.value = strings.Join(textsWithCalls(st.Results), ", ")
 	out.isReturn = true
 	if stmtIsEmpty(&out) {
 		return
@@ -613,7 +619,8 @@ func (ex *goExtractor) collectExpr(st *stmtDraft, e ast.Expr) {
 		if callee != "" && (!isGoRawWriteSink(callee) || xssWriteArgIsHTML(x)) &&
 			(!isGoWriterSink(callee) || ex.writesResponse(x)) {
 			st.calls = appendUnique(st.calls, callee)
-			st.sinkArgs[callee] = ex.callArgInfo(x)
+			before, there := st.sinkArgs[callee]
+			st.sinkArgs[callee] = ex.callArgInfo(x).after(before, there)
 		}
 		// Reads/chains from the callee receiver (e.g. db in db.Query, the package
 		// path in template.New.Parse) and from every argument.
@@ -676,6 +683,10 @@ func (ex *goExtractor) callArgInfo(call *ast.CallExpr) sinkArgDraft {
 	number := false // a name that may count as one is among them
 	for idx, arg := range call.Args {
 		info.argCount++
+		id, _ := arg.(*ast.Ident)
+		if goGoesToFixedServer(arg) || ex.fixedAddresses[id] {
+			info.fixedServer = append(info.fixedServer, idx)
+		}
 		firstIsLiteralOrVector := idx == 0 && (isStringLiteral(arg) || isCompositeVector(arg))
 		vars := ex.exprVars(arg)
 		info.positionalVars = append(info.positionalVars, append([]string(nil), vars...))

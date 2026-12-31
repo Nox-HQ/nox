@@ -733,6 +733,10 @@ func (a *Analyzer) corroborate(subject evidence.Subject, content []byte, f *find
 		a.support(subject, "the value carries the recognised provider prefix "+prefix+
 			" and a token body, so it is not a bare vocabulary reference")
 	}
+	if f.Metadata[findings.MetaValueClass] == findings.ValueClassLocalPlaceholder {
+		a.support(subject, "the address holds a placeholder password for this machine or a name without a domain")
+		return
+	}
 	// The value was READ, and it is not a placeholder. That is the precise
 	// check ENRICH-004 never performed, so recording that it ran and passed is
 	// what makes this finding's ledger different from that rule's.

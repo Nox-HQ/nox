@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/nox-hq/nox/registry/internal/httpretry/faketransport"
+	"github.com/nox-hq/nox/core/httpretry/faketransport"
 )
 
 func TestTheArchiveAndTheSignatureAreAskedForAgain(t *testing.T) {

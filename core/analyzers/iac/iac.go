@@ -32,6 +32,9 @@ type Analyzer struct {
 	// inside a block scalar already, so they are deliberately excluded: running
 	// them twice would double-report. See extractEmbeddedManifests.
 	absence *rules.Engine
+	// finalStage holds the rules judged on a Dockerfile's final image. See
+	// dockerfile_final_stage.go.
+	finalStage *rules.Engine
 	// reasoning receives a claim for every finding this analyzer decided by
 	// parsing the document rather than by matching text. Nil unless a caller
 	// asked for evidence, which keeps recording free when nobody did.
@@ -84,6 +87,7 @@ func NewAnalyzer() *Analyzer {
 	cat.Add(crossWorkflowCacheRule())
 
 	a := &Analyzer{engine: rules.NewEngine(rs), catalog: cat}
+	a.finalStage = rules.NewEngine(finalStageRuleSet(iacRules))
 	// A second engine holding only the absence rules, for manifests embedded
 	// in YAML block scalars. See extractEmbeddedManifests for why the pattern
 	// rules must not be re-run over them.
@@ -155,6 +159,12 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// IaC as refuting nothing while it was quietly removing findings on every
 	// scan.
 	drop := a.refuter(path)
+	// What an image lacks is read from its final stage. See
+	// dockerfile_final_stage.go.
+	results, err = a.judgeFinalStage(path, results, content)
+	if err != nil {
+		return nil, err
+	}
 	out := dropArtifactsWhenAlways(results, content, drop)
 	out = relocateIAC153(path, out, content, drop)
 	// pull_request_target is decided by the workflow's triggers, not by the
@@ -163,16 +173,23 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	// secrets: inherit is a finding only toward a mutable remote call. See
 	// reusable_workflow.go.
 	out = decideSecretsInherit(out, content, drop)
+	out = refineReusableCalls(out, content, drop)
+	// A manual trigger matters for what the jobs behind it can do. See
+	// manual_dispatch.go.
+	out = decideManualDispatch(out, content, drop)
 	out = dropMatchesInComments(path, out, content, drop)
 	out = dropKindReferences(path, out, content, drop)
 	// A seccomp profile on the pod is inherited by its containers. See
 	// seccomp_inherit.go.
 	out = dropSeccompInheritedFromPod(out, content, drop)
+	// A workload with its NetworkPolicy beside it. See network_policy.go.
+	out = dropIsolatedWorkloads(out, content, drop)
 	// IAC-296's claim is checked against the parsed Ingress. See ingress_tls.go.
 	out = dropIngressTLSNotEstablished(out, content, drop)
 	// Applicability is decided by the document, not by its name. See
 	// document_kind.go.
 	out = dropRulesOutsideTheirDocumentKind(path, out, content, a.engine.Rules(), drop)
+	out = dropAutoscalerMetricsElsewhere(out, content, drop)
 	// A variable is set under variables:, and not by a message. See ci_variable.go.
 	out = dropUnsetGitStrategy(out, content, drop)
 	// A Dockerfile ships only its final stage. See dockerfile_stages.go.

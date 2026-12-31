@@ -125,7 +125,7 @@ func applyFirstArg(drafts []unitDraft, lang lexctx.Lang, content []byte) {
 				if names == nil {
 					names = sqlNames(content)
 				}
-				info.first = firstArg(info, names)
+				info.each(func(d *sinkArgDraft) { d.first = firstArg(*d, names) })
 				args[call] = info
 			}
 		}

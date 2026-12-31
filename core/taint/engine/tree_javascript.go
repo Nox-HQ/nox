@@ -59,10 +59,24 @@ var jsStatementKinds = map[string]bool{
 // the line segmenter's handling, which follows its braces.
 var jsBodyKinds = map[string]bool{"statement_block": true, "class_body": true}
 
-// jsTreeLines returns the logical lines of a JavaScript-family source with the
-// tree's statement extents joined, or false when the parser declines it.
-func jsTreeLines(path string, content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines(jsGrammar(path), jsStatementKinds, jsBodyKinds, content, regions)
+// SyntaxTree returns the tree of a JavaScript, TypeScript or Python file, for rules that
+// read a file on their own; nil when the parser declines it.
+func SyntaxTree(path string, lang lexctx.Lang, content []byte) *treesitter.Tree {
+	grammar := "python"
+	if lang == lexctx.LangJavaScript {
+		grammar = jsGrammar(path)
+	} else if lang != lexctx.LangPython {
+		return nil
+	}
+	p := sharedTreeParser()
+	if p == nil {
+		return nil
+	}
+	tree, lim := p.ParseFile(context.Background(), grammar, content, treesitter.Budget{})
+	if lim != nil {
+		return nil
+	}
+	return tree
 }
 
 // treeJoinedLines returns the logical lines of a brace-delimited source with

@@ -17,12 +17,11 @@
 package shellcmd
 
 import (
-	"bytes"
 	"context"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nox-hq/nox/core/discovery"
@@ -134,8 +133,6 @@ const (
 type callSpec struct {
 	re   *regexp.Regexp // matched on the masked code; ends at the opening parenthesis
 	kind kind
-	// option, for shellOption: the argument that turns the shell on.
-	option *regexp.Regexp
 	// argvArray, for shellArgv: the shell and its command are elements of an
 	// array literal in the first argument (spawn('sh', ['-c', cmd]) is not;
 	// Runtime.exec(new String[]{"sh","-c",cmd}) is).
@@ -147,9 +144,8 @@ var (
 	// jsShellEntry: the option in an object, with its value, if it has one.
 	jsShellEntry = regexp.MustCompile(`^(?:shell|'shell'|"shell")\s*(?::\s*([\s\S]*))?$`)
 	jsShellOff   = map[string]bool{"false": true, "null": true, "undefined": true, "''": true, `""`: true}
-	pyShellOpt   = regexp.MustCompile(`\bshell\s*=\s*True\b`)
 	shellNames   = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|pwsh)$`)
-	shellFlag    = regexp.MustCompile(`^(?:-c|/c|/C|-Command|-command)$`)
+	shellFlag    = regexp.MustCompile(`^(?:-[a-z]*c|/c|/C|-Command|-command)$`)
 )
 
 var calls = map[lexctx.Lang][]callSpec{
@@ -157,13 +153,14 @@ var calls = map[lexctx.Lang][]callSpec{
 		// A bare exec family call, or one on a child_process handle; never a
 		// method on another object (RegExp.exec, a query builder's exec).
 		{re: regexp.MustCompile(`(?:^|[^\w$.]|\b(?:child_process|childProcess|cp)\.)(?:exec|execSync|execAsync|execPromise)\s*\(`), kind: cmdArg0},
-		{re: regexp.MustCompile(`(?:^|[^\w$.]|\b(?:child_process|childProcess|cp)\.)spawn(?:Sync)?\s*\(`), kind: shellOption, option: jsShellOpt},
-		{re: regexp.MustCompile(`(?:^|[^\w$.]|\b(?:child_process|childProcess|cp)\.)spawn(?:Sync)?\s*\(`), kind: shellArgv},
+		{re: regexp.MustCompile(`(?:^|[^\w$.]|\b(?:child_process|childProcess|cp)\.)(?:spawn|execFile)(?:Sync|Async)?\s*\(`), kind: shellOption},
+		{re: regexp.MustCompile(`(?:^|[^\w$.]|\b(?:child_process|childProcess|cp)\.)(?:spawn|execFile)(?:Sync|Async)?\s*\(`), kind: shellArgv},
 	},
 	lexctx.LangPython: {
 		{re: regexp.MustCompile(`\bos\.(?:system|popen)\s*\(`), kind: cmdArg0},
 		{re: regexp.MustCompile(`\bsubprocess\.(?:getoutput|getstatusoutput)\s*\(`), kind: cmdArg0},
-		{re: regexp.MustCompile(`\bsubprocess\.(?:run|call|check_output|check_call|Popen)\s*\(`), kind: shellOption, option: pyShellOpt},
+		{re: regexp.MustCompile(`\bsubprocess\.(?:run|call|check_output|check_call|Popen)\s*\(`), kind: shellOption},
+		{re: regexp.MustCompile(`\bsubprocess\.(?:run|call|check_output|check_call|Popen)\s*\(`), kind: shellArgv, argvArray: true},
 	},
 	lexctx.LangJava: {
 		{re: regexp.MustCompile(`\bRuntime\.getRuntime\(\)\s*\.exec\s*\(`), kind: cmdArg0},
@@ -204,6 +201,7 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	src := newCode(lang, masked, text)
 	decls := declared{text: text, mask: mask}
 	seen := map[int]bool{}
+	vars := sync.OnceValue(func() optionVars { return readOptionVars(path, lang, text) })
 	var out []findings.Finding
 	for _, sp := range specs {
 		for _, m := range sp.re.FindAllIndex(mask, -1) {
@@ -219,14 +217,24 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue // shelljs's own execSync: a declaration, or a call to a function the file defines
 			}
 			args := splitTop(mask, text, open+1, end)
-			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args) {
+			held := func(name string) bool {
+				v := vars().find(name, uint32(open))
+				return v != nil && v.on
+			}
+			if len(args) == 0 || callback(args[0]) || !reported(sp, lang, args, options{lang, held}) {
 				continue
 			}
 			cmdAt := open + 1
 			for _, arg := range args[:cmdIndex(sp, lang, args)] {
 				cmdAt += len(arg) + 1
 			}
-			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(args[cmdIndex(sp, lang, args)])) {
+			cmd := args[cmdIndex(sp, lang, args)]
+			if lang == lexctx.LangPython && sp.argvArray {
+				elems := listElements(cmd) // ['sh', '-c', cmd]: the command alone
+				cmdAt += strings.IndexByte(cmd, '[') + len(elems[0]) + len(elems[1]) + 3
+				cmd = elems[2]
+			}
+			if src.neutralized(m[0]+leadingSkip(mask, m[0]), cmdAt, cmdAt+len(cmd)) {
 				continue
 			}
 			if sp.kind == cmdArg0 && (lang == lexctx.LangJava || lang == lexctx.LangKotlin) && decls.argvVariable(m[0], strings.TrimSpace(args[0])) {
@@ -237,11 +245,11 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 				continue
 			}
 			seen[line] = true
-			cmd := strings.TrimSpace(args[cmdIndex(sp, lang, args)])
+			cmd = strings.TrimSpace(cmd)
 			severity := findings.SeverityHigh
 			message := "Shell command built from a value that is not a constant: " + clip(cmd, 80) +
 				" is run through a shell, so shell syntax in the value runs as commands (CWE-78)"
-			if passedWhole(cmd, text[aboveStart(text, m[0]):m[0]]) {
+			if (lang != lexctx.LangCSharp || len(args) != 2) && passedWhole(cmd, text[aboveStart(text, m[0]):m[0]]) {
 				severity = findings.SeverityMedium
 				message = "Shell command passed in whole: " + clip(cmd, 80) + " is run through a shell. A command the program's user " +
 					"configured (a task runner's step) runs this way by design; if the value can come from a request, shell syntax in it " +
@@ -363,37 +371,8 @@ func readVariables(text string) map[string][]variable {
 	}
 }
 
-// spawnsShell reports whether the options of a spawn call run its command
-// through a shell. In an object, the last shell entry decides; a spread after it
-// may turn the shell on. Any value that is not plainly off counts as on.
-func spawnsShell(options string) bool {
-	mask := lexctx.MaskNonCode(lexctx.LangJavaScript, []byte(options))
-	code := strings.TrimSpace(string(mask))
-	if !strings.HasPrefix(code, "{") || !strings.HasSuffix(code, "}") {
-		return jsShellOpt.Match(mask)
-	}
-	from, to := bytes.IndexByte(mask, '{')+1, bytes.LastIndexByte(mask, '}')
-	on, set := false, false
-	for _, masked := range splitTop(mask, string(mask), from, to) {
-		// The entry without the comments around it, which the mask blanks.
-		start := from + len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
-		end := from + len(strings.TrimRight(masked, " \t\r\n"))
-		from += len(masked) + 1
-		if start > end {
-			continue
-		}
-		entry := options[start:end]
-		if m := jsShellEntry.FindStringSubmatch(entry); m != nil {
-			on, set = !jsShellOff[m[1]], true
-		} else if set && strings.HasPrefix(entry, "...") {
-			on = true
-		}
-	}
-	return on
-}
-
 // reported decides a matched call from its arguments.
-func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
+func reported(sp callSpec, lang lexctx.Lang, args []string, given options) bool {
 	switch sp.kind {
 	case cmdArg0:
 		a := strings.TrimSpace(args[0])
@@ -405,11 +384,7 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 		}
 		return !literal(lang, a)
 	case shellOption:
-		if lang == lexctx.LangJavaScript {
-			if !slices.ContainsFunc(args[1:], spawnsShell) {
-				return false
-			}
-		} else if !sp.option.MatchString(strings.Join(args[1:], ",")) {
+		if !given.on(args[1:]) {
 			return false
 		}
 		a := strings.TrimSpace(args[0])
@@ -422,6 +397,10 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 		switch {
 		case sp.argvArray:
 			a := strings.TrimSpace(args[0])
+			if lang == lexctx.LangPython {
+				elems = listElements(a)
+				break
+			}
 			i := strings.IndexByte(a, '{')
 			j := strings.LastIndexByte(a, '}')
 			if !strings.HasPrefix(a, "new String[]") || i < 0 || j <= i {
@@ -448,7 +427,7 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 			}
 			return false
 		}
-		if !shellNames.MatchString(unquote(elems[0])) || !shellFlag.MatchString(unquote(elems[1])) {
+		if !shellNames.MatchString(unquote(strings.TrimSpace(elems[0]))) || !shellFlag.MatchString(unquote(strings.TrimSpace(elems[1]))) {
 			return false
 		}
 		return !literal(lang, strings.TrimSpace(elems[2]))
@@ -456,9 +435,22 @@ func reported(sp callSpec, lang lexctx.Lang, args []string) bool {
 	return false
 }
 
+// listElements are the elements of a list literal, or none.
+func listElements(a string) []string {
+	a = strings.TrimSpace(a)
+	if !strings.HasPrefix(a, "[") || !strings.HasSuffix(a, "]") {
+		return nil
+	}
+	return splitPlain(a[1 : len(a)-1])
+}
+
 // cmdIndex is the argument that holds the command: the third of
-// ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd).
+// ("sh", "-c", cmd), the fourth of Go's CommandContext(ctx, "sh", "-c", cmd), the second of
+// C#'s Process.Start("cmd.exe", "/c " + cmd).
 func cmdIndex(sp callSpec, lang lexctx.Lang, args []string) int {
+	if lang == lexctx.LangCSharp && len(args) == 2 {
+		return 1
+	}
 	if sp.kind != shellArgv || sp.argvArray || len(args) < 3 {
 		return 0
 	}

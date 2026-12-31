@@ -8,9 +8,8 @@ import (
 // A notebook stores each source line as a JSON string, so a key written as
 // api_key="..." in the cell is api_key=\"...\" in the file, and rules that
 // match the quote directly after the operator never saw it. The 2026-09-27
-// head-to-head found a Vercel AI Gateway key in a llama_index notebook this
-// way: TruffleHog reported it, nox did not, and the same line in a .py file
-// nox reports. The key below is invented; the shape is the real one's.
+// benchmark has a Vercel AI Gateway key in a llama_index notebook that nox
+// missed this way, while it reports the same line in a .py file. The key below is invented; the shape is the real one's.
 func TestANotebookCellIsScannedAsTheCodeItHolds(t *testing.T) {
 	const key = "aB3dE5fG7hJ9kL1mN3pQ5rS7"
 	py := "llm = Gateway(\n    api_key=\"" + key + "\",\n)\n"

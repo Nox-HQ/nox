@@ -2,6 +2,8 @@ version: 1
 review:
   # Fixtures hold deliberate vulnerabilities; generated code is not reviewed.
   exclude: ["testdata/**", "**/testdata/**", "gen/**", "**/*.pb.go"]
+  # A bundle of fixes is larger than the 512 KiB vee sends by default; what is cut off leaves the review incomplete.
+  max_context_bytes: 1048576
 # `default` is defined per machine in the user config (see `vee doctor`), so
 # each developer can use their own AI backend. CI defines it from the workflow.
 reviewers:

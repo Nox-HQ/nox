@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -32,6 +33,9 @@ var muxIgnoredMatchers = setOf("Host", "Headers", "HeadersRegexp", "Queries", "S
 
 // muxStarters are the calls that begin a route on a router.
 var muxStarters = setOf("HandleFunc", "Handle", "Path", "Methods")
+
+// goMethodConst is a method by its name in net/http: http.MethodGet.
+var goMethodConst = regexp.MustCompile(`^\s*http\s*\.\s*Method([A-Z][a-z]+)\s*$`)
 
 // muxSubrouter evaluates `PathPrefix("/p")[.Methods(..)...].Subrouter()` starting at
 // idx, returning the subrouter and the index of the Subrouter link. A PathPrefix
@@ -77,7 +81,8 @@ func (e *goExec) muxChain(segs []seg) bool {
 		verbs      []string
 		handlers   goHandlers
 		haveTarget bool
-		readable   = true
+		method     *span // the first one that can't be read
+		handed     bool
 	)
 	for _, sg := range segs[start:] {
 		if !sg.call {
@@ -100,20 +105,31 @@ func (e *goExec) muxChain(segs []seg) bool {
 			}
 		case "Methods":
 			for _, a := range args {
+				handed = handed || e.handed(a)
 				v, ok := e.literal(a)
+				if m := goMethodConst.FindStringSubmatch(e.file.code[a.start:a.end]); m != nil {
+					v, ok = m[1], true
+				}
 				if _, verb := goVerbs[strings.ToUpper(v)]; !ok || !verb {
-					readable = false
+					if method == nil {
+						method = &a
+					}
 					continue
 				}
 				verbs = append(verbs, strings.ToUpper(v))
 			}
 		}
 	}
-	if path == nil || !haveTarget || !readable {
+	if path == nil || !haveTarget {
 		return true // a mux registration this reader cannot read: listed by no one, claimed by no one
 	}
 	pat, ok := e.literal(*path)
 	if !ok {
+		e.unread(*path, lineAt(e.file.lineStarts, segs[start].start))
+		return true
+	}
+	if method != nil {
+		e.unread(*method, lineAt(e.file.lineStarts, segs[start].start))
 		return true
 	}
 	if len(verbs) == 0 {
@@ -121,7 +137,7 @@ func (e *goExec) muxChain(segs []seg) bool {
 	}
 	line := lineAt(e.file.lineStarts, segs[start].start)
 	for _, v := range verbs {
-		e.record(rt, v, pat, line, segs[start].start, handlers)
+		e.record(rt, v, pat, line, segs[start].start, handlers, e.site != nil && (handed || e.handed(*path)))
 	}
 	return true
 }

@@ -221,7 +221,7 @@ var modelCiphertextKey = regexp.MustCompile(`"([A-Za-z_]+)"\s*:\s*$`)
 // inModelCiphertext reports whether a finding's match lies in the string value
 // of one of modelCiphertextKeys. Such a value is opaque provider ciphertext in
 // recorded traffic: long base64, so the entropy rule and short-prefix vendor
-// rules fired inside it (67 findings on the 2026-09-27 head-to-head), and
+// rules fired inside it (67 findings on the 2026-09-27 benchmark), and
 // never a credential this repository holds.
 func inModelCiphertext(content []byte, f *findings.Finding) bool {
 	open := enclosingStringOpen(content, f)

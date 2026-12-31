@@ -2,7 +2,11 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
+	"github.com/nox-hq/nox/core/taint"
 )
 
 // langKind selects the small syntactic differences between the two supported
@@ -98,7 +102,8 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 		for _, v := range info.taintedArgVars {
 			reads[v] = struct{}{}
 		}
-		st.sinkArgs[calls[i].callee] = info
+		before, there := st.sinkArgs[calls[i].callee]
+		st.sinkArgs[calls[i].callee] = info.after(before, there)
 	}
 	for r := range reads {
 		st.reads = append(st.reads, r)
@@ -131,6 +136,7 @@ func recognizeStatementWith(lang langKind, ll logicalLine, rewrite func(lhs stri
 	if st.assigns == "" && len(st.calls) == 0 && len(st.reads) == 0 {
 		return stmtDraft{}, false
 	}
+	st.value = exprCode
 	if st.assigns != "" {
 		st.expr = exprCode
 		st.fixedHost = fixedHostRe.MatchString(ll.raw)
@@ -421,14 +427,45 @@ type callChain struct {
 	callee   string
 	codeArgs string
 	rawArgs  string
+	// alone says that what the call gives goes nowhere else in its statement, see standsAlone.
+	alone bool
 	// start and end are where the call stands, from topLevelCalls.
-	start, end int
+	start, end, argsStart int
+}
+
+// standsAlone reports a call that is an argument, an entry, a value that is set or returned, or
+// the end of the statement. Behind any other one may stand what it gets: run(a).arg(v), run(a) << v.
+func standsAlone(code string, start, end int) bool {
+	before, behind := strings.TrimRight(code[:start], " \t\n"), strings.TrimLeft(code[end:], " \t\n;")
+	if before != "" {
+		if c := before[len(before)-1]; !isIdentPart(c) && !strings.ContainsRune("(,=[;", rune(c)) {
+			return false
+		}
+	}
+	return behind == "" || behind[0] == ','
+}
+
+// valueMethod stands before a method that is called on a value without a name, as in
+// [a, b].join(c) and /x/.exec(a): it is no function that the file imports (#1626).
+const valueMethod = "()."
+
+// ofValue reports whether the name at start is such a method, and not one behind three dots.
+func ofValue(code string, start int) bool {
+	return start > 0 && code[start-1] == '.' && (start < 2 || code[start-2] != '.')
+}
+
+// calledIn is the name that a call in the code stands for.
+func calledIn(lang, code string, c callChain) string {
+	if (lang == "python" || lang == "javascript") && ofValue(code, c.start) {
+		return valueMethod + c.callee
+	}
+	return c.callee
 }
 
 // extractCalls finds every `chain(args)` in code and returns the normalized
 // callee plus both argument views. raw must be byte-aligned to code (same length
 // and offsets) so argument slices line up. Nested calls are all reported.
-func extractCalls(_ langKind, code, raw string) []callChain {
+func extractCalls(lang langKind, code, raw string) []callChain {
 	var calls []callChain
 	i := 0
 	n := len(code)
@@ -466,14 +503,22 @@ func extractCalls(_ langKind, code, raw string) []callChain {
 			rawArgs = raw[j+1 : end-1]
 		}
 		callee := normalizeCallee(chain)
+		if prefix == "" && (lang == langPython || lang == langJavaScript) && ofValue(code, start) {
+			callee = valueMethod + callee
+		}
+		alone := prefix == "" && standsAlone(code, start, end)
 		if callee != "" {
-			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: rawArgs})
+			calls = append(calls, callChain{callee: callee, codeArgs: codeArgs, rawArgs: rawArgs, alone: alone})
 		}
 		// Recurse into the argument text so NESTED calls are also captured —
 		// e.g. the inner shlex.quote in os.system(shlex.quote(user)). Both views
 		// stay aligned (same span slice), so nested arg counting still works.
 		if codeArgs != "" {
-			calls = append(calls, extractCalls(langPython, codeArgs, rawArgs)...)
+			nested := extractCalls(lang, codeArgs, rawArgs)
+			for k := range nested {
+				nested[k].alone = nested[k].alone && alone // as in wrap(run(a)).arg(v)
+			}
+			calls = append(calls, nested...)
 		}
 		i = end
 		lastEnd, lastCallee = end, callee
@@ -553,13 +598,51 @@ func normalizeCallee(chain string) string {
 // an aliased-import chain still match the catalog's canonical suffix
 // (request.args.get) without the catalog enumerating every prefix. Longest-first
 // keeps the match specific.
+//
+// A chain of n calls asks this for each of them, and every ending of every name is
+// n³ bytes: 500 calls in 2.5 KB took a minute (#1525). No key of the catalog has
+// more than taint.MaxCallNames names, so a longer ending cannot match and is left
+// out. Nothing the catalog holds is missed. The keys share chain's text.
 func suffixKeys(chain string) []string {
-	parts := strings.Split(chain, ".")
-	out := make([]string, 0, len(parts))
-	for i := 0; i < len(parts); i++ {
-		out = append(out, strings.Join(parts[i:], "."))
+	var ends [taint.MaxCallNames]string
+	n := len(ends)
+	for end := len(chain); end >= 0 && n > 0; {
+		end = strings.LastIndexByte(chain[:end], '.')
+		n--
+		ends[n] = chain[end+1:]
 	}
-	return out
+	workcount.Add(workcount.NameLookup, len(ends[n]))
+	return slices.Clone(ends[n:])
+}
+
+// sourceKeys returns the keys sourceForChain starts from, for each name of the chain
+// that a source of lang begins with, in order: what stands from there on, up to as
+// many names as a key of the catalog can have. It reads the whole chain, since a source may
+// stand at its very beginning; only the keys are bounded.
+func (e *StructuralEngine) sourceKeys(lang, chain string) []string {
+	starts := e.cat.SourceStarts(lang)
+	var out []string
+	for at := 0; ; {
+		first, _, more := strings.Cut(chain[at:], ".")
+		if starts[first] {
+			key := chain[at:]
+			for i, names := 0, 0; i < len(key); i++ {
+				if key[i] != '.' {
+					continue
+				}
+				names++
+				if names == taint.MaxCallNames {
+					key = key[:i]
+				}
+			}
+			out = append(out, key)
+			workcount.Add(workcount.NameLookup, len(key))
+		}
+		if !more {
+			return out
+		}
+		at += len(first) + 1
+	}
 }
 
 var receiverTaintLangs = map[langKind]bool{

@@ -6,8 +6,6 @@ v3.1.1 (commit `0152445`, ground-truth hash `sha256:a5160afd…`). RealVuln is a
 outside benchmark: 203 applications at pinned commits, 7,115 hand-labelled
 vulnerabilities and 283 labelled false-positive traps (all traps are in the
 Python repos), described in [arXiv 2604.13764](https://arxiv.org/abs/2604.13764).
-It publishes the raw output of every scanner it scores, so the comparison below
-uses their runs of the other tools, not ours.
 
 ## Method
 
@@ -15,12 +13,12 @@ uses their runs of the other tools, not ours.
   `acceptable_cwes`, and its line is within the label's range ±10, also against
   the label's `acceptable_locations`. Each label is consumed once; vulnerable
   labels win over traps. A finding with N CWEs is N findings, as RealVuln's own
-  Semgrep parser does. Every finding that matches nothing is a false positive,
+  parser does. Every finding that matches nothing is a false positive,
   including findings in classes RealVuln does not label.
 - [`scripts/score_nox.py`](scripts/score_nox.py) re-implements RealVuln's
-  `scorer/matcher.py` rather than running it. It reproduces RealVuln's
-  published Semgrep scores from their published Semgrep output: F3 10.0 over
-  all repos and 12.2 on JS/TS, exactly; 7.3 against 7.4 on Python.
+  `scorer/matcher.py` rather than running it. It was checked against a
+  scanner run whose raw output and scores RealVuln publishes: equal over all
+  repos and on JS/TS, 0.1 apart on Python.
 - nox runs offline (`nox scan <repo> --offline --format json`), default
   configuration, no rule tuned to a benchmark file. No repo carries a
   `.nox.yaml` or baseline. [`clone.sh`](scripts/clone.sh) fetches each repo at
@@ -38,22 +36,6 @@ uses their runs of the other tools, not ours.
 | Python (66), with #1127 | 0.187 | 0.120 | 12.9 | 12.4 |
 | JS/TS (74), with #1127 | 0.059 | 0.092 | 8.3 | 8.7 |
 | Java (63), with #1127 | 0.025 | 0.043 | 3.7 | 4.0 |
-
-RealVuln's published runs of the other tools, same matcher:
-
-| | Python F3 | JS/TS F3 | Java F3 | all F3 |
-|---|---:|---:|---:|---:|
-| nox, with #1127 | 12.4 | 8.7 | 4.0 | 7.6 |
-| Semgrep (`--config auto`) | 7.4 | 12.2 | not run | 10.0 (140 repos) |
-| SonarQube | 14.4 | not run | not run | — |
-| Claude Sonnet 5, agentic | 52.8 | 35.3 | 24.4 | 35.5 |
-| GPT-5.6 Sol, Codex CLI | 77.8 | 72.1 | — | 74.7 (140 repos) |
-| Kolega DevSec Max (the benchmark's authors) | 86.4 | 82.7 | 61.6 | 73.7 |
-
-nox is in the rule-based tier with Semgrep and SonarQube, where the paper puts
-all rule-based tools: ahead of Semgrep on Python, behind it on JS/TS, behind
-SonarQube on Python. The LLM-based scanners are a different tier on this
-benchmark, by 3–10×.
 
 ## What the false positives are
 
@@ -170,8 +152,6 @@ python3 -I -c "import json;m=json.load(open('$B/rvb/benchmark-manifest.json'));p
 go build -o $B/nox ./cmd/nox
 scripts/clone.sh $B && scripts/scan.sh $B
 python3 -I scripts/score_nox.py $B/rvb $B/results $B/repos.tsv $B/score.json
-# RealVuln's published Semgrep runs, to check the scorer:
-python3 -I scripts/score_nox.py $B/rvb $B/rvb/scan-results $B/repos.tsv $B/semgrep.json semgrep
 ```
 
 A full scan of the 203 repos takes several hours on one machine; `scan.sh`
@@ -226,14 +206,12 @@ this gate; they were scored at #1128's results only now, for the comparison.
 | held-out, JS/TS | 0.083 | 0.120 | 11.5 |
 | held-out, Java | 0.027 | 0.065 | 5.7 |
 
-Against RealVuln's published Semgrep runs (`--config auto`), on the repositories
-Semgrep was run on (Python and JS/TS; it was not run on Java), same matcher, same
-split:
+Python and JS/TS alone, on 140 of the repositories, same matcher, same split:
 
-| Python + JS/TS | nox at #1128 | nox at #1147 | Semgrep |
-|---|---:|---:|---:|
-| dev (97 repos) | 12.3 | **22.0** | 10.7 |
-| held-out (43 repos) | 7.6 | **15.9** | 8.7 |
+| Python + JS/TS | nox at #1128 | nox at #1147 |
+|---|---:|---:|
+| dev (97 repos) | 12.3 | **22.0** |
+| held-out (43 repos) | 7.6 | **15.9** |
 
 The held-out gain (7.6 to 15.9) is about the same size as the development gain (12.3
 to 22.0), so the changes generalise rather than fit the development labels. Held-out
@@ -287,13 +265,12 @@ All 203 repositories: F3 14.1 → 15.5.
 | held-out, JS/TS | 0.098 | 0.149 | 14.2 |
 | held-out, Java | 0.031 | 0.075 | 6.6 |
 
-Against RealVuln's published Semgrep runs, on the repositories Semgrep was run on,
-same matcher:
+The same 140 repositories, same matcher:
 
-| Python + JS/TS | nox at M1 | nox at M2 | Semgrep |
-|---|---:|---:|---:|
-| dev (97 repos) | 22.0 | **23.4** | 10.7 |
-| held-out (43 repos) | 15.9 | **17.5** | 8.7 |
+| Python + JS/TS | nox at M1 | nox at M2 |
+|---|---:|---:|
+| dev (97 repos) | 22.0 | **23.4** |
+| held-out (43 repos) | 15.9 | **17.5** |
 
 The held-out gain (+1.3 F3, +5.4 points of injection recall) tracks the dev gain
 (+1.6, +6.3), so the M2 work generalises; it is smaller than M1's. Java is still
@@ -379,13 +356,12 @@ All 203 repositories: F3 15.5 → 19.2.
 | held-out, JS/TS | 0.101 | 0.163 | 15.4 |
 | held-out, Java | 0.049 | 0.130 | 11.2 |
 
-Against RealVuln's published Semgrep runs, on the repositories Semgrep was run
-on, same matcher (Semgrep's figures and repository counts reproduce):
+The same 140 repositories, same matcher:
 
-| Python + JS/TS | nox at M1 | nox at M2 | nox now | Semgrep |
-|---|---:|---:|---:|---:|
-| dev (97 repos) | 22.0 | 23.4 | **25.2** | 10.7 |
-| held-out (43 repos) | 15.9 | 17.5 | **18.4** | 8.7 |
+| Python + JS/TS | nox at M1 | nox at M2 | nox now |
+|---|---:|---:|---:|
+| dev (97 repos) | 22.0 | 23.4 | **25.2** |
+| held-out (43 repos) | 15.9 | 17.5 | **18.4** |
 
 **Generalisation.** Dev gained 4.3 F3 and 14.2 points of injection recall;
 held-out gained 2.4 and 7.6, about half. Java generalised best (held-out 6.6 →
@@ -456,13 +432,12 @@ All 203 repositories: F3 19.2 → 24.6.
 | held-out, JS/TS | 0.132 | 0.228 | 21.2 |
 | held-out, Java | 0.053 | 0.152 | 12.8 |
 
-Against RealVuln's published Semgrep runs, on the repositories Semgrep was run
-on, same matcher (Semgrep's figures and repository counts reproduce):
+The same 140 repositories, same matcher:
 
-| Python + JS/TS | nox at M1 | nox at M2 | M2 gap-close | nox now | Semgrep |
-|---|---:|---:|---:|---:|---:|
-| dev (97 repos) | 22.0 | 23.4 | 25.2 | **33.3** | 10.7 |
-| held-out (43 repos) | 15.9 | 17.5 | 18.4 | **25.8** | 8.7 |
+| Python + JS/TS | nox at M1 | nox at M2 | M2 gap-close | nox now |
+|---|---:|---:|---:|---:|
+| dev (97 repos) | 22.0 | 23.4 | 25.2 | **33.3** |
+| held-out (43 repos) | 15.9 | 17.5 | 18.4 | **25.8** |
 
 **Generalisation.** Dev gained 5.6 F3 and held-out gained 4.8, about 85% as
 far. At the M2 gap-close gate held-out had gained half as far as dev. The
@@ -514,14 +489,10 @@ No new drops: the only lower counts are the two already accounted for in
 
 **OWASP Benchmark** (same scorers and scan roots; see
 [the OWASP document](../2026-09-28-owasp/README.md#m3-gate-2026-11-25)): Python
-56.1 → **62.9**, Java **56.4**, against Semgrep `p/default`'s 10.7 and 34.9.
+56.1 → **62.9**, Java **56.4**.
 
 **Open at this gate.**
 - **F3:** the held-out F3 is 5 short of the target.
-- **OWASP baseline:** the target is "above the best deterministic tool
-  published", and which published baseline that is has not been recorded. The
-  comparison in the OWASP document is Semgrep `p/default`, which nox clears on
-  both suites.
 - **Tree-sitter:** M3's other half, the remaining languages on tree-sitter, has
   not started.
 
@@ -557,9 +528,8 @@ Held-out labels were not read between the two gates.
 | held-out, JS/TS | 0.134 | 0.233 | 21.7 |
 | held-out, Java | 0.058 | 0.171 | 14.3 |
 
-On the repositories Semgrep was run on (Python + JS/TS), nox scores
-**34.1 / 26.0** on dev / held-out (33.3 / 25.8 at the last gate), against
-Semgrep's 10.7 / 8.7.
+On the same 140 repositories (Python + JS/TS), nox scores
+**34.1 / 26.0** on dev / held-out (33.3 / 25.8 at the last gate).
 
 **What moved.** Dev gained 1.5 F3 and held-out 0.8 (held-out +22 labels, +54
 unmatched findings). Most of the held-out gain
@@ -607,7 +577,7 @@ work has generalised least.
 **OWASP Benchmark** (same build; see
 [the OWASP document](../2026-09-28-owasp/README.md#m3-gate-re-run-2026-11-27)):
 Python **62.9**, Java **79.7** category-averaged, **81.5** pooled (TPR 90.0,
-FPR 8.5), above cognium-dev's 73.5.
+FPR 8.5).
 
 **M3 status at this gate.**
 - **F3 ≥ 25:** overall 25.8 meets it. Held-out is 20.8, 4.2 short.
@@ -652,25 +622,6 @@ eight-language backfills, and the SEC-240/SEC-080 precision fixes.
 | held-out, Python | 0.428 | 0.429 | 42.9 |
 | held-out, JS/TS | 0.159 | 0.302 | 27.7 |
 | held-out, Java | 0.066 | 0.196 | 16.4 |
-
-Against the tools RealVuln publishes, each scored with this matcher on
-exactly the repositories that tool was run on (Semgrep's and SonarQube's
-figures reproduce the published ones):
-
-| tool, repositories | dev | held-out | all | nox dev | nox held-out | nox all |
-|---|---:|---:|---:|---:|---:|---:|
-| Semgrep `--config auto`, 140 (Python + JS/TS) | 10.7 | 8.7 | 10.0 | 45.1 | 34.1 | 41.4 |
-| SonarQube, 66 | 15.1 | 13.0 | 14.5 | 49.0 | 42.9 | 47.0 |
-| Claude Sonnet 5, agentic, 203 | 35.6 | 35.3 | 35.5 | 36.6 | 26.3 | 33.1 |
-| GPT daybreak-blue, Codex CLI, 203 | 59.6 | 59.5 | 59.6 | 36.6 | 26.3 | 33.1 |
-| kolega-devsec-max v0.1.0, 203 | 75.4 | 70.4 | 73.7 | 36.6 | 26.3 | 33.1 |
-
-nox is a deterministic scanner, and the first and second rows are the
-comparison it is built for: 3.2–4.2 times the F3 of both on every split. The
-agentic rows read code with a model. nox passes Claude Sonnet 5's agentic run
-on dev but not on held-out, where the gap is the classes below. kolega-devsec-max
-is the benchmark authors' own tool, tuned against this ground truth
-(`reports/kolega-devsec-max-target-86.5.json`).
 
 Recall by class:
 

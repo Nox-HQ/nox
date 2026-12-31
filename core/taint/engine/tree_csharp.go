@@ -1,7 +1,5 @@
 package engine
 
-import "github.com/nox-hq/nox/core/lexctx"
-
 // The tree-sitter front end for C# (ADR 0006, rule 4), the Java one's
 // technique (tree_java.go): the C# extractor follows method bodies by counting
 // braces, and the tree supplies which physical lines are one statement. The
@@ -25,8 +23,4 @@ var csharpStatementKinds = map[string]bool{
 var csharpBodyKinds = map[string]bool{
 	"block": true, "declaration_list": true, "switch_body": true,
 	"enum_member_declaration_list": true, "accessor_list": true,
-}
-
-func csharpTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	return treeJoinedLines("csharp", csharpStatementKinds, csharpBodyKinds, content, regions)
 }

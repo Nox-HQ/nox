@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox-hq/nox/registry/internal/httpretry"
+	"github.com/nox-hq/nox/core/httpretry"
 )
 
 const (

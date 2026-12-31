@@ -54,6 +54,12 @@ type Statement struct {
 	// value: a name destructured from it (`const { a } = x`). Taint flows as
 	// for any assignment; the bound name is never the whole object.
 	FieldBinding bool
+	// Returned is the code view of what a return statement returns, or "" when the
+	// substrate does not carry it.
+	Returned string
+	// ReturnsArgv says that a Python return gives back a list that is written out there and
+	// starts with a program that is a literal and no shell: ["tool", x].
+	ReturnsArgv bool
 	// Expr is the code view (string literals blanked) of the expression this
 	// statement assigns to Assigns, or "" when the substrate does not carry it.
 	// The StructuralEngine scans it like a sink argument: a sanitizer wrapping
@@ -110,6 +116,20 @@ type SinkArgInfo struct {
 	AfterMinus map[string]bool
 	// ArgCount is the number of positional arguments passed to the call.
 	ArgCount int
+	// Text is the arguments as they are written, with their literals; empty if there are
+	// none, if the extractor doesn't say, or if the call may get more than them.
+	Text string
+	// FixedServer lists the positional arguments that are an address with the server written
+	// in the code, and FixedServerNames those given by name.
+	FixedServer      []int
+	FixedServerNames []string
+	// FixedNames says that the call gets nothing but a hash whose names stand in the code (Ruby).
+	FixedNames bool
+	// FirstLiteral says that the first argument is nothing but a literal.
+	FirstLiteral bool
+	// Earlier are the calls of the same function before this one, in the same statement.
+	// Each is judged by its own arguments.
+	Earlier []SinkArgInfo
 	// ShellTrue records that a shell=True / shell:true keyword was passed —
 	// the trigger that turns subprocess.*/spawn into a real command-injection
 	// sink. For os.system/os.popen (always shell) this is irrelevant.
@@ -187,12 +207,16 @@ type Unit struct {
 	Line     int
 	Language string
 	Stmts    []Statement
+	// IterationScopes records lexical boundaries in a supplemental JavaScript iteration unit.
+	IterationScopes []ScopeEvent
 	// Params are the positional parameter names of this function, in declaration
 	// order, so the interprocedural summary pass can map a caller's argument
 	// position to the parameter the callee reasons over. Empty for the module
 	// unit and for functions with no parameters. The intraprocedural engine
 	// ignores it.
 	Params []string
+	// Connections are the parameters declared as a database connection (C#).
+	Connections map[string]bool
 	// Guards are the branch conditions of this function (`if !strings.HasPrefix(p,
 	// base)`), kept apart from Stmts because a condition is evidence of a CHECK,
 	// not a data flow: nothing is assigned or sunk by it. The StructuralEngine
@@ -210,23 +234,94 @@ type Unit struct {
 	// FixedValues are checks against a list of literals that leave when the value
 	// is anything else (see engine/fixed_list.go).
 	FixedValues []FixedValue
+	// Elsewhere says that the file may read from a request, the network or the command
+	// line (JavaScript).
+	Elsewhere bool
+	// Imported are the names that the imports of the file give, with what they stand for, and
+	// Rebound those of them that mean something else in this function (see
+	// engine/imported_names.go). All functions of a file share Imported.
+	Imported map[string]string
+	Rebound  map[string]bool
+	// OwnNumbers says that the file gives a function that makes a number, such as int,
+	// another meaning, or makes characters of numbers. No number counts as one there.
+	OwnNumbers bool
+	// QuoteImports are the imports proven to bind a shell quoting function or its module.
+	// An empty value marks a possible shadow of a known name.
+	QuoteImports map[string]string
+	// CheckScopes say, for a check in the condition of an if, what it does not
+	// cover (see engine/check_scope.go).
+	CheckScopes []CheckScope
 }
+
+// ScopeEvent takes effect before the statement at Before.
+type ScopeEvent struct {
+	Before int
+	Kind   ScopeEventKind
+	Name   string      // for a declaration
+	Offset CheckOffset // position of the guard for a check
+}
+
+// ScopeEventKind tells the forward pass how the visible bindings change.
+type ScopeEventKind uint8
+
+const (
+	// ScopeEnter begins a lexical block.
+	ScopeEnter ScopeEventKind = iota
+	// ScopeEnterFunction begins an inline callback with captured names.
+	ScopeEnterFunction
+	// ScopeEnterLoop begins a loop that may run zero times.
+	ScopeEnterLoop
+	// ScopeLeave ends the innermost scope.
+	ScopeLeave
+	// ScopeDeclare binds a name in the innermost scope.
+	ScopeDeclare
+	// ScopeCheck applies the recognized check at this byte offset.
+	ScopeCheck
+)
+
+// CheckScope is an if on Line whose condition may hold a check. Useless: its branch
+// stops nothing. Otherwise it stands in the block of another if, whose header is
+// Within, and which goes from line From to line Until.
+type CheckScope struct {
+	Line        int
+	Useless     bool
+	From, Until int
+	Within      string
+}
+
+// CheckOffset identifies a guard by its byte position, including at the start
+// of a file. Its zero value means a producer did not record a position.
+type CheckOffset struct{ encoded int }
+
+// CheckAt records the byte position of a guard.
+func CheckAt(offset int) CheckOffset { return CheckOffset{encoded: offset + 1} }
+
+// Known reports whether the check has a recorded byte position.
+func (o CheckOffset) Known() bool { return o.encoded > 0 }
 
 // FixedValue is one check against a fixed list: after Line, up to and including
 // Until, Var is one of the code's own literals.
 type FixedValue struct {
 	Line, Until int
 	Var         string
+	Offset      CheckOffset
 }
 
 // HostAllowlist is one host-pinning guard: after Line, Var's host is one the
 // code names.
 type HostAllowlist struct {
-	Line int
+	Line   int
+	Offset CheckOffset
 	// Until is the last line of the block the guard stands in, where it stops
 	// counting; 0 when it counts to the end of the function.
 	Until int
 	Var   string
+	// Folder is set for a check that the path Var holds stays in the folder that this
+	// variable holds (see engine/folder_check.go). It clears path traversal instead.
+	Folder string
+	// Parsed is set for a check of a parsed address (see engine/parsed_address.go), which
+	// says as much about the text it was parsed from.
+	Parsed bool
 }
 
 // Guard is one branch condition: the calls it makes and the variables it reads.
@@ -274,6 +369,9 @@ type Flow struct {
 	// still carries the taint of what went in. Conservative within a function;
 	// a summary does not carry it to a caller (see summarize).
 	ThroughCall bool
+	// EnvironmentOnly records that the value reaches a Python program start in env= and
+	// nowhere else (engine/py_environment.go).
+	EnvironmentOnly bool
 	// WholeParsed records that the value written to a mass-assignment sink
 	// is an object parsed, in the function reaching the sink, from text the
 	// client sent: whole whatever its caller passes (a cookie string). A
@@ -291,6 +389,8 @@ type Flow struct {
 	// flow is reported per sink and rule (ADR 0007); each caller that reaches
 	// it is a separate injection point, so its path is kept here, not dropped.
 	OtherPaths [][]CallStep
+	// NonArgvSource is a catalog source other than argv observed reaching this path.
+	NonArgvSource SourceKind
 }
 
 // CallStep is one call on an interprocedural flow's path: the call at Line

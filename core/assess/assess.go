@@ -712,6 +712,7 @@ func hasKind(ds []nox.Degradation, kind string) bool {
 // words. The producer's Impact text follows it; its Detail, which names
 // plugins, files and errors, stays behind --verbose.
 var kindHeadlines = map[string]string{
+	"sql_reading":        "Some Go files were read for SQL queries only line by line (SQLI-001)",
 	"osv_lookup":         "Known-vulnerability lookup for dependencies did not complete",
 	"advisory_detail":    "Some dependency severities could not be fetched; a severity gate may not see them",
 	"lockfile_parse":     "Some dependency lockfiles could not be read",

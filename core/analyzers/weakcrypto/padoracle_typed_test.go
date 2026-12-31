@@ -460,9 +460,9 @@ func TestPaddingOracle_LargeFiles(t *testing.T) {
 				for i := 0; b.Len() < size; i++ {
 					fmt.Fprintf(&b, shape, i)
 				}
-				start := time.Now()
+				elapsed := testtiming.Stopwatch()
 				scanPaddingOracle(path, []byte(b.String()))
-				return time.Since(start)
+				return elapsed()
 			})
 		})
 	}

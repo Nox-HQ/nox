@@ -66,7 +66,7 @@ func TestRubyDefFindsWhatReadingUpToThePlaceFinds(t *testing.T) {
 	}
 }
 
-// Netrun's case: every def looked for an end that is not there, 2.6 s for one
+// A large file's case: every def looked for an end that is not there, 2.6 s for one
 // question about 20,000 of them.
 func TestRubyDefReadsTheFileOnceWithoutAnEnd(t *testing.T) {
 	for _, line := range []string{"def a\n", "def a; end\n", "  def a\n end\n"} {

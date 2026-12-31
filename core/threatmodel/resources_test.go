@@ -285,3 +285,57 @@ func TestModelCarriesThePropertiesOfAHardenedResource(t *testing.T) {
 		t.Error("the written model does not show the properties")
 	}
 }
+
+// #1258: an example is no part of the system. Its workload is no element, its
+// findings open no cell, and the model says what it left out.
+func TestExamplesAreNotPartOfTheSystem(t *testing.T) {
+	finding := func(file string) findings.Finding {
+		return findings.Finding{RuleID: "IAC-007", Severity: findings.SeverityHigh, Confidence: findings.ConfidenceHigh, Message: "Container runs in privileged mode",
+			Location: findings.Location{FilePath: file, StartLine: 5}, Metadata: map[string]string{"cwe": "CWE-250"}}
+	}
+	inv := hardenedInventory()
+	left := []string{"examples/hetero/kubernetes.yaml", "demo/rollops.yaml", "deploy/app.example.yaml", "docs/k8s.yaml", "examples/no-inventory.yaml"}
+	for _, file := range left[:4] {
+		inv.Resources = append(inv.Resources, infra.Resource{Kind: "Deployment", Name: "shown", File: file, Class: infra.ClassWorkload, Line: 1, EndLine: 30})
+	}
+	inv.Normalize()
+	const deployed = "deploy/k8s/deployment.yaml"
+	ff := []findings.Finding{finding(deployed)}
+	for _, file := range left {
+		ff = append(ff, finding(file))
+	}
+	m := Build(inputWith(inv, ff...))
+	found := false
+	for _, e := range m.Elements {
+		for _, file := range left {
+			if strings.Contains(e.ID, file) || strings.HasPrefix(e.Location, file) {
+				t.Errorf("%s is an element: %s", file, e.ID)
+			}
+		}
+		found = found || strings.HasPrefix(e.Location, deployed)
+	}
+	if !found {
+		t.Error("the deployed workload is no element")
+	}
+	alone := Build(inputWith(hardenedInventory(), finding(deployed)))
+	if m.Summary.OpenIssues == 0 || m.Summary.OpenIssues != alone.Summary.OpenIssues || m.Summary.UnattributedFindings != alone.Summary.UnattributedFindings {
+		t.Errorf("with the examples %+v, without %+v", m.Summary, alone.Summary)
+	}
+	limits := strings.Join(m.Limits, "\n")
+	for _, file := range left {
+		if !strings.Contains(limits, file) {
+			t.Errorf("the model doesn't say that it leaves out %s", file)
+		}
+	}
+}
+
+func TestNotDeployed(t *testing.T) {
+	for file, want := range map[string]bool{
+		"examples/a.yaml": true, "x/Demo/a.yaml": true, "a.example.yaml": true, "charts/test/values.yaml": true, `docs\k8s.yaml`: true,
+		"deploy/a.yaml": false, "build/Dockerfile": false, "dist/Dockerfile": false, "example.yaml": false, "demo.yaml": false, "Dockerfile": false, "testing/a.yaml": false,
+	} {
+		if got := infra.NotDeployed(file); got != want {
+			t.Errorf("%s: %v, want %v", file, got, want)
+		}
+	}
+}

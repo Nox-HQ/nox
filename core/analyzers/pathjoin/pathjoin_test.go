@@ -45,6 +45,24 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"next.js server lib", "src/lib/certificates.ts", "const themePath = path.join(THEMES, `${theme}.css`);\nreturn readFileSync(themePath, 'utf8');\n"},
 		{"api route component dir", "app/api/files/route.tsx", "const p = path.join(DIR, name);\nreturn readFileSync(p);\n"},
 	}
+	pos = append(pos, []struct{ name, path, src string }{
+		{"value behind the program's directory", "src/a.ts", "const dist = path.resolve(__dirname, '../dist');\nreturn fs.readFileSync(path.join(dist, name));\n"},
+		{"directory with a value in it", "src/a.ts", "const dist = path.resolve(__dirname, '../dist', name);\nreturn fs.readFileSync(path.join(dist, 'index.html'));\n"},
+		{"directory from a template", "src/a.ts", "const dist = path.resolve(__dirname, `../${name}`);\nreturn fs.readFileSync(path.join(dist, 'index.html'));\n"},
+		{"python directory from a format", "app/v.py", "dist = os.path.join(os.path.dirname(__file__), f\"../{name}\")\nopen(os.path.join(dist, \"index.html\"))\n"},
+		{"python value behind it", "app/v.py", "dist = os.path.join(os.path.dirname(__file__), \"../dist\")\nopen(os.path.join(dist, name))\n"},
+		{"two dots in the path", "src/a.ts", "const p = path.join(DIR, '..', name);\nreturn fs.readFileSync(p);\n"},
+		{"two dots in a part", "src/a.ts", "const p = path.join(DIR, '../data', name);\nreturn fs.readFileSync(p);\n"},
+		{"two dots in a template", "src/a.ts", "return fs.readFileSync(`${DIR}/../${name}`);\n"},
+		{"two dots in another path", "src/a.ts", "const o = path.join(DIR, '..', 'x');\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"import from above", "src/a.ts", "const x = require('../x');\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"spread", "src/a.ts", "const o = {...defaults};\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"python two dots", "app/v.py", "p = os.path.join(BASE, '..', name)\nopen(p)\n"},
+		{"go two dots", "internal/a.go", "p := filepath.Join(baseDir, \"..\", name)\nos.ReadFile(p)\n"},
+		{"go any number", "internal/a.go", "func f(names ...string) {\n\tos.ReadFile(filepath.Join(baseDir, name))\n}\n"},
+		{"java two dots", "D.java", "Path p = Path.of(BASE, \"..\", name);\nreturn Files.readString(p);\n"},
+		{"ruby range", "app/a.rb", "x = (1..n).to_a\nFile.read(File.join(BASE, name))\n"},
+	}...)
 	for _, c := range pos {
 		if got := count(c.path, c.src); got != 1 {
 			t.Errorf("%s: %d findings, want 1", c.name, got)
@@ -88,6 +106,28 @@ func TestReadOfJoinedPath(t *testing.T) {
 		{"component", "src/components/Viewer.tsx", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
 		{"static bundle", "public/js/app.js", "const p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
 	}
+	neg = append(neg, []struct{ name, path, src string }{
+		{"file beside the program", "src/a.ts", "const dist = path.resolve(__dirname, '../client/dist');\nreturn fs.readFileSync(path.join(dist, 'index.html'));\n"},
+		{"python file beside the program", "app/v.py", "dist = os.path.join(os.path.dirname(__file__), \"../../dist\")\nopen(os.path.join(dist, \"index.html\"))\n"},
+		{"python absolute", "app/v.py", "dist = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"dist\")\nopen(os.path.join(dist, \"index.html\"))\n"},
+		{"js includes", "src/a.ts", "if (name.includes('..')) throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"js indexOf", "src/a.ts", "if (name.indexOf('../') >= 0) throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"js replaced", "src/a.ts", "const p = path.join(DIR, name.replace('../', ''));\nreturn fs.readFileSync(p);\n"},
+		{"js equals", "src/a.ts", "if (name === '..') throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"js equals, turned", "src/a.ts", "if ('..' == name) throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"js parts", "src/a.ts", "if (parts.some((s) => ['.', '..'].includes(s) || s in ['.', '..'])) throw e;\nconst p = path.join(DIR, name);\nreturn fs.readFileSync(p);\n"},
+		{"python in", "app/v.py", "if '..' in name:\n    raise ValueError()\nopen(os.path.join(BASE, name))\n"},
+		{"python in a list", "app/v.py", "if name in ('.', '..'):\n    raise ValueError()\nopen(os.path.join(BASE, name))\n"},
+		{"go contains", "internal/a.go", "if strings.Contains(name, \"..\") {\n\treturn\n}\nos.ReadFile(filepath.Join(baseDir, name))\n"},
+		{"go prefix", "internal/a.go", "if strings.HasPrefix(name, \"..\") {\n\treturn\n}\nos.ReadFile(filepath.Join(baseDir, name))\n"},
+		{"csharp contains", "A.cs", "if (name.Contains(\"..\")) return null;\nreturn File.ReadAllText(Path.Combine(Root, name));\n"},
+		{"php strpos", "a.php", "<?php\nif (strpos($name, '..') !== false) die();\nreturn file_get_contents(BASE . '/' . $name);\n"},
+		{"php replaced", "a.php", "<?php\n$name = str_replace('../', '', $name);\nreturn file_get_contents(BASE . '/' . $name);\n"},
+		{"ruby include", "app/a.rb", "raise if name.include?('..')\nFile.read(File.join(BASE, name))\n"},
+		{"ruby gsub", "app/a.rb", "name = name.gsub('..', '')\nFile.read(File.join(BASE, name))\n"},
+		{"java contains", "D.java", "if (name.contains(\"..\")) throw e;\nreturn Files.readString(Path.of(BASE, name));\n"},
+		{"only fixed parts above", "src/a.ts", "const p = path.join(__dirname, '..', 'views', 'a.html');\nreturn fs.readFileSync(p);\n"},
+	}...)
 	for _, c := range neg {
 		if got := count(c.path, c.src); got != 0 {
 			t.Errorf("%s: %d findings, want 0", c.name, got)

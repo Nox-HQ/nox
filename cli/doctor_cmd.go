@@ -20,7 +20,11 @@ func runDoctor(args []string) int {
 	fmt.Printf("nox doctor\n")
 	fmt.Printf("  version:        %s\n", version)
 	fmt.Printf("  commit:         %s\n", commit)
-	fmt.Printf("  built:          %s\n", date)
+	if date == "unknown" && committed != "" {
+		fmt.Printf("  committed:      %s\n", committed)
+	} else {
+		fmt.Printf("  built:          %s\n", date)
+	}
 	fmt.Printf("  go runtime:     %s on %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 
 	fmt.Println()

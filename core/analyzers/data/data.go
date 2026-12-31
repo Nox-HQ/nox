@@ -283,7 +283,7 @@ var urlUserinfoPrefix = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/@"'<
 // inURLUserinfo reports whether a DATA-001 match starting at col (1-based) is
 // the password@host part of a connection URL. The rule's pattern is a
 // separator followed by local@domain, and in postgresql://user:password@host
-// the colon after the user is that separator: on the head-to-head it reported
+// the colon after the user is that separator: on the benchmark it reported
 // database URLs from llama_index's docs as e-mail addresses.
 func inURLUserinfo(line string, col int) bool {
 	if col < 1 || col > len(line) {
