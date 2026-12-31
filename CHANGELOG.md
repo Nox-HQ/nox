@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.77.0] - 2026-12-31
+
+**In short**
+
+- **There are fewer reports overall.** In 47 public projects, 1,754 reports are gone and 629 are new. Most of those gone were modules of Node itself (`node:test` and others) that nox took for unknown packages. There are also fewer false alarms about SQL text that comes from the code, hosts that are checked, and values that Dapper and Rails bind.
+- **You may see new findings all the same.** nox now knows Node modules with the prefix `node:`, looks at every value in an argument, and follows more forms in JavaScript, Python and Ruby. A project that uses `node:` a lot can get many at once: 531 of the 629 came up in a single one. A gate on new findings can turn red on the first scan after the update.
+- **`.noxignore` works on committed files again.** Scans get quieter where it had no effect since 1.5.0. Please check that it leaves out only what you want: each report now says how many files were left out, and by which setting.
+- **New setting, off by default:** `scan.command_line_files: downgrade` rates TAINT-004 low when the program's own command line names the file.
+- **`nox ci-gate` names the findings that failed it.**
+
 ### Added
 - **A failing `nox ci-gate` names the findings that failed it** ([#1460](https://github.com/Nox-HQ/nox/issues/1460)), up to ten with rule, severity, file and line, and says how many more there are.
 - Projects can opt into low severity for TAINT-004 findings on paths supplied by the program’s command line with `scan.command_line_files: downgrade` ([#1565](https://github.com/Nox-HQ/nox/issues/1565)).
@@ -22,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **JavaScript taint rules follow values in `for … of`, `for await … of`, and inline `forEach` and `map` callbacks, and keys in `for … in`** ([#1614](https://github.com/Nox-HQ/nox/issues/1614), [#1624](https://github.com/Nox-HQ/nox/issues/1624)), **so new findings can show up**. Nested bodies see outer values and their checks. Calls count in conditions and loop headers, with callbacks and in promise chains. A collection can keep its value through `??=`, `||=`, `&&=` or `+=`. Keys from `entries()` and `keys()` stay numeric when the receiver is known to be an array.
 - **SQLI-001 no longer reports a choice between fixed texts in JavaScript and TypeScript** ([#1633](https://github.com/Nox-HQ/nox/issues/1633)): `` `CREATE ${unique ? 'UNIQUE ' : ''}INDEX …` ``, the same kept in a `const`, and a small function in the file that returns nothing but such texts. If another part of the text is a value, or the text doesn't go to the query as it is, it is reported as before.
 - **A very long chain of method calls no longer holds up a scan** ([#1525](https://github.com/Nox-HQ/nox/issues/1525)). 500 calls in 2.5 KB took most of a minute, 4,000 now take half a second. No name of the chain is left out.
-
 - **AUTHZ-003 no longer reports a Go webhook that verifies its sender** ([#1506](https://github.com/Nox-HQ/nox/issues/1506)). The handler has to check the signature on every way before it changes anything, with `webhook.ConstructEvent` of Stripe, `ValidatePayload` of go-github, `hmac.Equal`, `subtle.ConstantTimeCompare` or a function of the same package that does one, and a wrong signature has to end the request. An ignored result, a failure that is only logged and a check that can be skipped stay reported, and so do webhooks in other languages for now.
 - **ARCHIVE-001 sees a path check in another package of the module** ([#1505](https://github.com/Nox-HQ/nox/issues/1505)). The package is found through `go.mod`, its code has to check the path it is given, and the extraction has to obey the answer.
 - **`nox model` names no package when the package of an MCP server is hidden** ([#1483](https://github.com/Nox-HQ/nox/issues/1483)). It took the next argument for it, such as a path.
