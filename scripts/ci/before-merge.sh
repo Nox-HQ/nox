@@ -262,6 +262,8 @@ awk -F'\t' -v c="$sha" -v b="$base_sha" '
 echo "  this call took $(($(date +%s) - began))s"
 
 echo
+# may-merge.sh asks for this line: a run that stopped halfway has none.
+record complete pass "$(now)" "$(($(date +%s) - began))"
 echo "before-merge: every check passed for $sha. Results: $results"
 relevant=0
 why="$(scripts/ci/windows-relevant.sh "$base_sha" "$sha")" || relevant=$?

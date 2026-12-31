@@ -52,6 +52,17 @@ stops what runs beside it. It records one line per check outside the tree and,
 called again, goes on where it stopped. It ends by saying whether the Windows
 test on GitHub has to pass before the merge.
 
+Then ask whether the merge is allowed:
+
+```bash
+scripts/ci/may-merge.sh PR "$(git rev-parse HEAD)"
+```
+
+It says no unless the strict run finished for this commit on `main` as it is now,
+the last finished run on `main` is green, and Windows passed where it matters.
+Whatever it cannot look up is a no. `--fixes-main` is for the change that repairs
+a red `main`. A pull request from a fork is always a no: GitHub tests those.
+
 Uploads (SARIF, artifacts), the fuzz targets on main and the scheduled jobs
 happen on GitHub only.
 
