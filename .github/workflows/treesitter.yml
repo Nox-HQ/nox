@@ -10,6 +10,9 @@ on:
     paths:
       - 'scripts/treesitter/**'
       - 'core/treesitter/wasm/**'
+      - 'scripts/ci/treesitter.sh'
+      - 'scripts/ci/lib.sh'
+      - 'scripts/ci/versions.env'
       - '.github/workflows/treesitter.yml'
   push:
     branches:
@@ -17,6 +20,9 @@ on:
     paths:
       - 'scripts/treesitter/**'
       - 'core/treesitter/wasm/**'
+      - 'scripts/ci/treesitter.sh'
+      - 'scripts/ci/lib.sh'
+      - 'scripts/ci/versions.env'
   workflow_dispatch: {} # re-proves the committed modules on demand; it publishes nothing
 
 permissions:
@@ -34,4 +40,4 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rebuild every module from pins.json and compare
-        run: scripts/treesitter/build.sh --check
+        run: scripts/ci/treesitter.sh

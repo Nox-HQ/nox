@@ -29,6 +29,9 @@ on:
       - 'scripts/macos-signed-smoke.sh'
       - 'scripts/throwaway-signing-cert.sh'
       - '.github/workflows/macos-hardened-runtime.yml'
+      - 'scripts/ci/macos-hardened-runtime.sh'
+      - 'scripts/ci/lib.sh'
+      - 'scripts/ci/versions.env'
   push:
     branches: [main]
     paths:
@@ -40,6 +43,9 @@ on:
       - 'scripts/macos-signed-smoke.sh'
       - 'scripts/throwaway-signing-cert.sh'
       - '.github/workflows/macos-hardened-runtime.yml'
+      - 'scripts/ci/macos-hardened-runtime.sh'
+      - 'scripts/ci/lib.sh'
+      - 'scripts/ci/versions.env'
   workflow_dispatch: # also run by hand before a release; contents: read, no secrets, it publishes nothing
 
 permissions:
@@ -64,38 +70,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Derive a darwin/arm64 sign-only config from .goreleaser.yaml
-        run: |
-          command -v yq >/dev/null || brew install yq
-          # The sign block, entitlements included, is taken from the release
-          # config unchanged; notarization is dropped (it needs Apple's
-          # service and the real key), and so is everything that publishes.
-          yq '{
-            "version": .version,
-            "project_name": "nox",
-            "builds": [.builds[] | select(.id == "nox") | .goos = ["darwin"] | .goarch = ["arm64"]],
-            "notarize": {"macos": [.notarize.macos[] | .enabled = true | del(.notarize)]},
-            "archives": [{"formats": ["binary"]}],
-            "checksum": {"disable": true},
-            "release": {"disable": true},
-            "changelog": {"disable": true}
-          }' .goreleaser.yaml > "$RUNNER_TEMP/sign-only.yaml"
-          cat "$RUNNER_TEMP/sign-only.yaml"
-
-      - name: Make a throwaway signing identity
-        run: scripts/throwaway-signing-cert.sh "$RUNNER_TEMP/throwaway.p12" throwaway
-
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: 'v2.19.0'
-          args: release --snapshot --clean --skip=before,sbom --config ${{ runner.temp }}/sign-only.yaml
-        env:
-          MACOS_SIGN_P12: ${{ runner.temp }}/throwaway.p12
-          MACOS_SIGN_PASSWORD: throwaway
+          install-only: true
 
-      - name: Run the signed binary on a one-file Python repository
-        run: |
-          set -euo pipefail
-          bins=(dist/*darwin_arm64*/nox)
-          [ -f "${bins[0]}" ] || { echo "::error::no darwin/arm64 binary in dist/"; ls -R dist; exit 1; }
-          scripts/macos-signed-smoke.sh "${bins[0]}"
+      - name: Sign with a throwaway identity and run the binary
+        run: scripts/ci/macos-hardened-runtime.sh

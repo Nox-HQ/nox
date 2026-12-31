@@ -27,6 +27,9 @@ on:
       # edits it still has to prove the entries match reality.
       - 'scripts/rule-deltas.json'
       - '.github/workflows/rule-diff.yml'
+      - 'scripts/ci/rule-diff.sh'
+      - 'scripts/ci/lib.sh'
+      - 'scripts/ci/versions.env'
 
 permissions:
   contents: read
@@ -47,76 +50,19 @@ jobs:
           cache: true
 
       - name: Build candidate
-        run: go build -o /tmp/nox-candidate ./cmd/nox
+        run: scripts/ci/rule-diff.sh build
 
       - name: Fetch last released nox as the baseline
         env:
           GH_TOKEN: ${{ github.token }}
-        # Authenticated and retried. Both requests used to be anonymous curl, so
-        # they shared the 60-per-hour budget of every job on the runner's IP and
-        # failed on a 403 throttle (seen on #687) -- turning the gate red for a
-        # reason that says nothing about rules. The same fix nox's own action
-        # needed for the same throttle.
-        run: |
-          set -euo pipefail
-          retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "attempt $i failed; retrying" >&2; sleep $((i * 10)); done; return 1; }
-          tag="$(retry gh release view --repo nox-hq/nox --json tagName -q .tagName)"
-          ver="${tag#v}"
-          echo "baseline: $tag"
-          tmp="$(mktemp -d)"
-          retry gh release download "$tag" --repo nox-hq/nox \
-            --pattern "nox_${ver}_linux_amd64.tar.gz" --output "$tmp/nox.tar.gz" --clobber
-          tar xzf "$tmp/nox.tar.gz" -C "$tmp"
-          mv "$tmp/nox" /tmp/nox-baseline
-          /tmp/nox-baseline version
-          # The ledger declares which release its entries are written against.
-          # Handing the tag over lets the harness reject a ledger left behind by
-          # a release, instead of matching entries against a comparison nobody
-          # is making.
-          echo "RULE_DIFF_BASELINE_TAG=$tag" >> "$GITHUB_ENV"
+        run: scripts/ci/rule-diff.sh baseline
 
       - name: Diff rule behaviour
         id: diff
-        run: |
-          set +e
-          # $? after a pipe is tee's status, not the script's -- reading it
-          # would report success no matter what the harness found.
-          ./scripts/rule-diff.sh /tmp/nox-baseline /tmp/nox-candidate | tee /tmp/diff.txt
-          code="${PIPESTATUS[0]}"
-          set -e
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+        run: scripts/ci/rule-diff.sh diff
 
       - name: Report
-        # Exit 2 means a scan did not RUN -- unambiguous, so it fails the job.
-        #
-        # Exit 1 means rule behaviour changed AND every negative delta is
-        # accounted for in scripts/rule-deltas.json. That is deliberately NOT a
-        # failure: most rule PRs change behaviour on purpose, and a check that
-        # goes red every time it works correctly is one people learn to ignore.
-        # The delta lands in the job summary for the reviewer.
-        #
-        # Exit 3 is new, and it IS a failure: a rule removed findings from a
-        # real repository with nothing saying why, or the ledger describes a
-        # drop that no longer happens. Reporting alone could not tell a fix
-        # from a hidden vulnerability -- both print as a smaller number -- so
-        # the direction that can hide a vulnerability now has to be argued in
-        # writing before it merges. Milestone 0.4.
+        # Exit codes of the harness: 0 and 1 pass, 3 and anything else fail.
+        # scripts/ci/rule-diff.sh says why.
         if: always()
-        run: |
-          code="${{ steps.diff.outputs.code }}"
-          {
-            echo "## Rule behaviour vs last release"
-            echo
-            echo '```'
-            cat /tmp/diff.txt 2>/dev/null || echo "(no output)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          case "$code" in
-            0) echo "No rule-level change on the corpus." ;;
-            1) echo "::notice title=Rule behaviour changed::Every negative delta is accounted for in scripts/rule-deltas.json. Review the summary and confirm each reason is the real one." ;;
-            3) echo "::error title=Unexplained narrowing::A rule removed findings from a real repository with no entry in scripts/rule-deltas.json, or an entry no longer describes a real drop. See the job summary."
-               exit 1 ;;
-            *) echo "::error title=Rule diff could not run::The harness failed (exit $code) -- a scan produced no findings.json, or the corpus is unusable. This check verified nothing."
-               exit 1 ;;
-          esac
+        run: scripts/ci/rule-diff.sh report "${{ steps.diff.outputs.code }}"
