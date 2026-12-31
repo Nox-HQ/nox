@@ -238,7 +238,8 @@ check precision with_build scripts/ci/precision-gates.sh
 check pr-gate with_build scripts/ci/pr-gate.sh "$base_sha"
 check vscode scripts/ci/vscode.sh
 check bench env NOX_BENCH_OUT="$(mktemp)" scripts/ci/build-and-scan.sh bench
-check self-scan with_build scripts/ci/build-and-scan.sh self-scan
+# Its reports go outside the tree, which has to stay as committed.
+check self-scan with_build env NOX_RESULTS_DIR="$(mktemp -d)" scripts/ci/build-and-scan.sh self-scan
 check docker scripts/ci/build-and-scan.sh docker
 check lint scripts/ci/lint.sh
 filtered check macos-hardened macos-hardened-runtime.yml scripts/ci/macos-hardened-runtime.sh

@@ -25,6 +25,10 @@ call="$(basename "$0") $*"
 call="${call% }"
 echo "$call" >>"$CALLS"
 listed() { [ -f "$1" ] && grep -qxF "$call" "$1"; }
+# The self-scan writes reports, into the tree unless told otherwise.
+if [ "$call" = "build-and-scan.sh self-scan" ]; then
+  mkdir -p "${NOX_RESULTS_DIR:-nox-results}" && : >"${NOX_RESULTS_DIR:-nox-results}/report"
+fi
 case "$call" in test-*) echo "$(basename "$0") ${NOX_TEST_P-unset} ${GOMAXPROCS-unset}" >>"$OUT/settings" ;; esac
 # A check listed in "together" passes only while all the others listed run too.
 if listed "$OUT/together"; then
