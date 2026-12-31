@@ -288,6 +288,8 @@ type StructuralEngine struct {
 	imported     map[string]string
 	rebound      map[string]bool
 	quoteImports map[string]string
+	// ownNumbers: see taint.Unit.OwnNumbers.
+	ownNumbers bool
 
 	// TrackCommandLinePaths collects other catalog sources that reach a path.
 	TrackCommandLinePaths bool
@@ -716,6 +718,11 @@ func (e *StructuralEngine) forwardPass(
 							string(sink.VulnClass)))
 					continue
 				}
+				if e.harmlessInCall(lang, info, sourceVar, sink.VulnClass, summaries) {
+					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
+						"the value goes into the call only as a number, or as a list whose items are all quoted"))
+					continue
+				}
 				if helperClears(info, v, sink.VulnClass, summaries) {
 					suppressed = append(suppressed, suppression(lang, unit, st, &sink, rawCall, sourceVar,
 						"a local function the value is passed through at the call cleared it for "+
@@ -881,6 +888,9 @@ func (e *StructuralEngine) forwardPass(
 					}
 				}
 			}
+			if e.numberForLog(lang, st, tainted, summaries) {
+				cleared[taint.VulnLogInjection] = true
+			}
 			checkedAt := map[taint.VulnClass][]lineSpan{}
 			checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, e.partialClasses(lang, st.Calls))
 			ti := taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)}
@@ -988,6 +998,11 @@ func (e *StructuralEngine) forwardPass(
 				cleared[class] = true
 				delete(checkedAt, class) // cleaned, not only checked
 			}
+		}
+		if e.numberForLog(lang, st, tainted, summaries) {
+			cleared[taint.VulnLogInjection] = true
+			delete(checkedAt, taint.VulnLogInjection)
+			carried.logText = nil
 		}
 		checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, canonical)
 		carried.cleared, carried.checkedAt = cleared, checkedAt
