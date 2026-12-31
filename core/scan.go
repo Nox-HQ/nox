@@ -1049,7 +1049,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			return nil
 		}},
 		{"archiveextract", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			fs, err := archiveAnalyzer.ScanArtifacts(c, artifacts)
+			fs, err := archiveAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
 				return err
 			}

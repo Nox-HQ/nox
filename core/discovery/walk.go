@@ -32,6 +32,10 @@ type directory struct {
 	// A .noxignore exception can open a directory Git would have pruned.
 	// Keep that exclusion in force on any other paths below it.
 	blockedByGit exclusion
+	// lifted: a .noxignore exception names this folder or one above it, which
+	// "!*/" does not. What
+	// git ignores in it is what a rule matches by itself, not through the folder.
+	lifted bool
 }
 
 // Walk returns the regular files included by the walk, sorted by path.
@@ -153,7 +157,10 @@ func (w *Walker) absoluteRoot() (string, error) {
 }
 
 func (w *Walker) enter(abs, rel string, parent *directory, blockedByGit exclusion) *directory {
-	dir := &directory{parent: parent, rel: rel, blockedByGit: blockedByGit}
+	dir := &directory{parent: parent, rel: rel, blockedByGit: blockedByGit, lifted: parent.lifted}
+	if i := lastNoxMatch(w.noxIgnores, strings.Split(rel, "/"), true); w.RespectGitignore && i >= 0 && w.noxIgnores[i].bringsBack() {
+		dir.lifted = true
+	}
 	if w.RespectGitignore && abs != "" {
 		patterns, _ := LoadNestedGitignore(abs)
 		dir.ignore = ignoreFile{rel + "/.gitignore", patterns}
@@ -276,10 +283,25 @@ func (w *Walker) skipIgnored(abs, rel string, isDir bool, parent *directory) (sk
 			git = none
 		}
 	}
-	if git.source != "" && isDir && abs != "" && IsLinkedWorktree(abs) {
-		return true, git, none // a second copy of the tree, whatever could be brought back in it
+	if (git.source != "" || parent.lifted) && isDir && abs != "" && IsLinkedWorktree(abs) {
+		// A second copy of the tree, whatever could be brought back in it, or
+		// above it.
+		own := *parent
+		own.lifted = false
+		if git.source == "" {
+			git = w.gitExclusion(rel, isDir, &own)
+		}
+		if git.source != "" {
+			return true, git, none
+		}
 	}
-	if git.source == "" || noxIndex >= 0 && !noxExcluded || canReopen {
+	if noxIndex >= 0 && !noxExcluded {
+		if w.noxIgnores[noxIndex].bringsBack() {
+			git = none // brought back; what is below still meets its own rules
+		}
+		return false, none, git
+	}
+	if git.source == "" || canReopen {
 		return false, none, git
 	}
 	return true, git, none
@@ -311,7 +333,7 @@ func (w *Walker) gitExclusion(rel string, isDir bool, parent *directory) exclusi
 	if w.IgnorePatterns != nil {
 		files = []ignoreFile{{".gitignore", w.IgnorePatterns}}
 	}
-	if source := ignoreMatch(rel, isDir, files); source != "" {
+	if source := gitMatch(rel, isDir, files, parent.lifted, false); source != "" {
 		return exclusion{source: source, git: true}
 	}
 	for dir := parent; dir.parent != nil; dir = dir.parent {
@@ -319,11 +341,34 @@ func (w *Walker) gitExclusion(rel string, isDir bool, parent *directory) exclusi
 			continue
 		}
 		scoped := strings.TrimPrefix(rel, dir.rel+"/")
-		if source := ignoreMatch(scoped, isDir, []ignoreFile{dir.ignore}); source != "" {
+		if source := gitMatch(scoped, isDir, []ignoreFile{dir.ignore}, parent.lifted, true); source != "" {
 			return exclusion{source: source, git: true}
 		}
 	}
 	return exclusion{}
+}
+
+// gitMatch is ignoreMatch, or in a folder that was brought back the last rule
+// that matches the path by itself and picks something. A .gitignore below the
+// folder may still ignore everything.
+func gitMatch(rel string, isDir bool, files []ignoreFile, lifted, below bool) string {
+	if !lifted {
+		return ignoreMatch(rel, isDir, files)
+	}
+	source := ""
+	for _, file := range files {
+		for _, text := range file.patterns {
+			pattern := parseNoxPattern(text)
+			if !below && pattern.everything() || !pattern.matches(strings.Split(rel, "/"), isDir) {
+				continue
+			}
+			source = file.source
+			if pattern.negated {
+				source = ""
+			}
+		}
+	}
+	return source
 }
 
 func ignoreMatch(rel string, isDir bool, files []ignoreFile) string {

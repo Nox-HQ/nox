@@ -82,10 +82,17 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 
 // ScanArtifacts reports archive extraction across discovered sources.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
+	return a.ScanArtifactsInContext(ctx, artifacts, artifacts)
+}
+
+// ScanArtifactsInContext reports on artifacts and looks for path checks in the
+// packages of the whole tree, which a scan of changed files (--changed-since)
+// does not report on.
+func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, all []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
-	tree := newGoTree(artifacts, os.ReadFile)
+	tree := newGoTree(all, os.ReadFile)
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err

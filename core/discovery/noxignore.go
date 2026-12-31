@@ -70,22 +70,41 @@ func (p noxPattern) matches(parts []string, isDir bool) bool {
 }
 
 func lastNoxMatch(patterns []noxPattern, parts []string, isDir bool) int {
-	inherited, matched := -1, -1
+	inherited, matched, lifted := -1, -1, -1
 	for i := range parts {
 		matched = inherited
 		for j := len(patterns) - 1; j > inherited; j-- {
+			if j < lifted && patterns[j].everything() {
+				continue
+			}
 			if patterns[j].matches(parts[:i+1], isDir || i < len(parts)-1) {
 				matched = j
 				break
 			}
 		}
 		// A negation can reopen this directory. Its children still have
-		// to pass their own rules and any exclusion inherited from above.
-		if matched >= 0 && !patterns[matched].negated {
+		// to pass their own rules and any exclusion inherited from above,
+		// unless it names the directory: then that is brought back.
+		switch {
+		case matched < 0:
+		case !patterns[matched].negated:
 			inherited = matched
+		case patterns[matched].bringsBack():
+			inherited, lifted = -1, matched
 		}
 	}
 	return matched
+}
+
+// everything reports a pattern like "*", "web/**" or "*/", which picks nothing.
+func (p noxPattern) everything() bool {
+	return strings.Trim(p.parts[len(p.parts)-1], "*") == ""
+}
+
+// bringsBack reports an exception for a folder with all that is in it: "!dist"
+// and "!gen-*/", but not "!*/", nor "!*.js" where a folder is called chart.js.
+func (p noxPattern) bringsBack() bool {
+	return p.negated && !p.everything() && (p.dirOnly || !strings.ContainsAny(p.parts[len(p.parts)-1], "*?["))
 }
 
 func (p noxPattern) canReopen(parts []string) bool {

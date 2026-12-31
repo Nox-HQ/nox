@@ -206,6 +206,17 @@ func TestExceptionDoesNotOpenEverything(t *testing.T) {
 		t.Errorf("walked %v, want %v", got, want)
 	}
 
+	write(".noxignore", "!.claude/\n")
+	if got, want := paths(), []string{".claude/tool.py", "data/keep.py", "main.py"}; !slices.Equal(got, want) {
+		t.Errorf("walked %v, want %v", got, want)
+	}
+
+	write(".gitignore", "")
+	if got, want := paths(), []string{".claude/tool.py", ".claude/worktrees/a/main.py", "data/keep.py", "main.py"}; !slices.Equal(got, want) {
+		t.Errorf("a worktree that git does not ignore: walked %v, want %v", got, want)
+	}
+	write(".gitignore", ".claude/\n")
+
 	write(".noxignore", "data/\n!*.py\n")
 	db := filepath.Join(root, "data", "db")
 	if err := os.Chmod(db, 0o000); err != nil {
@@ -217,5 +228,64 @@ func TestExceptionDoesNotOpenEverything(t *testing.T) {
 	}
 	if got, want := paths(), []string{".claude/tool.py", "data/keep.py", "main.py"}; !slices.Equal(got, want) {
 		t.Errorf("walked %v, want %v", got, want)
+	}
+}
+
+// Naming a folder in an exception brings back its files, but not what another
+// rule ignores in it.
+func TestExceptionBringsBackAFolder(t *testing.T) {
+	for name, tt := range map[string]struct {
+		git, nox string
+		files    []string
+		want     []string
+	}{
+		"ignored by git":             {"dist/\n*.log\n", "!dist/\n", []string{"dist/app.js", "dist/lib/a.js", "dist/run.log"}, []string{"dist/app.js", "dist/lib/a.js"}},
+		"without a slash":            {"dist\n", "!dist\n", []string{"dist/app.js", "dist/lib/a.js"}, []string{"dist/app.js", "dist/lib/a.js"}},
+		"by a pattern":               {"gen-*/\n", "!gen-api/\n", []string{"gen-api/a.py", "gen-web/b.py"}, []string{"gen-api/a.py"}},
+		"a folder in a folder":       {"", "web/\n!web/lib/\n", []string{"web/a.py", "web/lib/b.py", "web/lib/x/c.py"}, []string{"web/lib/b.py", "web/lib/x/c.py"}},
+		"out of everything":          {"", "*\n!web/lib/\n", []string{"a.py", "web/a.py", "web/lib/b.py"}, []string{"web/lib/b.py"}},
+		"git ignores everything":     {"*\n", "!dist/\n", []string{"a.py", "dist/b.py"}, []string{"dist/b.py"}},
+		"a later rule counts":        {"", "web/\n!web/lib/\nweb/lib/x/\n", []string{"web/lib/b.py", "web/lib/x/c.py"}, []string{"web/lib/b.py"}},
+		"another folder in it":       {"dist/\nnode_modules/\n", "!dist/\n", []string{"dist/a.js", "dist/node_modules/b.js"}, []string{"dist/a.js"}},
+		"files only, by their name":  {"node_modules/\n", "!*.js\n", []string{"node_modules/chart.js/README", "node_modules/chart.js/a.js"}, []string{"node_modules/chart.js/a.js"}},
+		"every folder names no one":  {"node_modules/\n", "!*/\n", []string{"a.js", "node_modules/b.js"}, []string{"a.js"}},
+		"its own .gitignore ignores": {"dist/\n", "!dist/\n", []string{"dist/a.js", "dist/cache/.gitignore", "dist/cache/b.js"}, []string{"dist/a.js"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(name, content string) {
+				abs := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(".gitignore", tt.git)
+			write(".noxignore", tt.nox)
+			for _, f := range tt.files {
+				write(f, "*\n")
+			}
+			artifacts, err := NewWalker(root).Walk()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, a := range artifacts {
+				if !strings.Contains(a.Path, "ignore") {
+					got = append(got, a.Path)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("walked %v, want %v", got, tt.want)
+			}
+			w := NewWalker(root)
+			for _, f := range tt.files {
+				if !strings.Contains(f, "ignore") && w.Ignores(f) == slices.Contains(tt.want, f) {
+					t.Errorf("Ignores(%s) disagrees with the walk", f)
+				}
+			}
+		})
 	}
 }
