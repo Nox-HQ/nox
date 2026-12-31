@@ -335,3 +335,48 @@ func TestMacSuiteDropsTheCallersSettings(t *testing.T) {
 		t.Errorf("CI is not set:\n%d bytes", len(out))
 	}
 }
+
+// The clone and the build of the signing check are gone when it ends; each run
+// used to leave hundreds of megabytes behind.
+func TestHardenedRuntimeRemovesItsFolder(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("macos-hardened-runtime.sh needs macOS; the stand-ins are pinned for arm64")
+	}
+	r := newRepo(t)
+	m := mergeRepo{repo: r}
+	for _, f := range []string{"macos-hardened-runtime.sh", "lib.sh", "versions.env"} {
+		m.copy(f, "scripts/ci/"+f)
+	}
+	m.write(".goreleaser.yaml", "version: 2\n")
+	where := filepath.Join(t.TempDir(), "where")
+	m.executable("scripts/throwaway-signing-cert.sh", "#!/bin/sh\n: >\"$1\"\n")
+	m.executable("scripts/macos-signed-smoke.sh", "#!/bin/sh\n[ -f \"$1\" ]\n")
+	cache := t.TempDir()
+	for name, stub := range map[string]string{
+		"yq":         "#!/bin/sh\necho '{}'\n",
+		"goreleaser": "#!/bin/sh\npwd >\"$WHERE\"\nmkdir -p dist/x_darwin_arm64 && : >dist/x_darwin_arm64/nox\n",
+	} {
+		dir := filepath.Join(cache, name+"-"+pinned(t, "SHA256_"+name+"_darwin_arm64"))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(stub), 0o700); err != nil { // #nosec G306 -- a stand-in program has to be executable
+			t.Fatal(err)
+		}
+	}
+	r.commit()
+	cmd := exec.Command(filepath.Join(r.dir, "scripts", "ci", "macos-hardened-runtime.sh")) // #nosec G204 -- a copy of the repository's own script
+	cmd.Env = append(os.Environ(), "NOX_CI_CACHE="+cache, "WHERE="+where, "RUNNER_TEMP=", "GITHUB_ACTIONS=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	data, err := os.ReadFile(where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.TrimSpace(string(data))
+	if _, err := os.Stat(filepath.Dir(src)); !os.IsNotExist(err) {
+		t.Errorf("left behind: %s", filepath.Dir(src))
+		_ = os.RemoveAll(filepath.Dir(src))
+	}
+}

@@ -18,7 +18,12 @@ if [ -n "${1:-}" ] && ! scripts/ci/triggered.sh macos-hardened-runtime.yml "$1";
 fi
 [ "$(uname -s)" = Darwin ] || die "needs macOS: the kernel is what kills the binary"
 
-tmp="${RUNNER_TEMP:-$(mktemp -d)}"
+# A folder of our own holds a clone and a build, and goes when this ends.
+tmp="${RUNNER_TEMP:-}"
+if [ -z "$tmp" ]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+fi
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   command -v yq >/dev/null || brew install yq
   yq=yq
