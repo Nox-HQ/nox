@@ -1,8 +1,35 @@
 package core
 
 import (
+	"path/filepath"
 	"testing"
 )
+
+func TestChangedSinceWithinSubdirectory(t *testing.T) {
+	dir := initGitRepo(t, map[string]string{
+		"app/main.py": "x = 1\n",
+		"outside.py":  "x = 1\n",
+	})
+	target := filepath.Join(dir, "app")
+	for _, tt := range []struct {
+		changed string
+		files   int
+	}{
+		{"outside.py", 0},
+		{"app/main.py", 1},
+	} {
+		t.Run(tt.changed, func(t *testing.T) {
+			addCommit(t, dir, "edit "+tt.changed, map[string]string{tt.changed: "x = 2\n"})
+			result, err := RunScanWithOptions(target, ScanOptions{ChangedSince: "HEAD^", Offline: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.SourceFiles["python"] != tt.files {
+				t.Errorf("scanned %d source files, want %d", result.SourceFiles["python"], tt.files)
+			}
+		})
+	}
+}
 
 // A PR-scoped scan reports on the files the PR changed, but judges them
 // against the tree: the requirements.txt that declares flask was not changed

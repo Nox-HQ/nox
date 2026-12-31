@@ -76,6 +76,9 @@ footer{text-align:center;padding:24px 0;color:#484f58;font-size:12px;border-top:
 {{if .NotScanned}}
 <div class="scope-note">Not scanned: {{.NotScanned}}. This was a scoped scan; no findings for these is not an all-clear.</div>
 {{end}}
+{{if .OmissionNotice}}<div class="scope-note">{{.OmissionNotice}}</div>{{end}}
+{{if .DependencyNotice}}<div class="scope-note">{{.DependencyNotice}}</div>{{end}}
+{{range .OmissionLines}}<div class="scope-note">{{.}}</div>{{end}}
 <div class="summary">
 <div class="card total"><div class="count">{{.Counts.Total}}</div><div class="label">Total</div></div>
 <div class="card critical"><div class="count">{{.Counts.Critical}}</div><div class="label">Critical</div></div>

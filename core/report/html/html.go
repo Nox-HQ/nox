@@ -17,7 +17,9 @@ import (
 
 // Reporter generates standalone HTML reports from scan findings.
 type Reporter struct {
-	ToolVersion string
+	FileOmissions          report.FileOmissions
+	DependenciesUnverified bool
+	ToolVersion            string
 	// NotScanned lists the scopes a scoped scan left out. The page names
 	// them above the counts: a report whose totals cover only some concerns
 	// must not read as a clean bill for the rest.
@@ -55,13 +57,16 @@ type findingRow struct {
 
 // reportData is the top-level data passed to the HTML template.
 type reportData struct {
-	ToolVersion string
-	GeneratedAt string
-	Counts      severityCounts
-	Findings    []findingRow
-	SevPercents severityPercents
-	NotScanned  string
-	Stopped     []string
+	OmissionNotice   string
+	OmissionLines    []string
+	DependencyNotice string
+	ToolVersion      string
+	GeneratedAt      string
+	Counts           severityCounts
+	Findings         []findingRow
+	SevPercents      severityPercents
+	NotScanned       string
+	Stopped          []string
 }
 
 type severityPercents struct {
@@ -131,12 +136,18 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 		// Use report.GeneratedAt() so the embedded timestamp honors
 		// SOURCE_DATE_EPOCH like the JSON and SBOM emitters, keeping the HTML
 		// artifact byte-reproducible across runs.
-		GeneratedAt: report.GeneratedAt(),
-		Counts:      counts,
-		Findings:    rows,
-		SevPercents: percents,
-		NotScanned:  strings.Join(r.NotScanned, ", "),
-		Stopped:     r.Stopped,
+		GeneratedAt:    report.GeneratedAt(),
+		Counts:         counts,
+		Findings:       rows,
+		SevPercents:    percents,
+		NotScanned:     strings.Join(r.NotScanned, ", "),
+		Stopped:        r.Stopped,
+		OmissionNotice: r.FileOmissions.Notice(),
+		OmissionLines:  r.FileOmissions.Lines(),
+	}
+
+	if r.DependenciesUnverified {
+		data.DependencyNotice = report.DependenciesUnverifiedNotice
 	}
 
 	tmpl, err := template.New("report").Funcs(template.FuncMap{

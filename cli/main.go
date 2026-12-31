@@ -1075,6 +1075,14 @@ func runScan(args []string, formatFlag, outputDir, rulesPath string, quiet, verb
 	gating := gatingFindings(result.PolicyResult, activeFindings)
 	if stagedFlag {
 		printStagedFindings(os.Stderr, gating, verbose)
+		if !quiet {
+			if notice := result.FileOmissions.Notice(); notice != "" {
+				fmt.Println(notice)
+			}
+			for _, line := range result.FileOmissions.Lines() {
+				fmt.Println(line)
+			}
+		}
 	}
 
 	if !quiet {

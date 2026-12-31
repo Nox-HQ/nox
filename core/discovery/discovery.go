@@ -357,24 +357,6 @@ func containsSegment(path, segment string) bool {
 	return false
 }
 
-// dirContainsAnyIncluded reports whether any path in the include-set is
-// at or under the given directory (relative, slash-separated). Used to
-// short-circuit `filepath.Walk` descent when --changed-since restricts
-// the scan to a small set of files. The root directory ("") is treated
-// as containing every path so the walk always enters at least once.
-func dirContainsAnyIncluded(relDir string, include map[string]bool) bool {
-	if relDir == "" || relDir == "." {
-		return len(include) > 0
-	}
-	prefix := relDir + "/"
-	for p := range include {
-		if p == relDir || strings.HasPrefix(p, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // IsLinkedWorktree reports whether dir is the root of a linked git worktree
 // (`git worktree add`): its `.git` is a FILE reading `gitdir: <repo>/.git/
 // worktrees/<name>`. A submodule also has a `.git` file, but it points into
@@ -413,35 +395,20 @@ func IsLinkedWorktree(dir string) bool {
 	return false
 }
 
-// dirContainsAnyTracked reports whether any tracked path is at or under the
-// given directory (relative, slash-separated). Used to keep the walker from
-// pruning an ignored directory that still holds git-tracked files. The root
-// ("" / ".") contains every tracked path.
-func dirContainsAnyTracked(relDir string, tracked map[string]bool) bool {
-	if len(tracked) == 0 {
-		return false
-	}
-	if relDir == "" || relDir == "." {
-		return true
-	}
-	prefix := relDir + "/"
-	for p := range tracked {
-		if p == relDir || strings.HasPrefix(p, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // Walker recursively discovers and classifies files under Root.
 type Walker struct {
 	// Root is the directory to walk.
 	Root string
 	// Registry classifies discovered files.
 	Registry *ClassifierRegistry
-	// IgnorePatterns holds gitignore-style patterns for skipping files at
-	// the workspace root.
+	// IgnorePatterns, when set, replaces the root Git rules with the given
+	// patterns. The project's .noxignore remains a separate source of rules.
 	IgnorePatterns []string
+	rootIgnores    []ignoreFile
+	noxIgnores     []noxPattern
+	// InternalPaths are exact, root-relative paths reserved for this scan's
+	// own outputs. They are skipped without counting them as exclusions.
+	InternalPaths map[string]bool
 	// RespectGitignore controls whether nested .gitignore files and the
 	// root patterns are applied during traversal. When false, every file
 	// in the tree is walked regardless of ignore rules. Defaults to true.
@@ -536,228 +503,25 @@ func ResolveRoot(root string) (string, error) {
 	return resolved, nil
 }
 
-// NewWalker creates a Walker rooted at root with the DefaultClassifier
-// registered. It attempts to load .gitignore patterns from the root directory;
-// if no .gitignore exists the walker proceeds with no ignore patterns.
+// NewWalker creates a Walker with the DefaultClassifier and the ignore files
+// that apply at the root. Unreadable ignore files contribute no rules.
 func NewWalker(root string) *Walker {
 	reg := NewClassifierRegistry()
 	reg.Register(&DefaultClassifier{})
-
-	patterns, _ := LoadGitignore(root)
-
-	return &Walker{
-		Root:             root,
-		Registry:         reg,
-		IgnorePatterns:   patterns,
-		RespectGitignore: true,
+	resolved, err := ResolveRoot(root)
+	if err == nil {
+		root = resolved
 	}
-}
-
-// Walk recursively traverses the Root directory, classifies each regular file,
-// and returns the collected artifacts sorted by relative path. Directories
-// matching ignore patterns or named .git are skipped entirely.
-func (w *Walker) Walk() ([]Artifact, error) {
-	root, err := ResolveRoot(w.Root)
-	if err != nil {
-		return nil, err
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-
-	var artifacts []Artifact
-
-	// nestedPatterns maps an absolute directory path to its .gitignore
-	// patterns. Nested gitignores apply to paths under their containing
-	// directory.
-	nestedPatterns := map[string][]string{}
-
-	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-
-		// Compute the path relative to root.
-		rel, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			return err
-		}
-
-		// Skip the root itself.
-		if rel == "." {
-			return nil
-		}
-
-		// Always skip .git directories.
-		if info.IsDir() && info.Name() == ".git" {
-			return filepath.SkipDir
-		}
-
-		// Hard config excludes (scan.exclude) win unconditionally — they are
-		// explicit "never scan this" rules, so the tracked-file override that
-		// applies to .gitignore does NOT apply here. Checked before gitignore
-		// and before IncludePaths so it holds even under --changed-since.
-		if len(w.ExcludePatterns) > 0 && IsIgnored(filepath.ToSlash(rel), w.ExcludePatterns) {
-			if info.IsDir() {
-				return filepath.SkipDir
+	files, _ := loadIgnoreFiles(root)
+	w := &Walker{Root: root, Registry: reg, RespectGitignore: true}
+	for _, file := range files {
+		if file.source == noxignoreSource {
+			for _, pattern := range file.patterns {
+				w.noxIgnores = append(w.noxIgnores, parseNoxPattern(pattern))
 			}
-			return nil
-		}
-
-		// Config include allow-list (scan.include). Applied to files only, after
-		// the hard excludes so exclude keeps winning.
-		if len(w.IncludePatterns) > 0 && !info.IsDir() {
-			if !matchesInclude(filepath.ToSlash(rel), w.IncludePatterns) {
-				return nil
-			}
-		}
-
-		if w.RespectGitignore {
-			if info.IsDir() && path != absRoot {
-				if pats, _ := LoadNestedGitignore(path); len(pats) > 0 {
-					nestedPatterns[path] = pats
-				}
-			}
-
-			if w.isIgnored(absRoot, path, rel, nestedPatterns) {
-				relSlash := filepath.ToSlash(rel)
-				if info.IsDir() {
-					// Prune an ignored directory — unless it holds a tracked
-					// file. git never ignores a tracked file, so we must
-					// descend to reach one (e.g. a repo that .gitignores
-					// `mobile/` but commits sources into it).
-					//
-					// A linked worktree is the exception: whatever the index
-					// says is tracked beneath it belongs to that worktree's
-					// checkout, not to this repository (see IsLinkedWorktree).
-					if !dirContainsAnyTracked(relSlash, w.TrackedPaths) || IsLinkedWorktree(path) {
-						return filepath.SkipDir
-					}
-				} else if !w.TrackedPaths[relSlash] {
-					// Skip an ignored file unless it is tracked.
-					return nil
-				}
-			}
-		}
-
-		// IncludePaths short-circuit: when an allow-list is supplied
-		// (e.g. via --changed-since), skip dirs that don't contain any
-		// included path and skip files not in the set. This avoids
-		// walking unchanged subtrees in large monorepos.
-		if len(w.IncludePaths) > 0 {
-			relSlash := filepath.ToSlash(rel)
-			if info.IsDir() {
-				if !dirContainsAnyIncluded(relSlash, w.IncludePaths) {
-					return filepath.SkipDir
-				}
-			} else if !w.IncludePaths[relSlash] {
-				return nil
-			}
-		}
-
-		// Only classify regular files.
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-
-		artifactType := w.Registry.Classify(rel, info)
-
-		artifacts = append(artifacts, Artifact{
-			Path:    filepath.ToSlash(rel),
-			AbsPath: path,
-			Type:    artifactType,
-			Size:    info.Size(),
-		})
-
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	sort.Slice(artifacts, func(i, j int) bool {
-		return artifacts[i].Path < artifacts[j].Path
-	})
-
-	return artifacts, nil
-}
-
-// Ignores reports whether Walk would skip rel (root-relative, slash-separated)
-// under its ignore rules: the root patterns and every nested .gitignore on the
-// way down, with the tracked-file override and linked-worktree pruning applied
-// exactly as Walk applies them. scan.exclude and scan.include are not
-// consulted; callers filter those separately.
-//
-// It exists for findings nox did not walk to: a plugin walks the workspace
-// itself, and a gitignored file it reports must be judged by the decision the
-// core walk made, not by a second implementation of it (#830).
-func (w *Walker) Ignores(rel string) bool {
-	if !w.RespectGitignore || rel == "" || rel == "." {
-		return false
-	}
-	root, err := ResolveRoot(w.Root)
-	if err != nil {
-		return false
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	nested := map[string][]string{}
-	parts := strings.Split(rel, "/")
-	for i, part := range parts {
-		prefix := strings.Join(parts[:i+1], "/")
-		abs := filepath.Join(absRoot, filepath.FromSlash(prefix))
-		isDir := i < len(parts)-1
-		if isDir && part == ".git" {
-			return true
-		}
-		if w.isIgnored(absRoot, abs, filepath.FromSlash(prefix), nested) {
-			if !isDir {
-				return !w.TrackedPaths[prefix]
-			}
-			if !dirContainsAnyTracked(prefix, w.TrackedPaths) || IsLinkedWorktree(abs) {
-				return true
-			}
-		}
-		if isDir {
-			if pats, _ := LoadNestedGitignore(abs); len(pats) > 0 {
-				nested[abs] = pats
-			}
+		} else {
+			w.rootIgnores = append(w.rootIgnores, file)
 		}
 	}
-	return false
-}
-
-// isIgnored reports whether a path should be skipped by the walker. It
-// applies the root IgnorePatterns plus any nested .gitignore patterns from
-// directories on the path between absRoot and the candidate.
-func (w *Walker) isIgnored(absRoot, absPath, rel string, nested map[string][]string) bool {
-	if IsIgnored(rel, w.IgnorePatterns) {
-		return true
-	}
-
-	// Walk up the directory chain. For each ancestor that has a nested
-	// gitignore, check the candidate path expressed relative to that
-	// ancestor. This matches git's semantics: patterns in subdir/.gitignore
-	// apply to paths inside subdir, not the workspace as a whole.
-	dir := filepath.Dir(absPath)
-	for dir != "" && strings.HasPrefix(dir, absRoot) {
-		if pats, ok := nested[dir]; ok {
-			scoped, err := filepath.Rel(dir, absPath)
-			if err == nil && IsIgnored(scoped, pats) {
-				return true
-			}
-		}
-		if dir == absRoot {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return false
+	return w
 }

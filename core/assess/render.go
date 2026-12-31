@@ -75,6 +75,13 @@ func capitalize(s string) string {
 
 func renderIssues(b *strings.Builder, r Report, limit int) {
 	if len(r.Issues) == 0 {
+		if notice := r.FileOmissions.Notice(); notice != "" {
+			writef(b, "No issues found in the files checked. %s\n", notice)
+			if r.DependenciesUnverified {
+				writef(b, "%s\n", report.DependenciesUnverifiedNotice)
+			}
+			return
+		}
 		if r.DependenciesUnverified {
 			// "No issues found in what was checked" reads as an all-clear. Some
 			// declared dependencies were not checked, and the claim cannot
@@ -108,15 +115,17 @@ func renderIssues(b *strings.Builder, r Report, limit int) {
 
 func renderAttention(b *strings.Builder, r Report, attention []Issue, limit int) {
 	if len(attention) == 0 {
-		b.WriteString("No issues need attention.\n")
+		b.WriteString("No issues need attention.")
+		finishHeadline(b, r)
 		return
 	}
 	verb := "need"
 	if len(attention) == 1 {
 		verb = "needs"
 	}
-	writef(b, "%s %s attention (%s).\n",
+	writef(b, "%s %s attention (%s).",
 		plural(len(attention), "issue", "issues"), verb, plural(r.AttentionFindings, "finding", "findings"))
+	finishHeadline(b, r)
 	shown := attention
 	if limit > 0 && len(shown) > limit {
 		shown = shown[:limit]
@@ -130,12 +139,22 @@ func renderAttention(b *strings.Builder, r Report, attention []Issue, limit int)
 	}
 }
 
+func finishHeadline(b *strings.Builder, r Report) {
+	if notice := r.FileOmissions.Notice(); notice != "" {
+		writef(b, " %s", notice)
+	}
+	b.WriteByte('\n')
+}
+
 func renderCoverage(b *strings.Builder, r Report) {
 	b.WriteString("\n")
 	if len(r.Checked) > 0 {
 		writef(b, "Checks completed: %s.\n", joinWords(r.Checked))
 	} else {
 		b.WriteString("Checks completed: none.\n")
+	}
+	for _, line := range r.FileOmissions.Lines() {
+		writef(b, "%s\n", line)
 	}
 	var failed, disabled []Limit
 	for _, l := range r.NotChecked {

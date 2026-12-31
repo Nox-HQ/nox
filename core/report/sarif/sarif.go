@@ -182,6 +182,8 @@ type Region struct {
 // Reporter produces SARIF 2.1.0 documents from a FindingSet. It
 // implements the report.Reporter interface.
 type Reporter struct {
+	FileOmissions          report.FileOmissions
+	DependenciesUnverified bool
 	// ToolVersion is the version string embedded in the SARIF tool driver.
 	ToolVersion string
 
@@ -345,10 +347,16 @@ func (r *Reporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 // limit as a warning is how a signal gets filtered out by the people who most
 // need to read it.
 func (r *Reporter) buildInvocations() []Invocation {
-	if len(r.Capabilities) == 0 && len(r.NotScanned) == 0 && len(r.Stopped) == 0 {
-		return nil
-	}
 	var notes []Notification
+	if notice := r.FileOmissions.Notice(); notice != "" {
+		notes = append(notes, scanNote("nox/files/scan-settings", notice))
+	}
+	if r.DependenciesUnverified {
+		notes = append(notes, scanNote("nox/dependencies/unverified", report.DependenciesUnverifiedNotice))
+	}
+	for _, line := range r.FileOmissions.Lines() {
+		notes = append(notes, scanNote("nox/files/left-out", line))
+	}
 	for _, s := range r.Stopped {
 		notes = append(notes, Notification{
 			Descriptor: &ReportingDescriptorReference{ID: "nox/analyzer/stopped"},
@@ -396,6 +404,14 @@ func (r *Reporter) buildInvocations() []Invocation {
 		return nil
 	}
 	return []Invocation{{ExecutionSuccessful: len(r.Stopped) == 0, ToolExecutionNotifications: notes}}
+}
+
+func scanNote(id, text string) Notification {
+	return Notification{
+		Descriptor: &ReportingDescriptorReference{ID: id},
+		Level:      "note",
+		Message:    Message{Text: text},
+	}
 }
 
 // Write generates the SARIF report and writes it to w. Nothing is written when

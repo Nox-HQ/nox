@@ -28,6 +28,8 @@ func (r *ScanResult) JSONReporter(version string) *report.JSONReporter {
 	if r == nil {
 		return rep
 	}
+	rep.FileOmissions = r.FileOmissions
+	rep.DependenciesUnverified = r.DependenciesUnverified()
 	rep.SASTLanguages = r.SASTProfile
 	rep.CommandLineFiles = r.CommandLineFiles
 	rep.SourceFiles = r.SourceFiles
@@ -109,6 +111,8 @@ func (r *ScanResult) SARIFReporter(version string) *sarif.Reporter {
 	// depends on its rule's declared severity.
 	rep.Declared = r.Rules
 	rep.Stopped = r.Stopped()
+	rep.FileOmissions = r.FileOmissions
+	rep.DependenciesUnverified = r.DependenciesUnverified()
 	if sc := r.Scope.report(); sc != nil {
 		rep.NotScanned = sc.NotScanned
 	}
@@ -123,6 +127,8 @@ func (r *ScanResult) HTMLReporter(version string) *htmlreport.Reporter {
 		return rep
 	}
 	rep.Stopped = r.Stopped()
+	rep.FileOmissions = r.FileOmissions
+	rep.DependenciesUnverified = r.DependenciesUnverified()
 	if sc := r.Scope.report(); sc != nil {
 		rep.NotScanned = sc.NotScanned
 	}
@@ -145,6 +151,25 @@ func (r *ScanResult) ReportRoutes() []report.Route {
 func (r *ScanResult) advisoryLookupIncomplete() bool {
 	for _, d := range r.Degradations {
 		if d.Kind == degrade.IntelIncomplete {
+			return true
+		}
+	}
+	return false
+}
+
+// DependenciesUnverified reports whether a dependency input could not be
+// turned into checked packages. This is separate from skipping advisory lookup.
+func (r *ScanResult) DependenciesUnverified() bool {
+	return HasUnverifiedDependencies(r.Scope, r.Degradations)
+}
+
+// HasUnverifiedDependencies is also used to build assessments from saved data.
+func HasUnverifiedDependencies(scope ScopeSet, degradations []Degradation) bool {
+	if !scope.Has(ScopeDeps) {
+		return false
+	}
+	for _, d := range degradations {
+		if d.Kind == "lockfile_parse" {
 			return true
 		}
 	}

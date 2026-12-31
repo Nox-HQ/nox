@@ -223,7 +223,7 @@ func PinMCPServers(ctx context.Context, target string, opts ScanOptions) (*MCPPi
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
-	artifacts, err := discoverArtifacts(target, cfg, opts, &degrade.Degradations{})
+	artifacts, err := discoverArtifacts(target, cfg, opts, &degrade.Degradations{}, nil)
 	if err != nil {
 		return nil, err
 	}
