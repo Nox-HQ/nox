@@ -259,8 +259,17 @@ filtered check treesitter treesitter.yml scripts/ci/treesitter.sh
 
 start test-linux scripts/ci/test-linux.sh --race
 # Beside the results, not under /var: that is a link on macOS, and tests compare
-# paths.
-clone="$(mktemp -d "$(cd "$(dirname "$results")" && pwd -P)/suite.XXXXXX")"
+# paths. Always the same folder: Go keys its build cache on the path, and a new
+# one each run would fill the disk.
+suite="$(cd "$(dirname "$results")" && pwd -P)/suite"
+if ! mkdir "$suite" 2>/dev/null; then
+  owner="$(cat "$suite/owner" 2>/dev/null || true)"
+  [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null ||
+    refuse "another run (process $owner) is testing in $suite"
+  chmod -R u+w "$suite" && rm -rf "$suite" && mkdir "$suite"
+fi
+clone="$suite"
+echo "$$" >"$clone/owner"
 mac_suite() {
   git clone -q --no-hardlinks . "$clone/nox" &&
     git -C "$clone/nox" -c advice.detachedHead=false checkout -q "$sha" &&

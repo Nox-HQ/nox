@@ -458,6 +458,40 @@ func TestBeforeMergeTestsMacOnExactlyTheCommit(t *testing.T) {
 	}
 }
 
+// The folder of the macOS suite is the same every run, one run at a time.
+func TestBeforeMergeSharesOneSuiteFolder(t *testing.T) {
+	m := newMergeRepo(t)
+	suite := filepath.Join(filepath.Dir(m.results), "suite")
+	owner := filepath.Join(suite, "owner")
+	if err := os.MkdirAll(suite, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(owner, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := m.run(m.head()); code != 2 || !strings.Contains(out, "another run") {
+		t.Fatalf("beside a running one: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(owner); err != nil {
+		t.Fatalf("the other run's folder is gone: %v", err)
+	}
+	// What a killed run left is taken over.
+	if err := os.WriteFile(owner, []byte("999999999"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := m.run(m.head()); code != 0 {
+		t.Fatalf("after a killed one: exit %d\n%s", code, out)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(m.results), "where"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Dir(m.results))
+	if where, _, _ := strings.Cut(string(data), "\n"); err != nil || where != filepath.Join(resolved, "suite", "nox") {
+		t.Errorf("ran in %s %v", where, err)
+	}
+}
+
 // A stopped container run removes its container.
 func TestLinuxSuiteRemovesItsContainer(t *testing.T) {
 	r := newRepo(t)
