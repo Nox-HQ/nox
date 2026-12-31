@@ -19,6 +19,9 @@ tmp="$(mktemp -d)" || yes "cannot make a temporary directory"
 trap 'rm -rf "$tmp"' EXIT
 (cd "$here" && go build -o "$tmp/winrel" ./winrel) || yes "cannot build the classifier"
 
+# git names the changed files from the top of the repository.
+top="$(git rev-parse --show-toplevel)" && cd "$top" || yes "not in a repository"
+
 status=0
 "$tmp/winrel" "$@" || status=$?
 [ "$status" -eq 1 ] && exit 1

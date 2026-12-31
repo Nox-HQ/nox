@@ -92,7 +92,7 @@ func (r repository) changedLines(c change) (removed, added map[int]bool, err err
 	if c.old != c.path {
 		paths = append(paths, c.old)
 	}
-	out, err := git(append([]string{"diff", "-U0", "-M", "--no-ext-diff", r.base, r.head, "--"}, paths...)...)
+	out, err := git(append([]string{"diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", r.base, r.head, "--"}, paths...)...)
 	if err != nil {
 		return nil, nil, err
 	}

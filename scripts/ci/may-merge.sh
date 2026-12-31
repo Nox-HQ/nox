@@ -75,6 +75,8 @@ why="$(scripts/ci/windows-relevant.sh "$main" "$sha")" || relevant=$?
 if [ "$relevant" -ne 1 ]; then
   windows="$(ask "commits/$sha/check-runs?check_name=Test%20(windows-latest)&filter=latest" \
     '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | if length == 0 then "missing" else unique | join(",") end')"
+  # GitHub tests a change of documents on one system, and some of them end up here.
+  [ "$windows" != missing ] || windows="missing. If GitHub did not start it: gh workflow run ci.yml --ref BRANCH"
   [ "$windows" = success ] ||
     no "this change can behave differently on Windows (${why#windows-relevant: }), and its Windows test is: $windows"
 fi

@@ -457,6 +457,9 @@ func TestLinuxSuiteRemovesItsContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if first, _, _ := strings.Cut(string(data), "\n"); !strings.HasSuffix(first, "-pnpm"+pinned(t, "PNPM_VERSION")) {
+		t.Errorf("the pinned pnpm is not in the image's name: %s", first)
+	}
 	if name == "" || !strings.Contains(string(data), "rm -f "+name+"\n") || time.Since(start) > 10*time.Second {
 		t.Errorf("container %q, %s to stop, docker was told:\n%s", name, time.Since(start), data)
 	}
@@ -480,4 +483,20 @@ func TestBeforeMergeCoversTheTable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// pinned reads one pin of versions.env.
+func pinned(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("versions.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), name+"="); ok {
+			return value
+		}
+	}
+	t.Fatalf("no pin %s", name)
+	return ""
 }

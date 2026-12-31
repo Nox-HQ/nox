@@ -210,6 +210,36 @@ func TestWindowsRelevant(t *testing.T) {
 	}
 }
 
+// The answer does not depend on the folder it is asked in.
+func TestWindowsRelevantFromAFolderBelow(t *testing.T) {
+	r := newRepo(t)
+	r.write("go.mod", "module x\n")
+	r.write("a/x.go", "package a\n")
+	r.commit()
+	r.git("branch", "base")
+	r.git("config", "color.ui", "always") // a setting of the person asking
+	r.write("a/x.go", "package a\n\nimport \"os/exec\"\n\nvar C = exec.Command(\"x\")\n")
+	r.commit()
+	below := repo{t, filepath.Join(r.dir, "a")}
+	if got := below.exit("windows-relevant.sh", "base", "HEAD"); got != 0 {
+		t.Errorf("exit %d, want 0", got)
+	}
+}
+
+// A file that loses its platform in a rename compiles on Windows from then on.
+func TestWindowsRelevantForARename(t *testing.T) {
+	r := newRepo(t)
+	r.write("go.mod", "module x\n")
+	r.write("a/x_linux.go", "package a\n\nconst Limit = 3 // enough text for git to see a rename\n")
+	r.commit()
+	r.git("branch", "base")
+	r.git("mv", "a/x_linux.go", "a/x.go")
+	r.commit()
+	if got := r.exit("windows-relevant.sh", "base", "HEAD"); got != 0 {
+		t.Errorf("exit %d, want 0", got)
+	}
+}
+
 func TestWindowsRelevantWhenItCannotTell(t *testing.T) {
 	r := newRepo(t)
 	r.commit()
