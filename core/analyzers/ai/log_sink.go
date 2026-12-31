@@ -252,3 +252,46 @@ func isWordByte(b byte) bool {
 		(b >= 'A' && b <= 'Z') ||
 		(b >= '0' && b <= '9')
 }
+
+var (
+	logLiteral = regexp.MustCompile(`"(?:[^"\r\n\\${#]|\\[^\r\n])*"|'(?:[^'\r\n\\]|\\[^\r\n])*'`)
+	logAtom    = `(?:` + logLiteral.String() + `|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)`
+	logPlus    = regexp.MustCompile(`^\s*` + logAtom + `(?:\s*\+\s*` + logAtom + `)+\s*$`)
+	logDot     = regexp.MustCompile(`^\s*` + logAtom + `(?:\s*\.\s*` + logAtom + `)+\s*$`)
+	logName    = regexp.MustCompile(`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*`)
+	// describes is a name that says what a value is of: provider_name, settings.model, serviceType.
+	describes  = regexp.MustCompile(`(?:^|[._$])(?:name|provider|model|service|type|version|count|id|status|region)$|[a-z0-9](?:Name|Provider|Model|Service|Type|Version|Count|Id|ID|Status|Region)$`)
+	credential = regexp.MustCompile(`(?i)key|token|secret|cred|pass|pwd|auth|bearer|jwt`)
+)
+
+// keyMentionInConcatenation reports whether a message only names a key: every value that is joined
+// to it says by its name that it is something else (#1467).
+func keyMentionInConcatenation(lang lexctx.Lang, regions []lexctx.Region, content []byte, f *findings.Finding) bool {
+	end := lexctx.LineColToOffset(content, f.Location.EndLine, f.Location.EndColumn)
+	if end <= 0 || end > len(content) || lexctx.KindAt(regions, end-1) != lexctx.KindString {
+		return false
+	}
+	open := codeIndexOfByte(regions, content, lexctx.LineColToOffset(content, f.Location.StartLine, f.Location.StartColumn), end, '(')
+	if open < 0 {
+		return false
+	}
+	closing := matchingCloseParen(regions, content, open)
+	if closing < end {
+		return false
+	}
+	call := content[open+1 : closing]
+	if lang == lexctx.LangPHP && !logDot.Match(call) || lang != lexctx.LangPHP && !logPlus.Match(call) {
+		return false
+	}
+	rest := logLiteral.ReplaceAllLiteral(call, []byte{' '})
+	if lang == lexctx.LangPHP { // where the dot joins two values
+		rest = bytes.ReplaceAll(rest, []byte{'.'}, []byte{' '})
+	}
+	names := logName.FindAll(rest, -1)
+	for _, name := range names {
+		if credential.Match(name) || !describes.Match(name) {
+			return false
+		}
+	}
+	return len(names) > 0
+}
