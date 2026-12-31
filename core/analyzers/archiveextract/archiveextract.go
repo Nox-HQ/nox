@@ -21,6 +21,7 @@ package archiveextract
 
 import (
 	"context"
+	"os"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
@@ -84,6 +85,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
+	tree := newGoTree(artifacts, os.ReadFile)
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -98,7 +100,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		found := ScanFile(art.Path, lang, content)
 		if lang == lexctx.LangGo {
-			found = ScanGo(art.Path, content)
+			found = scanGo(art.Path, content, tree)
 		}
 		for _, f := range found {
 			fs.Add(f)
