@@ -31,12 +31,19 @@ on:
     # (the required checks never arrive). Running CI on docs PRs is cheap (no
     # code changed → cache hits) and keeps them mergeable without an admin
     # override. push-to-main below still skips docs, saving minutes on merges.
-  # Weekly dependency-CVE audit — replaces Dependabot security scanning with
-  # nox's own OSV lookups. Catches newly-disclosed CVEs in existing deps that
-  # the PR gate (changed-files only) would miss.
+  # Daily: the dependency-CVE audit, which replaces Dependabot security scanning
+  # with nox's own OSV lookups and catches newly disclosed CVEs in existing deps
+  # that the PR gate (changed files only) would miss, and the whole suite on a
+  # clean macOS machine (see test-matrix). A red run stops the next release.
   schedule:
-    - cron: '0 6 * * 1' # Mondays 06:00 UTC
-  workflow_dispatch: {} # used to run the full OS matrix on a branch before merge; it publishes nothing
+    - cron: '0 2 * * *'
+  # Runs everything on a branch or on main by hand; it publishes nothing.
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Test on macOS too
+        type: boolean
+        default: false
 
 # Read-only by default. The workflow once granted contents: write for a
 # coverage-badge commit that never landed (see the coverctl steps below);
@@ -83,6 +90,12 @@ jobs:
   # unreadable file list, API failure, a path we did not anticipate — this
   # falls back to the full matrix. Spending minutes is recoverable; shipping an
   # unverified platform is what already happened.
+  #
+  # macOS: the maintainers run this same test on a Mac, on exactly the content
+  # that is merged or released, before they merge or tag. It runs here where that
+  # does not hold: for a pull request from a fork, whose code nobody runs on
+  # their own machine, and once a day on main, on a clean machine. GitHub's macOS
+  # machines took 40 to 50 minutes, and at times none came at all.
   test-matrix:
     name: Select test matrix
     runs-on: ubuntu-latest
@@ -93,11 +106,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FULL: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+          OWN: '["ubuntu-latest", "windows-latest"]'
+          # A deleted fork has no name, and counts as a fork.
+          FROM: ${{ github.event.pull_request.head.repo.full_name }}
+          MACOS: ${{ inputs.macos }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "os=$FULL" >> "$GITHUB_OUTPUT"; exit 0
-          fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              [ "$FROM" != "$GITHUB_REPOSITORY" ] || FULL=$OWN ;;
+            push)
+              echo "os=$OWN" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            workflow_dispatch)
+              [ "$MACOS" = true ] || FULL=$OWN
+              echo "os=$FULL" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *)
+              echo "os=$FULL" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
           files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
                     --paginate -q '.[].filename') || files=""
           if [ -z "$files" ]; then
@@ -107,7 +132,7 @@ jobs:
           # Inverted deliberately: list what is SAFE to skip cross-OS testing
           # for, and treat everything else as needing it. A new file type then
           # widens coverage by default instead of quietly escaping it.
-          if printf '%s\n' "$files" | grep -qvE '(\.(md|markdown|txt|png|jpe?g|svg|gif)$|^docs/|^LICENSE$)'; then
+          if grep -qvE '(\.(md|markdown|txt|png|jpe?g|svg|gif)$|^docs/|^LICENSE$)' <<<"$files"; then
             echo "os=$FULL" >> "$GITHUB_OUTPUT"
           else
             echo "docs-only change; ubuntu is sufficient"

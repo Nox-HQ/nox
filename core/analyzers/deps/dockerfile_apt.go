@@ -86,6 +86,9 @@ type stageSteps struct {
 	upgraded, elsewhere []int
 	repositories        int
 	run                 int // the line of the RUN being read
+	// mayAddKernel: some RUN of the Dockerfile may install a kernel, in this
+	// stage or another, see kernel_headers.go.
+	mayAddKernel bool
 }
 
 // packageSteps returns, index-aligned with ParseDockerfile's packages, the
@@ -109,6 +112,9 @@ func walkSteps(content []byte, ctxDir string, visits *int) []stageSteps {
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
 	seq := 0
+	// A stage built FROM another is read for this alone, in any stage: it is
+	// built on a copy of an image, and may be what ships.
+	mayAdd := false
 	// writes: the base image's working directory is not known.
 	writes := newStageWrites(visits)
 
@@ -119,10 +125,10 @@ func walkSteps(content []byte, ctxDir string, visits *int) []stageSteps {
 	}
 	for _, ins := range instrs {
 		if f, ok := fromAt[ins.line]; ok {
-			cur, shellErrexit = nil, false
+			shellErrexit = false
 			writes = newStageWrites(visits)
+			cur = &stageSteps{} // kept only for a stage built on an image
 			if f.image {
-				cur = &stageSteps{}
 				byLine[ins.line] = cur
 			}
 			continue
@@ -194,6 +200,7 @@ func walkSteps(content []byte, ctxDir string, visits *int) []stageSteps {
 		for _, cmd := range shellScript(segs, errexit, writes) {
 			seq++
 			addPackageStep(cur, cmd, seq)
+			mayAdd = mayAdd || mayAddKernel(cmd)
 		}
 	}
 	fromLines := dockerfileFromLines(content)
@@ -202,6 +209,7 @@ func walkSteps(content []byte, ctxDir string, visits *int) []stageSteps {
 		if st := byLine[l]; st != nil {
 			out[k] = *st
 		}
+		out[k].mayAddKernel = mayAdd
 	}
 	return out
 }
@@ -1952,11 +1960,8 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 	case "apt-get", "apt":
 		addApt(st, tool, cmd[1:], line, seq, sc)
 	case "dpkg":
-		for _, w := range cmd[1:] {
-			if w.text == "-i" || w.text == "--install" {
-				st.blind = append(st.blind, aptBlind{line: line, what: "dpkg --install", manager: "dpkg", all: true, seq: seq})
-				return
-			}
+		if dpkgInstalls(cmd[1:]) {
+			st.blind = append(st.blind, aptBlind{line: line, what: "dpkg --install", manager: "dpkg", all: true, seq: seq})
 		}
 	case "apk":
 		addApk(st, cmd[1:], line, seq, sc)
@@ -1967,7 +1972,11 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 		if tool == "aptitude" {
 			manager = "dpkg"
 		}
-		args := nonOptions(cmd[1:], nil)
+		var valued map[string]bool
+		if tool == "aptitude" {
+			valued = aptValueOptions
+		}
+		args := nonOptions(cmd[1:], valued)
 		if len(args) == 0 {
 			return
 		}
@@ -1987,13 +1996,44 @@ var aptValueOptions = map[string]bool{
 	"-t": true, "--target-release": true, "--default-release": true,
 }
 
+// dpkgInstalls reports whether dpkg's arguments put packages into the image:
+// -i or --install, also bundled with other letters (-Ri, -iE), or --unpack,
+// after which --configure only finishes the job.
+func dpkgInstalls(args []shellWord) bool {
+	return slices.ContainsFunc(args, func(w shellWord) bool {
+		t := w.text
+		if t == "--install" || t == "--unpack" {
+			return true
+		}
+		return len(t) > 1 && t[0] == '-' && t[1] != '-' && strings.Contains(t, "i")
+	})
+}
+
+// takesNext reports whether option a takes the next word as its value: it is
+// one of valued, or short options bundled with one of them last (-yt). With
+// letters after it, those are its value (-ytbookworm).
+func takesNext(a string, valued map[string]bool) bool {
+	if valued[a] {
+		return true
+	}
+	if len(a) < 2 || a[1] == '-' {
+		return false
+	}
+	for j := 1; j < len(a); j++ {
+		if valued["-"+a[j:j+1]] {
+			return j == len(a)-1
+		}
+	}
+	return false
+}
+
 // nonOptions drops options, and the values of those in valued.
 func nonOptions(args []shellWord, valued map[string]bool) []shellWord {
 	var out []shellWord
 	for i := 0; i < len(args); i++ {
 		a := args[i].text
 		if strings.HasPrefix(a, "-") {
-			if valued[a] {
+			if takesNext(a, valued) {
 				i++
 			}
 			continue
@@ -2025,16 +2065,23 @@ func aptInstallsNothing(args []shellWord) bool {
 		if v, ok := strings.CutPrefix(a, "--option="); ok && aptConfigInstallsNothing(v) {
 			return true
 		}
-		// A cluster of short options: -sy, -qqd. -o, -c and -t carry their
-		// value attached (-oAPT::Get::Simulate=true), so the rest is not flags.
+		// A cluster of short options: -sy, -qqd. -o, -c and -t end it: what
+		// follows one of them is its value (-yoAPT::Get::Simulate=true), and
+		// without any, the next word is (-yt bookworm-backports).
 		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
-			if strings.ContainsAny(a[1:2], "oct") {
-				if a[1] == 'o' && aptConfigInstallsNothing(a[2:]) {
+			flags := a[1:]
+			if k := strings.IndexAny(flags, "oct"); k >= 0 {
+				value := flags[k+1:]
+				if value == "" && i+1 < len(args) {
+					i++
+					value = args[i].text
+				}
+				if flags[k] == 'o' && aptConfigInstallsNothing(value) {
 					return true
 				}
-				continue
+				flags = flags[:k]
 			}
-			if strings.ContainsAny(a[1:], "sd") {
+			if strings.ContainsAny(flags, "sd") {
 				return true
 			}
 		}

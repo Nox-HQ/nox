@@ -537,6 +537,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		// it unseen (nox-hq/nox#1305).
 		pin       *imagePin
 		changedBy []aptBlind
+		// headers: a kernel source installed as header packages alone
+		// (kernel_headers.go).
+		headers string
 		// absDir is the lockfile's directory on disk, where the manifest
 		// beside it is read. Empty for sources without one.
 		absDir string
@@ -801,7 +804,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					at = p.pin.line
 				}
 				sources = append(sources, pkgSource{lockfilePath: art.Path, line: at, image: img.Name + "@" + img.Version, buildStage: stage,
-					pin: p.pin, changedBy: p.changedBy})
+					pin: p.pin, changedBy: p.changedBy, headers: p.headers})
 				if stage != "" {
 					inventory.SetFacts(len(sources)-1, PackageFacts{BuildStage: stage})
 				}
@@ -1008,8 +1011,10 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					startLine, imageRef, buildStage := 1, "", ""
 					var pin *imagePin
 					var changedBy []aptBlind
+					headers := ""
 					if pkgIdx < len(sources) {
 						pin, changedBy = sources[pkgIdx].pin, sources[pkgIdx].changedBy
+						headers = sources[pkgIdx].headers
 						lockfilePath, lockDir = sources[pkgIdx].lockfilePath, sources[pkgIdx].absDir
 						if sources[pkgIdx].line > 0 {
 							startLine = sources[pkgIdx].line
@@ -1119,6 +1124,12 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text.add(note)
 					sev, note = demoteBuildStageOnly(meta, buildStage, sev)
 					text.add(note)
+					// Last of the demotions, and shown only: the notes above
+					// are part of the identity and depend on the severity
+					// they find, so the identity stays what it was before
+					// nox knew about headers.
+					sev, note = demoteKernelHeaders(meta, headers, sev)
+					text.show(note)
 					// What the Dockerfile's RUN steps say about the version
 					// (nox-hq/nox#1305). Shown, not part of the identity: a
 					// fingerprint a baseline or VEX statement names must not
