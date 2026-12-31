@@ -55,6 +55,7 @@ func read(content []byte) source {
 	var scan scanner.Scanner
 	scan.Init(file, content, nil, 0)
 	var all strings.Builder
+	word := false // the last token was one, and another needs a space
 	for {
 		pos, tok, lit := scan.Scan()
 		if tok == token.EOF {
@@ -81,6 +82,10 @@ func read(content []byte) source {
 		if tok.IsKeyword() {
 			text += " "
 		}
+		if word && tok == token.IDENT && l.code != "" {
+			l.code += " "
+		}
+		word = tok == token.IDENT || tok == token.INT
 		l.code += text
 		all.WriteString(text)
 		all.WriteByte('\n')
@@ -163,7 +168,11 @@ func slashPath(l *line, s source, test bool) string {
 	return ""
 }
 
-var platformSuffix = regexp.MustCompile(`_(unix|linux|darwin|bsd|posix|other|notwindows)(_test)?\.go$`)
+// platformSuffix is a file name Go builds on some systems or processors only (go help
+// buildconstraint), and the names used beside a build tag.
+var platformSuffix = regexp.MustCompile(`_(aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1|windows|zos|` +
+	`386|amd64|arm|arm64|loong64|mips|mips64|mips64le|mipsle|ppc64|ppc64le|riscv64|s390x|wasm|` +
+	`unix|bsd|posix|other|notwindows)(_test)?\.go$`)
 
 func (r repository) judgeGo(c change) (string, error) {
 	if platformSuffix.MatchString(c.path) || platformSuffix.MatchString(c.old) {

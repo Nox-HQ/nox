@@ -226,17 +226,35 @@ func TestWindowsRelevantFromAFolderBelow(t *testing.T) {
 	}
 }
 
+// A package is seen behind a name, too: a parameter, a field or a variable of its type.
+func TestWindowsRelevantForAType(t *testing.T) {
+	for _, code := range []string{"func F(p os.Process) {}", "type T struct {\n\tp os.Process\n}", "var P os.Process", "func F(a, p os.Process) {}"} {
+		r := newRepo(t)
+		r.write("go.mod", "module x\n")
+		r.write("a/x.go", "package a\n\nimport \"os\"\n\nvar A = os.Args\n")
+		r.commit()
+		r.git("branch", "base")
+		r.write("a/x.go", "package a\n\nimport \"os\"\n\nvar A = os.Args\n\n"+code+"\n")
+		r.commit()
+		if got := r.exit("windows-relevant.sh", "base", "HEAD"); got != 0 {
+			t.Errorf("%s: exit %d, want 0", code, got)
+		}
+	}
+}
+
 // A file that loses its platform in a rename compiles on Windows from then on.
 func TestWindowsRelevantForARename(t *testing.T) {
-	r := newRepo(t)
-	r.write("go.mod", "module x\n")
-	r.write("a/x_linux.go", "package a\n\nconst Limit = 3 // enough text for git to see a rename\n")
-	r.commit()
-	r.git("branch", "base")
-	r.git("mv", "a/x_linux.go", "a/x.go")
-	r.commit()
-	if got := r.exit("windows-relevant.sh", "base", "HEAD"); got != 0 {
-		t.Errorf("exit %d, want 0", got)
+	for _, name := range []string{"x_linux.go", "x_freebsd.go", "x_amd64.go", "x_js_wasm.go", "x_openbsd_test.go"} {
+		r := newRepo(t)
+		r.write("go.mod", "module x\n")
+		r.write("a/"+name, "package a\n\nconst Limit = 3 // enough text for git to see a rename\n")
+		r.commit()
+		r.git("branch", "base")
+		r.git("mv", "a/"+name, "a/x.go")
+		r.commit()
+		if got := r.exit("windows-relevant.sh", "base", "HEAD"); got != 0 {
+			t.Errorf("%s: exit %d, want 0", name, got)
+		}
 	}
 }
 
