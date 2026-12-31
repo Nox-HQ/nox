@@ -144,7 +144,54 @@ func isReportableEmailMatch(matchText string) bool {
 		}
 	}
 	local := strings.ToLower(strings.TrimLeft(matchText[:at], "\"'=: \t"))
-	return !roleMailboxes[local]
+	if roleMailboxes[local] {
+		return false
+	}
+	return !sshAlgorithmNames[local+"@"+domain]
+}
+
+// sshAlgorithmNames are full SSH extension algorithm identifiers (RFC 4251 §6
+// name@domain). They look like e-mail addresses but name algorithms, not
+// mailboxes. Only known names are listed; a real mailbox at the same domain is
+// still reported.
+var sshAlgorithmNames = map[string]bool{
+	// OpenSSH cipher/MAC/KEX/extension names (@openssh.com)
+	"chacha20-poly1305@openssh.com":      true,
+	"aes128-gcm@openssh.com":             true,
+	"aes256-gcm@openssh.com":             true,
+	"hmac-sha1-etm@openssh.com":          true,
+	"hmac-sha2-256-etm@openssh.com":      true,
+	"hmac-sha2-512-etm@openssh.com":      true,
+	"umac-32@openssh.com":                true,
+	"umac-64@openssh.com":                true,
+	"umac-96@openssh.com":                true,
+	"umac-128@openssh.com":               true,
+	"umac-64-etm@openssh.com":            true,
+	"umac-96-etm@openssh.com":            true,
+	"umac-128-etm@openssh.com":           true,
+	"zlib@openssh.com":                   true,
+	"sntrup761x25519-sha512@openssh.com": true,
+	"mlkem768x25519-sha256@openssh.com":  true,
+	// OpenSSH key type / certificate names (@openssh.com)
+	"sk-ssh-ed25519@openssh.com":                  true,
+	"sk-ecdsa-sha2-nistp256@openssh.com":          true,
+	"ssh-ed25519-cert-v01@openssh.com":            true,
+	"sk-ssh-ed25519-cert-v01@openssh.com":         true,
+	"ssh-rsa-cert-v01@openssh.com":                true,
+	"rsa-sha2-256-cert-v01@openssh.com":           true,
+	"rsa-sha2-512-cert-v01@openssh.com":           true,
+	"ecdsa-sha2-nistp256-cert-v01@openssh.com":    true,
+	"ecdsa-sha2-nistp384-cert-v01@openssh.com":    true,
+	"ecdsa-sha2-nistp521-cert-v01@openssh.com":    true,
+	"sk-ecdsa-sha2-nistp256-cert-v01@openssh.com": true,
+	"webauthn-sk-ecdsa-sha2-nistp256@openssh.com": true,
+	// Other common SSH extension algorithm names
+	"curve25519-sha256@libssh.org":                 true,
+	"diffie-hellman-group-exchange-sha1@ssh.com":   true,
+	"diffie-hellman-group-exchange-sha256@ssh.com": true,
+	"diffie-hellman-group14-sha256@ssh.com":        true,
+	"diffie-hellman-group15-sha512@ssh.com":        true,
+	"diffie-hellman-group16-sha512@ssh.com":        true,
 }
 
 // roleMailboxes are local parts that name a function rather than a person.
