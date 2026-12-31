@@ -1122,12 +1122,14 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					text.add(note)
 					sev, note = gateOnlyFixable(meta, pkg, sev, "")
 					text.add(note)
-					// Shown only, after the note above: the identity stays
-					// what it was before nox knew about headers.
-					sev, note = demoteKernelHeaders(meta, headers, sev)
-					text.show(note)
 					sev, note = demoteBuildStageOnly(meta, buildStage, sev)
 					text.add(note)
+					// Last of the demotions, and shown only: the notes above
+					// are part of the identity and depend on the severity
+					// they find, so the identity stays what it was before
+					// nox knew about headers.
+					sev, note = demoteKernelHeaders(meta, headers, sev)
+					text.show(note)
 					// What the Dockerfile's RUN steps say about the version
 					// (nox-hq/nox#1305). Shown, not part of the identity: a
 					// fingerprint a baseline or VEX statement names must not
