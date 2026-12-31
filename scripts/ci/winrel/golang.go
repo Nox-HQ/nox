@@ -166,8 +166,8 @@ func slashPath(l *line, s source, test bool) string {
 var platformSuffix = regexp.MustCompile(`_(unix|linux|darwin|bsd|posix|other|notwindows)(_test)?\.go$`)
 
 func (r repository) judgeGo(c change) (string, error) {
-	if platformSuffix.MatchString(c.path) {
-		return c.path + " is for one platform", nil
+	if platformSuffix.MatchString(c.path) || platformSuffix.MatchString(c.old) {
+		return c.path + " is or was for one platform", nil
 	}
 	before, err := at(r.base, c.old)
 	if err != nil {

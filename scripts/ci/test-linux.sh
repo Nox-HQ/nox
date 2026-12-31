@@ -24,7 +24,8 @@ if [ "${1:-}" = "--race" ]; then
 fi
 [ -z "$(git status --porcelain)" ] || echo "note: uncommitted changes are not tested; HEAD is"
 
-image="nox-ci-linux:$(sha256_of scripts/ci/linux/Dockerfile | cut -c1-16)"
+# Everything the image is made from is in its tag, so a new pin builds a new one.
+image="nox-ci-linux:$(sha256_of scripts/ci/linux/Dockerfile | cut -c1-16)-pnpm$PNPM_VERSION"
 docker image inspect "$image" >/dev/null 2>&1 ||
   docker build -q -t "$image" --build-arg PNPM_VERSION="$PNPM_VERSION" scripts/ci/linux >/dev/null
 
