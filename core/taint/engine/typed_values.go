@@ -29,7 +29,7 @@ var textlessTypes = map[langKind]map[string]bool{
 	langKotlin: wordSet("Byte Short Int Long UByte UShort UInt ULong Float Double Boolean " +
 		"BigDecimal BigInteger UUID LocalDate LocalTime LocalDateTime OffsetDateTime ZonedDateTime Instant Date"),
 	langCSharp: wordSet("sbyte byte short ushort int uint long ulong float double decimal bool " +
-		"Int16 Int32 Int64 UInt16 UInt32 UInt64 Single Double Decimal Boolean Guid DateTime DateTimeOffset DateOnly TimeOnly TimeSpan"),
+		"Version Int16 Int32 Int64 UInt16 UInt32 UInt64 Single Double Decimal Boolean Guid DateTime DateTimeOffset DateOnly TimeOnly TimeSpan"),
 }
 
 var goTextlessTypes = wordSet("int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 float32 float64 bool time.Time time.Duration uuid.UUID")
@@ -232,7 +232,9 @@ func markTextless(lang langKind, u *unitDraft, holdsNoText func(typ string) bool
 	}
 	for i := range u.stmts {
 		for call, info := range u.stmts[i].sinkArgs {
-			info.textless, info.inHost, info.afterMinus = passedItself(lang == langKotlin, info.argsCode, info.argsRaw, clean)
+			info.each(func(d *sinkArgDraft) {
+				d.textless, d.inHost, d.afterMinus = passedItself(lang == langKotlin, d.argsCode, d.argsRaw, clean)
+			})
 			u.stmts[i].sinkArgs[call] = info
 		}
 	}

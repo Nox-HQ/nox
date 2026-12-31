@@ -9,12 +9,8 @@ import (
 
 func jsTreeUnits(t *testing.T, path, src string) []unitDraft {
 	t.Helper()
-	content := []byte(src)
-	lines, ok := jsTreeLines(path, content, lexctx.Classify(lexctx.LangJavaScript, content))
-	if !ok {
-		t.Fatalf("the parser declined %s", path)
-	}
-	return extractJavaScript(splitSemicolons(lines))
+	t.Setenv("NOX_TAINT_TREESITTER", "javascript")
+	return extractUnitsAt(path, lexctx.LangJavaScript, []byte(src))
 }
 
 func jsStmtAssigning(us []unitDraft, unit, v string) *stmtDraft {
@@ -80,7 +76,7 @@ func TestJSTreeJoinsAStatementAcrossLines(t *testing.T) {
 func TestJSTreeTypeScriptGrammar(t *testing.T) {
 	src := "export async function h(req: Request, db: Db): Promise<Row[]> {\n  const q: string = \"SELECT * FROM t WHERE id = \" +\n    req.query.id;\n  return db.query(q);\n}\n"
 	content := []byte(src)
-	if _, ok := jsTreeLines("route.ts", content, lexctx.Classify(lexctx.LangJavaScript, content)); !ok {
+	if tree, _ := treeAndLogicalLines(jsGrammar("route.ts"), content, lexctx.Classify(lexctx.LangJavaScript, content), jsStatementKinds, jsBodyKinds); tree == nil {
 		t.Fatal("a .ts file with type annotations was declined")
 	}
 	if jsGrammar("a.tsx") != "tsx" || jsGrammar("a.mts") != "typescript" || jsGrammar("a.mjs") != "javascript" {

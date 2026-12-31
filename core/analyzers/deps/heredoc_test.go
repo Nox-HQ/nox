@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -241,9 +242,59 @@ func TestEscapeDirective(t *testing.T) {
 	if got := dockerfileFromLines([]byte(df)); len(got) != 2 || got[0] != 2 || got[1] != 4 {
 		t.Errorf("FROM lines = %v, want [2 4]", got)
 	}
+	if got := imageNames(t, "FROM redis:7\nCOPY <<'END'FILE /f\nFROM alpine:3.19\nENDFILE\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only: a heredoc's word can be partly in quotes", got)
+	}
+	if got := imageNames(t, "FROM redis:7\nENV EXAMPLE <<'#'END\nFROM alpine:3.19\n#END\n"); len(got) != 2 {
+		t.Errorf("images = %v, want two: ENV opens no heredoc", got)
+	}
+	if got := imageNames(t, "FROM redis:7\nONBUILD RUN <<END\nFROM alpine:3.19\nEND\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only: ONBUILD RUN opens one", got)
+	}
+	if got := imageNames(t, "FROM redis:7\nONBUILD \\\n  RUN <<END\nFROM alpine:3.19\nEND\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only: RUN stands on the next line", got)
+	}
+	for _, run := range []string{"RUN echo 'fo\\\no <<#END more'", "RUN echo 'foo \\\n <<#END more'"} {
+		if got := imageNames(t, "FROM redis:7\n"+run+"\nFROM alpine:3.19\n#END\n"); len(got) != 2 {
+			t.Errorf("images = %v, want two: the << stands in quotes that began a line before", got)
+		}
+	}
+	// Two at the end are one written out, and the line ends there.
+	if got := imageNames(t, "FROM redis:7\nRUN echo \\\\\nFROM alpine:3.19\n"); len(got) != 2 || got[1] != "alpine" {
+		t.Errorf("images = %v, want redis and alpine", got)
+	}
+	if got := imageNames(t, "FROM redis:7\nRUN echo \\\nFROM alpine:3.19\n"); len(got) != 1 {
+		t.Errorf("images = %v, want redis only", got)
+	}
 	// Not a directive once an instruction, a comment or a blank line came first.
 	late := "FROM redis:7\n# escape=`\nWORKDIR C:\\app\\\nFROM folded\n"
 	if got := imageNames(t, late); len(got) != 1 {
 		t.Errorf("images = %v, want redis only: a late escape= is a comment", got)
+	}
+}
+
+// A word that goes over lines is one word, what follows it keeps its own line, and many
+// lines of one word are put together once.
+func TestAWordOverLines(t *testing.T) {
+	ins, _ := readDockerfileInstructions([]byte("RUN echo foo\\\nbar && apk add x\\\n y\n"))
+	want := []shellSeg{{line: 1, text: "echo foobar"}, {line: 2, text: " && apk add x"}, {line: 3, text: "y"}}
+	if len(ins) != 1 || len(ins[0].segs) != len(want) {
+		t.Fatalf("read %+v", ins)
+	}
+	for i, w := range want {
+		if got := ins[0].segs[i]; got.line != w.line || got.text != w.text {
+			t.Errorf("part %d is %+v, want %+v", i, got, w)
+		}
+	}
+	const n = 200_000
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	ins, _ = readDockerfileInstructions([]byte("RUN x\\\n" + strings.Repeat("x\\\n", n) + "x\n"))
+	if len(ins) != 1 || len(ins[0].segs) != 1 || len(ins[0].segs[0].text) != n+2 {
+		t.Errorf("not one word: %d parts", len(ins[0].segs))
+	}
+	runtime.ReadMemStats(&after)
+	if copied := after.TotalAlloc - before.TotalAlloc; copied > 1<<30 { // joined again for each line, it is 40 GB
+		t.Errorf("%d MB written for a text of %d lines", copied>>20, n)
 	}
 }

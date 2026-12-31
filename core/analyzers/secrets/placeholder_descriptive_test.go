@@ -3,7 +3,7 @@ package secrets
 import "testing"
 
 // Values that describe themselves instead of being random. Every "drop" case
-// is a line from the 2026-09-27 head-to-head benchmark, where these four
+// is a line from the 2026-09-27 benchmark, where these four
 // keyword rules (SEC-080/082/801/803) produced most of nox's secret noise:
 // `test-api-key` alone was 86 lines. Every "keep" case is something a
 // placeholder check must never swallow.

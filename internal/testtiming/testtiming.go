@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// Time is measured as CPU time (Stopwatch): on a busy machine the clock counts what
+// others do, and a short run is more often spared that than a long one.
+//
 // The two sizes are measured in turn, and the fastest time of each counts: a
 // busy machine only ever adds time. A scan that grows too fast does so in every
 // pair; a slow moment does not last through all of them. Two pairs are the
@@ -23,7 +26,7 @@ type Growth struct {
 }
 
 // Check runs scan, which does its work on an input of the given size and
-// returns how long that took, and fails t when it still exceeds g after maxPairs.
+// returns how long that took by a Stopwatch, and fails t when it still exceeds g after maxPairs.
 func (g Growth) Check(t *testing.T, scan func(size int) time.Duration) {
 	t.Helper()
 	took, ok := g.measure(scan)

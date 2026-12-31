@@ -44,6 +44,8 @@ type secretRule struct {
 	// shapeGroup names the capture group the secret-shape filter scores, so
 	// a keyword-bound rule is judged on its value rather than its key.
 	shapeGroup string
+	// startsAtLast: see rules.StartsAtLastKey.
+	startsAtLast string
 	// genericFallback ranks the rule below every other on a shared span (see
 	// classifyRuleSpecificity), so it only reports what nothing else does.
 	genericFallback bool
@@ -1838,7 +1840,7 @@ func builtinSecretRules() []*rules.Rule {
 			id: "SEC-183", severity: findings.SeverityHigh, confidence: findings.ConfidenceMedium,
 			pattern:     `\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})[ \t\n\r](?:-H|--header)(?:=|[ \t]{0,5})(?:"(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))"|'(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))')(?:\B|\s|\z)`,
 			description: "Discovered a potential authorization token provided in a curl command header, which could compromise the curl accessed resource.",
-			cwe:         "CWE-798", keywords: []string{"curl"},
+			cwe:         "CWE-798", keywords: []string{"curl"}, startsAtLast: "curl",
 			// Pattern imported from Gitleaks: curl-auth-header.
 			remediation: "Rotate the exposed credential immediately",
 			references:  []string{"https://cwe.mitre.org/data/definitions/798.html"},
@@ -4276,8 +4278,7 @@ func builtinSecretRules() []*rules.Rule {
 			// A credential-named key bound to a quoted, random-looking value
 			// that no vendor format describes: a GigaChat key (base64 of
 			// client_id:secret), a MonsterAPI key (a UUID). The 2026-09-27
-			// head-to-head found both only through gitleaks' generic-api-key,
-			// which reported them among 169 findings. It shipped opt-in at 27%
+			// benchmark has both, and only a generic rule finds them. It shipped opt-in at 27%
 			// precision on the benchmark; the published-key, example and
 			// sequential-digit filters in isRandomLookingValue took it to 6 of
 			// 10, and it is on by default at medium severity and low
@@ -4401,6 +4402,9 @@ func builtinSecretRules() []*rules.Rule {
 		}
 		if d.shapeGroup != "" {
 			md["shape_group"] = d.shapeGroup
+		}
+		if d.startsAtLast != "" {
+			md[rules.StartsAtLastKey] = d.startsAtLast
 		}
 		if d.genericFallback {
 			md["generic_fallback"] = "true"

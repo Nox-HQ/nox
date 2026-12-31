@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/taint"
@@ -25,7 +27,13 @@ import (
 
 // checkIndex records, per vuln class, the variables a check reads and the
 // lines it reads them on.
-type checkIndex map[taint.VulnClass]map[string][]int
+type checkIndex map[taint.VulnClass]map[string][]checkUse
+
+// checkUse is one check, with what is known of the if it stands in.
+type checkUse struct {
+	line  int
+	scope *taint.CheckScope
+}
 
 // partialClasses returns the classes the statement's calls would clear only as
 // partial sanitizers.
@@ -55,6 +63,10 @@ func (e *StructuralEngine) partialClasses(lang string, calls []string) map[taint
 // contributes nothing unless it is one.
 func (e *StructuralEngine) checkedValues(lang string, unit *taint.Unit) checkIndex {
 	idx := checkIndex{}
+	scopes := make(map[int]*taint.CheckScope, len(unit.CheckScopes))
+	for i := range unit.CheckScopes {
+		scopes[unit.CheckScopes[i].Line] = &unit.CheckScopes[i]
+	}
 	add := func(line int, calls, reads []string) {
 		for _, rawCall := range calls {
 			classes := e.checkClasses(lang, rawCall)
@@ -67,11 +79,19 @@ func (e *StructuralEngine) checkedValues(lang string, unit *taint.Unit) checkInd
 				vars = append(vars, rawCall[:dot])
 			}
 			for _, class := range classes {
+				// Iteration folder checks use offset and scope events. A line
+				// span could clear the condition itself or leak past a callback.
+				if unit.IterationScopes != nil && lang == "javascript" && class == taint.VulnPathTraversal &&
+					strings.HasSuffix(rawCall, ".startsWith") {
+					continue
+				}
 				if idx[class] == nil {
-					idx[class] = map[string][]int{}
+					idx[class] = map[string][]checkUse{}
 				}
 				for _, v := range vars {
-					idx[class][v] = append(idx[class][v], line)
+					if have := idx[class][v]; len(have) == 0 || have[len(have)-1].line != line { // a guard can be a statement as well
+						idx[class][v] = append(idx[class][v], checkUse{line, scopes[line]})
+					}
 				}
 			}
 		}
@@ -102,26 +122,31 @@ func (e *StructuralEngine) checkClasses(lang, rawCall string) []taint.VulnClass 
 	return out
 }
 
-// firstCheck is the line of the first check for class that reads v at or after
-// line, or 0.
-func (idx checkIndex) firstCheck(class taint.VulnClass, v string, line int) int {
-	first := 0
-	for _, l := range idx[class][v] {
-		if l >= line && (first == 0 || l < first) {
-			first = l
+// admit adds to cleared each candidate class that a check covers for v, which the
+// statement at line canonicalizes from reads, and to checkedAt the lines it covers.
+func (idx checkIndex) admit(cleared map[taint.VulnClass]bool, checkedAt map[taint.VulnClass][]lineSpan, v string, line int, reads []string, candidates map[taint.VulnClass]bool) {
+	for class := range candidates {
+		if spans := idx.spans(class, v, line, reads); len(spans) > 0 && !cleared[class] {
+			cleared[class] = true
+			checkedAt[class] = spans
 		}
 	}
-	return first
 }
 
-// admit adds to cleared each candidate class that a check covers for v, and to
-// checkedAt the line of that check: a return above it hands on an unchecked value
-// (#1408).
-func (idx checkIndex) admit(cleared map[taint.VulnClass]bool, checkedAt map[taint.VulnClass]int, v string, line int, candidates map[taint.VulnClass]bool) {
-	for class := range candidates {
-		if at := idx.firstCheck(class, v, line); at > 0 && !cleared[class] {
-			cleared[class] = true
-			checkedAt[class] = at
+// spans are the lines the checks for class that read v at or after line cover.
+func (idx checkIndex) spans(class taint.VulnClass, v string, line int, reads []string) []lineSpan {
+	var out []lineSpan
+	for _, use := range idx[class][v] {
+		if use.line < line || use.scope != nil && use.scope.Useless {
+			continue
 		}
+		s := lineSpan{use.line, math.MaxInt}
+		// An if about the value itself, or what it is made of, leaves none unchecked.
+		if in := use.scope; in != nil && in.From >= line && in.From > 0 && !containsWord(in.Within, v) &&
+			!slices.ContainsFunc(reads, func(r string) bool { return containsWord(in.Within, r) }) {
+			s.until = in.Until
+		}
+		out = append(out, s)
 	}
+	return out
 }

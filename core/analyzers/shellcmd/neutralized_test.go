@@ -181,9 +181,9 @@ func TestNeutralizedTiming(t *testing.T) {
 	const unit = "    n = int(x)\n    if n:\n        os.system('kill ' + str(n) + x)\n"
 	testtiming.Growth{Small: 20_000, Large: 80_000, MaxRatio: 8, Floor: time.Second}.Check(t, func(size int) time.Duration {
 		src := []byte("def a(x):\n" + strings.Repeat(unit, size/len(unit)))
-		start := time.Now()
+		elapsed := testtiming.Stopwatch()
 		ScanFile("a.py", lexctx.LangPython, src)
-		return time.Since(start)
+		return elapsed()
 	})
 }
 

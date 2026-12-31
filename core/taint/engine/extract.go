@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
+	"github.com/nox-hq/nox/core/taint"
 )
 
 // unitDraft is the extractor's internal, pre-catalog view of one analyzable
@@ -42,7 +43,13 @@ type unitDraft struct {
 	textless map[string]string
 	// headerLine is the line the function's header starts on.
 	headerLine int
-	stmts      []stmtDraft
+	// boundTypes are the types of C# parameters without their attributes.
+	boundTypes map[string]string
+	// connections: see taint.Unit.Connections.
+	connections     map[string]bool
+	stmts           []stmtDraft
+	iterationScopes []taint.ScopeEvent
+	folderGuards    []taint.HostAllowlist
 	// guards are the function's branch conditions (see taint.Unit.Guards). Only
 	// calls and reads are meaningful on them.
 	guards []stmtDraft
@@ -72,6 +79,10 @@ type stmtDraft struct {
 	expr string
 	// beside: see taint.Statement.Beside.
 	beside []string
+	text   string // see taint.Statement.Text
+	value  string // the statement's expression: what a return returns
+	// fixedHost: see taint.Statement.FixedHost.
+	fixedHost bool
 	// sqlVars: see taint.Statement.SQLVars.
 	sqlVars []string
 	// returns are the variable names returned by a `return x` / `return a, b`
@@ -82,6 +93,8 @@ type stmtDraft struct {
 	fieldBinding bool
 	// isReturn marks a return statement; see taint.Statement.IsReturn.
 	isReturn bool
+	// returnsArgv: see taint.Statement.ReturnsArgv.
+	returnsArgv bool
 	// textless is the type the statement declares its target with, if it holds no
 	// text (typed_values.go).
 	textless string
@@ -98,9 +111,18 @@ type sinkArgDraft struct {
 	// argsCode and argsRaw are the text of all arguments, without and with the
 	// text of literals, for textless.
 	argsCode, argsRaw string
-	argCount          int
-	shellTrue         bool
-	firstArgTainted   bool
+	alone             bool // see callChain
+	fixedNames        bool // see taint.SinkArgInfo.FixedNames
+	// fixedServer and fixedServerNames: see taint.SinkArgInfo.FixedServer.
+	fixedServer      []int
+	fixedServerNames []string
+	argCount         int
+	shellTrue        bool
+	firstArgTainted  bool
+	// lead is what the first argument begins with (Go), first what it is; see
+	// sql_slot.go.
+	lead  string
+	first taint.FirstArg
 	// firstArgSQLVars: see taint.SinkArgInfo.FirstArgSQLVars.
 	firstArgSQLVars []string
 	// shellProgram records that the PROGRAM being executed is itself a shell —
@@ -118,6 +140,9 @@ type sinkArgDraft struct {
 	// SOURCE used directly as a sink argument (sink(source())), which binds no
 	// variable and is otherwise invisible to variable propagation.
 	positionalArgs []string
+	argTexts       []string // see taint.SinkArgInfo.ArgTexts
+	// earlier: see taint.SinkArgInfo.Earlier.
+	earlier []sinkArgDraft
 	// keywordArgs maps a keyword argument's name to the code-view text of its
 	// value (`url="…"` -> blanks), and keywordVars to the variables in it. See
 	// taint.SinkArgInfo.KeywordVars.
@@ -133,6 +158,24 @@ type sinkArgDraft struct {
 	promptStaticSystem bool
 }
 
+// after puts the arguments of a call behind those of the calls of the same function before
+// it in the statement.
+func (d sinkArgDraft) after(before sinkArgDraft, there bool) sinkArgDraft {
+	if there {
+		d.earlier, before.earlier = before.earlier, nil
+		d.earlier = append(d.earlier, before)
+	}
+	return d
+}
+
+// each does something with the arguments of the call and of those before it.
+func (d *sinkArgDraft) each(do func(*sinkArgDraft)) {
+	do(d)
+	for i := range d.earlier {
+		do(&d.earlier[i])
+	}
+}
+
 // extractUnits parses content into unit drafts for the given language. It walks
 // only the code regions reported by lexctx, segments them into logical lines
 // (joining bracket/paren continuations), and recognizes assignments and calls.
@@ -145,13 +188,16 @@ func extractUnits(lang lexctx.Lang, content []byte) []unitDraft {
 // the grammar a tree-sitter front end parses it with (TypeScript and TSX are
 // lexctx.LangJavaScript too).
 func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
+	if lang == lexctx.LangRuby {
+		content = foldRubyHeredocs(content)
+	}
 	regions := lexctx.Classify(lang, content)
 
 	switch lang {
 	case lexctx.LangPython:
 		if treeFrontEnd("python") {
-			if lines, ok := pyTreeLines(content, regions); ok {
-				return extractPython(lines)
+			if units, ok := addressTreeUnits("python", content, regions, nil, nil, extractPython); ok {
+				return units
 			}
 		}
 		return extractPython(logicalLines(content, regions, false))
@@ -159,12 +205,18 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// JS statements are `;`-terminated and brace-delimited; only paren/array
 		// continuations should merge physical lines, and each logical line is
 		// then split on top-level semicolons into separate statements.
+		extract := func(lines []logicalLine) []unitDraft {
+			return withConstants(langJavaScript, splitSemicolons(lines), extractJavaScript)
+		}
 		if treeFrontEnd("javascript") {
-			if lines, ok := jsTreeLines(path, content, regions); ok {
-				return extractJavaScript(splitSemicolons(lines))
+			tree, lines := treeAndLogicalLines(jsGrammar(path), content, regions, jsStatementKinds, jsBodyKinds)
+			if tree != nil {
+				units := append(extract(lines), jsIterationUnits(tree, content, regions)...)
+				markTreeFixedAddresses(tree, string(content), units)
+				return units
 			}
 		}
-		return extractJavaScript(splitSemicolons(logicalLines(content, regions, true)))
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangGo:
 		// Go gets an AST-precise extractor (go/parser) rather than the lexctx line
 		// recognizer: nox is itself Go, so the pure-Go stdlib parser is free,
@@ -188,21 +240,23 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// Java uses the lexctx line/statement recognizer (no CGo tree-sitter): it is
 		// brace-delimited and `;`-terminated like JS, so it shares the
 		// logicalLines/splitSemicolons segmentation. See extract_java.go.
-		lines := logicalLines(content, regions, true)
+		extract := func(lines []logicalLine) []unitDraft {
+			return withConstants(langJava, splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))), extractJava)
+		}
 		if treeFrontEnd("java") {
-			if tl, ok := javaTreeLines(content, regions); ok {
-				lines = tl
+			if units, ok := addressTreeUnits("java", content, regions, javaStatementKinds, javaBodyKinds, extract); ok {
+				return units
 			}
 		}
-		return extractJava(splitSemicolons(splitJavaBlocks(joinChainContinuations(lines, joinAlways))))
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangRuby:
 		// Ruby uses the lexctx line/statement recognizer like Python. Its `{}` are
 		// block/hash delimiters (not statement bodies — those are `def...end`), so
 		// braces must NOT force line-merging, matching the JS convention. Ruby
 		// statements are newline-terminated, so no semicolon split is needed.
 		if treeFrontEnd("ruby") {
-			if lines, ok := rubyTreeLines(content, regions); ok {
-				return extractRuby(lines)
+			if units, ok := addressTreeUnits("ruby", content, regions, rubyStatementKinds, rubyBodyKinds, extractRuby); ok {
+				return units
 			}
 		}
 		return extractRuby(logicalLines(content, regions, true))
@@ -226,12 +280,13 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// C# is brace-delimited like JS: paren/array continuations merge physical
 		// lines, then each logical line splits on top-level semicolons into
 		// statements. Unlike JS it recognizes method headers for per-method units.
+		extract := func(lines []logicalLine) []unitDraft { return extractCSharp(splitSemicolons(lines)) }
 		if treeFrontEnd("csharp") {
-			if lines, ok := csharpTreeLines(content, regions); ok {
-				return extractCSharp(splitSemicolons(lines))
+			if units, ok := addressTreeUnits("csharp", content, regions, csharpStatementKinds, csharpBodyKinds, extract); ok {
+				return units
 			}
 		}
-		return extractCSharp(splitSemicolons(logicalLines(content, regions, true)))
+		return extract(logicalLines(content, regions, true))
 	case lexctx.LangCPP:
 		// C/C++ is brace-delimited and `;`-terminated like C#: paren/array
 		// continuations merge physical lines, then each logical line splits on
@@ -283,7 +338,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		if !ok {
 			lines = logicalLines(content, regions, true)
 		}
-		return extractKotlin(splitSemicolons(joinChainContinuations(lines, joinAlways)))
+		return withConstants(langKotlin, splitSemicolons(joinChainContinuations(lines, joinAlways)), extractKotlin)
 	case lexctx.LangShell:
 		// Shell is command-oriented and paren-less. Statements are newline- or
 		// `;`-terminated; `{}`/`()` delimit function bodies (not continuations), so
@@ -358,7 +413,7 @@ func extractUnitsAt(path string, lang lexctx.Lang, content []byte) []unitDraft {
 		// Dart statements are `;`-terminated and method/function bodies are
 		// brace-delimited, so it recognizes headers for per-function units (with
 		// params). See extract_dart.go.
-		return extractDart(splitSemicolons(logicalLinesJoined(content, regions, true, dartBlockWords, trailingOperatorJoins(content, regions, dartContinuation))))
+		return withConstants(langDart, splitSemicolons(logicalLinesJoined(content, regions, true, dartBlockWords, trailingOperatorJoins(content, regions, dartContinuation))), extractDart)
 	case lexctx.LangGroovy:
 		// Groovy is brace-delimited like Java/Kotlin/Groovy-on-the-JVM: paren/array
 		// continuations merge physical lines, then each logical line splits on
@@ -380,6 +435,8 @@ type logicalLine struct {
 	line int    // 1-based line number where this logical line starts
 	code string // code-only text of the logical line (literals blanked)
 	raw  string // original text (used to read variable names verbatim)
+	// ended: splitSemicolons took a semicolon off its end.
+	ended bool
 }
 
 // conditionGuard recognizes a branch header — `if (…)`, `} else if (…)`,
@@ -751,11 +808,13 @@ func splitSemicolons(lines []logicalLine) []logicalLine {
 	for _, ll := range lines {
 		depth := 0
 		start := 0
-		emit := func(end int) {
+		emit := func(end int, ended bool) {
 			codeSeg := ll.code[start:end]
 			rawSeg := ll.raw[start:end]
 			if strings.TrimSpace(codeSeg) != "" || strings.TrimSpace(rawSeg) != "" {
-				out = append(out, logicalLine{line: ll.line, code: codeSeg, raw: rawSeg})
+				out = append(out, logicalLine{line: ll.line, code: codeSeg, raw: rawSeg, ended: ended})
+			} else if ended && len(out) > 0 { // it stands on a line of its own
+				out[len(out)-1].ended = true
 			}
 		}
 		aligned := len(ll.code) == len(ll.raw)
@@ -767,13 +826,13 @@ func splitSemicolons(lines []logicalLine) []logicalLine {
 				depth--
 			case ';':
 				if depth == 0 && aligned {
-					emit(i)
+					emit(i, true)
 					start = i + 1
 				}
 			}
 		}
 		if aligned {
-			emit(len(ll.code))
+			emit(len(ll.code), false)
 		} else {
 			out = append(out, ll)
 		}

@@ -44,7 +44,7 @@
 - Policy reasoning
 - Experimental workflows
 
-## Phase 6 — Plugin Ecosystem & Competitive Parity (v0.7) ✓
+## Phase 6 — Plugin Ecosystem (v0.7) ✓
 
 - gRPC plugin system with subprocess spawning
 - Plugin registry with OCI distribution and trust verification

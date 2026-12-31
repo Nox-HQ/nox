@@ -19,6 +19,13 @@ func TestIAC013MatchesReusableWorkflowRefs(t *testing.T) {
 		{"first-party subdirectory stays allowlisted", "github/codeql-action/init@v3", false},
 		// Upstream requires a tag: a SHA pin breaks the builder's own check.
 		{"SLSA generator must be called by tag", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0", false},
+		{"SLSA builder by tag", "slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0", false},
+		{"SLSA generator on a branch", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@main", true},
+		{"SLSA generator at a major tag, which moves", "slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2", true},
+		{"a SLSA builder in a comment", "outsider/setup@main # uses: slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0", true},
+		{"a SLSA builder in a mapping in a comment", "outsider/setup@main # {uses: slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0}", true},
+		{"another workflow of slsa-framework", "slsa-framework/other/.github/workflows/x.yml@v1.0.0", true},
+		{"an action of slsa-framework", "slsa-framework/slsa-verifier/actions/installer@main", true},
 		{"local reusable workflow", "./.github/workflows/x.yml", false},
 	}
 	for _, tt := range tests {
@@ -86,5 +93,32 @@ func TestIAC508SecretsInheritedByMutableReusableWorkflow(t *testing.T) {
 				t.Errorf("IAC-508 at %v, want line %d", lines, tt.wantLine)
 			}
 		})
+	}
+}
+
+// Jobs can be written on one line too, and each call is judged by itself.
+func TestCallsInAMappingOnOneLine(t *testing.T) {
+	const head = "on: push\npermissions: {}\njobs:\n  "
+	const builder = "slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@"
+	for jobs, want := range map[string]int{
+		"a: {uses: " + builder + "v2.1.0}":                                                      0,
+		"a: { uses: '" + builder + "v2.1.0' }":                                                  0,
+		"a: {uses: " + builder + "v2.1.0, with: {a: b}}":                                        0,
+		"a: {uses: '" + builder + "v2.1.0,dev'}":                                                1,
+		"a:\n    uses: " + builder + "v2.1.0,dev":                                               1,
+		"a:\n    uses: " + builder + "v2.1.0#dev":                                               1,
+		"a:\n    uses: " + builder + "v2.1.0 # release":                                         0,
+		"a: {\n    uses: " + builder + "v2.1.0,\n    with: {a: b}\n  }":                         0,
+		"a:\n    name: Build {\n    uses: " + builder + "v2.1.0,dev":                            1,
+		"a: {uses: '" + builder + "v2.1.0''dev'}":                                               1,
+		"a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: " + builder + "v2.1.0":       1, // a folder of that name
+		"a: { # call\n    name: x,\n\n    uses: " + builder + "v2.1.0\n  }":                     0,
+		"a: {uses: " + builder + "main}":                                                        1,
+		"{a: {uses: other/x/.github/workflows/x.yml@main}, b: {uses: '" + builder + "v2.1.0'}}": 1,
+		"{a: {uses: '" + builder + "v2.1.0'}, b: {uses: other/x/.github/workflows/x.yml@main}}": 1,
+	} {
+		if n := countRule(t, ".github/workflows/a.yml", head+jobs+"\n", "IAC-013"); n != want {
+			t.Errorf("%s: IAC-013 %d times, want %d", jobs, n, want)
+		}
 	}
 }

@@ -69,17 +69,7 @@ func treeFrontEnd(lang string) bool {
 	return false
 }
 
-// pyTreeLines returns the logical lines of a Python source from its parse
-// tree, or false when the parser declines the file.
-func pyTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) {
-	p := sharedTreeParser()
-	if p == nil {
-		return nil, false
-	}
-	tree, lim := p.ParseFile(context.Background(), "python", content, treesitter.Budget{})
-	if lim != nil {
-		return nil, false
-	}
+func pyLinesFromTree(tree *treesitter.Tree, content []byte, regions []lexctx.Region) []logicalLine {
 	s := pySegmenter{content: content, tree: tree, codeMask: codeMaskOf(content, regions), lineStarts: lineStartsOf(content)}
 	s.children = make([][]int, len(tree.Nodes))
 	for i, n := range tree.Nodes {
@@ -88,7 +78,7 @@ func pyTreeLines(content []byte, regions []lexctx.Region) ([]logicalLine, bool) 
 		}
 	}
 	s.block(0, "")
-	return s.out, true
+	return s.out
 }
 
 // codeMaskOf is content with every non-code byte (strings, comments) a space,

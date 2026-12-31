@@ -70,6 +70,16 @@ func extractKotlin(lines []logicalLine) []unitDraft {
 			if g, ok := conditionGuard(langKotlin, ll); ok {
 				cur.guards = append(cur.guards, g)
 			}
+			if line, ok := behindCondition(ll); ok {
+				st, ok := kotlinReturnStatement(line)
+				if !ok {
+					st, ok = recognizeStatement(langKotlin, line)
+				}
+				if ok {
+					st.conditional = true
+					cur.stmts = append(cur.stmts, st)
+				}
+			}
 			if closesFun {
 				cur = module
 				funDepth = -1

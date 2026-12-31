@@ -3,7 +3,6 @@ package deps
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,11 +48,13 @@ import (
 // whose failure fails the build.
 type aptPin struct {
 	binary, version string
+	op              string // of an apk constraint
 	line            int
 	// onlyUpgrade is apt's --only-upgrade: a package that is not installed
 	// stays not installed.
 	onlyUpgrade bool
 	seq         int // order among the stage's package steps
+	run         int // the line of its RUN
 }
 
 // aptBlind is a step that changes packages without nox knowing to what.
@@ -76,6 +77,15 @@ type aptBlind struct {
 type stageSteps struct {
 	pins  []aptPin
 	blind []aptBlind
+	// floors are the apk constraints, see dockerfile_apk.go; upgraded are the RUNs, by
+	// line, that upgrade every apk package or fail, and elsewhere those that name a
+	// repository of their own. repositories is the first line that may change the
+	// stage's repositories, or 0: from there on, the change stays.
+	floors              []aptPin
+	apkNames            []askedPackage // what the stage's apk add names
+	upgraded, elsewhere []int
+	repositories        int
+	run                 int // the line of the RUN being read
 }
 
 // packageSteps returns, index-aligned with ParseDockerfile's packages, the
@@ -90,12 +100,17 @@ type stageSteps struct {
 // ctxDir is the directory of the Dockerfile, read as the build context, or ""
 // when it is not known.
 func packageSteps(content []byte, ctxDir string) []stageSteps {
+	return walkSteps(content, ctxDir, new(int))
+}
+
+// walkSteps is packageSteps; it adds the written paths it looks at to visits.
+func walkSteps(content []byte, ctxDir string, visits *int) []stageSteps {
 	byLine := map[int]*stageSteps{}
 	var cur *stageSteps // the stage being read, or nil
 	shellErrexit := false
 	seq := 0
 	// writes: the base image's working directory is not known.
-	writes := stageWrites{}
+	writes := newStageWrites(visits)
 
 	instrs := dockerInstructions(content)
 	fromAt := map[int]dockerFrom{}
@@ -105,7 +120,7 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 	for _, ins := range instrs {
 		if f, ok := fromAt[ins.line]; ok {
 			cur, shellErrexit = nil, false
-			writes = stageWrites{}
+			writes = newStageWrites(visits)
 			if f.image {
 				cur = &stageSteps{}
 				byLine[ins.line] = cur
@@ -114,6 +129,9 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		}
 		instr := ins.keyword
 		isRun := instr == "RUN"
+		if cur != nil && cur.repositories == 0 && changesApkRepositories(ins, writes.workdir, ctxDir) {
+			cur.repositories = ins.line
+		}
 		segs := slices.Clone(ins.segs)
 		switch instr {
 		case "SHELL":
@@ -124,7 +142,9 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		case "ENV":
 			if v, ok := envPathValue(joinSegs(segs)); ok {
 				dirs, unknown := pathValue(v)
-				writes.pathDirs = append(dirs, writes.pathDirs...)
+				tooLong := false
+				writes.pathDirs, tooLong = prependPath(dirs, writes.pathDirs)
+				writes.pathTooLong = writes.pathTooLong || tooLong
 				writes.pathUnknown = writes.pathUnknown || unknown
 			}
 		case "WORKDIR":
@@ -134,7 +154,7 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 			if writes.releaseWriter == "" && coversRelease(dest, writes.workdir) {
 				writes.releaseWriter = fmt.Sprintf("%#q at line %d", instr, segs[0].line)
 			}
-			writes.written = append(writes.written, pathRef{p: dest, cwd: writes.workdir})
+			writes.written.add(pathRef{p: dest, cwd: writes.workdir})
 		}
 		if isRun {
 			// RUN --mount=type=cache,target=/var/cache/apt … and the other
@@ -170,7 +190,8 @@ func packageSteps(content []byte, ctxDir string) []stageSteps {
 		if writes.releaseWriter == "" {
 			writes.releaseWriter = writes.runShellUnread(segs[0].line)
 		}
-		for _, cmd := range shellScript(segs, errexit, &writes) {
+		cur.run = ins.line
+		for _, cmd := range shellScript(segs, errexit, writes) {
 			seq++
 			addPackageStep(cur, cmd, seq)
 		}
@@ -259,6 +280,11 @@ type shellWord struct {
 	// ($(…) and `…`): they run in a subshell, so they cannot end the step,
 	// but a kill there still can.
 	subst []string
+	// redirects: it holds a < or > outside quotes, which is the shell's.
+	redirects bool
+	// splits: it holds a variable or a substitution outside quotes, which the shell
+	// can make several words of.
+	splits bool
 }
 
 // shellCmd is one simple command of a RUN step.
@@ -330,11 +356,13 @@ type stageWrites struct {
 	// written is every path an earlier instruction or command could have
 	// written, with the directory it was given in: what decides whether a
 	// system binary run later is still the image's own (#1337).
-	written []pathRef
+	written *writtenPaths
 	// pathDirs are directories an ENV PATH= in the stage puts on PATH;
 	// pathUnknown, that an ENV PATH= named one nox cannot resolve.
 	pathDirs    []string
 	pathUnknown bool
+	// pathTooLong: PATH holds more than nox searches, set by an ENV or a RUN step.
+	pathTooLong bool
 	// runPathDirs and runPathUnknown are the same for the RUN step being
 	// read: export PATH=... or a bare PATH=... assignment.
 	runPathDirs    []string
@@ -343,24 +371,24 @@ type stageWrites struct {
 	bash bool
 	// shell is a SHELL instruction's argv, or nil for /bin/sh -c.
 	shell []string
-	// links are system binaries an ln made a link to another system
-	// binary, by link path: ln -sf /bin/bash /bin/sh leaves /bin/sh the
-	// image's own as long as /bin/bash is (#1349).
-	links map[string]string
+}
+
+// newStageWrites is a stage that has written nothing yet.
+func newStageWrites(visits *int) *stageWrites {
+	return &stageWrites{written: newWrittenPaths(nil, visits)}
 }
 
 // clone is an independent copy, for reading a script that runs inside a
 // command (sh -c '…') without its PATH changes leaking out.
 func (sw *stageWrites) clone() *stageWrites {
 	if sw == nil {
-		return &stageWrites{}
+		return newStageWrites(new(int))
 	}
 	c := *sw
-	c.written = slices.Clone(sw.written)
+	c.written = newWrittenPaths(sw.written, sw.written.visits)
 	c.pathDirs = slices.Clone(sw.pathDirs)
 	c.runPathDirs = slices.Clone(sw.runPathDirs)
 	c.shell = slices.Clone(sw.shell)
-	c.links = maps.Clone(sw.links)
 	return &c
 }
 
@@ -515,13 +543,11 @@ func (sw *stageWrites) replacedOnPath(name string, cmdDirs []string, cmdUnknown 
 	if sw == nil || sw.isBuiltin(name) {
 		return ""
 	}
-	if cmdUnknown || sw.pathUnknown || sw.runPathUnknown {
+	if cmdUnknown || sw.pathUnknown || sw.runPathUnknown || sw.pathTooLong {
 		return "PATH is set to something nox cannot resolve"
 	}
-	for _, r := range sw.written {
-		if r.p != "" && path.Base(path.Clean(r.p)) == name {
-			return "a file of that name was written earlier in the stage"
-		}
+	if sw.written.named(name) {
+		return "a file of that name was written earlier in the stage"
 	}
 	dirs := slices.Concat(cmdDirs, sw.runPathDirs, sw.pathDirs, defaultPathDirs)
 	for _, d := range dirs {
@@ -568,15 +594,13 @@ const maxLinkDepth = 8
 
 func (sw *stageWrites) mayHaveWrittenVia(target string, depth int) bool {
 	targets := usrMergeAliases(target)
-	for _, r := range sw.written {
-		if coversPath(r.p, r.cwd, targets) {
-			return true
-		}
+	if sw.written.covers(targets, true) {
+		return true
 	}
 	// A link is replaced when what it points at is, before or after the
 	// link was made.
 	for _, t := range targets {
-		if src, ok := sw.links[t]; ok {
+		if src := sw.written.link(t); src != "" {
 			if depth >= maxLinkDepth || sw.mayHaveWrittenVia(src, depth+1) {
 				return true
 			}
@@ -681,14 +705,14 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 		if slices.Contains(usrMergeAliases(link), path.Clean(src)) {
 			return
 		}
-		if sw.links == nil {
-			sw.links = map[string]string{}
-		}
 		for _, a := range usrMergeAliases(link) {
-			delete(sw.links, a)
+			sw.written.links[a] = ""
 		}
-		sw.forgetRemoval(link)
-		sw.links[link] = src
+		// rm /bin/sh && ln -s /bin/bash /bin/sh leaves /bin/sh the image's own (#1356).
+		// Only a removal of that exact path is forgotten: rm -rf /bin also removed
+		// what the link does not recreate.
+		sw.written.forgetRemovals(usrMergeAliases(link))
+		sw.written.links[link] = src
 		return
 	}
 	// The programs a command runs (nohup /usr/bin/true) are run, not
@@ -704,11 +728,11 @@ func (sw *stageWrites) recordWrites(ws []shellWord, cwd string) {
 			if t == "" && i+1 < len(ws) {
 				t = ws[i+1].text
 			}
-			sw.written = append(sw.written, pathRef{p: t, cwd: cwd})
+			sw.written.add(pathRef{p: t, cwd: cwd})
 			continue
 		}
 		for _, c := range pathCandidates(w.text) {
-			sw.written = append(sw.written, pathRef{p: c, cwd: cwd, removed: removal})
+			sw.written.add(pathRef{p: c, cwd: cwd, removed: removal})
 		}
 	}
 }
@@ -756,6 +780,9 @@ func (sw *stageWrites) programReplaced(prog string, cmdDirs []string) string {
 		}
 		return ""
 	}
+	if sw.pathTooLong {
+		return "PATH holds more directories than nox searches"
+	}
 	// Any directory on PATH that the stage wrote the name into may be
 	// searched first.
 	for _, d := range slices.Concat(cmdDirs, sw.runPathDirs, sw.pathDirs, defaultPathDirs) {
@@ -777,16 +804,11 @@ func (sw *stageWrites) resolvedWrite(target string) bool {
 
 func (sw *stageWrites) resolvedWriteVia(target string, depth int) bool {
 	targets := usrMergeAliases(target)
-	for _, r := range sw.written {
-		if strings.ContainsAny(r.p, "$`~") {
-			continue
-		}
-		if coversPath(r.p, r.cwd, targets) {
-			return true
-		}
+	if sw.written.covers(targets, false) {
+		return true
 	}
 	for _, t := range targets {
-		if src, ok := sw.links[t]; ok {
+		if src := sw.written.link(t); src != "" {
 			// A cycle runs nothing the image installed.
 			if depth >= maxLinkDepth || sw.resolvedWriteVia(src, depth+1) {
 				return true
@@ -810,28 +832,6 @@ func isRemoval(ws []shellWord) bool {
 	return false
 }
 
-// forgetRemoval drops the removals of link, under any of its merged-/usr
-// names, that a link to a system binary now recreates: rm /bin/sh && ln -s
-// /bin/bash /bin/sh leaves /bin/sh the image's own (#1356). Only a removal
-// of that exact path is forgotten: rm -rf /bin also removed what the link
-// does not recreate.
-func (sw *stageWrites) forgetRemoval(link string) {
-	names := usrMergeAliases(link)
-	sw.written = slices.DeleteFunc(sw.written, func(r pathRef) bool {
-		if !r.removed || strings.ContainsAny(r.p, "$`~*?[") {
-			return false
-		}
-		p := r.p
-		if !strings.HasPrefix(p, "/") {
-			if r.cwd == "" {
-				return false
-			}
-			p = path.Join(r.cwd, p)
-		}
-		return slices.Contains(names, path.Clean(p))
-	})
-}
-
 // coversRelease reports whether writing to p, resolved against cwd ("" when
 // not known), could change an os-release file: one of them, a directory
 // above them, or a path nox cannot resolve (computed, a glob, relative to an
@@ -847,16 +847,7 @@ func coversPath(p, cwd string, targets []string) bool {
 	if strings.ContainsAny(p, "$`~") {
 		return true
 	}
-	if i := strings.IndexAny(p, "*?["); i >= 0 {
-		// A glob covers what its fixed directory holds: /etc/* does,
-		// /var/lib/apt/lists/* does not.
-		p = p[:i]
-		if j := strings.LastIndexByte(p, '/'); j >= 0 {
-			p = p[:j+1]
-		} else {
-			p = "."
-		}
-	}
+	p, _ = beforeGlob(p)
 	if !strings.HasPrefix(p, "/") {
 		if cwd == "" {
 			return relativeCouldCover(p, targets)
@@ -870,6 +861,19 @@ func coversPath(p, cwd string, targets []string) bool {
 		}
 	}
 	return false
+}
+
+// beforeGlob is the fixed directory of a glob, which covers what that holds: /etc/* does,
+// /var/lib/apt/lists/* does not. Any other path is itself.
+func beforeGlob(p string) (string, bool) {
+	i := strings.IndexAny(p, "*?[")
+	if i < 0 {
+		return p, false
+	}
+	if j := strings.LastIndexByte(p[:i], '/'); j >= 0 {
+		return p[:j+1], true
+	}
+	return ".", true
 }
 
 // relativeCouldCover reports whether a relative path, from a directory nox
@@ -1368,7 +1372,7 @@ func writesRelease(ws []shellWord, cwd string, sw *stageWrites) string {
 func substCmds(w shellWord) []shellCmd {
 	var out []shellCmd
 	for _, sub := range w.subst {
-		out = append(out, shellScript([]shellSeg{{line: w.line, text: sub}}, false, &stageWrites{})...)
+		out = append(out, shellScript([]shellSeg{{line: w.line, text: sub}}, false, newStageWrites(new(int)))...)
 	}
 	return out
 }
@@ -1466,14 +1470,14 @@ type shellTok struct {
 func shellTokens(segs []shellSeg) []shellTok {
 	var toks []shellTok
 	var word strings.Builder
-	inWord, wordLine := false, 0
+	inWord, wordLine, redirects, splits := false, 0, false, false
 	var substs []string
 	endWord := func() {
 		if inWord {
-			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs}})
+			toks = append(toks, shellTok{word: shellWord{text: word.String(), line: wordLine, subst: substs, redirects: redirects, splits: splits}})
 		}
 		word.Reset()
-		inWord = false
+		inWord, redirects, splits = false, false, false
 		substs = nil
 	}
 	add := func(c byte, line int) {
@@ -1525,6 +1529,7 @@ func shellTokens(segs []shellSeg) []shellTok {
 					word.WriteByte(c)
 				}
 			case opensSubst:
+				splits = true
 				j = substitution(text, j, s.line)
 			case c == '\'' || c == '"':
 				if !inWord {
@@ -1551,6 +1556,8 @@ func shellTokens(segs []shellSeg) []shellTok {
 			case c == ' ' || c == '\t':
 				endWord()
 			default:
+				redirects = redirects || c == '<' || c == '>'
+				splits = splits || c == '$'
 				add(c, s.line)
 			}
 		}
@@ -1815,11 +1822,15 @@ func shellScript(segs []shellSeg, errexit bool, sw *stageWrites) []shellCmd {
 				// rest of the step.
 				if name, _ := commandName(c.words); name == "export" || name == "" {
 					for _, w := range c.words {
-						if v, ok := strings.CutPrefix(w.text, "PATH="); ok {
-							d, u := pathValue(v)
-							sw.runPathDirs = append(d, sw.runPathDirs...)
-							sw.runPathUnknown = sw.runPathUnknown || u
+						v, ok := strings.CutPrefix(w.text, "PATH=")
+						if !ok {
+							continue
 						}
+						d, u := pathValue(v)
+						var tooLong bool
+						sw.runPathDirs, tooLong = prependPath(d, sw.runPathDirs)
+						sw.pathTooLong = sw.pathTooLong || tooLong
+						sw.runPathUnknown = sw.runPathUnknown || u
 					}
 				}
 				if name, _ := commandName(c.words); name == "cd" {
@@ -1947,14 +1958,13 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 				return
 			}
 		}
-	case "aptitude", "apk", "dnf", "yum", "microdnf", "zypper", "tdnf":
+	case "apk":
+		addApk(st, cmd[1:], line, seq, sc)
+	case "aptitude", "dnf", "yum", "microdnf", "zypper", "tdnf":
 		// Not modelled beyond this: an upgrade or install changes packages
 		// whose versions nox does not read from the Dockerfile.
 		manager := "rpm"
-		switch tool {
-		case "apk":
-			manager = "apk"
-		case "aptitude":
+		if tool == "aptitude" {
 			manager = "dpkg"
 		}
 		args := nonOptions(cmd[1:], nil)
@@ -1963,7 +1973,7 @@ func addPackageStep(st *stageSteps, sc shellCmd, seq int) {
 		}
 		switch args[0].text {
 		case "upgrade", "update", "dist-upgrade", "full-upgrade", "safe-upgrade", "add", "install", "up", "dup", "in":
-			if (tool == "apk" || tool == "aptitude") && args[0].text == "update" {
+			if tool == "aptitude" && args[0].text == "update" {
 				return // refreshes the index, changes nothing installed
 			}
 			st.blind = append(st.blind, aptBlind{line: line, what: tool + " " + args[0].text, manager: manager, all: true, seq: seq})

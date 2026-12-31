@@ -11,7 +11,7 @@ findings as `nox scan`, mapped to IDE severities.
 
 ## Requirements
 
-- `nox` on your `PATH` (`brew install nox`), or set the `NOX_PATH` environment
+- `nox` on your `PATH` (`brew install --cask felixgeelhaar/tap/nox`), or set the `NOX_PATH` environment
   variable to the binary.
 - A JetBrains IDE with the **platform LSP API**: IntelliJ IDEA **Ultimate**,
   GoLand, PyCharm **Professional**, WebStorm, RubyMine, PhpStorm, CLion, or

@@ -10,12 +10,8 @@ import (
 
 func treeUnits(t *testing.T, src string) []unitDraft {
 	t.Helper()
-	content := []byte(src)
-	lines, ok := pyTreeLines(content, lexctx.Classify(lexctx.LangPython, content))
-	if !ok {
-		t.Fatalf("the parser declined %q", src)
-	}
-	return extractPython(lines)
+	t.Setenv("NOX_TAINT_TREESITTER", "python")
+	return extractUnitsAt("a.py", lexctx.LangPython, []byte(src))
 }
 
 func lineUnits(src string) []unitDraft {
@@ -132,7 +128,7 @@ func TestPythonTreeSegmentation(t *testing.T) {
 // A file the parser declines segments as before.
 func TestPythonTreeFallsBackOnAnErrorTree(t *testing.T) {
 	content := []byte("def h(:\n    os.system(x)\n")
-	if _, ok := pyTreeLines(content, lexctx.Classify(lexctx.LangPython, content)); ok {
+	if tree, _ := treeAndLogicalLines("python", content, lexctx.Classify(lexctx.LangPython, content), nil, nil); tree != nil {
 		t.Fatal("an error tree was used; it must fall back to the line segmenter")
 	}
 	t.Setenv("NOX_TAINT_TREESITTER", "python")

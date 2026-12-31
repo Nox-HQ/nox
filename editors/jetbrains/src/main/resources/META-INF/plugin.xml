@@ -13,7 +13,7 @@
         leaves your machine and no model is called. On open and save the server
         scans that file and publishes diagnostics.
         <br/><br/>
-        Requires the <code>nox</code> binary on your PATH (<code>brew install nox</code>),
+        Requires the <code>nox</code> binary on your PATH (<code>brew install --cask felixgeelhaar/tap/nox</code>),
         or set the <code>NOX_PATH</code> environment variable.
     ]]></description>
 

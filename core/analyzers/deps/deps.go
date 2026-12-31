@@ -382,7 +382,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Confidence:  findings.ConfidenceLow,
 		Tags:        []string{"dependency", "typosquatting", "supply-chain"},
 		Remediation: "Verify the package name is correct. The name is suspiciously similar to a popular package, which may indicate a typosquatting attack.",
-		References:  []string{"https://snyk.io/blog/typosquatting-attacks/"},
+		References:  []string{"https://owasp.org/www-project-top-10-ci-cd-security-risks/CICD-SEC-03-Dependency-Chain-Abuse"},
 		Metadata:    map[string]string{"cwe": "CWE-1357"},
 	})
 	rs.Add(&rules.Rule{
@@ -1066,7 +1066,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 						meta["image"] = imageRef
 						if pin != nil {
 							meta["version_source"] = "dockerfile_pin"
-							meta["pinned_package"] = pin.binary + "=" + pin.version
+							meta["pinned_package"] = pin.binary + pin.op + pin.version
 							meta["base_image_version"] = pin.baseVersion
 						}
 					}
@@ -1124,8 +1124,8 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 					// fingerprint a baseline or VEX statement names must not
 					// move because a note about the build was added.
 					if pin != nil {
-						text.show(fmt.Sprintf(" [version set by the Dockerfile's %s=%s at line %d; the base image has %s]",
-							pin.binary, pin.version, pin.line, pin.baseVersion))
+						text.show(fmt.Sprintf(" [version set by the Dockerfile's %s%s%s at line %d; the base image has %s]",
+							pin.binary, pin.op, pin.version, pin.line, pin.baseVersion))
 					}
 					if pkg.Origin == OriginImage {
 						text.show(blindNote(meta, imageRef, changedBy))

@@ -1,6 +1,8 @@
 package threatmodel
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,10 +36,26 @@ var fixedLimits = []string{
 	"A cell with no evidence means nox has none. It does not mean there is nothing to find.",
 }
 
+// maxListedFiles bounds the files a limit names.
+const maxListedFiles = 10
+
+func listFiles(set map[string]bool) string {
+	files := slices.Sorted(maps.Keys(set))
+	more := ""
+	if n := len(files) - maxListedFiles; n > 0 {
+		files, more = files[:maxListedFiles], " and "+strconv.Itoa(n)+" more"
+	}
+	return strings.Join(files, ", ") + more
+}
+
 // limits returns the fixed limits followed by those specific to this run.
 func (b *builder) limits() []string {
 	out := append([]string(nil), fixedLimits...)
 	rep := b.in.Report
+	if n := len(b.notDeployed); n > 0 {
+		out = append(out, "Examples. Infrastructure in example, demo, documentation and test files is not part of the system and is left out, with its findings: "+
+			listFiles(b.notDeployed)+". If one of them is deployed, move it out of that folder. The findings themselves are in findings.json.")
+	}
 	if sc := rep.Meta.Scope; sc != nil && len(sc.NotScanned) > 0 {
 		out = append(out, "This scan covered only "+strings.Join(sc.Scanned, ", ")+". It did not cover "+strings.Join(sc.NotScanned, ", ")+", so nothing in the model comes from those checks.")
 	}
@@ -54,6 +72,17 @@ func (b *builder) limits() []string {
 	}
 	if b.in.SBOM == nil {
 		out = append(out, "No SBOM was provided, so data stores and services inferred from dependencies are not in the model. This is a gap, not an absence.")
+	}
+	if n := len(rep.UnreadRoutes); n > 0 {
+		var at []string
+		for _, r := range rep.UnreadRoutes[:min(n, 5)] {
+			at = append(at, loc(r.FilePath, r.Line))
+		}
+		more := ""
+		if n > len(at) {
+			more = " and more"
+		}
+		out = append(out, "Go code registers routes under a path that nox could not read, in "+strconv.Itoa(n)+" place(s): "+strings.Join(at, ", ")+more+". Each may stand for any number of routes that are missing here.")
 	}
 	if len(rep.Routes) == 0 && len(rep.LeadChecks) > 0 {
 		out = append(out, "This findings.json records authorization leads but no routes, so it was written before routes were recorded. Re-run `nox scan` to include them.")

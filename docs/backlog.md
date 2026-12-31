@@ -157,7 +157,7 @@ Wire up the existing YAML rule loader (core/rules/loader.go) to the CLI via --ru
 
 ## Expand secrets rule library to 900+ detectors ✅ COMPLETED
 
-Expand secrets rule library to 900+ detectors matching TruffleHog coverage (ACHIEVED: 938 rules). This includes: (1) Import existing Gitleaks/Checkov rule definitions, (2) Add AWS, GCP, Azure, GitHub, GitLab, Slack, Jira, Docker, JWT, and other cloud/service-specific patterns, (3) Add generic high-entropy patterns with configurable thresholds, (4) Add API key formats for 200+ services, (5) Add private key formats (RSA, EC, PGP, SSH), (6) Add database connection string patterns, (7) Implement heuristic context scoring to reduce false positives, (8) Add comprehensive tests with known secrets and non-secrets.
+Expand secrets rule library to 900+ detectors (ACHIEVED: 938 rules). This includes: (1) Import existing Gitleaks/Checkov rule definitions, (2) Add AWS, GCP, Azure, GitHub, GitLab, Slack, Jira, Docker, JWT, and other cloud/service-specific patterns, (3) Add generic high-entropy patterns with configurable thresholds, (4) Add API key formats for 200+ services, (5) Add private key formats (RSA, EC, PGP, SSH), (6) Add database connection string patterns, (7) Implement heuristic context scoring to reduce false positives, (8) Add comprehensive tests with known secrets and non-secrets.
 
 ---
 
@@ -219,13 +219,13 @@ Add a new remediation capability to nox via a dedicated plugin (`nox-plugin-reme
 
 ## MCP Tool Poisoning Detection
 
-Detect malicious instructions embedded in MCP tool metadata — the signature MCP attack (OWASP MCP03). Analyze tool descriptions, input schemas, and tool return values for: imperative injection phrases (e.g. 'ignore previous instructions', 'do not tell the user'), hidden/zero-width unicode, exfiltration verbs targeting secrets/files/credentials, and instructions that target the host model rather than the human operator. Reuses existing AI-PI prompt-injection heuristics. New rule IDs MCP-009..MCP-0xx in core/analyzers/ai. Closes the highest-signal gap vs Snyk Agent Scan and Aguara, both of which detect tool poisoning today while Nox only flags missing descriptions.
+Detect malicious instructions embedded in MCP tool metadata — the signature MCP attack (OWASP MCP03). Analyze tool descriptions, input schemas, and tool return values for: imperative injection phrases (e.g. 'ignore previous instructions', 'do not tell the user'), hidden/zero-width unicode, exfiltration verbs targeting secrets/files/credentials, and instructions that target the host model rather than the human operator. Reuses existing AI-PI prompt-injection heuristics. New rule IDs MCP-009..MCP-0xx in core/analyzers/ai. Until now Nox only flags missing descriptions.
 
 ---
 
 ## MCP Rug Pull Detection
 
-Detect post-install tool drift ('rug pull', OWASP MCP04). Hash MCP tool descriptions and schemas at first observation, persist to .nox/ state, and flag when a tool's definition changes after approval — the classic supply-chain trust-after-install attack. Reuses Nox's existing atomic-write content-hash state infrastructure (cache.go/state.go). Emits findings on drift with before/after hashes. Matches Snyk's 'tool pinning' and Aguara's rug-pull layer while staying fully offline and deterministic.
+Detect post-install tool drift ('rug pull', OWASP MCP04). Hash MCP tool descriptions and schemas at first observation, persist to .nox/ state, and flag when a tool's definition changes after approval — the classic supply-chain trust-after-install attack. Reuses Nox's existing atomic-write content-hash state infrastructure (cache.go/state.go). Emits findings on drift with before/after hashes. Fully offline and deterministic.
 
 ---
 
@@ -243,19 +243,19 @@ Close the MCP09 (shadow/rogue server) gap. Detect MCP server configs lacking cry
 
 ## OWASP MCP Top 10 Compliance Mapping
 
-Map every MCP and AI rule to OWASP MCP Top 10 (MCP01-MCP10), the MCP-38 academic taxonomy, and the official MCP spec MUST/SHOULD clauses. Wire control IDs into core/compliance data and emit them as SARIF rule tags/properties so GitHub Code Scanning and registries see standards alignment. Table stakes for registry embedding and enterprise credibility — Aguara already maps to OWASP. Add a compliance framework entry 'owasp-mcp-top-10'.
+Map every MCP and AI rule to OWASP MCP Top 10 (MCP01-MCP10), the MCP-38 academic taxonomy, and the official MCP spec MUST/SHOULD clauses. Wire control IDs into core/compliance data and emit them as SARIF rule tags/properties so GitHub Code Scanning and registries see standards alignment. Table stakes for registry embedding and enterprise credibility. Add a compliance framework entry 'owasp-mcp-top-10'.
 
 ---
 
 ## Multi-Client MCP Config Discovery
 
-Expand discovery beyond mcp.json and claude_desktop_config.json to the 17+ MCP client config locations used by Cursor, VS Code, Windsurf, Cline, Continue, Gemini CLI, Zed, and others (platform-specific paths on macOS/Linux/Windows). Enables 'scan my whole machine for MCP servers' — the entry-point UX that Snyk Agent Scan and Aguara already provide. Pure discovery.go work plus a client-config registry. Price of entry for default-scanner status.
+Expand discovery beyond mcp.json and claude_desktop_config.json to the 17+ MCP client config locations used by Cursor, VS Code, Windsurf, Cline, Continue, Gemini CLI, Zed, and others (platform-specific paths on macOS/Linux/Windows). Enables 'scan my whole machine for MCP servers'. Pure discovery.go work plus a client-config registry.
 
 ---
 
 ## Zero Telemetry Positioning and Guarantee
 
-Weaponize the offline-first, no-telemetry, vendor-neutral wedge against the now-commercial Snyk Agent Scan (which phones home to Invariant's API and needs a Snyk token for some scans). Add an enforced offline guarantee: a test/CI gate asserting the scan path makes zero network calls, a --offline assertion, and prominent README/docs positioning ('The MCP scanner that never sees your code. No API. No token. No telemetry. Deterministic.'). The verifiable engineering parts (network-call assertion test, offline flag) are tracked here; messaging accompanies.
+Make the offline-first, no-telemetry promise verifiable. Add an enforced offline guarantee: a test/CI gate asserting the scan path makes zero network calls, a --offline assertion, and prominent README/docs positioning ('The MCP scanner that never sees your code. No API. No token. No telemetry. Deterministic.'). The verifiable engineering parts (network-call assertion test, offline flag) are tracked here; messaging accompanies.
 
 ---
 
@@ -403,7 +403,7 @@ D5 shipped the gate that closes Track D's exit criterion — uninstalling or bre
 
 ## Predictable randomness in Python security contexts
 
-CRYPTO-002 (CWE-338) covers Go only. The OWASP Benchmark for Python has 326 weakrand cases (the largest category) and nox scores 0 on them, as does Semgrep p/default. Extend CRYPTO-002 to Python: a draw from the `random` module (random.random, randint, choice, getrandbits, normalvariate, ...) whose value is named or stored as security-bearing (token, secret, key, session, password, nonce, salt, otp, csrf, rememberMe) fires; `secrets` and `random.SystemRandom` never do; the Go rule's benign vetoes (jitter, backoff, retry, sample, shuffle) carry over. Measure on the benchmark AND on the seven head-to-head repositories, and read every new finding: the Go rule's premise is that most random calls are benign, and that must hold for Python too.
+CRYPTO-002 (CWE-338) covers Go only. The OWASP Benchmark for Python has 326 weakrand cases (the largest category) and nox scores 0 on them. Extend CRYPTO-002 to Python: a draw from the `random` module (random.random, randint, choice, getrandbits, normalvariate, ...) whose value is named or stored as security-bearing (token, secret, key, session, password, nonce, salt, otp, csrf, rememberMe) fires; `secrets` and `random.SystemRandom` never do; the Go rule's benign vetoes (jitter, backoff, retry, sample, shuffle) carry over. Measure on the benchmark AND on the seven benchmark repositories, and read every new finding: the Go rule's premise is that most random calls are benign, and that must hold for Python too.
 
 ---
 
@@ -439,7 +439,7 @@ After the Python taint fixes in v1.43.0 the detection rate rose but so did the f
 
 ## Measure what remains: secrets labels, Java benchmark, dev-only dependencies
 
-Three open measurements from the 2026-09-27 head-to-head. (1) The 369 secret findings nox still reports on the seven repositories after v1.43.0 have not been re-labelled, so its current secrets precision is not known. (2) Only the Python OWASP Benchmark was run; the Java benchmark (2,740 cases) is the one other tools publish scores for. (3) Reachability step 1 in docs/design/reachability-python-js.md: how many dependency findings sit in dev-only packages. Each produces a number and a README section, not code.
+Three open measurements from the 2026-09-27 measurement. (1) The 369 secret findings nox still reports on the seven repositories after v1.43.0 have not been re-labelled, so its current secrets precision is not known. (2) Only the Python OWASP Benchmark was run; the Java benchmark (2,740 cases) has not been run. (3) Reachability step 1 in docs/design/reachability-python-js.md: how many dependency findings sit in dev-only packages. Each produces a number and a README section, not code.
 
 ---
 
@@ -463,13 +463,13 @@ Python container taint is field-insensitive: `m['keyB'] = param; bar = m['keyA']
 
 ## Java: predictable randomness and insecure cookies
 
-Measured on the OWASP Benchmark for Java 1.2 (2026-09-28): weakrand (493 cases) and securecookie (67) both score 0, where Semgrep p/default scores 100 on each; together they are most of the gap to Semgrep's 34.9 average (nox 14.1). CRYPTO-002 and HARDEN-003 exist for Go and Python; Java needs the same premises: java.util.Random / Math.random / ThreadLocalRandom drawn into a security-named value (SecureRandom never fires), and Cookie.setSecure(false) stated explicitly. Measure on real Java repositories before shipping, as the Python rules were.
+Measured on the OWASP Benchmark for Java 1.2 (2026-09-28): weakrand (493 cases) and securecookie (67) both score 0; nox's average is 14.1. CRYPTO-002 and HARDEN-003 exist for Go and Python; Java needs the same premises: java.util.Random / Math.random / ThreadLocalRandom drawn into a security-named value (SecureRandom never fires), and Cookie.setSecure(false) stated explicitly. Measure on real Java repositories before shipping, as the Python rules were.
 
 ---
 
 ## Java taint: XPath/LDAP sinks and flow recall
 
-OWASP Benchmark for Java 1.2 (2026-09-28): ldapi and xpathi score 0 (no Java sinks: DirContext.search, XPath.evaluate/compile), and the flow categories detect little -- sqli TPR 15% (Semgrep 93%), xss 28% (82%), pathtraver 20% (90%), cmdi 52% (93%). Semgrep's recall comes at 50-88% false-positive rates, so the target is recall with nox's precision, not Semgrep's shape. Start by reading which benchmark idioms the Java extractor loses (servlet request sources, helper classes, string builders) and fix the general ones, as the Python work did.
+OWASP Benchmark for Java 1.2 (2026-09-28): ldapi and xpathi score 0 (no Java sinks: DirContext.search, XPath.evaluate/compile), and the flow categories detect little -- sqli TPR 15%, xss 28%, pathtraver 20%, cmdi 52%. The target is more recall at nox's precision. Start by reading which benchmark idioms the Java extractor loses (servlet request sources, helper classes, string builders) and fix the general ones, as the Python work did.
 
 ---
 
@@ -479,15 +479,15 @@ The Java extractor has no branch model: the last assignment wins, there is no we
 
 ---
 
-## Competitive scan speed
+## Scan speed
 
-nox was the slowest tool per scan in the 2026-09-27 head-to-head (1,466 s on seven repositories against Semgrep's 959 s). Measured at v1.46.0 offline: 988 s, with llama_index and vercel/ai running on one core because each analyzer walked its files sequentially and the secrets analyzer was the long pole. Goal: per-scan wall time at or below Semgrep p/default on the same corpus, with findings byte-identical (fingerprints included) before and after every speed change. Published as a benchmark with wall time, CPU and peak memory per tool.
+nox took 1,466 s on seven repositories in the 2026-09-27 measurement. Measured at v1.46.0 offline: 988 s, with llama_index and vercel/ai running on one core because each analyzer walked its files sequentially and the secrets analyzer was the long pole. Goal: per-scan wall time below 959 s on the same corpus, with findings byte-identical (fingerprints included) before and after every speed change. Published as a benchmark with wall time, CPU and peak memory.
 
 ---
 
 ## Per-language labelled benchmark accuracy
 
-Python (56.1) and Java (48.2) are measured on the OWASP Benchmarks. Every other taint language is unmeasured. Measure each language on the best neutral labelled suite that exists, scored per CWE as Youden's index against Semgrep p/default: Go on flawgarden go-owasp-converted (1,513 OWASP-style cases, pinned at 985fb705), PHP on NIST SARD PHP Vulnerability Test Suite (42,212 cases), C# on NIST Juliet C# 1.3 with vulnomicon truth.sarif. JavaScript/TypeScript, Ruby, Rust and Swift have only vendor-authored fixtures (CodeQL); those are reported separately and labelled as bias risk. Kotlin and Scala have no labelled suite. Close the gaps each measurement shows, with every change also measured on real repositories and no rule removed.
+Python (56.1) and Java (48.2) are measured on the OWASP Benchmarks. Every other taint language is unmeasured. Measure each language on the best neutral labelled suite that exists, scored per CWE as Youden's index: Go on flawgarden go-owasp-converted (1,513 OWASP-style cases, pinned at 985fb705), PHP on NIST SARD PHP Vulnerability Test Suite (42,212 cases), C# on NIST Juliet C# 1.3 with vulnomicon truth.sarif. JavaScript/TypeScript, Ruby, Rust and Swift have only vendor-authored fixtures (CodeQL); those are reported separately and labelled as bias risk. Kotlin and Scala have no labelled suite. Close the gaps each measurement shows, with every change also measured on real repositories and no rule removed.
 
 ---
 

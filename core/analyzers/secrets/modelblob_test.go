@@ -9,7 +9,7 @@ import (
 // back: Anthropic's thinking-block "signature" and web-search
 // "encrypted_index", OpenAI's reasoning "encrypted_content", Gemini's
 // "thoughtSignature". Long base64 runs, so the entropy rule and short-prefix
-// vendor rules fired inside them: 67 findings on the 2026-09-27 head-to-head.
+// vendor rules fired inside them: 67 findings on the 2026-09-27 benchmark.
 func TestModelIssuedCiphertextIsNotACredential(t *testing.T) {
 	token := "oy2" + strings.Repeat("aB3dE5fG7h", 5)[:43] // SEC-048's shape
 	blob := "EvYBCkgICxABGAIqQA9E9VC377UnbjdfXCw4RwQaaIXsqocZKzI3WwWtXT" + token + "wBjzAkBOfIiVkP"

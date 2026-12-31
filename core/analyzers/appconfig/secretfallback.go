@@ -33,9 +33,9 @@ var secretFallbackRules = []rule{{
 }}
 
 var (
-	// A key naming a secret, then `:` or `=`, then a placeholder with a
-	// default. Group 1 is the key, group 2 the default's first character.
-	secretFallbackLine = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?([\w.-]*?(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|signing[-_]?key|private[-_]?key|access[-_]?key)[\w.-]*)["']?[ \t]*[:=][ \t]*["']?\$\{[ \t]*[A-Za-z_][\w.-]*[ \t]*:-?([^}$?\s])`)
+	// A key naming a secret, then `:` or `=`, then a placeholder up to its
+	// default. Group 1 is the key, group 2 the sign before the default.
+	secretFallbackLine = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?([\w.-]*?(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|signing[-_]?key|private[-_]?key|access[-_]?key)[\w.-]*)["']?[ \t]*[:=][ \t]*["']?\$\{[ \t]*[A-Za-z_][\w.-]*[ \t]*(:?-|:)`)
 	// Keys that hold something about a secret, not the secret.
 	secretAboutKey = regexp.MustCompile(`(?i)(?:url|uri|path|file|dir|expir\w*|ttl|timeout|length|header|name|enabled|type|algorithm|validity|seconds|minutes|days|hours|location|endpoint|policy|prefix|cookie)$`)
 )
@@ -60,20 +60,57 @@ func scanSecretFallback(path string, content []byte) []findings.Finding {
 		return nil
 	}
 	r := secretFallbackRules[0]
+	compose := strings.Contains(strings.ToLower(filepath.Base(path)), "compose")
 	var out []findings.Finding
 	for i, line := range strings.Split(string(content), "\n") {
-		m := secretFallbackLine.FindStringSubmatch(line)
-		if len(m) < 2 || secretAboutKey.MatchString(m[1]) {
+		at := secretFallbackLine.FindStringSubmatchIndex(line)
+		if at == nil {
+			continue
+		}
+		key, sign := line[at[2]:at[3]], line[at[4]:at[5]]
+		if secretAboutKey.MatchString(key) || !literalDefault(compose, sign, line[at[5]:]) {
 			continue
 		}
 		out = append(out, findings.Finding{
 			RuleID:     r.id,
 			Severity:   r.severity,
 			Confidence: r.conf(),
-			Message:    r.message + " (" + m[1] + ")",
+			Message:    r.message + " (" + key + ")",
 			Location:   findings.Location{FilePath: path, StartLine: i + 1, EndLine: i + 1},
 			Metadata:   map[string]string{"cwe": r.cwe},
 		})
 	}
 	return out
+}
+
+// A placeholder inside a default, up to its own default. In Spring a "-" may be part of
+// the name.
+var (
+	placeholderInCompose = regexp.MustCompile(`^\$\{[ \t]*[A-Za-z_]\w*[ \t]*(:?-|:)?`)
+	placeholderInSpring  = regexp.MustCompile(`^\$\{[ \t]*[A-Za-z_][\w.-]*[ \t]*(:-?)?`)
+)
+
+// literalDefault reports whether the default that rest begins with is a literal. Compose
+// writes ${VAR:-default} or ${VAR-default}, Spring ${VAR:default}. A placeholder as the default counts by its own (#1522).
+func literalDefault(compose bool, sign, rest string) bool {
+	inside := placeholderInSpring
+	if compose {
+		inside = placeholderInCompose
+	}
+	for {
+		if compose && sign == ":" || !compose && sign == "-" {
+			return false // ${VAR:?message}, or no default at all
+		}
+		m := inside.FindStringSubmatch(rest)
+		if m == nil {
+			break
+		}
+		sign, rest = m[1], rest[len(m[0]):]
+		if sign == "" {
+			return false
+		}
+	}
+	value, _, _ := strings.Cut(rest, "}")
+	value = strings.TrimSpace(value)
+	return value != "" && value != `""` && value != "''" && value != `\"\"`
 }

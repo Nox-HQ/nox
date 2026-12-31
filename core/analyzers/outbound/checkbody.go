@@ -22,6 +22,16 @@ type formChecks struct {
 	code string           // mask, once it is needed
 	at   map[string][]int // where each such name stands
 	seen map[string]bool
+	// plain is text without its comments, once it is needed.
+	plain string
+}
+
+// withoutComments is the text of the file with its comments blank.
+func (c *formChecks) withoutComments() string {
+	if c.plain == "" {
+		c.plain = string(lexctx.WithoutComments(c.lang, []byte(c.text)))
+	}
+	return c.plain
 }
 
 // urlCheckName is a function that promises to check a URL.

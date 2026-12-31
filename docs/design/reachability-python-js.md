@@ -83,7 +83,7 @@ On the seven benchmark repositories (v1.42.0 + #728 findings), 801 advisories
 stop at `affected_version`. Go's 80 are out of scope: Go has the call graph.
 Of the PyPI and npm ones, those in `uv.lock` and `pnpm-lock.yaml` can be
 checked against the lockfile's own dependency types
-([`devonly.py`](../benchmarks/2026-09-27-head-to-head/scripts/devonly.py)):
+([`devonly.py`](../benchmarks/2026-09-27/scripts/devonly.py)):
 the runtime closure is everything reachable from the project's runtime and
 optional dependencies, and a package outside it is dev-only.
 

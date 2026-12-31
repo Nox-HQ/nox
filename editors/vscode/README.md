@@ -10,7 +10,7 @@ open and save, the server scans that file and publishes diagnostics.
 
 ## Requirements
 
-- `nox` on your `PATH` (`brew install nox`, or set `nox.path`).
+- `nox` on your `PATH` (`brew install --cask felixgeelhaar/tap/nox`, or set `nox.path`).
 
 ## Settings
 

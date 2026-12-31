@@ -155,6 +155,25 @@ func TestRubyHeredocDash(t *testing.T) {
 	}
 }
 
+// TestRubyHeredocWithoutParentheses: in `execute <<~SQL` the word before the
+// heredoc is a method; `<<` stays the shift operator elsewhere.
+func TestRubyHeredocWithoutParentheses(t *testing.T) {
+	for _, open := range []string{"<<~SQL", "<<-SQL", "<<~'SQL'", "<<-\"SQL\""} {
+		src := "db.execute " + open + "\n  SELECT it's BODY\nSQL\nafter = 1"
+		if k := kindOfSubstring(t, LangRuby, src, "BODY"); k != KindString {
+			t.Errorf("%s: heredoc body should be string, got %v", open, k)
+		}
+		if k := kindOfSubstring(t, LangRuby, src, "after = 1"); k != KindCode {
+			t.Errorf("%s: code after the heredoc should be code, got %v", open, k)
+		}
+	}
+	for _, shift := range []string{"a << SQL", "a <<SQL", "a <<-size", "a<<-SQL", "a << ~SQL", "class << self"} {
+		if k := kindOfSubstring(t, LangRuby, shift+"\n  BODY\nSQL\n", "BODY"); k != KindCode {
+			t.Errorf("%s: the next line should be code, got %v", shift, k)
+		}
+	}
+}
+
 // TestRubyPercentW: a `%w[...]` word array is string-kind, and code after it is
 // code. It must not be confused with the modulo operator.
 func TestRubyPercentW(t *testing.T) {

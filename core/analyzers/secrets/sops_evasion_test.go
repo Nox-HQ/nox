@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"hash/crc32"
+	"math/rand"
 	"regexp"
 	"slices"
 	"strings"
@@ -733,6 +734,27 @@ func TestAgeStanzaIsNotFreeText(t *testing.T) {
 			}
 		})
 	}
+	// Only the grammar stands between this secret and silence: no vendor rule
+	// knows its format, so the shape rules must stay awake (#1288).
+	t.Run("a password no vendor rule knows", func(t *testing.T) {
+		// Most such passwords stay below the entropy rule's threshold once armored,
+		// with or without the grammar, so several are tried.
+		found := 0
+		for seed := range int64(60) {
+			password := make([]byte, 32)
+			rand.New(rand.NewSource(seed)).Read(password) //nolint:gosec // a repeatable fixture
+			pwd := base64.RawStdEncoding.EncodeToString(password)
+			body := inYAML(ageFileWithHeader("-> X25519 " + strings.Repeat("a", 18) + " pwd=" + pwd + "\n" + body43))
+			for _, f := range scanAt(t, "deploy/pwd.yaml", body) {
+				if f.RuleID == "SEC-161" && f.Location.StartLine == 4 {
+					found++
+				}
+			}
+		}
+		if found == 0 {
+			t.Error("no password in the header's free text is reported")
+		}
+	})
 	t.Run("AKIA id inside a well-formed X25519 share", func(t *testing.T) {
 		body := inYAML(ageFileWithHeader(shareWithID))
 		if len(ageArmorSpans([]byte(body))) != 1 {
@@ -768,21 +790,31 @@ func TestAgeStanzaGrammar(t *testing.T) {
 		"scrypt":         "-> scrypt " + salt + " 18\n" + body32,
 		"ssh-ed25519":    "-> ssh-ed25519 " + tag + " " + share + "\n" + body32,
 		"ssh-rsa":        "-> ssh-rsa " + tag + "\n" + wrap(rsaBody),
+		"piv-p256":       "-> piv-p256 " + tag + " " + rawB64(13, 33) + "\n" + body32,
+		"rage's grease":  "-> X25519 " + share + "\n" + body32 + "\n-> @1Qz~x!-grease |k 2dRt'9:; (\n" + wrap(rawB64(14, 99)),
+		"short grease":   "-> X25519 " + share + "\n" + body32 + "\n-> q-grease\n",
 	}
 	bad := map[string]string{
-		"unknown type":               "-> piv-p256 " + tag + " " + share + "\n" + body32,
-		"X25519 with a second arg":   "-> X25519 " + share + " " + share + "\n" + body32,
-		"X25519 share too short":     "-> X25519 " + share[:42] + "\n" + body32,
-		"X25519 share not canonical": "-> X25519 " + share[:42] + "B\n" + body32,
-		"X25519 body too long":       "-> X25519 " + share + "\n" + rawB64(7, 33),
-		"scrypt work factor 0-led":   "-> scrypt " + salt + " 018\n" + body32,
-		"scrypt work factor text":    "-> scrypt " + salt + " x\n" + body32,
-		"scrypt salt too short":      "-> scrypt " + salt[:21] + " 18\n" + body32,
-		"ssh-ed25519 without tag":    "-> ssh-ed25519 " + share + "\n" + body32,
-		"ssh-ed25519 tag too long":   "-> ssh-ed25519 " + share + " " + share + "\n" + body32,
-		"ssh-rsa body too short":     "-> ssh-rsa " + tag + "\n" + wrap(rawB64(8, 128)),
-		"ssh-rsa body too long":      "-> ssh-rsa " + tag + "\n" + wrap(rawB64(11, 2304)),
-		"mlkem share too short":      "-> mlkem768x25519 " + rawB64(9, 1088) + "\n" + body32,
+		"unknown type":                  "-> other-p256 " + tag + " " + share + "\n" + body32,
+		"piv-p256 share too short":      "-> piv-p256 " + tag + " " + share + "\n" + body32,
+		"grease alone":                  "-> joint-grease a\n" + body32,
+		"grease with a long word":       good["X25519"] + "\n-> joint-grease password=\n" + body32,
+		"grease with a long type":       good["X25519"] + "\n-> password-is-grease a\n" + body32,
+		"grease with five words":        good["X25519"] + "\n-> joint-grease a b c d e\n" + body32,
+		"grease with a text for a body": good["X25519"] + "\n-> joint-grease a\npassword=hunter2",
+		"grease with a long body":       good["X25519"] + "\n-> joint-grease a\n" + wrap(rawB64(12, 100)),
+		"X25519 with a second arg":      "-> X25519 " + share + " " + share + "\n" + body32,
+		"X25519 share too short":        "-> X25519 " + share[:42] + "\n" + body32,
+		"X25519 share not canonical":    "-> X25519 " + share[:42] + "B\n" + body32,
+		"X25519 body too long":          "-> X25519 " + share + "\n" + rawB64(7, 33),
+		"scrypt work factor 0-led":      "-> scrypt " + salt + " 018\n" + body32,
+		"scrypt work factor text":       "-> scrypt " + salt + " x\n" + body32,
+		"scrypt salt too short":         "-> scrypt " + salt[:21] + " 18\n" + body32,
+		"ssh-ed25519 without tag":       "-> ssh-ed25519 " + share + "\n" + body32,
+		"ssh-ed25519 tag too long":      "-> ssh-ed25519 " + share + " " + share + "\n" + body32,
+		"ssh-rsa body too short":        "-> ssh-rsa " + tag + "\n" + wrap(rawB64(8, 128)),
+		"ssh-rsa body too long":         "-> ssh-rsa " + tag + "\n" + wrap(rawB64(11, 2304)),
+		"mlkem share too short":         "-> mlkem768x25519 " + rawB64(9, 1088) + "\n" + body32,
 	}
 	parse := func(stanza string) bool {
 		raw := ageVersionLine + stanza + "\n--- " + rawB64(10, 32) + "\n" + strings.Repeat("\x80", ageMinPayload)

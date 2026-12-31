@@ -24,8 +24,9 @@ func TestExpandedRules_Count(t *testing.T) {
 	// 224 -> 227: IAC-502, IAC-503 and IAC-504 were added.
 	// 227 -> 229: IAC-505 and IAC-506 were added.
 	// 229 -> 230: IAC-508 was added.
-	if got := len(rules); got != 230 {
-		t.Errorf("expected 230 expanded rules, got %d", got)
+	// 230 -> 229: IAC-308 retired into IAC-155.
+	if got := len(rules); got != 229 {
+		t.Errorf("expected 229 expanded rules, got %d", got)
 	}
 }
 
@@ -568,7 +569,7 @@ jobs:
 	}
 }
 
-func TestExpandedDetect_IAC308_WorkflowDispatch(t *testing.T) {
+func TestExpandedDetect_IAC155_WorkflowDispatch(t *testing.T) {
 	a := NewAnalyzer()
 	// keywords: ["workflow_dispatch"] -- lowercase
 	content := []byte(`name: Manual Deploy
@@ -590,12 +591,12 @@ jobs:
 	}
 	found := false
 	for _, f := range results {
-		if f.RuleID == "IAC-308" {
+		if f.RuleID == "IAC-155" {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("expected IAC-308 to be detected")
+		t.Error("expected IAC-155 to be detected")
 	}
 }
 

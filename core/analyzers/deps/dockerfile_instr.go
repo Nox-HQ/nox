@@ -2,6 +2,7 @@ package deps
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -65,23 +66,39 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 		}
 		keyword := strings.Fields(trimmed)[0]
 		ins := dockerInstruction{keyword: strings.ToUpper(keyword), line: i + 1}
-		first := strings.TrimSpace(trimmed[len(keyword):])
-		cont := strings.HasSuffix(first, esc)
-		ins.segs = append(ins.segs, shellSeg{line: i + 1, text: strings.TrimSuffix(first, esc)})
-		parts := []string{strings.TrimSuffix(trimmed, esc)}
+		first, cont := cutContinuation(strings.TrimSpace(trimmed[len(keyword):]), esc)
+		whole, _ := cutContinuation(trimmed, esc)
+		text, segs := joinedLines{}, joinedLines{}
+		text.add(whole, i+1)
+		segs.add(first, i+1)
+		last := first
 		for cont && i+1 < len(lines) {
 			i++
 			next := strings.TrimSpace(lines[i])
 			if next == "" || strings.HasPrefix(next, "#") {
 				continue
 			}
-			cont = strings.HasSuffix(next, esc)
-			t := strings.TrimSuffix(next, esc)
-			ins.segs = append(ins.segs, shellSeg{line: i + 1, text: t})
-			parts = append(parts, t)
+			var t string
+			t, cont = cutContinuation(next, esc)
+			if goesOnAsWord(last, lines[i]) { // Docker puts nothing in between
+				word := t
+				if blank := strings.IndexAny(t, " \t"); blank >= 0 {
+					word = t[:blank]
+				}
+				segs.extend(word)
+				text.extend(word)
+				t = t[len(word):]
+				if t == "" {
+					continue
+				}
+			}
+			last = t
+			segs.add(t, i+1)
+			text.add(t, i+1)
 		}
-		ins.text = strings.Join(parts, " ")
-		for _, hd := range heredocDelimiters(ins.segs) {
+		ins.segs = segs.done()
+		ins.text = strings.TrimSuffix(joinSegs(text.done()), " ")
+		for _, hd := range heredocDelimiters(ins) {
 			end := -1
 			for k := i + 1; k < len(lines); k++ {
 				if strings.TrimSpace(lines[k]) == hd {
@@ -103,6 +120,45 @@ func readDockerfileInstructions(content []byte) ([]dockerInstruction, []untermin
 		out = append(out, ins)
 	}
 	return out, open
+}
+
+// cutContinuation returns line without the escape character that continues it. Two of
+// them at the end are one written out, and the line ends there.
+func cutContinuation(line, esc string) (string, bool) {
+	if strings.HasSuffix(line, esc+esc) {
+		return line, false
+	}
+	return strings.CutSuffix(line, esc)
+}
+
+// joinedLines are the lines of one instruction, each put together once from the pieces of
+// a word that goes over several.
+type joinedLines struct {
+	segs   []shellSeg
+	pieces [][]string
+}
+
+func (j *joinedLines) add(text string, line int) {
+	j.segs = append(j.segs, shellSeg{line: line})
+	j.pieces = append(j.pieces, []string{text})
+}
+
+func (j *joinedLines) extend(word string) {
+	last := len(j.pieces) - 1
+	j.pieces[last] = append(j.pieces[last], word)
+}
+
+func (j *joinedLines) done() []shellSeg {
+	for i := range j.segs {
+		j.segs[i].text = strings.Join(j.pieces[i], "")
+	}
+	return j.segs
+}
+
+// goesOnAsWord reports whether no blank stands between a line that is continued and the
+// next, so that a word can go over both.
+func goesOnAsWord(before, next string) bool {
+	return before != "" && strings.TrimRight(before, " \t") == before && strings.TrimLeft(next, " \t") == next
 }
 
 // reParserDirective is a parser directive line: # name=value.
@@ -130,32 +186,37 @@ func parserEscape(lines []string) string {
 // optional file descriptor), outside quotes, and names a delimiter
 // directly: <<EOF, <<-EOF, <<"EOF", <<'a.txt'. Not a here-string
 // (<<< "x"), not a shift inside a quoted script or $((1<<x)), not a bare <<.
-func heredocDelimiters(segs []shellSeg) []string {
+// Only RUN, COPY and ADD open one, also behind ONBUILD. The instruction is read as a
+// whole, for a quote can go over its lines.
+func heredocDelimiters(ins dockerInstruction) []string {
+	words := shellWords(ins.text)
+	if ins.keyword == "ONBUILD" && len(words) > 0 {
+		words = words[1:]
+	}
+	if len(words) == 0 || !slices.Contains([]string{"RUN", "COPY", "ADD"}, strings.ToUpper(words[0])) {
+		return nil
+	}
 	var out []string
-	for _, s := range segs {
-		for _, w := range shellWords(s.text) {
-			if d, ok := heredocWord(w); ok {
-				out = append(out, d)
-			}
+	for _, w := range words[1:] {
+		if d, ok := heredocWord(w); ok {
+			out = append(out, d)
 		}
 	}
 	return out
 }
 
 // reHeredocWord is a heredoc word, its quotes still on.
-var reHeredocWord = regexp.MustCompile(`^\d*<<-?(?:"([^\s<>"']+)"|'([^\s<>"']+)'|([^\s<>"'][^\s<>"']*))$`)
+var reHeredocWord = regexp.MustCompile(`^\d*<<-?((?:"[^\s<>"']*"|'[^\s<>"']*'|[^\s<>"'])+)$`)
 
+// heredocWord is the line that closes the heredoc: the word without its quotes, also
+// where only a part of it stands in some.
 func heredocWord(w string) (string, bool) {
 	m := reHeredocWord.FindStringSubmatch(w)
 	if m == nil {
 		return "", false
 	}
-	for _, d := range m[1:] {
-		if d != "" {
-			return d, true
-		}
-	}
-	return "", false
+	word := strings.NewReplacer(`"`, "", `'`, "").Replace(m[1])
+	return word, word != ""
 }
 
 // shellWords splits a line into words at unquoted blanks, keeping quotes and

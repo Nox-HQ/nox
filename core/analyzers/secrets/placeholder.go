@@ -9,8 +9,7 @@ import (
 // analyzer. Documentation defaults such as "your-api-key-here", "changeme",
 // "<your-smtp-password>", and "postgres://USER:PASSWORD@host" are not real
 // credentials, yet the keyword- and provider-shaped regex rules readily fire
-// on them. Every serious secret scanner (gitleaks, trufflehog, detect-secrets)
-// ships such an allowlist; without one, .env.example files and config templates
+// on them. Without an allowlist, .env.example files and config templates
 // are a dominant false-positive source. We drop a finding when its matched
 // value is an obvious placeholder — never when it is a plausibly real secret.
 

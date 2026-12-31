@@ -62,11 +62,17 @@ type code struct {
 	lang       lexctx.Lang
 	mask, text string
 	bindings   map[string]*regexp.Regexp // bindingRe by name
+	ownWriter  map[string]bool           // which of str, String and strval may be the project's own
+	escapes    map[string]bool           // the names found to hold an escaped text
 	shellQuote bool                      // Python: quote is the one from shlex or pipes
 }
 
 func newCode(lang lexctx.Lang, mask, text string) code {
-	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}}
+	c := code{lang: lang, mask: mask, text: text, bindings: map[string]*regexp.Regexp{}, escapes: map[string]bool{}}
+	c.ownWriter = map[string]bool{}
+	for _, m := range ownWriterRe.FindAllStringSubmatch(mask, -1) {
+		c.ownWriter[strings.Join(m[1:], "")] = true
+	}
 	c.shellQuote = lang == lexctx.LangPython && c.importsShellQuote()
 	return c
 }
@@ -163,6 +169,13 @@ func (c code) partOfAnother(i int) bool {
 	return isIdent(c.mask[i-1]) || c.mask[i-1] == '.' && !strings.HasSuffix(c.mask[:i], "..")
 }
 
+// placedInText reports whether the name at start is a value that a string places
+// in its text, as in "job $id" and $"job {id}".
+func (c code) placedInText(start int) bool {
+	i := len(strings.TrimRight(c.text[:start], " \t")) - 1
+	return i >= 0 && (c.text[i] == '$' || c.text[i] == '{') && c.mask[i] == ' '
+}
+
 // reads reports whether the name from start to end is plainly only read.
 func (c code) reads(start, end int) bool {
 	if c.lang == lexctx.LangJavaScript && strings.HasSuffix(c.mask[:start], "...") {
@@ -179,6 +192,9 @@ func (c code) reads(start, end int) bool {
 		return true
 	}
 	if strings.HasPrefix(after, ".") {
+		return true
+	}
+	if c.placedInText(start) {
 		return true
 	}
 	before := c.before(start)

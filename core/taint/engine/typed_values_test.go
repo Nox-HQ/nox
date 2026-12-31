@@ -270,7 +270,7 @@ func TestTypedValuesNamedTwice(t *testing.T) {
 	// The engine does not read these calls yet, so nothing depends on the name. A case
 	// that stops being one of them has to be checked.
 	unread := map[string]bool{}
-	for _, name := range []string{"kotlin loop on one line", "kotlin when subject", "go received", "go function literal", "go function literal started", "go function literal kept", "go function literal with a range"} {
+	for _, name := range []string{"go received", "go function literal", "go function literal started", "go function literal kept", "go function literal with a range"} {
 		unread[name] = true
 	}
 	for _, tc := range []struct {

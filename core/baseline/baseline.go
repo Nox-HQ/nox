@@ -178,6 +178,20 @@ func (b *Baseline) Add(e *Entry) {
 // Prune removes entries whose fingerprints are not present in the current
 // findings slice. Returns the number of entries removed.
 func (b *Baseline) Prune(current []findings.Finding) int {
+	kept, spare := b.split(current)
+	b.Entries = kept
+	b.buildIndex()
+	return len(spare)
+}
+
+// Spare returns the entries Prune would remove.
+func (b *Baseline) Spare(current []findings.Finding) []Entry {
+	_, spare := b.split(current)
+	return spare
+}
+
+// split parts the entries into those a current finding uses and the spare ones.
+func (b *Baseline) split(current []findings.Finding) (kept, spare []Entry) {
 	// Counted, not a presence set. Entries are consumed one per finding now, so
 	// a baseline holding four entries for a fingerprint that only two findings
 	// still match is carrying two spares — and a spare is exactly what absorbs
@@ -206,21 +220,17 @@ func (b *Baseline) Prune(current []findings.Finding) int {
 		active[fp]++
 	}
 
-	kept := make([]Entry, 0, len(b.Entries))
-	removed := 0
+	kept = make([]Entry, 0, len(b.Entries))
 	for i := range b.Entries {
 		entry := b.Entries[i]
 		if active[entry.Fingerprint] > 0 {
 			active[entry.Fingerprint]--
 			kept = append(kept, entry)
 		} else {
-			removed++
+			spare = append(spare, entry)
 		}
 	}
-
-	b.Entries = kept
-	b.buildIndex()
-	return removed
+	return kept, spare
 }
 
 // Len returns the number of entries in the baseline.

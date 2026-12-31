@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/lexctx"
@@ -32,22 +33,21 @@ import (
 // Either alone is not a defence. A guard whose branch logs and continues
 // validates nothing, and a condition that compares the host to a variable
 // pins it to whatever the variable holds. Both are required here, and a
-// comparison this does not recognize (an allowlist Set, a regex test) leaves
-// the finding as it was: unrecognized is not refuted.
+// comparison this does not recognize (a regex test) leaves the finding as it
+// was: unrecognized is not refuted.
 //
 // It clears SSRF only. A host pinned to a literal says nothing about the path a
 // shell command interpolates or the query an SQL statement concatenates.
 
 // hostAllowlistsFor returns the host allowlist guards in content.
 func hostAllowlistsFor(lang lexctx.Lang, content []byte) []taint.HostAllowlist {
-	lines := strings.Split(string(content), "\n")
 	switch lang {
 	case lexctx.LangJavaScript:
-		return jsHostAllowlists(lines)
+		return jsHostAllowlists(content)
 	case lexctx.LangPython:
-		return pyHostAllowlists(lines)
+		return guardHostAllowlists(lang, content, pyTerm, pyHostProps)
 	case lexctx.LangShell:
-		return shellHostAllowlists(lines)
+		return shellHostAllowlists(content)
 	}
 	return nil
 }
@@ -59,16 +59,9 @@ var (
 
 	jsHostTermRe = regexp.MustCompile(`^([A-Za-z_$][\w$]*)\.(hostname|host|origin|protocol)\s*!==?\s*` + litRe + `$`)
 	jsLitFirstRe = regexp.MustCompile(`^` + litRe + `\s*!==?\s*([A-Za-z_$][\w$]*)\.(hostname|host|origin|protocol)$`)
-	jsTermRe     = regexp.MustCompile(`^\s*(?:return\b|throw\b|process\.exit\s*\(|Deno\.exit\s*\(|exit\s*\()`)
 
 	pyHostTermRe = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s*!=\s*` + litRe + `$`)
 	pyHostInRe   = regexp.MustCompile(`^([A-Za-z_]\w*)\.(hostname|netloc|host|scheme)\s+not\s+in\s+[\(\[\{]\s*(` + litRe + `(?:\s*,\s*` + litRe + `)*)\s*,?\s*[\)\]\}]$`)
-	pyTermRe     = regexp.MustCompile(`^\s*(?:sys\.exit\s*\(|exit\s*\(|os\._exit\s*\(|raise\b|return\b|abort\s*\()`)
-
-	shCaseRe    = regexp.MustCompile(`^\s*case\s+"?\$\{?([A-Za-z_]\w*)\}?"?\s+in\s*$`)
-	shArmRe     = regexp.MustCompile(`^\s*\(?([^)]*)\)\s*(.*)$`)
-	shFixedHost = regexp.MustCompile(`^['"]?https?://[A-Za-z0-9.\-]+(?::\d+)?/`)
-	shExitRe    = regexp.MustCompile(`(?:^|[;\s])(?:exit|return)\b`)
 )
 
 // splitTop splits s on sep outside parentheses and string literals.
@@ -160,79 +153,6 @@ func jsTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-func jsHostAllowlists(lines []string) []taint.HostAllowlist {
-	var out []taint.HostAllowlist
-	for i, line := range lines {
-		code := strings.TrimSpace(line)
-		code = strings.TrimSpace(strings.TrimPrefix(code, "}"))
-		code = strings.TrimSpace(strings.TrimPrefix(code, "else"))
-		if !strings.HasPrefix(code, "if") {
-			continue
-		}
-		rest := strings.TrimSpace(code[2:])
-		if !strings.HasPrefix(rest, "(") {
-			continue
-		}
-		closeAt := matchingParen(rest, 0)
-		if closeAt < 0 {
-			continue
-		}
-		v, ok := pinnedVar(splitTop(rest[1:closeAt], "||"), jsTerm, jsHostProps)
-		if !ok {
-			continue
-		}
-		after := strings.TrimSpace(rest[closeAt+1:])
-		end, terminates := jsBranchTerminates(lines, i, after)
-		if terminates {
-			out = append(out, taint.HostAllowlist{Line: end + 1, Var: v})
-		}
-	}
-	return out
-}
-
-// jsBranchTerminates reports whether the branch that follows an if's condition
-// ends by leaving, and the 0-based line it ends on. after is the text after
-// the condition's closing parenthesis.
-func jsBranchTerminates(lines []string, at int, after string) (int, bool) {
-	if !strings.HasPrefix(after, "{") {
-		// Unbraced: the single statement on this line or the next.
-		if after != "" {
-			return at, jsTermRe.MatchString(after)
-		}
-		if at+1 < len(lines) {
-			return at + 1, jsTermRe.MatchString(lines[at+1])
-		}
-		return at, false
-	}
-	depth := 0
-	last := ""
-	for j := at; j < len(lines); j++ {
-		seg := lines[j]
-		if j == at {
-			seg = after
-		}
-		for k := 0; k < len(seg); k++ {
-			switch seg[k] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-				if depth == 0 {
-					body := strings.TrimSpace(seg[:k])
-					if body != "" && body != "{" {
-						last = body
-					}
-					return j, jsTermRe.MatchString(strings.TrimPrefix(last, "{"))
-				}
-			}
-		}
-		if s := strings.TrimSpace(seg); s != "" && s != "{" && !strings.HasPrefix(s, "//") {
-			last = s
-		}
-	}
-	return at, false
-}
-
 var pyHostProps = map[string]bool{"hostname": true, "netloc": true, "host": true}
 
 func pyTerm(t string) (v, prop string, ok bool) {
@@ -245,108 +165,28 @@ func pyTerm(t string) (v, prop string, ok bool) {
 	return "", "", false
 }
 
-var pyIfRe = regexp.MustCompile(`^(\s*)(?:el)?if\s+(.+?):\s*(?:#.*)?$`)
-
-func pyHostAllowlists(lines []string) []taint.HostAllowlist {
+// guardHostAllowlists reads the guards written as an if. Each counts only for a variable that
+// is always a parsed address.
+func guardHostAllowlists(lang lexctx.Lang, content []byte, match func(string) (v, prop string, ok bool), hostProps map[string]bool) []taint.HostAllowlist {
 	var out []taint.HostAllowlist
-	for i, line := range lines {
-		m := pyIfRe.FindStringSubmatch(line)
-		if m == nil {
+	var parsed addresses
+	for _, g := range leavingIfs(lang, content) {
+		if g.set.to != "" {
 			continue
 		}
-		v, ok := pinnedVar(splitTop(m[2], " or "), pyTerm, pyHostProps)
+		cond := strings.Join(strings.Fields(g.cond), " ")
+		v, ok := pinnedVar(splitTop(trimParens(cond), g.or), match, hostProps)
 		if !ok {
 			continue
 		}
-		indent := len(m[1])
-		last, lastLine := "", -1
-		for j := i + 1; j < len(lines); j++ {
-			s := strings.TrimSpace(lines[j])
-			if s == "" || strings.HasPrefix(s, "#") {
-				continue
-			}
-			if len(lines[j])-len(strings.TrimLeft(lines[j], " \t")) <= indent {
-				break
-			}
-			last, lastLine = s, j
+		if parsed == nil {
+			parsed = addressesOf(lang, content)
 		}
-		if lastLine >= 0 && pyTermRe.MatchString(last) {
-			out = append(out, taint.HostAllowlist{Line: lastLine + 1, Var: v})
+		if parsed.always(v, g.pos) {
+			out = append(out, taint.HostAllowlist{Line: g.line, Offset: taint.CheckAt(g.pos), Until: g.until, Var: v, Parsed: true})
 		}
 	}
 	return out
-}
-
-// shellHostAllowlists recognizes
-//
-//	case "$url" in
-//	  https://raw.githubusercontent.com/*) ;;
-//	  *) echo "bad host" >&2; exit 2 ;;
-//	esac
-//
-// Every arm but the default must match only URLs on a literal host (the host
-// is followed by '/', so `https://good.example*` — which also matches
-// good.example.attacker.net — does not count), and the default arm must exit.
-func shellHostAllowlists(lines []string) []taint.HostAllowlist {
-	var out []taint.HostAllowlist
-	for i := 0; i < len(lines); i++ {
-		m := shCaseRe.FindStringSubmatch(lines[i])
-		if m == nil {
-			continue
-		}
-		v := m[1]
-		var (
-			armsOK      = true
-			defaultExit bool
-			sawFixed    bool
-			esac        = -1
-			inDefault   bool
-		)
-		for j := i + 1; j < len(lines); j++ {
-			s := strings.TrimSpace(lines[j])
-			if s == "esac" || strings.HasPrefix(s, "esac ") || strings.HasPrefix(s, "esac;") {
-				esac = j
-				break
-			}
-			if s == "" || strings.HasPrefix(s, "#") {
-				continue
-			}
-			if am := shArmRe.FindStringSubmatch(s); am != nil && !strings.HasPrefix(s, ";;") && !inBodyLine(s) {
-				pat := strings.TrimSpace(am[1])
-				body := am[2]
-				inDefault = pat == "*"
-				if inDefault {
-					defaultExit = defaultExit || shExitRe.MatchString(body)
-				} else {
-					for _, alt := range strings.Split(pat, "|") {
-						if !shFixedHost.MatchString(strings.TrimSpace(alt)) {
-							armsOK = false
-						}
-					}
-					sawFixed = true
-				}
-				continue
-			}
-			if inDefault && shExitRe.MatchString(s) {
-				defaultExit = true
-			}
-		}
-		if esac >= 0 && armsOK && sawFixed && defaultExit {
-			out = append(out, taint.HostAllowlist{Line: esac + 1, Var: v})
-		}
-		if esac > i {
-			i = esac
-		}
-	}
-	return out
-}
-
-// inBodyLine reports whether s is an ordinary command line inside an arm
-// rather than a new pattern: a pattern line's ')' precedes any space.
-func inBodyLine(s string) bool {
-	p := strings.IndexByte(s, ')')
-	sp := strings.IndexAny(s, " \t")
-	return p < 0 || (sp >= 0 && sp < p && !strings.HasPrefix(s, "("))
 }
 
 // attachHostAllowlists gives each guard to the unit holding the closest
@@ -368,34 +208,107 @@ func attachHostAllowlists(units []taint.Unit, guards []taint.HostAllowlist) {
 	}
 }
 
-// urlParsers are calls whose result is the parsed form of their argument, so a
-// guard on the result pins the argument's host too (`p = urlparse(u)` then
-// `if p.hostname != …: sys.exit()` then `urlopen(u)`).
-var urlParsers = map[string]bool{
-	"URL": true, "new URL": true, "URL.parse": true, "url.parse": true,
-	"urlparse": true, "urlsplit": true, "parse.urlparse": true, "parse.urlsplit": true,
-	"urllib.parse.urlparse": true, "urllib.parse.urlsplit": true,
+// parsedFrom is a call with what it is given. That it parses is known by then.
+var parsedFrom = regexp.MustCompile(`^(?:new\s+)?[\w.\s]+\(\s*(?:url\s*=\s*)?(.*)\)$`)
+
+// hostAllowlistClears returns the variables whose SSRF taint the guard clears.
+func hostAllowlistClears(unit *taint.Unit, g *taint.HostAllowlist) []string {
+	if g.Parsed {
+		return parsedAddress(unit, g)
+	}
+	return []string{g.Var}
 }
 
-// hostAllowlistClears returns the variables whose SSRF taint the guard clears:
-// the checked variable, and the variable it was parsed from.
-func hostAllowlistClears(unit *taint.Unit, g taint.HostAllowlist) []string {
-	out := []string{g.Var}
-	var assign *taint.Statement
+// setsHost reports what a parser is given beside the text, unless that leaves the host alone.
+func setsHost(option string) bool {
+	name, _, named := strings.Cut(strings.TrimSpace(option), "=")
+	switch strings.TrimSpace(name) {
+	case "scheme", "allow_fragments":
+		return !named
+	}
+	return name != ""
+}
+
+// parsedAddress returns what a check of a host clears: the variable, and the text it was
+// parsed from, if that is a variable by itself, the only one, and the same by then.
+func parsedAddress(unit *taint.Unit, g *taint.HostAllowlist) []string {
+	from, times := "", 0
 	for i := range unit.Stmts {
 		st := &unit.Stmts[i]
-		if st.Line < g.Line && st.Assigns == g.Var {
-			assign = st
+		if st.Line >= g.Line {
+			continue
+		}
+		if st.Assigns == from {
+			from = ""
+		}
+		if st.Assigns != g.Var {
+			continue
+		}
+		times++
+		if m := parsedFrom.FindStringSubmatch(strings.TrimRight(strings.TrimSpace(st.Expr), "; \t")); len(m) == 2 {
+			given := strings.TrimSpace(m[1])
+			if unit.Language == lexctx.LangPython.String() {
+				given = m[1]
+				if text := splitTop(m[1], ","); !slices.ContainsFunc(text[1:], setsHost) {
+					given = strings.TrimSpace(text[0])
+				}
+			}
+			if slices.Contains(st.Reads, given) {
+				from = given
+			}
 		}
 	}
-	if assign == nil {
-		return out
+	if from == "" || times != 1 {
+		return []string{g.Var}
 	}
-	for _, c := range assign.Calls {
-		if urlParsers[c] || urlParsers[strings.TrimPrefix(c, "new ")] {
-			out = append(out, assign.Reads...)
-			break
+	return []string{g.Var, from}
+}
+
+// hostNow is where the pass stands with one guard of unit.HostAllowlists.
+type hostNow struct {
+	begun   bool
+	cleared []string // the variables whose SSRF taint the guard took off
+}
+
+// applyHostAllowlists clears SSRF on what a guard checked, for the statements it
+// covers. Applied to the taint state as it stands, so a value re-read from the
+// source after the guard is tainted again.
+func applyHostAllowlists(unit *taint.Unit, now []hostNow, line int, tainted map[string]taintInfo) {
+	for i := range now {
+		g, n := &unit.HostAllowlists[i], &now[i]
+		over := g.Until > 0 && line > g.Until
+		class := taint.VulnSSRF
+		if g.Folder != "" {
+			class = taint.VulnPathTraversal
+		}
+		if !n.begun && !over && line > g.Line {
+			n.begun = true
+			if _, chosen := tainted[g.Folder]; chosen {
+				continue // by the request
+			}
+			for _, v := range hostAllowlistClears(unit, g) {
+				if ti, ok := tainted[v]; ok && !ti.cleared[class] {
+					tainted[v] = withClass(ti, class, true)
+					n.cleared = append(n.cleared, v)
+				}
+			}
+		}
+		if over {
+			for _, v := range n.cleared {
+				if ti, ok := tainted[v]; ok {
+					tainted[v] = withClass(ti, class, false)
+				}
+			}
+			n.cleared = nil
 		}
 	}
-	return out
+}
+
+func withClass(ti taintInfo, class taint.VulnClass, cleared bool) taintInfo {
+	c := cloneTaintInfo(ti)
+	if c.cleared == nil {
+		c.cleared = map[taint.VulnClass]bool{}
+	}
+	c.cleared[class] = cleared
+	return c
 }

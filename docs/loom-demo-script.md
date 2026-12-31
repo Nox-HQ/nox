@@ -1,6 +1,6 @@
 # Loom Demo Script — Nox 5-Minute Walkthrough
 
-Target length: 5 minutes. Tone: confident, low-key. No competitor
+Target length: 5 minutes. Tone: confident, low-key. No product
 call-outs; let the capability speak for itself. Each section lists the
 spoken script in bold, screen action in italics, and the runtime
 budget.
@@ -210,7 +210,7 @@ auth-source capture, OSV remediation, baseline-via-VEX, pre-commit
 hook, GitHub Action, code-scanning integration. All on one binary,
 all offline-capable, all open-source under Apache 2.0."**
 
-**"`brew install felixgeelhaar/tap/nox` to start. Repo and docs at
+**"`brew install --cask felixgeelhaar/tap/nox` to start. Repo and docs at
 github.com/nox-hq/nox. Issues and PRs welcome."**
 
 *Show the GitHub repo's README briefly, then fade.*
@@ -223,7 +223,7 @@ github.com/nox-hq/nox. Issues and PRs welcome."**
 
 - nox logo
 - `github.com/nox-hq/nox`
-- `brew install felixgeelhaar/tap/nox`
+- `brew install --cask felixgeelhaar/tap/nox`
 
 ---
 
@@ -233,8 +233,7 @@ github.com/nox-hq/nox. Issues and PRs welcome."**
   without redoing the rest.
 - **B-roll**: while scanning, show file content side-by-side; while
   narrating CI, show the YAML and the live result.
-- **No competitor mentions**: the demo stands on the capability. If a
-  viewer compares against another tool, that's their call to make.
+- **No product comparisons**: the demo stands on the capability.
 - **Audio**: pause one beat at the end of each section. Don't
   rush-link them — the silence helps the takeaway land.
 - **Captions**: bold-the-feature-names so the hard-to-spell ones

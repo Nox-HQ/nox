@@ -611,7 +611,7 @@ func TestAllRules_PositiveMatch(t *testing.T) {
 		//   mixed-case hex for entropy > 4.0 (pure lowercase hex max is exactly 4.0).
 		"SEC-163": "hex_key = " + "9F8e7D6c5B4a3210" + "FEdcBA9876543210\n",
 		// SEC-951: a padded base64 payload, like the GigaChat key.
-		// A padded base64 payload, like the GigaChat key the head-to-head found.
+		// A padded base64 payload, like the GigaChat key in the benchmark.
 		"SEC-951": "credentials = \"" + "ZjNhOWMxZTItN2I0ZC00YzhhLTk1ZTEt" + "MmQ2YjhmMGE0YzdlOmE4YjJ==\"\n",
 		// A JWT whose header is pretty-printed JSON: {\n  "alg": "HS256"\n}.
 		"SEC-952": "token = \"" + seededLayoutJWT(952, "{\n  \"alg\": \"HS256\"\n}", seededClaims(952)) + "\"\n",

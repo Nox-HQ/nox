@@ -270,6 +270,12 @@ func (a *Analyzer) scanFile(fs *findings.FindingSet, eco ecosystem, path string,
 				"resolves or installs its imports")
 			continue
 		}
+		// Some have no other name: `test` alone is a package (#1615).
+		if eco == ecoNPM && strings.HasPrefix(strings.TrimSpace(imp.spec), "node:") {
+			a.refute(path, imp.line, "\""+imp.spec+"\" asks for a module of Node itself, "+
+				"and node: never names a package of a registry")
+			continue
+		}
 		if isStdlib(eco, pkg) {
 			a.refute(path, imp.line, "\""+pkg+"\" is in the "+string(eco)+
 				" standard library, so it resolves without a registry package")

@@ -29,6 +29,7 @@ func (r *ScanResult) JSONReporter(version string) *report.JSONReporter {
 		return rep
 	}
 	rep.SASTLanguages = r.SASTProfile
+	rep.CommandLineFiles = r.CommandLineFiles
 	rep.SourceFiles = r.SourceFiles
 	rep.Scope = r.Scope.report()
 	rep.Degradations = report.DegradationsFrom(r.Degradations)
@@ -45,6 +46,9 @@ func (r *ScanResult) JSONReporter(version string) *report.JSONReporter {
 	rep.Leads = r.ReportLeads()
 	rep.LeadChecks = r.LeadChecks
 	rep.Routes = r.ReportRoutes()
+	if r != nil {
+		rep.UnreadRoutes = r.UnreadRoutes
+	}
 	rep.Infrastructure = r.Infrastructure
 	return rep
 }
