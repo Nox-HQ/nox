@@ -70,6 +70,16 @@ when neither source can supply the details does the scan raise a blocking
 reported, but it kept a default severity, so a severity gate (`fail_on: high`)
 may not see it: that degradation can hide a severity, never a finding.
 
+**Which severity counts.** The service and OSV.dev can hold one advisory in
+versions of different age. Of the versions that answer in a scan, the one with
+the newest `modified` counts, with its severity, summary, affected ranges and
+aliases, and an older copy is never cached as a newer one. Several advisories
+that are one vulnerability (a CVE, its GHSA, a distribution's entry) are
+reported once, at the most severe of them, then the lowest id. Neither depends
+on the order answers arrive. The rule compares what answered: a scan that asks
+one source only (verification off, or the service alone reachable) reports the
+version that source gave on that request.
+
 An answer the service marks incomplete is not an answer of "none". Each query
 result may carry `nox_coverage` (`complete`, `incomplete`, `unsupported`); a
 partial one raises an `intel_incomplete` degradation naming the packages and

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A `RUN` step with bundled or recursive options is no longer missed**: `dpkg -Ri`, `dpkg -iE`, `dpkg --unpack`, `apt-get -yt bookworm-backports install` and `apt-get -yoDpkg::Options::=…`, the last of which was read as a simulation. The reports name such a step, and a version pinned in one is checked.
 - **A container image with only the kernel's header files no longer counts the kernel's advisories** ([#1649](https://github.com/Nox-HQ/nox/issues/1649)), as with `linux-libc-dev` in `golang:1.26.12-bookworm`: a container runs on its host's kernel. They are recorded at `info` with `severity_source: kernel_headers_only` and the real severity in `original_severity`, and no longer turn from `info` to their full severity when the distribution releases a fix. An image with a kernel, one whose installed packages nox cannot name, and a Dockerfile that may install a kernel keep their severity. Fingerprints are unchanged.
+- **One advisory is rated the same on every scan** ([#1650](https://github.com/Nox-HQ/nox/issues/1650)). NOX Intelligence could answer with an older copy of an advisory on one request and the current one on the next, so a rating moved between `medium` and `high` for the same image. The newest version that OSV.dev or the service answered with now counts, and an older copy is no longer cached as the current one.
 
 ## [1.77.0] - 2026-12-31
 

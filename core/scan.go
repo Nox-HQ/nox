@@ -712,7 +712,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// upstream changes it.
 	var advisoryCache osvsource.AdvisoryCache
 	if vulnLookupEnabled && !cfg.Scan.OSV.CacheDisabled {
-		advisoryCache = osvsource.NewFileCache(cfg.Scan.OSV.CacheDir)
+		advisoryCache = currentCache{osvsource.NewFileCache(cfg.Scan.OSV.CacheDir)}
 		depsOpts = append(depsOpts, deps.WithAdvisoryCache(advisoryCache))
 	}
 	// Wire the project's license policy through. Without this, license.deny /
@@ -769,10 +769,13 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			// collectors: that is what lets it report an unreachable service
 			// as unreachable — answered by the reference alone — rather than
 			// as a source that withheld every record the reference published.
-			src = vulnsource.NewVerifying(newIntel, func(refDeg *degrade.Degradations) vulnsource.Source {
-				return osvsource.New(cfg.Scan.OSV.ReferenceBaseURL(), intelHTTPClient(), refDeg).
-					WithCache(advisoryCache)
+			var reference *keptAnswer
+			verifier := vulnsource.NewVerifying(newIntel, func(refDeg *degrade.Degradations) vulnsource.Source {
+				reference = &keptAnswer{Source: osvsource.New(cfg.Scan.OSV.ReferenceBaseURL(), intelHTTPClient(), refDeg).
+					WithCache(advisoryCache)}
+				return reference
 			}, notes.degradationsOf("deps"))
+			src = newestVersion{VerifyingSource: verifier, reference: reference}
 		} else {
 			src = newIntel(notes.degradationsOf("deps"))
 		}
