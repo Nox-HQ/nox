@@ -1299,6 +1299,23 @@ negligible (Ubuntu) is recorded at `info` the same way. A scan that makes no
 lookups (`--offline`, `scan.osv.disabled`) reads images from the cache only
 and downloads nothing.
 
+A container runs on its host's kernel. Where an image has only the kernel's
+header files (`golang:bookworm` has `linux-libc-dev`, which a C compiler needs
+and Debian builds from the source package `linux`), the advisories for that
+source are recorded at `info` too, whether or not a fix is released, with
+`severity_source: kernel_headers_only`, the packages in `severity_reason` and
+the real severity in `original_severity`. Header packages are
+`linux-libc-dev`, `linux-libc-dev-*-cross`, `linux-headers` (Alpine),
+`linux-headers-*` and `linux-kbuild-*`. The severity stays when anything else
+of a kernel source is installed (`linux-image-*`, `linux-modules-*`,
+`linux-perf`, `bpftool`, or a package nox does not know), when nox cannot name
+the installed packages (rpm), when a pin moved the package, and when a `RUN`
+step in any stage installs a `linux-*` package that is not headers or installs
+something nox cannot name (a variable, a `.deb` file, `dpkg -i`, `xargs`, an
+install inside `sh -c`). nox does not resolve dependencies: a package with
+another name that pulls a kernel in is not seen, nor is one a script installs
+or `COPY` brings. The fingerprint does not change.
+
 In a multi-stage build only the final stage ships. An image named by an
 earlier `FROM` counts as shipped when the final stage is built on its stage,
 or copies system files out of it (`COPY --from` of `/`, or a path under

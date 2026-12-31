@@ -27,6 +27,9 @@ type imagePkg struct {
 	// changedBy are the steps after that which can change it without naming
 	// a version (dockerfile_apt.go): nox cannot see what they left.
 	changedBy []aptBlind
+	// headers names the packages a kernel source is installed as when the
+	// image, as far as nox can tell, has no kernel (kernel_headers.go).
+	headers string
 }
 
 // imagePin is a pinned `apt-get install binary=version` applied to a package.
@@ -76,6 +79,11 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 		k := [2]string{d.Source, d.SourceVersion}
 		binaries[k] = append(binaries[k], d.Name)
 	}
+	for _, p := range contents.Apks {
+		k := [2]string{p.Origin, p.Version}
+		binaries[k] = append(binaries[k], p.Name)
+	}
+	noKernel := !hasKernelPackage(contents) && !steps.mayAddKernel
 	for _, p := range contents.Packages {
 		ip := imagePkg{Package: Package{Name: p.Name, Version: p.Version, Ecosystem: p.Ecosystem, Origin: OriginImage}}
 		after := 0
@@ -84,6 +92,10 @@ func (a *Analyzer) readImage(ctx context.Context, dockerfile string, img Package
 			after = pin.seq
 		}
 		ip.changedBy = steps.blindAfter(after, packageManager(p.Path), binaries[[2]string{p.Name, p.Version}])
+		// A version a pin set is not the one the binaries were read at.
+		if noKernel && ip.pin == nil {
+			ip.headers = kernelHeaders(p.Name, binaries[[2]string{p.Name, p.Version}])
+		}
 		pkgs = append(pkgs, ip)
 	}
 	return pkgs, true
