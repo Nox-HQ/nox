@@ -55,6 +55,7 @@ func read(content []byte) source {
 	var scan scanner.Scanner
 	scan.Init(file, content, nil, 0)
 	var all strings.Builder
+	word := false // the last token was one, and another needs a space
 	for {
 		pos, tok, lit := scan.Scan()
 		if tok == token.EOF {
@@ -81,6 +82,10 @@ func read(content []byte) source {
 		if tok.IsKeyword() {
 			text += " "
 		}
+		if word && tok == token.IDENT && l.code != "" {
+			l.code += " "
+		}
+		word = tok == token.IDENT || tok == token.INT
 		l.code += text
 		all.WriteString(text)
 		all.WriteByte('\n')
