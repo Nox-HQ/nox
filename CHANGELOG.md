@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **A failing `nox ci-gate` names the findings that failed it** ([#1460](https://github.com/Nox-HQ/nox/issues/1460)), up to ten with rule, severity, file and line, and says how many more there are.
 - Projects can opt into low severity for TAINT-004 findings on paths supplied by the program’s command line with `scan.command_line_files: downgrade` ([#1565](https://github.com/Nox-HQ/nox/issues/1565)).
 
 ### Fixed
