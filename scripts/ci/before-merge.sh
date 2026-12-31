@@ -5,13 +5,18 @@
 #
 #   scripts/ci/before-merge.sh HEAD_SHA
 #
-# It runs one check after the other and stops at the first failure. Each result
-# is one line in a file outside the tree: commit, base, check, result, start
-# (UTC) and seconds. Called again for the same commit on the same base, it goes
-# on where it stopped; a result of any other commit counts for nothing.
+# The cheap checks run first, one after the other. Then the two full suites run
+# at the same time, and after them metamorphic and rule diff at the same time.
+# The first failure stops whatever runs beside it. Each result is one line in a
+# file outside the tree: commit, base, check, result (pass, fail, skip or
+# cancelled), start (UTC) and seconds. Called again for the same commit on the
+# same base, it goes on where it stopped; a result of any other commit counts for
+# nothing. What the checks running side by side print goes to logs/ beside the
+# file.
 #
 #   NOX_MERGE_BASE      what the commit is merged into (default origin/main)
 #   NOX_MERGE_RESULTS   the file (default ~/.local/state/nox-ci/before-merge.tsv)
+#   NOX_TEST_P          packages each suite tests at once (default 3)
 #
 # Exit 0 all passed, 1 a check failed, 2 refused to start.
 set -euo pipefail
@@ -47,72 +52,213 @@ case "$(cd "$(dirname "$results")" && pwd -P)/" in
   "$(pwd -P)"/*) refuse "the results file has to be outside the tree" ;;
 esac
 
+# The run has a queue slot to itself, so a core limit of the caller's shell does
+# not apply. The containers it starts carry its name.
+unset GOMAXPROCS
+export NOX_TEST_P="${NOX_TEST_P:-3}"
+export NOX_CI_RUN="before-merge-$$"
+logs="$(dirname "$results")/logs/${sha:0:12}"
+
+# counted NAME: the last word on this check, for this commit and base, is good.
 counted() {
   [ -f "$results" ] || return 1
   awk -F'\t' -v c="$sha" -v b="$base_sha" -v n="$1" \
-    '$1 == c && $2 == b && $3 == n && ($4 == "pass" || $4 == "skip") { found = 1 } END { exit !found }' "$results"
+    '$1 == c && $2 == b && $3 == n { last = $4 } END { exit !(last == "pass" || last == "skip") }' "$results"
 }
 
 record() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sha" "$base_sha" "$1" "$2" "$3" "$4" >>"$results"
 }
 
-# check NAME COMMAND...
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# verdict NAME STATUS UNCHANGED STARTED T0: record how a check ended; fails if it
+# did not pass.
+verdict() {
+  local result=pass
+  [ "$2" -eq 0 ] || result=fail
+  if ! "$3"; then
+    result=fail
+    echo "before-merge: the tree or HEAD changed while $1 ran" >&2
+  fi
+  record "$1" "$result" "$4" "$(($(date +%s) - $5))"
+  [ "$result" = pass ] && return 0
+  echo "before-merge: $1 failed (exit $2); stopping. Results: $results" >&2
+  return 1
+}
+
+# check NAME COMMAND...: run it now.
 check() {
-  local name="$1" started t0 status=0 result=pass
+  local name="$1" started t0 status=0 unchanged=true
   shift
   if counted "$name"; then
     echo "── $name: already done for this commit"
     return 0
   fi
   echo "── $name"
-  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  started="$(now)"
   t0="$(date +%s)"
   "$@" || status=$?
-  [ "$status" -eq 0 ] || result=fail
-  if ! at_commit; then
-    result=fail
-    echo "before-merge: the tree or HEAD changed while $name ran" >&2
-  fi
-  record "$name" "$result" "$started" "$(($(date +%s) - t0))"
-  if [ "$result" != pass ]; then
-    echo "before-merge: $name failed (exit $status); stopping. Results: $results" >&2
-    exit 1
-  fi
+  at_commit || unchanged=false
+  verdict "$name" "$status" "$unchanged" "$started" "$t0" || exit 1
 }
 
-# filtered NAME WORKFLOW COMMAND...: a check GitHub runs only for some paths.
+# The checks running side by side, each in a process group of its own so that it
+# can be stopped with everything it started.
+names=() pids=() starts=() t0s=()
+running=0
+
+# start NAME COMMAND...: in the background; finish waits for it.
+start() {
+  local name="$1" log
+  shift
+  if counted "$name"; then
+    echo "── $name: already done for this commit"
+    return 0
+  fi
+  mkdir -p "$logs"
+  log="$logs/$name.log"
+  rm -f "$log.status"
+  echo "── $name started, output in $log"
+  names[running]="$name"
+  starts[running]="$(now)"
+  t0s[running]="$(date +%s)"
+  set -m
+  (
+    status=0
+    "$@" || status=$?
+    echo "$status" >"$log.status"
+  ) </dev/null >"$log" 2>&1 &
+  pids[running]=$!
+  set +m
+  running=$((running + 1))
+}
+
+# descendants PID: the processes started under it, however deep.
+descendants() {
+  local child
+  for child in $(pgrep -P "$1" || true); do
+    echo "$child"
+    descendants "$child"
+  done
+}
+
+# stop_all: end what still runs, record it as cancelled and remove the containers
+# of this run.
+stop_all() {
+  local i all="" target alive _
+  for ((i = 0; i < running; i++)); do
+    [ -n "${pids[i]}" ] || continue
+    # The group, and whatever left it for a group of its own.
+    all="$all -${pids[i]} $(descendants "${pids[i]}" | tr '\n' ' ')"
+    echo "before-merge: stopping ${names[i]}" >&2
+    record "${names[i]}" cancelled "${starts[i]}" "$(($(date +%s) - t0s[i]))"
+    pids[i]=""
+  done
+  running=0
+  [ -n "$all" ] || return 0
+  for target in $all; do kill -TERM -- "$target" 2>/dev/null || true; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    alive=false
+    for target in $all; do
+      if kill -0 -- "$target" 2>/dev/null; then alive=true; fi
+    done
+    "$alive" || break
+    sleep 1
+  done
+  for target in $all; do kill -KILL -- "$target" 2>/dev/null || true; done
+  command -v docker >/dev/null 2>&1 || return 0
+  for target in $(docker ps -aq --filter "label=nox-ci.run=$NOX_CI_RUN" 2>/dev/null); do
+    docker rm -f "$target" >/dev/null 2>&1 || true
+  done
+}
+trap stop_all EXIT
+trap 'exit 130' INT TERM HUP
+
+# finish: wait for every started check; the first failure stops the rest. A check
+# may write into the tree while another still runs, so until the last one ends
+# only HEAD and the tracked files are compared.
+finish() {
+  local i left status log unchanged
+  while :; do
+    left=0
+    for ((i = 0; i < running; i++)); do
+      [ -n "${pids[i]}" ] || continue
+      log="$logs/${names[i]}.log"
+      if [ ! -s "$log.status" ] && kill -0 "${pids[i]}" 2>/dev/null; then
+        left=$((left + 1))
+        continue
+      fi
+      wait "${pids[i]}" 2>/dev/null || true
+      pids[i]=""
+      status="$(cat "$log.status" 2>/dev/null || echo 1)"
+      rm -f "$log.status"
+      unchanged=true
+      { [ "$(git rev-parse HEAD)" = "$sha" ] && git diff --quiet HEAD; } || unchanged=false
+      if ! verdict "${names[i]}" "$status" "$unchanged" "${starts[i]}" "${t0s[i]}"; then
+        tail -n 40 "$log" >&2
+        exit 1
+      fi
+      echo "── ${names[i]} passed"
+    done
+    [ "$left" -gt 0 ] || break
+    sleep 1
+  done
+  if [ "$running" -gt 0 ] && ! at_commit; then
+    for ((i = 0; i < running; i++)); do record "${names[i]}" fail "${starts[i]}" 0; done
+    running=0
+    echo "before-merge: the checks left the tree changed" >&2
+    exit 1
+  fi
+  running=0
+}
+
+# filtered HOW NAME WORKFLOW COMMAND...: a check GitHub runs only for some paths.
+# HOW is check or start.
 filtered() {
-  local name="$1" workflow="$2"
-  shift 2
+  local how="$1" name="$2" workflow="$3"
+  shift 3
   if scripts/ci/triggered.sh "$workflow" "$base_sha" "$sha"; then
-    check "$name" "$@"
+    "$how" "$name" "$@"
   elif ! counted "$name"; then
     echo "── $name: skipped, nothing $workflow watches changed"
-    record "$name" skip "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 0
+    record "$name" skip "$(now)" 0
   fi
 }
 
 # ./nox may be from another commit, so what needs it builds it first.
 with_build() { scripts/ci/build-and-scan.sh build && "$@"; }
 
-# Cheap ones first, so that most failures show early.
-check lint scripts/ci/lint.sh
-check vet scripts/ci/build-and-scan.sh vet
+began="$(date +%s)"
+
+# Quickest first, so that most failures show early.
 check changelog scripts/ci/changelog.sh
+check vet scripts/ci/build-and-scan.sh vet
 check precision with_build scripts/ci/precision-gates.sh
 check pr-gate with_build scripts/ci/pr-gate.sh "$base_sha"
-check self-scan with_build scripts/ci/build-and-scan.sh self-scan
 check vscode scripts/ci/vscode.sh
-check windows-build scripts/ci/windows-build.sh
 check bench env NOX_BENCH_OUT="$(mktemp)" scripts/ci/build-and-scan.sh bench
-check metamorphic scripts/ci/metamorphic.sh
-filtered rule-diff rule-diff.yml scripts/ci/rule-diff.sh
-filtered treesitter treesitter.yml scripts/ci/treesitter.sh
-filtered macos-hardened macos-hardened-runtime.yml scripts/ci/macos-hardened-runtime.sh
+check self-scan with_build scripts/ci/build-and-scan.sh self-scan
 check docker scripts/ci/build-and-scan.sh docker
-check test-mac scripts/ci/test-mac.sh --race
-check test-linux scripts/ci/test-linux.sh --race
+check lint scripts/ci/lint.sh
+filtered check macos-hardened macos-hardened-runtime.yml scripts/ci/macos-hardened-runtime.sh
+check windows-build scripts/ci/windows-build.sh
+filtered check treesitter treesitter.yml scripts/ci/treesitter.sh
+
+start test-linux scripts/ci/test-linux.sh --race
+start test-mac scripts/ci/test-mac.sh --race
+finish
+
+start metamorphic scripts/ci/metamorphic.sh
+filtered start rule-diff rule-diff.yml scripts/ci/rule-diff.sh
+finish
+
+# The seconds of each check, whenever it ran, and the time this call took.
+echo
+awk -F'\t' -v c="$sha" -v b="$base_sha" '
+  $1 == c && $2 == b { if (!($3 in r)) order[++n] = $3; r[$3] = $4; s[$3] = $6 }
+  END { for (i = 1; i <= n; i++) printf "  %-16s %-9s %5ds\n", order[i], r[order[i]], s[order[i]] }' "$results"
+echo "  this call took $(($(date +%s) - began))s"
 
 echo
 echo "before-merge: every check passed for $sha. Results: $results"

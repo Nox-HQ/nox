@@ -5,8 +5,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // standIns are the checks before-merge.sh calls. Each writes its call to
@@ -21,6 +24,27 @@ const standIn = `#!/usr/bin/env bash
 call="$(basename "$0") $*"
 call="${call% }"
 echo "$call" >>"$CALLS"
+listed() { [ -f "$1" ] && grep -qxF "$call" "$1"; }
+case "$call" in test-*) echo "$(basename "$0") ${NOX_TEST_P-unset} ${GOMAXPROCS-unset}" >>"$OUT/settings" ;; esac
+# A check listed in "together" passes only while all the others listed run too.
+if listed "$OUT/together"; then
+  : >"$OUT/met.$(basename "$0")"
+  for _ in $(seq 100); do
+    [ "$(ls "$OUT"/met.* | wc -l)" -ge "$(wc -l <"$OUT/together")" ] && break
+    sleep 0.1
+  done
+  [ "$(ls "$OUT"/met.* | wc -l)" -ge "$(wc -l <"$OUT/together")" ] || exit 1
+fi
+# A check listed in "hangs" leaves a process running until it is stopped.
+if listed "$OUT/hangs"; then
+  sleep 60 &
+  echo $! >>"$OUT/pids"
+  wait
+fi
+# A failing check waits until the hanging ones are under way.
+if listed "$BROKEN" && [ -f "$OUT/hangs" ]; then
+  for _ in $(seq 100); do [ -s "$OUT/pids" ] && break; sleep 0.1; done
+fi
 if [ -f "$BROKEN" ] && grep -qxF "$call" "$BROKEN"; then exit 1; fi
 if [ -f "$DIRTIES" ] && grep -qxF "$call" "$DIRTIES"; then echo changed >>keep; fi
 `
@@ -99,11 +123,7 @@ func (m mergeRepo) run(args ...string) (code int, output string, calls []string)
 	if err := os.WriteFile(m.calls, nil, 0o600); err != nil {
 		m.t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(m.dir, "scripts", "ci", "before-merge.sh"), args...)
-	cmd.Dir = m.dir
-	cmd.Env = append(os.Environ(),
-		"NOX_MERGE_RESULTS="+m.results, "NOX_MERGE_BASE=base",
-		"CALLS="+m.calls, "BROKEN="+m.broken, "DIRTIES="+m.dirties)
+	cmd := m.command(args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		exit, ok := err.(*exec.ExitError)
@@ -120,6 +140,16 @@ func (m mergeRepo) run(args ...string) (code int, output string, calls []string)
 		calls = strings.Split(s, "\n")
 	}
 	return code, string(out), calls
+}
+
+func (m mergeRepo) command(args ...string) *exec.Cmd {
+	cmd := exec.Command(filepath.Join(m.dir, "scripts", "ci", "before-merge.sh"), args...)
+	cmd.Dir = m.dir
+	cmd.Env = append(os.Environ(),
+		"NOX_MERGE_RESULTS="+m.results, "NOX_MERGE_BASE=base",
+		"CALLS="+m.calls, "BROKEN="+m.broken, "DIRTIES="+m.dirties,
+		"OUT="+filepath.Dir(m.results))
+	return cmd
 }
 
 func (m mergeRepo) set(file, line string) {
@@ -205,8 +235,11 @@ func TestBeforeMergeRunsEverythingAndResumes(t *testing.T) {
 	if code != 0 || second[0] != "metamorphic.sh" {
 		t.Fatalf("exit %d, ran %q; it has to go on at the failed check\n%s", code, second, out)
 	}
-	if !slices.Contains(second, "test-linux.sh --race") || !slices.Contains(second, "test-mac.sh --race") {
-		t.Errorf("the strict test runs are missing: %q", second)
+	if !slices.Contains(first, "test-linux.sh --race") || !slices.Contains(first, "test-mac.sh --race") {
+		t.Errorf("the strict test runs are missing: %q", first)
+	}
+	if slices.Contains(second, "test-linux.sh --race") {
+		t.Errorf("a passed suite ran again: %q", second)
 	}
 	// Nothing watched changed, so the path-filtered checks did not start.
 	if slices.Contains(second, "treesitter.sh") {
@@ -243,7 +276,7 @@ func TestBeforeMergeDoesNotCountAnotherCommit(t *testing.T) {
 // A check that changes the tree has not checked the commit.
 func TestBeforeMergeStopsWhenTheTreeChanges(t *testing.T) {
 	m := newMergeRepo(t)
-	m.set(m.dirties, "lint.sh")
+	m.set(m.dirties, "changelog.sh")
 	code, out, calls := m.run(m.head())
 	if code != 1 || len(calls) != 1 {
 		t.Fatalf("exit %d, ran %q\n%s", code, calls, out)
@@ -252,6 +285,176 @@ func TestBeforeMergeStopsWhenTheTreeChanges(t *testing.T) {
 		if strings.Contains(l, "\tpass\t") {
 			t.Errorf("counted as passed: %q", l)
 		}
+	}
+}
+
+func (m mergeRepo) list(name string, lines ...string) {
+	m.t.Helper()
+	m.set(filepath.Join(filepath.Dir(m.results), name), strings.Join(lines, "\n"))
+}
+
+// status is the last word on a check in the results file.
+func (m mergeRepo) status(check string) string {
+	last := ""
+	for _, l := range m.lines() {
+		if f := strings.Split(l, "\t"); len(f) == 6 && f[2] == check {
+			last = f[3]
+		}
+	}
+	return last
+}
+
+// stopped fails the test unless every process a hanging check left is gone.
+func (m mergeRepo) stopped(want int) {
+	m.t.Helper()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(m.results), "pids"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	pids := strings.Fields(string(data))
+	if len(pids) != want {
+		m.t.Fatalf("%d processes started, want %d", len(pids), want)
+	}
+	for _, p := range pids {
+		pid, err := strconv.Atoi(p)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		if !gone(pid) {
+			m.t.Errorf("process %d is still running", pid)
+		}
+	}
+}
+
+func gone(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	for range 50 {
+		if err != nil || proc.Signal(syscall.Signal(0)) != nil {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
+func TestBeforeMergeRunsPairsAtTheSameTime(t *testing.T) {
+	for _, pair := range [][]string{
+		{"test-linux.sh --race", "test-mac.sh --race"},
+		{"metamorphic.sh", "rule-diff.sh"},
+	} {
+		t.Run(pair[0], func(t *testing.T) {
+			m := newMergeRepo(t)
+			m.write("rule-diff/x", "a\n")
+			m.commit()
+			m.list("together", pair...)
+			if code, out, _ := m.run(m.head()); code != 0 {
+				t.Errorf("exit %d\n%s", code, out)
+			}
+		})
+	}
+}
+
+func TestBeforeMergeStopsTheOtherCheckAtAFailure(t *testing.T) {
+	m := newMergeRepo(t)
+	m.list("hangs", "test-mac.sh --race")
+	m.set(m.broken, "test-linux.sh --race")
+	start := time.Now()
+	code, out, calls := m.run(m.head())
+	if code != 1 || time.Since(start) > 40*time.Second {
+		t.Fatalf("exit %d after %s\n%s", code, time.Since(start), out)
+	}
+	m.stopped(1)
+	if mac, linux := m.status("test-mac"), m.status("test-linux"); mac != "cancelled" || linux != "fail" {
+		t.Errorf("test-mac %q, test-linux %q", mac, linux)
+	}
+	if slices.Contains(calls, "metamorphic.sh") {
+		t.Errorf("went on after a failure: %q", calls)
+	}
+}
+
+func TestBeforeMergeStopsItsChecksWhenItIsStopped(t *testing.T) {
+	m := newMergeRepo(t)
+	m.list("hangs", "test-mac.sh --race", "test-linux.sh --race")
+	pids := filepath.Join(filepath.Dir(m.results), "pids")
+	cmd := m.command(m.head())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		data, _ := os.ReadFile(pids)
+		if len(strings.Fields(string(data))) == 2 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	m.stopped(2)
+}
+
+// Inside the queue slot the suites run three packages at once, and a core limit
+// of the caller's shell does not reach them.
+func TestBeforeMergeSetsUpTheSuites(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "2")
+	t.Setenv("NOX_TEST_P", "")
+	m := newMergeRepo(t)
+	if code, out, _ := m.run(m.head()); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(m.results), "settings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	slices.Sort(got)
+	if want := []string{"test-linux.sh 3 unset", "test-mac.sh 3 unset"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A stopped container run removes its container.
+func TestLinuxSuiteRemovesItsContainer(t *testing.T) {
+	r := newRepo(t)
+	m := mergeRepo{repo: r}
+	for _, f := range []string{"test-linux.sh", "lib.sh", "versions.env", "linux/Dockerfile"} {
+		m.copy(f, "scripts/ci/"+f)
+	}
+	r.commit()
+	outside := t.TempDir()
+	log := filepath.Join(outside, "docker.log")
+	stub := filepath.Join(outside, "docker")
+	if err := os.WriteFile(stub, []byte("#!/usr/bin/env bash\necho \"$*\" >>\"$LOG\"\n[ \"$1\" != run ] || exec sleep 30\n"), 0o700); err != nil { // #nosec G306 -- a stand-in program has to be executable
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(r.dir, "scripts", "ci", "test-linux.sh"))
+	cmd.Dir = r.dir
+	cmd.Env = append(os.Environ(), "LOG="+log, "PATH="+outside+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	for range 200 {
+		data, _ := os.ReadFile(log)
+		if _, after, found := strings.Cut(string(data), "run --rm -i --name "); found {
+			name, _, _ = strings.Cut(after, " ")
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	start := time.Now()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name == "" || !strings.Contains(string(data), "rm -f "+name+"\n") || time.Since(start) > 10*time.Second {
+		t.Errorf("container %q, %s to stop, docker was told:\n%s", name, time.Since(start), data)
 	}
 }
 

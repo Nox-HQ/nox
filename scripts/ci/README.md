@@ -45,9 +45,12 @@ scripts/ci/before-merge.sh "$(git rev-parse HEAD)"
 ```
 
 It runs every check above that can run on a Mac, `-race` on macOS and Linux
-included, records one line per check outside the tree, and after a failure goes
-on where it stopped. It ends by saying whether the Windows test on GitHub has to
-pass before the merge.
+included: the cheap ones first, then the two suites at the same time, then
+metamorphic and rule diff at the same time. It wants the machine to itself (one
+queue slot), 8 GB of memory for Docker and about 24 GB on the Mac. A failure
+stops what runs beside it. It records one line per check outside the tree and,
+called again, goes on where it stopped. It ends by saying whether the Windows
+test on GitHub has to pass before the merge.
 
 Uploads (SARIF, artifacts), the fuzz targets on main and the scheduled jobs
 happen on GitHub only.
