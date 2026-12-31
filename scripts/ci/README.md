@@ -46,7 +46,10 @@ scripts/ci/before-merge.sh "$(git rev-parse HEAD)"
 
 It runs every check above that can run on a Mac, `-race` on macOS and Linux
 included: the cheap ones first, then the two suites at the same time, then
-metamorphic and rule diff at the same time. It wants the machine to itself (one
+metamorphic and rule diff at the same time. The macOS suite runs on a fresh
+clone of the commit and takes no result from Go's cache. Each line of the record
+ends with the commit's tree: a merge or release commit with the same tree
+(`git rev-parse COMMIT^{tree}`) holds what was tested. It wants the machine to itself (one
 queue slot), 8 GB of memory for Docker and about 24 GB on the Mac. A failure
 stops what runs beside it. It records one line per check outside the tree and,
 called again, goes on where it stopped. It ends by saying whether the Windows

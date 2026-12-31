@@ -301,3 +301,37 @@ func TestTriggered(t *testing.T) {
 		}
 	})
 }
+
+// Settings of the shell that started the run do not reach the macOS suite.
+func TestMacSuiteDropsTheCallersSettings(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("test-mac.sh needs macOS")
+	}
+	r := newRepo(t)
+	m := mergeRepo{repo: r}
+	for _, f := range []string{"test-mac.sh", "lib.sh", "versions.env"} {
+		m.copy(f, "scripts/ci/"+f)
+	}
+	m.executable("scripts/ci/test.sh", "#!/usr/bin/env bash\nenv\n")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\necho "+pinned(t, "PNPM_VERSION")+"\n"), 0o700); err != nil { // #nosec G306 -- a stand-in program has to be executable
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(r.dir, "scripts", "ci", "test-mac.sh")) // #nosec G204 -- a copy of the repository's own script
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"NOX_OFFLINE=1", "GITHUB_TOKEN=x", "ANTHROPIC_API_KEY=x", "CLAUDECODE=1", "CLAUDE_CODE_X=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		for _, prefix := range []string{"NOX_OFFLINE=", "GITHUB_", "ANTHROPIC", "CLAUDE"} {
+			if strings.HasPrefix(line, prefix) {
+				t.Errorf("reached the tests: %s", strings.SplitN(line, "=", 2)[0])
+			}
+		}
+	}
+	if !strings.Contains(string(out), "CI=true") {
+		t.Errorf("CI is not set:\n%d bytes", len(out))
+	}
+}

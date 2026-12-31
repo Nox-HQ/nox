@@ -9,7 +9,10 @@
 # at the same time, and after them metamorphic and rule diff at the same time.
 # The first failure stops whatever runs beside it. Each result is one line in a
 # file outside the tree: commit, base, check, result (pass, fail, skip or
-# cancelled), start (UTC) and seconds. Called again for the same commit on the
+# cancelled), start (UTC), seconds and the commit's tree, which stays the same
+# when the change is merged into that base. The macOS suite runs on a fresh clone
+# of the commit, without Go's cached results: what decides is the content, not
+# what this folder holds. Called again for the same commit on the
 # same base, it goes on where it stopped; a result of any other commit counts for
 # nothing. What the checks running side by side print goes to logs/ beside the
 # file.
@@ -66,8 +69,9 @@ counted() {
     '$1 == c && $2 == b && $3 == n { last = $4 } END { exit !(last == "pass" || last == "skip") }' "$results"
 }
 
+tree="$(git rev-parse "$sha^{tree}")"
 record() {
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sha" "$base_sha" "$1" "$2" "$3" "$4" >>"$results"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sha" "$base_sha" "$1" "$2" "$3" "$4" "$tree" >>"$results"
 }
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -172,7 +176,14 @@ stop_all() {
     docker rm -f "$target" >/dev/null 2>&1 || true
   done
 }
-trap stop_all EXIT
+# The fresh clone the macOS suite runs on, removed however the run ends.
+clone=""
+drop_clone() {
+  [ -n "$clone" ] || return 0
+  chmod -R u+w "$clone" 2>/dev/null || true
+  rm -rf "$clone"
+}
+trap 'stop_all; drop_clone' EXIT
 trap 'exit 130' INT TERM HUP
 
 # finish: wait for every started check; the first failure stops the rest. A check
@@ -247,7 +258,15 @@ check windows-build scripts/ci/windows-build.sh
 filtered check treesitter treesitter.yml scripts/ci/treesitter.sh
 
 start test-linux scripts/ci/test-linux.sh --race
-start test-mac scripts/ci/test-mac.sh --race
+# Beside the results, not under /var: that is a link on macOS, and tests compare
+# paths.
+clone="$(mktemp -d "$(cd "$(dirname "$results")" && pwd -P)/suite.XXXXXX")"
+mac_suite() {
+  git clone -q --no-hardlinks . "$clone/nox" &&
+    git -C "$clone/nox" -c advice.detachedHead=false checkout -q "$sha" &&
+    "$clone/nox/scripts/ci/test-mac.sh" --race -count=1 ./...
+}
+start test-mac mac_suite
 finish
 
 start metamorphic scripts/ci/metamorphic.sh

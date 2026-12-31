@@ -19,8 +19,8 @@ fi
 have="$(pnpm --version 2>/dev/null || true)"
 [ "$have" = "$PNPM_VERSION" ] || die "pnpm $PNPM_VERSION is needed for the fix oracle, found '${have:-none}'"
 
-# A NOX_ setting of this shell must not reach the tests.
-for var in $(env | sed -n 's/^\(NOX_[A-Za-z0-9_]*\)=.*/\1/p'); do
+# A setting or a token of this shell must not reach the tests.
+for var in $(env | sed -nE 's/^((NOX_|CLAUDE|ANTHROPIC|GITHUB_)[A-Za-z0-9_]*)=.*/\1/p'); do
   case "$var" in
     NOX_TEST_P | NOX_CI_*) ;;
     *) unset "$var" ;;

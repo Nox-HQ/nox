@@ -30,6 +30,14 @@ if [ "$call" = "build-and-scan.sh self-scan" ]; then
   mkdir -p "${NOX_RESULTS_DIR:-nox-results}" && : >"${NOX_RESULTS_DIR:-nox-results}/report"
 fi
 case "$call" in test-*) echo "$(basename "$0") ${NOX_TEST_P-unset} ${GOMAXPROCS-unset}" >>"$OUT/settings" ;; esac
+# Where the macOS suite runs, and whether a file git ignores is there.
+case "$call" in test-mac*)
+  top="$(cd "$(dirname "$0")/../.." && pwd -P)"
+  echo "$top" >"$OUT/where"
+  git -C "$top" rev-parse HEAD 'HEAD^{tree}' >>"$OUT/where"
+  [ ! -e "$top/left-behind" ] || echo ignored-file >>"$OUT/where"
+  ;;
+esac
 # A check listed in "together" passes only while all the others listed run too.
 if listed "$OUT/together"; then
   : >"$OUT/met.$(basename "$0")"
@@ -228,7 +236,7 @@ func TestBeforeMergeRunsEverythingAndResumes(t *testing.T) {
 	}
 	lines := m.lines()
 	last := strings.Split(lines[len(lines)-1], "\t")
-	if len(last) != 6 || last[0] != head || last[2] != "metamorphic" || last[3] != "fail" {
+	if len(last) != 7 || last[0] != head || last[2] != "metamorphic" || last[3] != "fail" {
 		t.Errorf("result line %q", last)
 	}
 
@@ -239,7 +247,7 @@ func TestBeforeMergeRunsEverythingAndResumes(t *testing.T) {
 	if code != 0 || second[0] != "metamorphic.sh" {
 		t.Fatalf("exit %d, ran %q; it has to go on at the failed check\n%s", code, second, out)
 	}
-	if !slices.Contains(first, "test-linux.sh --race") || !slices.Contains(first, "test-mac.sh --race") {
+	if !slices.Contains(first, "test-linux.sh --race") || !slices.Contains(first, "test-mac.sh --race -count=1 ./...") {
 		t.Errorf("the strict test runs are missing: %q", first)
 	}
 	if slices.Contains(second, "test-linux.sh --race") {
@@ -301,7 +309,7 @@ func (m mergeRepo) list(name string, lines ...string) {
 func (m mergeRepo) status(check string) string {
 	last := ""
 	for _, l := range m.lines() {
-		if f := strings.Split(l, "\t"); len(f) == 6 && f[2] == check {
+		if f := strings.Split(l, "\t"); len(f) == 7 && f[2] == check {
 			last = f[3]
 		}
 	}
@@ -343,7 +351,7 @@ func gone(pid int) bool {
 
 func TestBeforeMergeRunsPairsAtTheSameTime(t *testing.T) {
 	for _, pair := range [][]string{
-		{"test-linux.sh --race", "test-mac.sh --race"},
+		{"test-linux.sh --race", "test-mac.sh --race -count=1 ./..."},
 		{"metamorphic.sh", "rule-diff.sh"},
 	} {
 		t.Run(pair[0], func(t *testing.T) {
@@ -360,7 +368,7 @@ func TestBeforeMergeRunsPairsAtTheSameTime(t *testing.T) {
 
 func TestBeforeMergeStopsTheOtherCheckAtAFailure(t *testing.T) {
 	m := newMergeRepo(t)
-	m.list("hangs", "test-mac.sh --race")
+	m.list("hangs", "test-mac.sh --race -count=1 ./...")
 	m.set(m.broken, "test-linux.sh --race")
 	start := time.Now()
 	code, out, calls := m.run(m.head())
@@ -378,7 +386,7 @@ func TestBeforeMergeStopsTheOtherCheckAtAFailure(t *testing.T) {
 
 func TestBeforeMergeStopsItsChecksWhenItIsStopped(t *testing.T) {
 	m := newMergeRepo(t)
-	m.list("hangs", "test-mac.sh --race", "test-linux.sh --race")
+	m.list("hangs", "test-mac.sh --race -count=1 ./...", "test-linux.sh --race")
 	pids := filepath.Join(filepath.Dir(m.results), "pids")
 	cmd := m.command(m.head())
 	if err := cmd.Start(); err != nil {
@@ -415,6 +423,38 @@ func TestBeforeMergeSetsUpTheSuites(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"test-linux.sh 3 unset", "test-mac.sh 3 unset"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// The macOS suite runs on a fresh clone of the commit, so nothing git ignores in
+// the tree can help it pass, and the result names the tree it passed on.
+func TestBeforeMergeTestsMacOnExactlyTheCommit(t *testing.T) {
+	m := newMergeRepo(t)
+	m.write(".git/info/exclude", "left-behind\n")
+	m.write("left-behind", "x")
+	head := m.head()
+	code, out, _ := m.run(head)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(m.results), "where"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(data))
+	if len(got) != 3 || got[1] != head {
+		t.Fatalf("ran in, on, tree: %q, head %s", got, head)
+	}
+	if tree, err := filepath.EvalSymlinks(m.dir); err != nil || got[0] == tree {
+		t.Errorf("ran in the tree itself: %s %v", got[0], err)
+	}
+	if _, err := os.Stat(got[0]); !os.IsNotExist(err) {
+		t.Errorf("the clone is left behind: %s %v", got[0], err)
+	}
+	for _, line := range m.lines() {
+		if f := strings.Split(line, "\t"); len(f) != 7 || f[6] != got[2] {
+			t.Errorf("no tree %s in %q", got[2], line)
+		}
 	}
 }
 
