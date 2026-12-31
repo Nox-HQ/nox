@@ -137,10 +137,14 @@ func applyGHAContext(findingsList []findings.Finding, fileContent map[string][]b
 		}
 
 		if ephemeralTestDBRules[f.RuleID] && servicesBlockRe.Match(content) {
+			original := findings.SeverityCritical
+			if f.RuleID == "IAC-351" {
+				original = f.Severity // low for a plain word, see ci_secret_word.go
+			}
 			f.Severity = findings.SeverityInfo
 			ensureMeta(f)
 			f.Metadata["gha_context"] = "ephemeral_test_db"
-			f.Metadata["original_severity"] = string(findings.SeverityCritical)
+			f.Metadata["original_severity"] = string(original)
 			continue
 		}
 

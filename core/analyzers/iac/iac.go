@@ -192,6 +192,8 @@ func (a *Analyzer) ScanFile(path string, content []byte) ([]findings.Finding, er
 	out = dropAutoscalerMetricsElsewhere(out, content, drop)
 	// A variable is set under variables:, and not by a message. See ci_variable.go.
 	out = dropUnsetGitStrategy(out, content, drop)
+	// A token that is a plain word is low. See ci_secret_word.go.
+	lowerPlainWordTokens(out, content)
 	// A Dockerfile ships only its final stage. See dockerfile_stages.go.
 	out = refineDockerfileStages(path, out, content, a.engine.Rules(), drop)
 	// One finding per resource for IAC-504, not one per switch. See
