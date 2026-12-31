@@ -710,9 +710,11 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// staleness window: the batch query stays live, so a newly published CVE is
 	// never hidden, and a revised advisory misses its cache entry the moment
 	// upstream changes it.
-	var advisoryCache osvsource.AdvisoryCache
+	// One store on disk, and in it a space for each source asked.
+	var advisoryStore, advisoryCache osvsource.AdvisoryCache
 	if vulnLookupEnabled && !cfg.Scan.OSV.CacheDisabled {
-		advisoryCache = currentCache{osvsource.NewFileCache(cfg.Scan.OSV.CacheDir)}
+		advisoryStore = osvsource.NewFileCache(cfg.Scan.OSV.CacheDir)
+		advisoryCache = sourceCache(advisoryStore, cfg.Scan.OSV.ReferenceBaseURL())
 		depsOpts = append(depsOpts, deps.WithAdvisoryCache(advisoryCache))
 	}
 	// Wire the project's license policy through. Without this, license.deny /
@@ -749,7 +751,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			// below keeps a plain client: it is the check, not the answer.
 			intelSrc := osvsource.NewNamed("nox-intelligence", endpoint, intel.NewLookupClient(), deg).
 				WithAcceptDegraded().
-				WithCache(advisoryCache)
+				WithCache(sourceCache(advisoryStore, endpoint))
 			// mirror-lag lets the service answer from its synced OSV corpus
 			// instead of live OSV. That is only safe when the VerifyingSource
 			// applies the lag rule: it restores a record newer than the sync and
@@ -775,7 +777,10 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 					WithCache(advisoryCache)}
 				return reference
 			}, notes.degradationsOf("deps"))
-			src = newestVersion{VerifyingSource: verifier, reference: reference}
+			src = verifier
+			if cfg.Scan.OSV.referenceSetByOperator() {
+				src = newestVersion{VerifyingSource: verifier, reference: reference, now: time.Now}
+			}
 		} else {
 			src = newIntel(notes.degradationsOf("deps"))
 		}

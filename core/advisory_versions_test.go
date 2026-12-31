@@ -84,7 +84,8 @@ func TestScan_OneAdvisoryIsRatedTheSameOnEveryRun(t *testing.T) {
 	intel := versions(t, []string{versionOld, versionNew, versionOld, versionNew, versionOld, versionOld}, []string{versionNew})
 	ref := versions(t, []string{stamped(t, stampNew)}, []string{versionNew})
 	t.Setenv(IntelligenceEndpointEnv, intel.URL)
-	dir := lockfileProject(t, "scan:\n  osv:\n    base_url: "+ref.URL+"\n    cache_dir: "+t.TempDir()+"\n")
+	t.Setenv(OSVBaseURLEnv, ref.URL)
+	dir := lockfileProject(t, "scan:\n  osv:\n    cache_dir: "+t.TempDir()+"\n")
 
 	var first string
 	for run := range 6 {
@@ -130,7 +131,8 @@ func TestScan_ReferenceReplacesOnlyWhatItHasNewer(t *testing.T) {
 			intel := versions(t, []string{c.intel}, []string{c.intel})
 			ref := versions(t, []string{stamped(t, c.refStamp)}, []string{c.refDetail})
 			t.Setenv(IntelligenceEndpointEnv, intel.URL)
-			dir := lockfileProject(t, "scan:\n  osv:\n    base_url: "+ref.URL+"\n    cache_disabled: true\n")
+			t.Setenv(OSVBaseURLEnv, ref.URL)
+			dir := lockfileProject(t, "scan:\n  osv:\n    cache_disabled: true\n")
 			severity, _, message := advisoryScan(t, dir)
 			if severity != c.want {
 				t.Errorf("severity %s, want %s: %s", severity, c.want, message)

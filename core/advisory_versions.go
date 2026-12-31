@@ -13,7 +13,8 @@ import (
 // the old one and the next with the new one. An advisory without a severity is
 // rated medium, so the rating moved between two scans of one image
 // (nox-hq/nox#1650). The rule: of the versions that answer in a scan, the one
-// with the newest `modified` counts.
+// with the newest `modified` counts. Only OSV.dev, or a reference the operator
+// set through the environment, replaces the service's record.
 
 // olderVersion reports whether stamp a is provably before stamp b. OSV writes
 // one `modified` to the microsecond in a batch answer and to the nanosecond in
@@ -25,15 +26,36 @@ func olderVersion(a, b string) bool {
 	return errA == nil && errB == nil && ta.Truncate(time.Microsecond).Before(tb.Truncate(time.Microsecond))
 }
 
-// currentCache keeps an advisory only as the version it is filed under, or a
+// currentCache is one source's space in the cache (sourceSpace), and keeps an
+// advisory only as the version it is filed under, or a
 // later one. A detail endpoint that lags the batch answer serves the previous
 // version, which would otherwise stay until the advisory changed again. An
 // entry written that way before is fetched anew.
-type currentCache struct{ osvsource.AdvisoryCache }
+type currentCache struct {
+	store osvsource.AdvisoryCache
+	space string
+}
+
+// sourceCache is the part of store that holds what address answered.
+func sourceCache(store osvsource.AdvisoryCache, address string) osvsource.AdvisoryCache {
+	if store == nil {
+		return nil
+	}
+	return currentCache{store: store, space: sourceSpace(address)}
+}
+
+// filed is the validator an entry of this source is kept under. An entry
+// written without a source matches none. Without a stamp nothing is cached.
+func (c currentCache) filed(validator string) string {
+	if validator == "" {
+		return ""
+	}
+	return c.space + " " + validator
+}
 
 // Get misses an entry older than the version it is filed under.
 func (c currentCache) Get(id, validator string) (vulnsource.Record, bool) {
-	rec, ok := c.AdvisoryCache.Get(id, validator)
+	rec, ok := c.store.Get(id, c.filed(validator))
 	if !ok || olderVersion(rec.Modified, validator) {
 		return vulnsource.Record{}, false
 	}
@@ -43,7 +65,7 @@ func (c currentCache) Get(id, validator string) (vulnsource.Record, bool) {
 // Put stores nothing older than the version it would be filed under.
 func (c currentCache) Put(id, validator string, rec vulnsource.Record) {
 	if !olderVersion(rec.Modified, validator) {
-		c.AdvisoryCache.Put(id, validator, rec)
+		c.store.Put(id, c.filed(validator), rec)
 	}
 }
 
@@ -67,6 +89,18 @@ func (k *keptAnswer) Lookup(ctx context.Context, qs []vulnsource.Query) (map[int
 type newestVersion struct {
 	*vulnsource.VerifyingSource
 	reference *keptAnswer
+	now       func() time.Time
+}
+
+// replaces reports whether the reference's version, stamped ref, takes the
+// place of the service's: it is newer, or the service's stamp is one that cannot
+// be true. A stamp more than a day ahead never wins.
+func replaces(ref, service string, now time.Time) bool {
+	ahead := func(stamp string) bool {
+		t, err := time.Parse(time.RFC3339, stamp)
+		return err == nil && t.After(now.Add(24*time.Hour))
+	}
+	return !ahead(ref) && (olderVersion(service, ref) || ahead(service))
 }
 
 // Lookup returns the verified answer with the newest content that answered.
@@ -85,7 +119,7 @@ func (n newestVersion) Lookup(ctx context.Context, qs []vulnsource.Query) (map[i
 			}
 		}
 		for j := range recs {
-			if r, ok := newer[recs[j].ID]; ok && olderVersion(recs[j].Modified, r.Modified) {
+			if r, ok := newer[recs[j].ID]; ok && replaces(r.Modified, recs[j].Modified, n.now()) {
 				takeContent(&recs[j], &r)
 			}
 		}

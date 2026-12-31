@@ -73,7 +73,14 @@ may not see it: that degradation can hide a severity, never a finding.
 **Which severity counts.** The service and OSV.dev can hold one advisory in
 versions of different age. Of the versions that answer in a scan, the one with
 the newest `modified` counts, with its severity, summary, affected ranges and
-aliases, and an older copy is never cached as a newer one. Several advisories
+aliases, and an older copy is never cached as a newer one. The reference's
+version replaces the service's only when the reference is OSV.dev or is set in
+`NOX_OSV_BASE_URL`; one named by `scan.osv.base_url` leaves the service's record
+as it is. A stamp more than a day ahead never wins.
+
+A cached advisory counts only for the source it came from. The built-in
+addresses of OSV.dev and NOX Intelligence share one space in the cache, and
+every other address has its own. Several advisories
 that are one vulnerability (a CVE, its GHSA, a distribution's entry) are
 reported once, at the most severe of them, then the lowest id. Neither depends
 on the order answers arrive. The rule compares what answered: a scan that asks
