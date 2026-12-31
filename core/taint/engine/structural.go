@@ -65,6 +65,7 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	// NoSQL injection: calls on a Mongo handle. See nosql.go.
 	applyMongoCollections(drafts, lang, content)
 	applyFirstArg(drafts, lang, content)
+	applyPlainArguments(drafts, lang, content)
 	applyDapperTexts(drafts, lang, content)
 	units = make([]taint.Unit, 0, len(drafts))
 	baseUnits := 0
@@ -205,6 +206,8 @@ func toArgInfo(a *sinkArgDraft) taint.SinkArgInfo {
 		FixedServer:           a.fixedServer,
 		FixedServerNames:      a.fixedServerNames,
 		FixedNames:            a.fixedNames,
+		PlainArguments:        a.plainArguments,
+		BesideArguments:       a.besideArguments,
 		KeywordVars:           copyKeywordVars(a.keywordVars),
 		KeywordArgs:           copyKeywordArgs(a.keywordArgs),
 		PromptRoles:           copyRoles(a.promptRoles),
@@ -556,6 +559,9 @@ func (e *StructuralEngine) forwardPass(
 			}
 			if info.FirstArgTainted && strings.HasPrefix(sink.Call, "subprocess.") && getsArgv(info, summaries) {
 				info.FirstArgTainted = false // a list, as if it stood in the call
+			}
+			if plainArguments(lang, &sink, info, tainted) {
+				continue // no shell reads what the named program gets
 			}
 			if sink.VulnClass == taint.VulnSSRF && slices.Contains(info.FixedServer, 0) {
 				info.FirstArgTainted = false // for the clients whose first argument is the address

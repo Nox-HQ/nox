@@ -153,6 +153,11 @@ type SinkArgInfo struct {
 	// run through an argv-taking API — so without this the exemption silenced
 	// the classic injection it was never meant to cover.
 	ShellProgram bool
+	// PlainArguments says that the code names the program, no shell is asked for,
+	// and what comes from a variable is in the program's list of arguments, or in
+	// one of BesideArguments, which have to be checked for taint.
+	PlainArguments  bool
+	BesideArguments []string
 	// PositionalVars lists, per positional argument slot (index 0 = first
 	// positional), the variable identifiers appearing in that slot. It lets the
 	// interprocedural summary pass map a caller's argument position to the
