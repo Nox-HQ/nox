@@ -83,7 +83,8 @@ func TestScanTool_PreviousFileAndAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, delta := s.scanProject(scanInput{Path: dir, Previous: prev})
+	out := s.scanProject(scanInput{Path: dir, Previous: prev})
+	msg, delta := out.Summary, out.Change
 	if delta == nil || !delta.Empty() {
 		t.Fatalf("scan against its own findings.json: %q, delta=%+v", msg, delta)
 	}
@@ -92,8 +93,8 @@ func TestScanTool_PreviousFileAndAllowlist(t *testing.T) {
 	}
 
 	outside := filepath.Join(t.TempDir(), "prev.json")
-	if msg, _ := s.scanProject(scanInput{Path: dir, Previous: outside}); !strings.HasPrefix(msg, "Error: ") {
-		t.Errorf("a previous file outside the allowlist was read: %q", msg)
+	if out := s.scanProject(scanInput{Path: dir, Previous: outside}); !strings.HasPrefix(out.Summary, "Error: ") {
+		t.Errorf("a previous file outside the allowlist was read: %q", out.Summary)
 	}
 }
 
@@ -115,7 +116,7 @@ func TestScanTool_OfflinePreviousIsNotComparedOnAdvisories(t *testing.T) {
 	if err := rep.WriteToFile(pc.result.Findings, prev); err != nil {
 		t.Fatal(err)
 	}
-	_, delta := s.scanProject(scanInput{Path: dir, Previous: prev})
+	delta := s.scanProject(scanInput{Path: dir, Previous: prev}).Change
 	if delta == nil {
 		t.Fatal("no delta")
 	}

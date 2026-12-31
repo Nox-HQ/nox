@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/report"
 	"github.com/nox-hq/nox/plugin"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	mcp "go.klarlabs.de/mcp"
@@ -181,5 +183,36 @@ func TestStructuredResultCarriesTypedContent(t *testing.T) {
 	}
 	if !strings.HasPrefix(textOf(e), "Error:") {
 		t.Errorf("toolError text = %q, want an \"Error:\" prefix", textOf(e))
+	}
+}
+
+func TestScanToolReportsFileOmissions(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".noxignore", "private.py\n")
+	writeFile(t, dir, ".gitignore", "untracked.py\n")
+	writeFile(t, dir, "private.py", "x = 1")
+	writeFile(t, dir, "untracked.py", "x = 1")
+	s := New("test", []string{dir})
+	out := validateToolOutput(t, registeredServer(t, s), "scan", map[string]any{"path": dir, "only": []string{"secrets"}})
+	raw, err := json.Marshal(out["file_omissions"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var omitted report.FileOmissions
+	if err := json.Unmarshal(raw, &omitted); err != nil {
+		t.Fatal(err)
+	}
+	if len(omitted) != 2 || omitted[0].Source != ".noxignore" || omitted[1].Source != ".gitignore" ||
+		omitted[0].Files != 1 || omitted[1].Files != 1 {
+		t.Fatalf("structured scan omissions = %+v", omitted)
+	}
+	msg, err := s.handleScan(context.Background(), scanInput{Path: dir, Only: []string{"secrets"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range append(omitted.Lines(), omitted.Notice()) {
+		if !strings.Contains(msg, want) {
+			t.Errorf("scan text missing %q in %s", want, msg)
+		}
 	}
 }

@@ -101,6 +101,9 @@ type routeView struct {
 	// route AUTHN-002 would report, because resolving costs a pass over the
 	// repository's classes.
 	resolveCallees func() (string, []siteRef)
+	// signed, when set, proves that the handler checks the signature of the
+	// sender before it changes anything (signature.go).
+	signed func() bool
 }
 
 // siteRef is a line in a file.

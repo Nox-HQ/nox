@@ -1201,7 +1201,7 @@ Exclude patterns follow gitignore syntax:
 | `dist/` | Exclude the `dist` directory |
 | `testdata/` | Exclude test data directories |
 
-Exclude patterns from `.nox.yaml` are combined with `.gitignore` patterns. Both are applied during file discovery.
+The walk applies `scan.exclude` to tracked and untracked files. Git ignore rules apply only to untracked files.
 
 **Nested repositories and worktrees.** The parent's `.gitignore` keeps applying beneath a directory it ignores:
 
@@ -1645,7 +1645,28 @@ __tests__/
 node_modules/
 ```
 
-The `.noxignore` patterns are combined with `.gitignore` and `.nox.yaml exclude` patterns.
+Put `.noxignore` in the folder you scan. Its rules apply to both tracked and
+untracked files. A tracked file listed only in `.gitignore` is still scanned.
+
+Use `!` to bring a path back. For example, put `web/` and then `!web/keep.py`
+on separate lines to scan just `keep.py` from that folder. A `.noxignore`
+exception can also bring back an untracked file listed in `.gitignore`.
+It still has to pass `scan.exclude` and `scan.include`.
+
+The terminal, findings JSON, SARIF, HTML and MCP reports say what the walk
+left out and which setting left it out. They count files the walk reached and
+name folders it skipped without opening. They show up to 20 folder names
+across all sources and give the number of remaining folders. Git ignores
+are listed together on one line in the text reports. The repository's
+`.git/info/exclude` and the user's default global ignore file share the label
+"git's own ignore settings." Only exclusions from `.noxignore`, `scan.exclude`
+or `scan.include` qualify the headline. Unverified dependencies are still
+reported.
+
+When `--changed-since` selects changed paths, the counts and folders cover
+those paths. The rules also apply in linked worktrees. A scan that names a single
+file still scans that file directly. `--no-respect-gitignore` skips both
+ignore files and keeps the scan settings from `.nox.yaml`.
 
 ### Rule Overrides
 

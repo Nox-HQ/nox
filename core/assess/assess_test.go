@@ -15,6 +15,7 @@ import (
 	"github.com/nox-hq/nox/core/attack"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/plugincap"
+	"github.com/nox-hq/nox/core/report"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files from the current output")
@@ -543,5 +544,35 @@ func TestImageDegradationsAreNotReportedAsManifests(t *testing.T) {
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("limits\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestOmissionsQualifyOnlyTheIntentionallyNarrowedScan(t *testing.T) {
+	git := report.FileOmission{Source: ".gitignore", Git: true, Folders: []string{"build"}}
+	nested := report.FileOmission{Source: "src/.gitignore", Git: true, Files: 2}
+	for _, intentional := range []bool{false, true} {
+		in := Input{FileOmissions: report.FileOmissions{git, nested}}
+		if intentional {
+			in.FileOmissions = append(in.FileOmissions, report.FileOmission{Source: ".noxignore", Files: 1})
+			in.Degradations = []nox.Degradation{{Kind: "lockfile_parse"}}
+		}
+		var buf bytes.Buffer
+		if err := Render(&buf, Build(in), RenderOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+		if intentional {
+			for _, want := range []string{"No issues found in the files checked.", "Some files were left out", report.DependenciesUnverifiedNotice} {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in %s", want, out)
+				}
+			}
+		} else if !strings.Contains(out, "No issues found in what was checked.") {
+			t.Errorf("Git ignores changed the headline: %s", out)
+		}
+		want := "Git ignored untracked paths using .gitignore (folder build/), src/.gitignore (2 files)."
+		if !strings.Contains(out, want) || strings.Count(out, "Git ignored untracked paths") != 1 {
+			t.Errorf("Git sources should share one line: %s", out)
+		}
 	}
 }

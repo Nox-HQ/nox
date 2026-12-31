@@ -43,10 +43,12 @@ type Reporter interface {
 // Meta contains metadata about the report itself, including schema
 // version, generation timestamp, and tool identification.
 type Meta struct {
-	SchemaVersion string `json:"schema_version"`
-	GeneratedAt   string `json:"generated_at"`
-	ToolName      string `json:"tool_name"`
-	ToolVersion   string `json:"tool_version"`
+	FileOmissions          FileOmissions `json:"file_omissions,omitempty"`
+	DependenciesUnverified bool          `json:"dependencies_unverified,omitempty"`
+	SchemaVersion          string        `json:"schema_version"`
+	GeneratedAt            string        `json:"generated_at"`
+	ToolName               string        `json:"tool_name"`
+	ToolVersion            string        `json:"tool_version"`
 	// Offline records whether the scan ran under the zero-network guarantee
 	// (`nox scan --offline`): no OSV lookups, no API, no token, no telemetry.
 	// It is the proof-of-offline attestation a reviewer can read straight from
@@ -451,8 +453,10 @@ func CapabilitiesFrom(reg *capability.Registry, cov *capability.Coverage) []Capa
 
 // JSONReporter produces deterministic JSON output from a FindingSet.
 type JSONReporter struct {
-	ToolVersion      string
-	CommandLineFiles string
+	FileOmissions          FileOmissions
+	DependenciesUnverified bool
+	ToolVersion            string
+	CommandLineFiles       string
 	// Offline is recorded in the report Meta as the proof-of-offline
 	// attestation. Set it to the scan's `--offline` state before Generate.
 	Offline bool
@@ -553,6 +557,8 @@ func (r *JSONReporter) Generate(fs *findings.FindingSet) ([]byte, error) {
 	}
 
 	report.Meta.AdvisoryLookup = r.AdvisoryLookup
+	report.Meta.FileOmissions = r.FileOmissions
+	report.Meta.DependenciesUnverified = r.DependenciesUnverified
 	report.Meta.CommandLineFiles = r.CommandLineFiles
 
 	return json.MarshalIndent(report, "", "  ")

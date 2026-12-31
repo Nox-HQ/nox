@@ -653,38 +653,43 @@ func (s *Server) isPathAllowed(path string) error {
 // scanOutput is the structured form of the scan tool's result.
 type scanOutput struct {
 	// Summary is the one-line scan result.
-	Summary string `json:"summary"`
+	Summary                string               `json:"summary"`
+	FileOmissions          report.FileOmissions `json:"file_omissions,omitempty"`
+	DependenciesUnverified bool                 `json:"dependencies_unverified,omitempty"`
 	// Change is what changed since the earlier state, from the same core code
 	// as `nox scan --previous` and `nox diff`. Absent when there was no earlier
 	// state to compare against.
 	Change *change.Delta `json:"change,omitempty"`
 }
 
-// handleScan is the scan tool as text: the summary, and when there is an
-// earlier state, what changed since it.
-func (s *Server) handleScan(_ context.Context, input scanInput) (string, error) {
-	msg, delta := s.scanProject(input)
-	if delta != nil {
-		msg += "\n" + change.Text(*delta, change.DefaultLimit)
+func (out scanOutput) text() string {
+	lines := []string{out.Summary}
+	if out.DependenciesUnverified {
+		lines = append(lines, report.DependenciesUnverifiedNotice)
 	}
-	return msg, nil
+	lines = append(lines, out.FileOmissions.Lines()...)
+	if out.Change != nil {
+		lines = append(lines, change.Text(*out.Change, change.DefaultLimit))
+	}
+	return strings.Join(lines, "\n")
 }
 
-// handleScanStructured is the registered scan tool: the same text, plus the
-// change summary as structured content so an agent need not parse prose.
-func (s *Server) handleScanStructured(ctx context.Context, input scanInput) (mcp.StructuredResult, error) {
-	msg, delta := s.scanProject(input)
-	if strings.HasPrefix(msg, "Error: ") {
+// handleScan is the scan tool as text.
+func (s *Server) handleScan(_ context.Context, input scanInput) (string, error) {
+	return s.scanProject(input).text(), nil
+}
+
+// handleScanStructured is the registered scan tool. It also exposes the scan
+// summary and exclusions as data so the client need not parse prose.
+func (s *Server) handleScanStructured(_ context.Context, input scanInput) (mcp.StructuredResult, error) {
+	out := s.scanProject(input)
+	if strings.HasPrefix(out.Summary, "Error: ") {
 		return mcp.StructuredResult{
-			Content: []mcp.Content{mcp.NewTextContent(msg)},
+			Content: []mcp.Content{mcp.NewTextContent(out.Summary)},
 			IsError: true,
 		}, nil
 	}
-	text := msg
-	if delta != nil {
-		text += "\n" + change.Text(*delta, change.DefaultLimit)
-	}
-	data, err := json.Marshal(scanOutput{Summary: msg, Change: delta})
+	data, err := json.Marshal(out)
 	if err != nil {
 		return toolError("marshalling result: " + err.Error()), nil
 	}
@@ -692,18 +697,17 @@ func (s *Server) handleScanStructured(ctx context.Context, input scanInput) (mcp
 	if err := json.Unmarshal(data, &sc); err != nil {
 		return toolError("structuring result: " + err.Error()), nil
 	}
-	return mcp.StructuredResult{Content: []mcp.Content{mcp.NewTextContent(text)}, StructuredContent: sc}, nil
+	return mcp.StructuredResult{Content: []mcp.Content{mcp.NewTextContent(out.text())}, StructuredContent: sc}, nil
 }
 
-// scanProject runs the scan. The returned delta is nil when no earlier state
-// was available; an "Error: ..." message comes with a nil delta.
-func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
+// scanProject runs the scan and builds the MCP summary from that result.
+func (s *Server) scanProject(input scanInput) scanOutput {
 	if input.Path == "" {
-		return "Error: missing required argument: path", nil
+		return scanOutput{Summary: "Error: missing required argument: path"}
 	}
 
 	if err := s.isPathAllowed(input.Path); err != nil {
-		return "Error: " + err.Error(), nil
+		return scanOutput{Summary: "Error: " + err.Error()}
 	}
 
 	// RecordReasoning, not RunScan's default. The `why` tool answers from the
@@ -714,16 +718,16 @@ func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
 	// no extra bytes.
 	scopes, err := nox.ResolveScopes(input.Only, input.Skip)
 	if err != nil {
-		return "Error: " + err.Error(), nil
+		return scanOutput{Summary: "Error: " + err.Error()}
 	}
 	// The earlier state is read before the scan replaces the cache.
 	prev, havePrev, perr := s.previousState(input)
 	if perr != nil {
-		return "Error: " + perr.Error(), nil
+		return scanOutput{Summary: "Error: " + perr.Error()}
 	}
 	result, err := nox.RunScanWithOptions(input.Path, nox.ScanOptions{RecordReasoning: true, Scopes: scopes})
 	if err != nil {
-		return "Error: scan failed: " + err.Error(), nil
+		return scanOutput{Summary: "Error: scan failed: " + err.Error()}
 	}
 
 	s.setCache(input.Path, result)
@@ -738,6 +742,7 @@ func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
 	pkgCount := len(result.Inventory.Packages())
 	aiSummary := result.AIInventory.Summary()
 
+	summary := fmt.Sprintf("Scan complete: %d findings, %d dependencies, %s", findingCount, pkgCount, aiSummary)
 	if !result.Scope.Full() {
 		var ran, skipped []string
 		for _, sc := range result.Scope.Ran() {
@@ -746,11 +751,16 @@ func (s *Server) scanProject(input scanInput) (string, *change.Delta) {
 		for _, sc := range result.Scope.Skipped() {
 			skipped = append(skipped, string(sc))
 		}
-		return fmt.Sprintf("Scan complete: %d findings. Scanned: %s. Not scanned: %s, so no result about them is an all-clear.",
-			findingCount, strings.Join(ran, ", "), strings.Join(skipped, ", ")), delta
+		summary = fmt.Sprintf("Scan complete: %d findings. Scanned: %s. Not scanned: %s, so no result about them is an all-clear.",
+			findingCount, strings.Join(ran, ", "), strings.Join(skipped, ", "))
 	}
-	return fmt.Sprintf("Scan complete: %d findings, %d dependencies, %s",
-		findingCount, pkgCount, aiSummary), delta
+	if notice := result.FileOmissions.Notice(); notice != "" {
+		summary = strings.TrimSuffix(summary, ".") + ". " + notice
+	}
+	return scanOutput{
+		Summary: summary, Change: delta, FileOmissions: result.FileOmissions,
+		DependenciesUnverified: result.DependenciesUnverified(),
+	}
 }
 
 // previousState is the state a scan is compared with: the findings.json the

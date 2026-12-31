@@ -182,3 +182,24 @@ func TestOldestGeneratedAtSurvivesAFailedRegistry(t *testing.T) {
 		t.Errorf("OldestGeneratedAt = %v, want %v", at, want)
 	}
 }
+
+// A version that needs a newer nox is not the whole answer either while a
+// registry could not be read: it may have one that fits.
+func TestResolveTooNewWithAFailedRegistryCarriesBothReasons(t *testing.T) {
+	idx := testIndex()
+	for i := range idx.Plugins {
+		for j := range idx.Plugins[i].Versions {
+			idx.Plugins[i].Versions[j].MinNoxVersion = "9.0.0"
+		}
+	}
+	srv := serveIndex(t, idx)
+	t.Cleanup(srv.Close)
+	c := NewClient(WithCacheDir(t.TempDir()), WithCacheTTL(0))
+	_ = c.AddSource(Source{Name: "official", URL: srv.URL})
+	_ = c.AddSource(Source{Name: "local", URL: serveFailingIndex(t).URL})
+
+	_, err := c.Resolve(context.Background(), "nox/dast", "*", WithNoxVersion("1.0.0"))
+	if err == nil || !strings.Contains(err.Error(), "requires nox >= 9.0.0") || !strings.Contains(err.Error(), `source "local"`) {
+		t.Errorf("err = %v, want the needed nox and the failed source", err)
+	}
+}

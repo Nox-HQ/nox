@@ -196,6 +196,7 @@ func (r *goRouter) covered() (authn string, opaque bool) {
 }
 
 type goFile struct {
+	funcNodes  map[int]goFuncNode // by the offset of the body, see goFuncAt
 	path, dir  string
 	raw        []byte
 	code, sans string
@@ -1490,7 +1491,8 @@ func (ix *goIndex) routes() ([]Route, []routeView) {
 		rt.Loopback = loopback
 		view := routeView{route: rt, guardUnseen: opaque, loopbackOnly: rt.Loopback, framework: "go",
 			extraText:      rec.mw + " " + rec.rt.middlewareText(),
-			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) }}
+			resolveCallees: func() (string, []siteRef) { return ix.handlerCallees(rec.body) },
+			signed:         func() bool { return ix.signed(rec.body) }}
 		if again {
 			// A function that builds routers registers it on each: the one that is open to more counts.
 			routes[at], views[at] = rt, view

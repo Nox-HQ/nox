@@ -19,20 +19,20 @@ func ChangedFiles(repoRoot, base, head string) ([]string, error) {
 }
 
 // ChangedFilesSince returns files changed between the given ref and HEAD.
-// This is a convenience wrapper used by --changed-since to scope scans to
-// only modified files (e.g., in a PR).
+// Paths are limited to and relative to repoRoot, which can be a subdirectory
+// of the repository when --changed-since scans only part of the checkout.
 func ChangedFilesSince(repoRoot, ref string) ([]string, error) {
-	args := []string{"diff", "--name-only", ref + "...HEAD"}
+	args := []string{"diff", "--name-only", "-z", "--relative", ref + "...HEAD"}
 	out, err := runGit(repoRoot, args...)
 	if err != nil {
 		// Fall back to two-dot diff if three-dot fails (e.g. shallow clone).
-		args = []string{"diff", "--name-only", ref, "HEAD"}
+		args = []string{"diff", "--name-only", "-z", "--relative", ref, "HEAD"}
 		out, err = runGit(repoRoot, args...)
 		if err != nil {
 			return nil, fmt.Errorf("git diff since %s: %w", ref, err)
 		}
 	}
-	return splitLines(out), nil
+	return splitZero(out), nil
 }
 
 // IsGitRepo returns true if path is inside a git repository.

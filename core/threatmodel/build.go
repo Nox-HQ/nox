@@ -536,10 +536,14 @@ func (b *builder) mcpObservations(e *elem, path string) {
 	case "npx", "uvx", "bunx", "pipx":
 		var pkg string
 		for _, a := range args {
-			if !strings.HasPrefix(a, "-") && !strings.Contains(a, mcpconfig.Hidden) {
-				pkg = a
-				break
+			if strings.HasPrefix(a, "-") {
+				continue
 			}
+			// A hidden argument can be the package, so none after it is named.
+			if !strings.Contains(a, mcpconfig.Hidden) {
+				pkg = a
+			}
+			break
 		}
 		if pkg != "" && !pinnedVersion.MatchString(pkg) {
 			e.obs = append(e.obs, obs{Tampering, LimitedEvidence, Evidence{

@@ -236,3 +236,37 @@ func TestPluginSearchAllRegistriesHealthyIsQuiet(t *testing.T) {
 		t.Errorf("a healthy registry with no match was called incomplete:\n%s", stderr)
 	}
 }
+
+// While a registry cannot be read, a lower version in another one does not
+// replace the installed one, whose registry may be the one that is missing.
+func TestPluginUpdateKeepsANewerVersionWhenARegistryFailed(t *testing.T) {
+	dir := setupBrokenRegistryState(t, servePluginArtifact(t))
+	t.Setenv(pluginTrustPolicyEnv, "permissive")
+	t.Chdir(t.TempDir())
+	path := filepath.Join(dir, "state.json")
+	st, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.AddPlugin(&InstalledPlugin{Name: "nox/threat-model", Version: "0.3.0", Digest: "sha256:new"})
+	if err := SaveState(path, st); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := captureSplit(t, func() int {
+		return runPlugin([]string{"update", "nox/threat-model"})
+	})
+	if code != 0 || !strings.Contains(stdout, "nox/threat-model@0.3.0 stays") || !strings.Contains(stderr, `could not read registry "local"`) {
+		t.Errorf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "run the update again once the registry can be read") {
+		t.Errorf("the missing binary is not mentioned:\n%s", stderr)
+	}
+	st, err = LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := st.FindPlugin("nox/threat-model"); ip == nil || ip.Version != "0.3.0" {
+		t.Errorf("installed version changed: %+v", ip)
+	}
+}

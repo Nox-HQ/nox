@@ -21,6 +21,7 @@ package archiveextract
 
 import (
 	"context"
+	"os"
 
 	"github.com/nox-hq/nox/core/discovery"
 	"github.com/nox-hq/nox/core/findings"
@@ -81,9 +82,17 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 
 // ScanArtifacts reports archive extraction across discovered sources.
 func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Artifact) (*findings.FindingSet, error) {
+	return a.ScanArtifactsInContext(ctx, artifacts, artifacts)
+}
+
+// ScanArtifactsInContext reports on artifacts and looks for path checks in the
+// packages of the whole tree, which a scan of changed files (--changed-since)
+// does not report on.
+func (a *Analyzer) ScanArtifactsInContext(ctx context.Context, artifacts, all []discovery.Artifact) (*findings.FindingSet, error) {
 	fs := findings.NewFindingSet()
 	var files srcfile.Reader
 	defer files.Close()
+	tree := newGoTree(all, os.ReadFile)
 	for _, art := range artifacts {
 		if err := ctx.Err(); err != nil {
 			return fs, err
@@ -98,7 +107,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		}
 		found := ScanFile(art.Path, lang, content)
 		if lang == lexctx.LangGo {
-			found = ScanGo(art.Path, content)
+			found = scanGo(art.Path, content, tree)
 		}
 		for _, f := range found {
 			fs.Add(f)

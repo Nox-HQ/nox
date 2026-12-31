@@ -104,6 +104,8 @@ func filterArtifactsByType(artifacts []discovery.Artifact, excludeTypes []string
 
 // ScanResult holds the complete output of a scan pipeline run.
 type ScanResult struct {
+	// FileOmissions records the files and folders left out during discovery.
+	FileOmissions report.FileOmissions
 	// DepsIncomplete is set when the dependency analyzer stopped on a file (see
 	// Stopped): Inventory then lacks what that file declares.
 	DepsIncomplete bool
@@ -609,7 +611,8 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	feedsRequested := &feedRequests{}
 
 	// Stage 1: Discover artifacts.
-	artifacts, err := discoverArtifacts(target, cfg, opts, degradations)
+	var omitted []discovery.Omission
+	artifacts, err := discoverArtifacts(target, cfg, opts, degradations, &omitted)
 	if err != nil {
 		return nil, err
 	}
@@ -626,10 +629,10 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	// modules) is read from the whole tree, or every import whose manifest the
 	// diff left alone is reported as undeclared.
 	tree := artifacts
-	if opts.ChangedSince != "" {
+	if opts.ChangedSince != "" && len(artifacts) > 0 {
 		treeOpts := opts
 		treeOpts.ChangedSince = ""
-		all, err := discoverArtifacts(target, cfg, treeOpts, &degrade.Degradations{})
+		all, err := discoverArtifacts(target, cfg, treeOpts, &degrade.Degradations{}, nil)
 		if err != nil {
 			return nil, fmt.Errorf("reading the tree around the changed files: %w", err)
 		}
@@ -1046,7 +1049,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 			return nil
 		}},
 		{"archiveextract", func(c context.Context, artifacts []discovery.Artifact, addFindings func(*findings.FindingSet)) error {
-			fs, err := archiveAnalyzer.ScanArtifacts(c, artifacts)
+			fs, err := archiveAnalyzer.ScanArtifactsInContext(c, artifacts, tree)
 			if err != nil {
 				return err
 			}
@@ -1377,13 +1380,13 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 		}
 		if out != nil {
 			kept, dropped := filterPluginFindingsByScope(out.Findings, target, cfg.Scan.Exclude, cfg.Scan.Include)
-			kept, ignored := dropGitignoredPluginFindings(kept, target, opts)
+			kept, ignored := dropIgnoredPluginFindings(kept, target, opts)
 			dropped += ignored
 			for i := range kept {
 				allFindings.Add(kept[i])
 			}
 			if dropped > 0 {
-				slog.DebugContext(ctx, "plugin findings dropped by scan.exclude, scan.include or .gitignore",
+				slog.DebugContext(ctx, "plugin findings dropped by scan.exclude, scan.include or ignore files",
 					"dropped", dropped, "kept", len(kept))
 			}
 			pluginEnrichments = out.Enrichments
@@ -1514,6 +1517,7 @@ func RunScanContext(ctx context.Context, target string, opts ScanOptions) (*Scan
 	}
 
 	res := &ScanResult{
+		FileOmissions:      report.FileOmissionsFrom(omitted),
 		Infrastructure:     infrastructure,
 		Leads:              leads,
 		LeadChecks:         leadChecks,
@@ -1799,8 +1803,8 @@ func scanRootDir(target string) string {
 // single-file target too: the LSP scans one file at a time, and an editor that
 // opens an old results.sarif should not light up with findings about nox's own
 // rule descriptions. See skipGeneratedReports.
-func discoverArtifacts(target string, cfg *ScanConfig, opts ScanOptions, deg *degrade.Degradations) ([]discovery.Artifact, error) {
-	artifacts, err := walkArtifacts(target, cfg, opts)
+func discoverArtifacts(target string, cfg *ScanConfig, opts ScanOptions, deg *degrade.Degradations, omitted *[]discovery.Omission) ([]discovery.Artifact, error) {
+	artifacts, err := walkArtifacts(target, cfg, opts, omitted)
 	if err != nil {
 		return nil, err
 	}
@@ -1808,7 +1812,7 @@ func discoverArtifacts(target string, cfg *ScanConfig, opts ScanOptions, deg *de
 }
 
 // walkArtifacts is discoverArtifacts before nox's own reports are removed.
-func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discovery.Artifact, error) {
+func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions, omitted *[]discovery.Omission) ([]discovery.Artifact, error) {
 	// A single-file target scans exactly that file — the walker skips its own
 	// root, so pointing it at a file would yield nothing. The user named the
 	// file explicitly, so gitignore/scan.exclude do not apply.
@@ -1824,7 +1828,7 @@ func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discover
 	walker.ExcludePatterns = cfg.Scan.Exclude
 	// A scan must not read the report it is about to overwrite. See
 	// ScanOptions.OutputDir.
-	walker.ExcludePatterns = append(walker.ExcludePatterns, outputArtifactPatterns(target, opts.OutputDir)...)
+	walker.InternalPaths = outputArtifactPaths(target, opts.OutputDir)
 	walker.IncludePatterns = cfg.Scan.Include
 	applyGitignore(walker, target, opts)
 
@@ -1859,21 +1863,29 @@ func walkArtifacts(target string, cfg *ScanConfig, opts ScanOptions) ([]discover
 		if err != nil {
 			return nil, fmt.Errorf("computing changed files: %w", err)
 		}
+		if len(changed) == 0 {
+			return nil, nil
+		}
 		walker.IncludePaths = make(map[string]bool, len(changed))
 		for _, f := range changed {
 			walker.IncludePaths[f] = true
 		}
 	}
 
-	artifacts, err := walker.Walk()
+	var artifacts []discovery.Artifact
+	var err error
+	if omitted == nil {
+		artifacts, err = walker.Walk()
+	} else {
+		artifacts, *omitted, err = walker.WalkWithOmissions()
+	}
 	if err != nil {
 		return nil, err
 	}
-
 	return filterArtifactsByType(artifacts, excludeArtifactTypes(cfg)), nil
 }
 
-// applyGitignore sets the walker's .gitignore handling for a scan of target.
+// applyGitignore sets the walker's ignore file handling for a scan of target.
 // The core walk and the plugin-finding filter both take it from here, so a
 // path is ignored or not by one decision whichever analyzer reports it.
 func applyGitignore(walker *discovery.Walker, target string, opts ScanOptions) {
@@ -1891,13 +1903,13 @@ func applyGitignore(walker *discovery.Walker, target string, opts ScanOptions) {
 	}
 }
 
-// dropGitignoredPluginFindings removes plugin findings on paths the core walk
-// skips under .gitignore. A plugin walks the workspace itself, so without this
+// dropIgnoredPluginFindings removes plugin findings on paths the core walk
+// skips under ignore files. A plugin walks the workspace itself, so without this
 // a gitignored directory came back through it: on tokenops, 475 findings from
 // an agent worktree under .claude/ (#830). Paths are root-relative here, as
 // filterPluginFindingsByScope leaves them; a repository-scoped finding (empty
 // path) or one outside the root is kept.
-func dropGitignoredPluginFindings(in []findings.Finding, target string, opts ScanOptions) (kept []findings.Finding, dropped int) {
+func dropIgnoredPluginFindings(in []findings.Finding, target string, opts ScanOptions) (kept []findings.Finding, dropped int) {
 	if len(in) == 0 || opts.NoRespectGitignore {
 		return in, 0
 	}
@@ -3563,7 +3575,7 @@ func OutputArtifactNames() []string {
 	return out
 }
 
-// outputArtifactPatterns returns walker exclude patterns for this scan's own
+// outputArtifactPaths returns exact walker exclusions for this scan's own
 // report artifacts, relative to the scan target.
 //
 // It excludes PATHS, not basenames. A project that ships its own findings.json
@@ -3572,7 +3584,7 @@ func OutputArtifactNames() []string {
 //
 // An output directory outside the target contributes nothing: the walker never
 // reaches it, so there is nothing to exclude.
-func outputArtifactPatterns(target, outputDir string) []string {
+func outputArtifactPaths(target, outputDir string) map[string]bool {
 	if outputDir == "" {
 		return nil
 	}
@@ -3588,18 +3600,9 @@ func outputArtifactPatterns(target, outputDir string) []string {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil
 	}
-	out := make([]string, 0, len(outputArtifactNames))
+	out := make(map[string]bool, len(outputArtifactNames))
 	for _, name := range outputArtifactNames {
-		p := name
-		if rel != "." {
-			p = filepath.ToSlash(filepath.Join(rel, name))
-		}
-		// Root-anchored. A gitignore pattern without a slash matches ANY path
-		// component, so a bare "findings.json" would also skip
-		// fixtures/findings.json — a real file a project ships, dropped to fix
-		// an artifact nox wrote. The leading "/" is what confines the exclusion
-		// to the exact path this scan will overwrite.
-		out = append(out, "/"+p)
+		out[filepath.ToSlash(filepath.Join(rel, name))] = true
 	}
 	return out
 }
