@@ -381,8 +381,13 @@ func (c *Client) Resolve(ctx context.Context, name, constraint string, opts ...R
 
 	if best == nil {
 		if tooNew != nil {
-			return nil, fmt.Errorf("%s %s requires nox >= %s, and this is nox %s; upgrade nox to install it",
+			needsNox := fmt.Errorf("%s %s requires nox >= %s, and this is nox %s; upgrade nox to install it",
 				name, tooNew.Version, strings.TrimPrefix(tooNew.MinNoxVersion, "v"), rc.nox.String())
+			if incomplete != nil {
+				// The registry that could not be read may have a version that fits.
+				return nil, fmt.Errorf("%w; %w", needsNox, incomplete)
+			}
+			return nil, needsNox
 		}
 		notFound := fmt.Errorf("no version of %q matches constraint %q", name, constraint)
 		if incomplete != nil {

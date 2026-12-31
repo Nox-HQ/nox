@@ -266,6 +266,14 @@ func warnIfInstalledIsAhead(p *registry.PluginEntry, installed *InstalledPlugin)
 		"the index is behind, so LATEST here is not the newest release\n", p.Name, installed.Version, registry.HighestVersion(p))
 }
 
+// olderVersion reports whether a is an older version than b; false when either
+// cannot be read.
+func olderVersion(a, b string) bool {
+	va, errA := registry.ParseVersion(a)
+	vb, errB := registry.ParseVersion(b)
+	return errA == nil && errB == nil && va.Compare(vb) < 0
+}
+
 // warnRegistryGaps names on stderr every registry that could not be read,
 // together with its error, and keeps the failure visible in commands that go
 // on to use the answers the other registries gave (#1470).
@@ -687,6 +695,15 @@ func runPluginUpdate(args []string) int {
 		}
 
 		problem := ip.BinaryProblem()
+		if registry.IsIncomplete(err) && olderVersion(ve.Version, ip.Version) {
+			// The newer version comes from the registry that could not be read.
+			fmt.Printf("%s@%s stays: the registries that answered have only %s.\n", name, ip.Version, ve.Version)
+			if problem != "" {
+				fmt.Fprintf(os.Stderr, "warning: %s@%s: %s; run the update again once the registry can be read\n", name, ip.Version, problem)
+			}
+			continue
+		}
+
 		if ve.Version == ip.Version && problem == "" {
 			fmt.Printf("%s@%s is up to date.\n", name, ip.Version)
 			continue
