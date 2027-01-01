@@ -296,7 +296,8 @@ func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors 
 		if texts, at := script(); texts != nil {
 			return texts.only(vals, at[from], at[to+1])
 		}
-		return constants().only(vals, from+1, to+1)
+		texts := constants()
+		return texts.only(vals, from+1, to+1) || texts.quotedRun(from+1, to+1)
 	}
 	for i := 0; i < len(lines); {
 		if !candidate(lines, i) {

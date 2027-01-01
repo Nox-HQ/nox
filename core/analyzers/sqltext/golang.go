@@ -90,6 +90,7 @@ type goConstants struct {
 	texts  map[string][]goText // by name, in the order of the file
 	inFunc map[ast.Node]goNames
 	fixed  *goFixed
+	quoted *goQuoted
 	known  map[ast.Expr]bool
 
 	file  *ast.File // these are for goquery.go
@@ -97,6 +98,8 @@ type goConstants struct {
 	sets  map[ast.Node]map[string][]goSet
 	reads map[ast.Expr]goQueryText
 	work  int // steps so far, see maxWork
+
+	resolved bool // the parser told names apart from packages
 }
 
 // newGoConstants reads a file. others are the package's other files; nil when the file
@@ -104,14 +107,15 @@ type goConstants struct {
 func newGoConstants(content []byte, others func(pkg string) goNames) *goConstants {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", content, 0) // fixedTexts asks what a name belongs to
-	if err != nil {                                  // it may only be nested too deep for that
+	resolved := err == nil
+	if err != nil { // it may only be nested too deep for that
 		f, err = parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
 	}
 	if err != nil {
 		return nil
 	}
 	c := &goConstants{pkg: goNames{}, texts: map[string][]goText{}, inFunc: map[ast.Node]goNames{}, known: map[ast.Expr]bool{},
-		file: f, fset: fset, sets: map[ast.Node]map[string][]goSet{}, reads: map[ast.Expr]goQueryText{}}
+		file: f, fset: fset, resolved: resolved, sets: map[ast.Node]map[string][]goSet{}, reads: map[ast.Expr]goQueryText{}}
 	c.pkg.addFile(f)
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)

@@ -1,0 +1,286 @@
+package sqltext
+
+import (
+	"go/ast"
+	"go/token"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// A name cannot be bound as a parameter, so a driver quotes it (#1561). A statement is no finding
+// if its text is nothing but literals and what such a quoter returns, each where SQL can read only
+// a table, and a query gets it as it is. Everything else stays as it was judged before.
+
+// goQuoted is what is known of the quoted statements of a file.
+type goQuoted struct {
+	whole map[ast.Expr]bool // the texts that are such statements
+	calls [][2]int          // the lines of the queries that get one
+	upTo  map[int]int       // by line of such a query, its last line
+	other map[int]bool      // lines with a joined text or a query that is not one
+}
+
+// quotedIn finds them, in one pass over the file.
+func (c *goConstants) quotedIn() *goQuoted {
+	if c.quoted != nil {
+		return c.quoted
+	}
+	q := &goQuoted{whole: map[ast.Expr]bool{}, upTo: map[int]int{}, other: map[int]bool{}}
+	c.quoted = q
+	pq, pgx := c.quoters()
+	if pq == "" && pgx == "" {
+		return q
+	}
+	var others [][2]int // the queries that get anything else
+	ast.Inspect(c.file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !c.spend(1) || !c.isQuery(call) {
+			return true
+		}
+		lines, safe := [2]int{c.lineOf(call.Pos()), c.lineOf(call.End())}, false
+		for _, arg := range call.Args {
+			e := ast.Unparen(arg)
+			if readsTables(c.quotedText(e, pq, pgx, true)) {
+				if to, _ := c.goes(e); to == toQuery {
+					q.whole[e], safe = true, true
+				}
+			}
+		}
+		if safe {
+			q.calls = append(q.calls, lines)
+		} else {
+			others = append(others, lines)
+		}
+		return true
+	})
+	for _, l := range q.calls {
+		for line := l[0]; line <= l[1] && c.spend(1); line++ {
+			q.upTo[line] = max(q.upTo[line], l[1])
+		}
+	}
+	for _, l := range others {
+		for line := l[0]; line <= l[1] && c.spend(1); line++ {
+			q.other[line] = true
+		}
+	}
+	for _, texts := range c.texts {
+		for _, t := range texts {
+			if c.spend(1) && !q.whole[t.whole] {
+				q.other[t.line] = true
+			}
+		}
+	}
+	return q
+}
+
+// quotedRun reports the lines first to last as part of a query that gets a quoted statement, with
+// nothing else on them that a finding could be about.
+func (c *goConstants) quotedRun(first, last int) bool {
+	if c == nil {
+		return false
+	}
+	q := c.quotedIn()
+	inside := c.spend(1) && q.upTo[first] >= last
+	for line := first; inside && line <= last; line++ {
+		inside = !q.other[line]
+	}
+	return inside
+}
+
+// quoters returns the names under which the file imports the two packages that quote a name.
+func (c *goConstants) quoters() (pq, pgx string) {
+	for _, i := range c.file.Imports {
+		path, err := strconv.Unquote(i.Path.Value)
+		if err != nil {
+			continue
+		}
+		var at *string
+		var name string
+		switch {
+		case path == "github.com/lib/pq":
+			at, name = &pq, "pq"
+		case pgxPath.MatchString(path):
+			at, name = &pgx, "pgx"
+		default:
+			continue
+		}
+		if i.Name != nil {
+			name = i.Name.Name
+		}
+		*at = name
+	}
+	return pq, pgx
+}
+
+var pgxPath = regexp.MustCompile(`^github\.com/jackc/pgx(?:/v\d+)?$`)
+
+// isQuoter reports a call of a driver's quoter. Names are told apart only where the parser
+// resolved them: a variable of the same name is not the package.
+func (c *goConstants) isQuoter(e ast.Expr, pq, pgx string) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	s, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	is := func(x ast.Expr, name string) bool {
+		id, ok := x.(*ast.Ident)
+		return ok && name != "" && id.Name == name && id.Obj == nil && c.resolved
+	}
+	switch s.Sel.Name {
+	case "QuoteIdentifier":
+		return len(call.Args) == 1 && is(s.X, pq)
+	case "Sanitize":
+		lit, ok := s.X.(*ast.CompositeLit)
+		if !ok || len(call.Args) != 0 {
+			return false
+		}
+		t, ok := lit.Type.(*ast.SelectorExpr)
+		return ok && t.Sel.Name == "Identifier" && is(t.X, pgx)
+	}
+	return false
+}
+
+// isQuotingHelper reports a call of a function of this file that does nothing but return a quoted
+// name, or two with a dot between.
+func (c *goConstants) isQuotingHelper(e ast.Expr, pq, pgx string) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok || id.Obj == nil || !c.resolved {
+		return false
+	}
+	fn, ok := id.Obj.Decl.(*ast.FuncDecl)
+	if !ok || fn.Recv != nil || fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	return ok && len(ret.Results) == 1 && wholeName.MatchString(c.quotedText(ast.Unparen(ret.Results[0]), pq, pgx, false))
+}
+
+// namePart stands in a statement's text for what a quoter or a quoting helper gives.
+const namePart = "\x00"
+
+var wholeName = regexp.MustCompile(`^\x00(?:\.\x00)?$`)
+
+// quotedText returns a text of literals and quoted names, with namePart for each name, or "" if
+// there is anything else or no name. helpers allows calls of quoting helpers.
+func (c *goConstants) quotedText(e ast.Expr, pq, pgx string, helpers bool) string {
+	var text strings.Builder
+	names := 0
+	var add func(e ast.Expr, depth int) bool
+	part := func(a ast.Expr) bool {
+		a = ast.Unparen(a)
+		if c.isQuoter(a, pq, pgx) || helpers && c.isQuotingHelper(a, pq, pgx) {
+			names++
+			text.WriteString(namePart)
+			return true
+		}
+		return false
+	}
+	add = func(e ast.Expr, depth int) bool {
+		if depth > 100 || !c.spend(1) {
+			return false
+		}
+		switch x := ast.Unparen(e).(type) {
+		case *ast.BasicLit:
+			s, err := strconv.Unquote(x.Value)
+			if x.Kind != token.STRING || err != nil || strings.Contains(s, namePart) || !c.spend(len(s)) {
+				return false
+			}
+			text.WriteString(s)
+			return true
+		case *ast.BinaryExpr:
+			return x.Op == token.ADD && add(x.X, depth+1) && add(x.Y, depth+1)
+		case *ast.CallExpr:
+			if part(x) {
+				return true
+			}
+			return c.formatted(x, &text, part)
+		}
+		return false
+	}
+	if !add(e, 0) || names == 0 {
+		return ""
+	}
+	return text.String()
+}
+
+// formatted writes what fmt.Sprintf makes of a literal format with %s and %v, if every argument
+// is a quoted name.
+func (c *goConstants) formatted(call *ast.CallExpr, text *strings.Builder, part func(ast.Expr) bool) bool {
+	s, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || s.Sel.Name != "Sprintf" || len(call.Args) == 0 || !slices.ContainsFunc(c.file.Imports, realFmt) {
+		return false
+	}
+	pkg, ok := s.X.(*ast.Ident)
+	if !ok || pkg.Name != "fmt" || pkg.Obj != nil || !c.resolved {
+		return false
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	format, err := strconv.Unquote(lit.Value)
+	if err != nil || strings.Contains(format, namePart) || !c.spend(len(format)) {
+		return false
+	}
+	args := call.Args[1:]
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			text.WriteByte(format[i])
+			continue
+		}
+		i++
+		if i >= len(format) {
+			return false
+		}
+		switch {
+		case format[i] == '%':
+			text.WriteByte('%')
+		case (format[i] == 's' || format[i] == 'v') && len(args) > 0 && part(args[0]):
+			args = args[1:]
+		default:
+			return false
+		}
+	}
+	return len(args) == 0
+}
+
+var (
+	// What stands before a whole name where SQL can read nothing but a table: one of these
+	// words, and at most one schema part with its dot.
+	tableBefore = regexp.MustCompile(`(?i)\b(from|join|into|update|table)\s+(?:(?:only|if\s+exists)\s+)?(?:(?:\x00|[a-z_]\w*)\.)?$`)
+	// A name called as a function reads as no table, and neither does what DISTINCT FROM compares.
+	calledAfter  = regexp.MustCompile(`^(?:\.(?:\x00|\w+))?\s*\(`)
+	distinctFrom = regexp.MustCompile(`(?i)\bdistinct\s+from\b`)
+	// Quotes, comments, backslashes and $tag$ strings change what a word means.
+	hides = regexp.MustCompile("[\\\\'\"`]|--|/\\*|\\$(?:\\$|[A-Za-z_]\\w*\\$)")
+)
+
+// readsTables reports a statement whose quoted names can only be tables. It keeps to plain
+// statements: nothing that hides a word, and no bracket before a name.
+func readsTables(sql string) bool {
+	if sql == "" || hides.MatchString(sql) || distinctFrom.MatchString(sql) {
+		return false
+	}
+	for i := 0; i < len(sql); i++ {
+		if sql[i] != 0 {
+			continue
+		}
+		before := sql[:i]
+		m := tableBefore.FindStringSubmatch(before[max(0, len(before)-80):])
+		if m == nil || strings.Contains(before, "(") {
+			return false
+		}
+		if word := strings.ToLower(m[1]); (word == "from" || word == "join") && calledAfter.MatchString(sql[i+1:]) {
+			return false
+		}
+	}
+	return true
+}
