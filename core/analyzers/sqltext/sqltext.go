@@ -219,7 +219,7 @@ var (
 
 var skipRoots = map[string]bool{
 	"int": true, "len": true, "Number": true, "join": true, "sql": true, "query": true,
-	"q": true, "RandomStringUtils": true, "schema": true, "Math": true, "System": true, "LocalDate": true, "Instant": true,
+	"q": true, "RandomStringUtils": true, "Math": true, "System": true, "LocalDate": true, "Instant": true,
 }
 
 // ScanFile returns the findings in one source file, read on its own.
@@ -513,7 +513,8 @@ func spliced(v string) bool {
 		root = strings.SplitN(v, ".", 3)[1]
 	}
 	last := v[strings.LastIndexByte(v, '.')+1:]
-	return !safeName.MatchString(root) && !skipRoots[root] && !fragment.MatchString(last) && !sizeOrName.MatchString(v)
+	member := root != v && root == "schema" // one of its tables, not a value
+	return !safeName.MatchString(root) && !skipRoots[root] && !member && !fragment.MatchString(last) && !sizeOrName.MatchString(v)
 }
 
 func finding(path string, line int, lang lexctx.Lang, vals []string) findings.Finding {
