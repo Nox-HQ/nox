@@ -163,6 +163,10 @@ func useServerDirective(raw string) bool {
 // request value: the client invokes the action with arguments it chooses,
 // usually a FormData. Kept alongside any decorator binding already there.
 func serverActionParams(u *unitDraft) {
+	form := make(map[string]bool, len(u.formParams))
+	for _, p := range u.formParams {
+		form[p] = true
+	}
 	for _, p := range u.params {
 		if !isSimpleIdent(p) {
 			continue
@@ -172,6 +176,9 @@ func serverActionParams(u *unitDraft) {
 		}
 		if _, set := u.requestBound[p]; !set {
 			u.requestBound[p] = requestBoundBody
+			if form[p] {
+				u.requestBound[p] = requestBoundBodyObject // every field of the form
+			}
 		}
 	}
 }

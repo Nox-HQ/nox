@@ -54,6 +54,10 @@ type Statement struct {
 	// value: a name destructured from it (`const { a } = x`). Taint flows as
 	// for any assignment; the bound name is never the whole object.
 	FieldBinding bool
+	// Adds marks an assignment that only adds to what its target holds, as a
+	// loop that copies every key does: a whole value added makes the target
+	// whole. Such a statement is Conditional too.
+	Adds bool
 	// Returned is the code view of what a return statement returns, or "" when the
 	// substrate does not carry it.
 	Returned string
