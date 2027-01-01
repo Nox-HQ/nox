@@ -68,6 +68,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	}
 	// NoSQL injection: calls on a Mongo handle. See nosql.go.
 	applyMongoCollections(drafts, lang, content)
+	// Database filters the client shapes. See caller_filter.go.
+	owners := applyCallerFilters(drafts, lang, content)
 	applyFirstArg(drafts, lang, content)
 	applyPlainArguments(drafts, lang, content)
 	applyDapperTexts(drafts, lang, content)
@@ -103,6 +105,8 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 			FilePath:        filePath,
 			FuncName:        d.funcName,
 			Line:            d.headerLine,
+			OwnersSet:       owners,
+			ParsesRequestAt: parsedRequestLines(stmts),
 			Language:        lang.String(),
 			Stmts:           stmts,
 			IterationScopes: d.iterationScopes,
@@ -173,6 +177,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		ReturnsArgv:  d.returnsArgv,
 		FieldBinding: d.fieldBinding,
 		Adds:         d.adds,
+		OpensObject:  d.opensObject,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
@@ -348,6 +353,9 @@ type taintInfo struct {
 	// parsed: whole because it was parsed here from a string the client
 	// sent (parsesWhole), not because of what the caller passed.
 	parsed bool
+	// open: an object whose keys the client chose, usable as a database
+	// filter (opensAsFilter in caller_filter.go).
+	open bool
 }
 
 type flowOrigin struct {
@@ -720,6 +728,9 @@ func (e *StructuralEngine) forwardPass(
 				if sink.VulnClass == taint.VulnMassAssignment && !massAssignmentReaches(lang, &sink, rawCall, info, v, ti) {
 					continue // a field of the request, or the record written to
 				}
+				if sink.VulnClass == taint.VulnCallerFilter && !callerFilterReaches(unit, info, v, ti) {
+					continue // a value under a key the code names, or nothing the client shaped
+				}
 				if sink.VulnClass == taint.VulnNoSQLInjection && !nosqlReaches(lang, unit, info, v, ti) {
 					continue // a string, or a slot other than the filter
 				}
@@ -853,6 +864,7 @@ func (e *StructuralEngine) forwardPass(
 				added := ti.whole
 				ti = e.weakMerge(prev, ti)
 				ti.whole = ti.whole || st.Adds && added
+				ti.open = ti.open || ti.whole
 			}
 			tainted[st.Assigns] = ti
 		}
@@ -907,6 +919,11 @@ func (e *StructuralEngine) forwardPass(
 			checkedAt := map[taint.VulnClass][]lineSpan{}
 			checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, e.partialClasses(lang, st.Calls))
 			ti := taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)}
+			if st.FieldBinding {
+				ti.open = ti.whole || st.OpensObject
+			} else {
+				ti.open = st.OpensObject || opensAsFilter(st.Expr, ti.whole, requestObject.MatchString)
+			}
 			e.noteOthers(lang, st, tainted, summaries, &ti)
 			setTaint(ti)
 			continue
@@ -954,6 +971,10 @@ func (e *StructuralEngine) forwardPass(
 				kept, parsed := keepsWhole(st.Expr, v), parsesWhole(st.Expr, v)
 				c.whole = c.whole && kept || parsed
 				c.parsed = c.parsed && kept || parsed
+				c.open = parsed || c.open && opensAsFilter(st.Expr, false, isOrUnder(v))
+			}
+			if st.FieldBinding {
+				c.open = c.whole || st.OpensObject
 			}
 			c.sqlBuilt = c.sqlBuilt || slices.Contains(st.SQLVars, v)
 			if (!handed || c.logText != nil) && !beside.holds(v) {
@@ -963,6 +984,9 @@ func (e *StructuralEngine) forwardPass(
 			carried = &c
 			first = v
 			break
+		}
+		if carried != nil && !st.FieldBinding {
+			spreadBeside(carried, st.Expr, st.Reads, tainted)
 		}
 		if carried == nil {
 			// LHS reassigned from untainted data: it becomes clean.
@@ -1075,6 +1099,16 @@ func (e *StructuralEngine) argumentFlows(lang string, unit *taint.Unit, st *tain
 					}
 					if as.sink.VulnClass == taint.VulnMassAssignment && !op.ti.whole && !as.parsed {
 						continue // the caller passes a field, not the whole request object
+					}
+					// A literal handed on is an object the client shapes only by
+					// what it spreads (opensAsFilter).
+					if as.sink.VulnClass == taint.VulnCallerFilter && (!op.ti.open || argIdx < len(info.PositionalArgs) &&
+						op.sourceVar != "" && !opensAsFilter(info.PositionalArgs[argIdx], false, isOrUnder(op.sourceVar))) {
+						continue // the caller passes a value, not an object the client shaped
+					}
+					if as.sink.VulnClass == taint.VulnCallerFilter && argIdx < len(info.PositionalArgs) &&
+						ownedArgument(unit, info.PositionalArgs[argIdx], op.sourceVar, st.Line) {
+						continue // the caller set the owner before handing the filter on
 					}
 					if as.sink.VulnClass == taint.VulnNoSQLInjection && !nosqlValue(lang, unit, op.ti) {
 						continue // the caller passes a string, or nothing the client sent
@@ -1483,12 +1517,12 @@ func (e *StructuralEngine) interprocReturnTaint(lang string, st *taint.Statement
 						ti = e.weakMerge(out, ti)
 						out.cleared, out.checkedAt, out.nonArgvSource = ti.cleared, ti.checkedAt, ti.nonArgvSource
 						// The object that the client filled may be what comes back.
-						out.whole, out.parsed = out.whole || parsed, out.parsed || parsed
+						out.whole, out.parsed, out.open = out.whole || parsed, out.parsed || parsed, out.open || parsed
 						continue
 					}
 					via := append(append([]string(nil), op.ti.via...), sum.name)
 					via = append(via, sum.returnVia[argIdx]...)
-					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed, nonArgvSource: ti.nonArgvSource}
+					out = taintInfo{src: op.ti.src, srcLine: op.ti.srcLine, srcFile: op.ti.srcFile, cleared: ti.cleared, checkedAt: ti.checkedAt, via: via, whole: parsed, parsed: parsed, open: parsed, nonArgvSource: ti.nonArgvSource}
 					if ti.logText != nil && sum.textReturn != "" && sum.textReturn == sum.params[argIdx] && resultOf(st.Expr, rawCall) &&
 						argIdx < len(info.PositionalArgs) && (op.sourceVar == "" ||
 						newBesideView(lang, &taint.Statement{Expr: info.PositionalArgs[argIdx]}).holds(op.sourceVar)) {
@@ -2027,6 +2061,7 @@ func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[
 		cleared = e.sourcesCleared(lang, code, arg) // of every source in it, not only the first
 	}
 	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: writesWholeRequest(lang, code)}
+	ti.open = opensAsFilter(code, ti.whole, requestObject.MatchString)
 	if e.TrackCommandLinePaths && src.Kind == taint.SourceArgv {
 		ti.nonArgvSource = e.inlineNonArgv(lang, code)
 	}

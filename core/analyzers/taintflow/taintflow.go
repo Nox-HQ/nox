@@ -154,7 +154,7 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		refs = append(refs, "https://owasp.org/www-community/Injection_Flaws")
 		desc := fmt.Sprintf("Untrusted input reaches a %s sink (%s) without sanitization (intraprocedural taint flow)",
 			strings.Join(classNames, " or "), strings.Join(cwes, ", "))
-		rs.Add(&rules.Rule{
+		rule := &rules.Rule{
 			ID:          id,
 			Version:     "1.0",
 			Description: desc,
@@ -165,7 +165,16 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 			References:  refs,
 			Metadata:    map[string]string{"cwe": strings.Join(cwes, ", "), "vuln_class": strings.Join(classNames, ", ")},
 			OptIn:       info.optIn,
-		})
+		}
+		if len(classes) == 1 && classes[0] == taint.VulnCallerFilter {
+			// Nothing is injected and no sanitizer is missing: the client
+			// chooses the filter.
+			rule.Description = "An object the client sends is used as a database filter, so the client chooses which fields and values select records (caller_filter, CWE-639)"
+			rule.Tags = []string{"sast", "taint", "authorization", string(taint.VulnCallerFilter)}
+			rule.Remediation = "Build the filter in the code: copy only the fields a caller may search by, and set the owner or tenant condition after anything taken from the request, or join it with AND."
+			rule.References = refs[:len(refs)-1]
+		}
+		rs.Add(rule)
 	}
 	return rs
 }
@@ -297,6 +306,15 @@ func (a *Analyzer) toFinding(flow *taint.Flow) findings.Finding {
 			flow.SourceVar, flow.FuncName, sink.Call, sink.CWE,
 		)
 		confidence = findings.ConfidenceLow
+	case sink.VulnClass == taint.VulnCallerFilter:
+		through := ""
+		if len(flow.Via) > 0 {
+			through = " through " + viaPath(flow.Via)
+		}
+		msg = fmt.Sprintf(
+			"An object the client sends (%s) is used as a database filter%s: the client chooses which fields and values select records — %s.",
+			origin, through, sink.CWE,
+		)
 	case len(flow.Via) > 0:
 		// Cross-function flow: name the intermediate helper(s) so triage can follow
 		// the path from the caller's source through the summarized helper(s) to the

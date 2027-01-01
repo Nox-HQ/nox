@@ -593,6 +593,7 @@ func (e *StructuralEngine) summarize(lang string, u *taint.Unit, summaries map[s
 				// the whole request object is decided at the call
 				// (interprocSinkFlows), so the summary keeps the sink.
 				whole: true,
+				open:  true,
 			},
 		}
 		res := e.forwardPass(lang, u, seed, summaries)

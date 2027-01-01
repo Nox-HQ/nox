@@ -214,6 +214,35 @@ func objectEntries(e string) []string {
 // its top-level spreads (`...x`, Python `**x`), and theirs.
 func spreadParts(e string) []string { return spreadsWithin(e, maxSpreadDepth) }
 
+// spreadBeside counts every tainted value spread into the expression: in
+// `{ category, ...filter }` the value carried is category's, and filter still
+// hands on all it holds.
+func spreadBeside(carried *taintInfo, expr string, reads []string, tainted map[string]taintInfo) {
+	if len(expr) > maxReadExpr {
+		return
+	}
+	spread := map[string]bool{}
+	for _, part := range spreadParts(wholeExpr(mergeAsSpread(expr))) {
+		spread[part] = true
+	}
+	for _, v := range reads {
+		ti, ok := tainted[v]
+		if !ok || !spread[v] {
+			continue
+		}
+		open := ti.open && opensAsFilter(expr, false, isOrUnder(v)) // not past an owner set after it
+		if !ti.whole && !open {
+			continue
+		}
+		if !carried.whole && !carried.open {
+			carried.src, carried.srcLine, carried.srcFile = ti.src, ti.srcLine, ti.srcFile
+		}
+		carried.whole = carried.whole || ti.whole
+		carried.parsed = carried.parsed || ti.parsed
+		carried.open = carried.open || open
+	}
+}
+
 // maxSpreadDepth bounds the spreads followed inside spreads: each level reads
 // the expression again.
 const maxSpreadDepth = 8

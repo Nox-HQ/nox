@@ -54,6 +54,9 @@ type Statement struct {
 	// value: a name destructured from it (`const { a } = x`). Taint flows as
 	// for any assignment; the bound name is never the whole object.
 	FieldBinding bool
+	// OpensObject marks the binding of a request parameter declared as an
+	// object, whose keys the client chooses.
+	OpensObject bool
 	// Adds marks an assignment that only adds to what its target holds, as a
 	// loop that copies every key does: a whole value added makes the target
 	// whole. Such a statement is Conditional too.
@@ -215,7 +218,13 @@ type Unit struct {
 	// unit, and for an extractor that does not record it (Go, Clojure).
 	Line     int
 	Language string
-	Stmts    []Statement
+	// OwnersSet maps a name of the file to the lines that set an owner on it
+	// (filter.tenantId = ...). TAINT-016 is quiet for such a filter.
+	OwnersSet map[string][]int
+	// ParsesRequestAt holds the lines that parse the request, noted once so
+	// that a sink does not search the statements for them. Nil: not noted.
+	ParsesRequestAt map[int]bool
+	Stmts           []Statement
 	// IterationScopes records lexical boundaries in a supplemental JavaScript iteration unit.
 	IterationScopes []ScopeEvent
 	// Params are the positional parameter names of this function, in declaration
