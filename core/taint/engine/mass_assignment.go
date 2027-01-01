@@ -27,6 +27,8 @@ var wholeObjectSources = map[string]map[string]bool{
 	"javascript": {
 		"req.body": true, "request.body": true, "ctx.request.body": true,
 		"JSON.parse(event.body)": true,
+		"req.json()":             true, "request.json()": true,
+		"req.formData()": true, "request.formData()": true,
 	},
 	"python": {
 		"request.json": true, "request.get_json()": true, "request.form": true,
@@ -108,7 +110,7 @@ func splatsMapping(info sinkArgDraft) bool {
 }
 
 var (
-	tsCast      = regexp.MustCompile(`\s+as\s+[\w.<>\[\]| ]+$`)
+	tsCast      = regexp.MustCompile(`\s+as\s+[\w.<>\[\]|, ]+$`)
 	tsAngleCast = regexp.MustCompile(`^<[\w.<>\[\]| ]+>\s*`)
 	spreadOnly  = regexp.MustCompile(`^\{\s*\.{3}\s*([\w.$]+)\s*,?\s*\}$`)
 )
@@ -172,6 +174,9 @@ func parsesClientString(expr string, tainted map[string]taintInfo) bool {
 	if requestRead.MatchString(arg) {
 		return true
 	}
+	if read := jsReadOfValue.FindStringSubmatch(arg); read != nil {
+		arg = read[1]
+	}
 	ti, ok := tainted[arg]
 	return ok && ti.src.Kind != taint.SourceDeserialized
 }
@@ -181,7 +186,7 @@ func isWholeSource(lang string, src taint.Source, expr string) bool {
 	if src.Call == requestBoundBodyObject {
 		return true
 	}
-	return isWholeExpr(lang, expr)
+	return writesWholeRequest(lang, expr)
 }
 
 // keepsWhole reports whether an assignment's value is the tainted variable v
@@ -190,7 +195,8 @@ func keepsWhole(expr, v string) bool {
 	if v == "" {
 		return false
 	}
-	return wholeExpr(expr) == v
+	e := wholeExpr(mergeAsSpread(expr))
+	return e == v || slices.Contains(spreadParts(e), v)
 }
 
 // javaParse is a Java JSON parse into an object: Jackson's
@@ -262,7 +268,12 @@ func massAssignmentReaches(lang string, sink *taint.Sink, rawCall string, info t
 		return ti.whole && slot < len(info.PositionalArgs) &&
 			(inlineOperandName(slot) == v || usedWhole(info.PositionalArgs[slot], v))
 	}
-	if !ti.whole {
+	// An inline argument may hold the whole request as a write's data option
+	// without being it.
+	inData := func(slot int) bool {
+		return inlineOperandName(slot) == v && writesDataOption(lang, rawCall, info.PositionalArgs[slot])
+	}
+	if !ti.whole && lang != "javascript" {
 		return false
 	}
 	key := canonicalSuffix(sink.Call)
@@ -280,7 +291,7 @@ func massAssignmentReaches(lang string, sink *taint.Sink, rawCall string, info t
 		first = 1
 	}
 	for slot := first; slot < len(info.PositionalArgs); slot++ {
-		if inlineOperandName(slot) == v || usedWhole(info.PositionalArgs[slot], v) {
+		if inData(slot) || ti.whole && (inlineOperandName(slot) == v || usedWhole(mergeAsSpread(info.PositionalArgs[slot]), v)) {
 			return true
 		}
 	}

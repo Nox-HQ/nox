@@ -2,6 +2,7 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/srcfile"
@@ -172,6 +173,9 @@ func serverActionParams(u *unitDraft) {
 		}
 		if _, set := u.requestBound[p]; !set {
 			u.requestBound[p] = requestBoundBody
+			if slices.Contains(u.formParams, p) {
+				u.requestBound[p] = requestBoundBodyObject // every field of the form
+			}
 		}
 	}
 }

@@ -46,6 +46,10 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 		// XXE: see xxe_python.go.
 		applyXXEParsers(drafts, pythonXXEParsers(content))
 	}
+	if lang == lexctx.LangJavaScript {
+		// Loops that copy every key: see mass_assignment_copies.go.
+		jsCopyLoops(drafts, content)
+	}
 	if lang == lexctx.LangJava {
 		// Bean copies named by their import: see mass_assignment.go.
 		applyJavaBeanCopies(drafts, content)
@@ -168,6 +172,7 @@ func toStatement(d *stmtDraft) taint.Statement {
 		IsReturn:     d.isReturn,
 		ReturnsArgv:  d.returnsArgv,
 		FieldBinding: d.fieldBinding,
+		Adds:         d.adds,
 		Expr:         d.expr,
 		Beside:       append([]string(nil), d.beside...),
 		Text:         d.text,
@@ -845,7 +850,9 @@ func (e *StructuralEngine) forwardPass(
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
 			if weak {
+				added := ti.whole
 				ti = e.weakMerge(prev, ti)
+				ti.whole = ti.whole || st.Adds && added
 			}
 			tainted[st.Assigns] = ti
 		}
@@ -2019,7 +2026,7 @@ func (e *StructuralEngine) outsideIn(lang, code string, line int, summaries map[
 	if len(cleared) > 0 && lang != "shell" {
 		cleared = e.sourcesCleared(lang, code, arg) // of every source in it, not only the first
 	}
-	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: isWholeExpr(lang, code)}
+	ti := taintInfo{src: src, srcLine: line, cleared: cleared, whole: writesWholeRequest(lang, code)}
 	if e.TrackCommandLinePaths && src.Kind == taint.SourceArgv {
 		ti.nonArgvSource = e.inlineNonArgv(lang, code)
 	}

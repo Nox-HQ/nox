@@ -36,6 +36,8 @@ type unitDraft struct {
 	// requestBound maps a parameter a web framework binds from the request by
 	// annotation to its source sentinel (see annotated_params.go).
 	requestBound map[string]string
+	// formParams are the parameters declared as FormData: see serverActionParams.
+	formParams []string
 	// lines is the code of the body, for markTextless (Java, Kotlin, C#).
 	lines []string
 	// textless are the parameters declared with a type that holds no text.
@@ -91,6 +93,8 @@ type stmtDraft struct {
 	returns []string
 	// fieldBinding: see taint.Statement.FieldBinding.
 	fieldBinding bool
+	// adds: see taint.Statement.Adds.
+	adds bool
 	// isReturn marks a return statement; see taint.Statement.IsReturn.
 	isReturn bool
 	// returnsArgv: see taint.Statement.ReturnsArgv.
