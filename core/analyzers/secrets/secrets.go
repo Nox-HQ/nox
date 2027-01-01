@@ -18,6 +18,7 @@ import (
 	"github.com/nox-hq/nox/core/parallel"
 	"github.com/nox-hq/nox/core/reasoning"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/source"
 	"github.com/nox-hq/nox/core/srcfile"
 )
 
@@ -281,6 +282,13 @@ func (a *Analyzer) scanArtifact(artifact discovery.Artifact) ([]findings.Finding
 				results[i].Location.StartLine, results[i].Location.StartColumn)) {
 			a.refute(candidate, evidence.KindStatic,
 				"the match is high-entropy bytes in a recorded HTTP exchange, outside the request headers and URI where a credential this repository holds would appear — recorded traffic is full of random bytes that are not credentials")
+			continue
+		}
+
+		if source.IsTestPath(artifact.Path) && entropyOnlyRules[results[i].RuleID] &&
+			isStructuredTestString(content, &results[i]) {
+			a.refute(candidate, evidence.KindStatic,
+				"the match in a test is a structured string: a text behind its own length, the name of a macOS temporary folder, or part of AWS's published example request")
 			continue
 		}
 
