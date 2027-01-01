@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
 )
@@ -229,6 +230,17 @@ func nosqlValue(lang string, unit *taint.Unit, ti taintInfo) bool {
 // `json.loads(request.body)`, `JSON.parse(req.body)`.
 var parsesRequest = regexp.MustCompile(`\b(?:request|req|ctx\.request)\s*\.\s*(?:body|data|get_data|rawBody|query)\b`)
 
+// parsedRequestLines are the lines of the statements that parse the request.
+func parsedRequestLines(stmts []taint.Statement) map[int]bool {
+	lines := map[int]bool{}
+	for i := range stmts {
+		if parsesRequest.MatchString(stmts[i].Expr) {
+			lines[stmts[i].Line] = true
+		}
+	}
+	return lines
+}
+
 // fromClient reports whether the value is what the client sent: a request
 // body or query, or a deserializer's output when the statement that produced
 // it parses the request. A deserializer is a source whatever it reads, so its
@@ -241,7 +253,11 @@ func fromClient(unit *taint.Unit, ti taintInfo) bool {
 		if unit == nil || ti.srcFile != "" {
 			return false
 		}
+		if unit.ParsesRequestAt != nil {
+			return unit.ParsesRequestAt[ti.srcLine]
+		}
 		for i := range unit.Stmts {
+			workcount.Add(workcount.Rescan, 1)
 			if st := &unit.Stmts[i]; st.Line == ti.srcLine && parsesRequest.MatchString(st.Expr) {
 				return true
 			}

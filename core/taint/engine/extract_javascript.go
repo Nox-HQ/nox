@@ -98,9 +98,16 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		if st, ok := jsReturnStatement(line); ok && !isHeader {
 			cur.stmts = append(cur.stmts, st)
 		} else if binds, ok := jsDestructuring(line); ok && !isHeader {
+			rest := jsRestName(line) // once, however many names are bound
+			// A name destructured from the request's body or query is that
+			// member of it, whatever its place in the pattern: the later names
+			// are bound from the first, so what they come from is noted here.
+			_, from, _ := strings.Cut(binds[0].code, "=")
+			member := opensAsFilter(from, false, requestObject.MatchString)
 			for _, b := range binds {
 				if st, ok := recognizeStatement(langJavaScript, b); ok {
-					st.fieldBinding = true
+					st.fieldBinding = st.assigns == "" || st.assigns != rest
+					st.opensObject = st.fieldBinding && member
 					cur.stmts = append(cur.stmts, st)
 				}
 			}
@@ -128,7 +135,7 @@ func extractJavaScript(lines []logicalLine) []unitDraft {
 		// openDepth) land in the new unit.
 		if isHeader {
 			u := &unitDraft{funcName: name, params: params, headerLine: ll.line,
-				requestBound: nestRequestBound(ll.code, ll.raw)}
+				requestBound: nestRequestBound(ll.code, ll.raw), formParams: jsFormParams(ll.code), objectParams: jsObjectParams(ll.code)}
 			if serverFile && len(stack) == 1 && strings.HasPrefix(trimmed, "export ") {
 				serverActionParams(u)
 			}
@@ -559,6 +566,13 @@ func jsDestructuring(ll logicalLine) ([]logicalLine, bool) {
 	names := jsPatternNames(code[i+1 : closing])
 	if len(names) == 0 {
 		return nil, false
+	}
+	// The rest element keeps every field not named: it is bound from the
+	// value, and the named ones after it.
+	if rest := jsRestName(ll); rest != "" {
+		if k := slices.Index(names, rest); k > 0 {
+			names[0], names[k] = names[k], names[0]
+		}
 	}
 	rhsCode := code[eq+1:]
 	rhsRaw := rhsCode
