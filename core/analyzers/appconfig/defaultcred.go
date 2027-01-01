@@ -59,6 +59,9 @@ import (
 //     directories, documentation, generated or minified files, and
 //     dependency trees: their credentials are not the ones the deployment
 //     runs with;
+//   - in Go, "pass" in a parenthesised const block that is a list of results
+//     (OutcomePass = "pass" beside OutcomeSkip = "skip"; see
+//     resultListLines);
 //   - a comparison with empty/None/null or with another identifier
 //     (password == confirm_password);
 //   - a credential-named key whose literal is not in the dictionary
@@ -336,6 +339,7 @@ func scanDefaultCred(path string, content []byte, lang lexctx.Lang, hasLang bool
 
 	var out []findings.Finding
 	r := defaultCredRules[0]
+	var results map[int]bool // lines of a list of results, read when first asked
 	for i, cs := range cands {
 		for _, c := range cs {
 			if hasLang && (c.pos >= len(masked) || masked[c.pos] != content[c.pos]) {
@@ -343,6 +347,14 @@ func scanDefaultCred(path string, content []byte, lang lexctx.Lang, hasLang bool
 			}
 			if !isDefaultCredential(c, cands, i) {
 				continue
+			}
+			if lang == lexctx.LangGo && !c.compare && strings.EqualFold(c.val, "pass") {
+				if results == nil {
+					results = resultListLines(content)
+				}
+				if results[i+1] {
+					continue
+				}
 			}
 			out = append(out, findings.Finding{
 				RuleID: r.id, Severity: r.severity, Confidence: r.conf(),
