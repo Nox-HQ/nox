@@ -2,6 +2,7 @@ package authz
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -64,18 +65,26 @@ import (
 //   - Java/Kotlin: request.getHeader(..), request.getParameter(..), Spring
 //     @RequestHeader, @CookieValue, and @RequestParam on a @GetMapping.
 //
+// The request's cookies or headers may go by a local name (`const cookies =
+// request.cookies`, a cookie parser that verifies nothing, `await cookies()`,
+// `await headers()`). A header or cookie object handed in as a parameter is not
+// read: its name and type say nothing about whose it is. A path that looks like browser code is read only
+// when the file reads the incoming request.
+//
 // THE FLOW is the source expression itself in the condition, or a local
 // assigned from one in the same function (a destructuring, an `a or b`
 // fallback, a cast or a trim included), followed through ONE alias.
 //
 // THE DECISION is an equality or inequality with a string literal (`==`, `===`,
 // `!=`, `!==`, `.equals("x")`, `"x".equals(v)`, `v in ("a", "b")`, a literal
-// array's `.includes(v)`) in an `if`, an `elif` or a ternary.
+// array's `.includes(v)`) in an `if`, an `elif` or a ternary; for a header or a
+// cookie also kept in a variable or returned. In Java also a cookie found by
+// name and its value compared on the same line.
 //
 // THE VALUE IS ROLE-LIKE by name -- the variable, the header, the cookie or the
 // key holds one of the words role, scope, admin, badge, tier, level,
 // permission, privilege, group, clearance, staff, superuser, entitlement, plan,
-// lane, access, or account type -- or by the literal it is compared with
+// lane, access, or account type, or a header x-..internal.. -- or by the literal it is compared with
 // (admin, owner, manager, lead, superuser, staff, elevated, executive,
 // privileged, trusted_*, *_admin, enterprise*, internal ...).
 //
@@ -95,10 +104,10 @@ import (
 //     browser-side files.
 //
 // KNOWN FALSE NEGATIVES: a comparison hidden in a helper (`isAdmin(req)`), a
-// switch or `match` statement, a value compared on a later alias, Java
-// `getCookies()` loops, a path parameter, a comparison assigned to a boolean
-// rather than branched on, and a role-like value compared only with a
-// non-literal constant.
+// switch or `match` statement, a value compared on a later alias, a Java cookie
+// loop that compares name and value on separate lines, a path parameter, a
+// query value compared into a boolean, and a role-like value compared only with
+// a non-literal constant.
 //
 // WHERE IT IS REPORTED: at the `if` (or the ternary's line), once per line.
 // The finding carries the source kind (header, cookie, query) and the name of
@@ -359,7 +368,7 @@ func skipClientValuePath(path string, lang lexctx.Lang) bool {
 			return true
 		}
 	}
-	return nsource.IsTestPath(path) || upload.ClientSide(path, lang)
+	return nsource.IsTestPath(path)
 }
 
 func mayReadClientValue(raw []byte) bool {
@@ -584,6 +593,7 @@ func (s *cvScan) sources() []cvOperand {
 			out = append(out, cvOperand{start: m[0], end: m[1], kind: p.kind, key: key, names: []string{key}})
 		}
 	}
+	out = append(out, s.localSources()...)
 	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
 	return out
 }
@@ -922,6 +932,10 @@ func (h cvHit) roleLike() bool {
 	if nameRole {
 		return true
 	}
+	// x-internal-request and its like mark a caller as the system's own.
+	if key := strings.ToLower(h.op.key); h.op.kind == "header" && strings.HasPrefix(key, "x-") && slices.Contains(cvWords(key), "internal") {
+		return true
+	}
 	for _, l := range h.lits {
 		if cvLiteralRoleLike(l) {
 			return true
@@ -1017,6 +1031,12 @@ func scanClientValue(path string, lang lexctx.Lang, raw []byte) []findings.Findi
 	if !mayReadClientValue(raw) || skipClientValuePath(path, lang) {
 		return nil
 	}
+	// A path that looks like browser code is not read, unless the file reads
+	// the incoming request, and then only for what it reads from it.
+	browserPath := upload.ClientSide(path, lang)
+	if browserPath && (lang != lexctx.LangJavaScript || !cvServerReadRe.Match(lexctx.MaskNonCode(lang, raw))) {
+		return nil
+	}
 	s := &cvScan{lang: lang, raw: raw}
 	s.codeB = lexctx.MaskNonCode(lang, raw)
 	s.code = string(s.codeB)
@@ -1027,6 +1047,17 @@ func scanClientValue(path string, lang lexctx.Lang, raw []byte) []findings.Findi
 	srcs := s.sources()
 	s.collect()
 	var out []findings.Finding
+	report := func(at int, kind, name string) {
+		l := lexctx.LineForOffset(raw, at)
+		out = append(out, findings.Finding{
+			RuleID:     ClientValueRuleID,
+			Severity:   findings.SeverityHigh,
+			Confidence: findings.ConfidenceMedium,
+			Message:    "Access decision made on a client-controlled " + kind + " (" + name + "): any caller can set it, so the check grants whatever it guards",
+			Location:   findings.Location{FilePath: path, StartLine: l, EndLine: l},
+			Metadata:   map[string]string{"cwe": "CWE-807", "source": kind, "name": name, "language": lang.String()},
+		})
+	}
 	for ls := 0; ls < len(s.view); {
 		lineEnd := len(s.view)
 		if nl := strings.IndexByte(s.view[ls:], '\n'); nl >= 0 {
@@ -1037,7 +1068,12 @@ func scanClientValue(path string, lang lexctx.Lang, raw []byte) []findings.Findi
 		start := ls
 		ls = next
 		isIf, isSwitch := cvIfRe.MatchString(codeLine), cvSwitchRe.MatchString(codeLine)
-		if !isIf && !isSwitch && !strings.Contains(codeLine, "?") {
+		if name, ok := s.cookieLoop(start, lineEnd); ok && isIf {
+			report(start, "cookie", name)
+			continue
+		}
+		isBool := cvBoolRe.MatchString(codeLine)
+		if !isIf && !isSwitch && !isBool && !strings.Contains(codeLine, "?") {
 			continue
 		}
 		condEnd := s.conditionEnd(start, lineEnd)
@@ -1045,7 +1081,18 @@ func scanClientValue(path string, lang lexctx.Lang, raw []byte) []findings.Findi
 		if !ok {
 			continue
 		}
-		if !hit.sw && !isIf && !cvTernaryRe.MatchString(s.view[hit.endCmp:condEnd]) {
+		// A comparison kept or returned is a decision for a header or a cookie;
+		// a query value kept that way is mostly a choice of what to show.
+		kept := isBool && hit.op.kind != "query"
+		if !hit.sw && !isIf && !kept && !cvTernaryRe.MatchString(s.view[hit.endCmp:condEnd]) {
+			continue
+		}
+		// A kept comparison belongs to the line only if the line runs on into
+		// it: `return rows.map(x => {` does not.
+		if kept && !isIf && hit.op.start > lineEnd && !cvRunsOnRe.MatchString(codeLine) {
+			continue
+		}
+		if browserPath && hit.op.kind == "query" {
 			continue
 		}
 		if isIf && !hit.sw {
@@ -1054,19 +1101,11 @@ func scanClientValue(path string, lang lexctx.Lang, raw []byte) []findings.Findi
 				continue
 			}
 		}
-		l := lexctx.LineForOffset(raw, start)
 		name := hit.op.key
 		if name == "" {
 			name = hit.op.names[0]
 		}
-		out = append(out, findings.Finding{
-			RuleID:     ClientValueRuleID,
-			Severity:   findings.SeverityHigh,
-			Confidence: findings.ConfidenceMedium,
-			Message:    "Access decision made on a client-controlled " + hit.op.kind + " (" + name + "): any caller can set it, so the check grants whatever it guards",
-			Location:   findings.Location{FilePath: path, StartLine: l, EndLine: l},
-			Metadata:   map[string]string{"cwe": "CWE-807", "source": hit.op.kind, "name": name, "language": lang.String()},
-		})
+		report(start, hit.op.kind, name)
 	}
 	return out
 }
