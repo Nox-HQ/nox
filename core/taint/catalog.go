@@ -68,6 +68,9 @@ const (
 	// VulnNoSQLInjection is a client-built object reaching a document
 	// database's query filter, where its keys are read as query operators.
 	VulnNoSQLInjection VulnClass = "nosql_injection" // CWE-943
+	// VulnCallerFilter is an object the client sends used as a database
+	// filter, so the client chooses which records it selects.
+	VulnCallerFilter VulnClass = "caller_filter" // CWE-639
 )
 
 // vulnClasses is every class above, in a fixed order. It is the one list: a
@@ -81,7 +84,7 @@ var vulnClasses = []VulnClass{
 	VulnPromptInjection, VulnOpenRedirect, VulnXPathInjection, VulnLDAPInjection,
 	VulnXXE,
 	VulnTrustBoundary, VulnArgumentInjection, VulnLogInjection, VulnMassAssignment,
-	VulnNoSQLInjection,
+	VulnNoSQLInjection, VulnCallerFilter,
 }
 
 // AllVulnClasses returns every vulnerability class, in a fixed order.
