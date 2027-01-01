@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **TAINT-002 no longer reports a list of arguments that no shell reads** ([#1653](https://github.com/Nox-HQ/nox/issues/1653)): `spawnSync(bin, process.argv.slice(2))` and its relatives in JavaScript, and a Python list built up in place before `subprocess.run`. The code has to name the program, ask for no shell and set no option nox can't read. A program that runs what its arguments say (a shell, `node`, `python`, `ssh`, `find`, `git`, `npm` and more) stays reported. `helm`, `terraform`, `aws`, `heroku`, `rails` and the like stay reported too. `gh` and `glab` are silent only behind a subcommand such as `pr`, `issue` or `api` that the code writes out, and a call with an environment of its own stays reported.
+- **IAC-351 rates a plain word given to a token variable `low`, not `critical`** ([#1654](https://github.com/Nox-HQ/nox/issues/1654)), as in `PACKAGES_TOKEN: snapshot`. It is still reported. Only a `TOKEN` name with a short value of lowercase letters is lowered, and not a common password; `PASSWORD` and `SECRET_KEY` are unchanged.
+
 ## [1.77.0] - 2026-12-31
 
 **In short**
