@@ -369,3 +369,24 @@ func TestOpenUploadFolderStartsAndSignIns(t *testing.T) {
 		}
 	}
 }
+
+// A router-wide sign-in speaks only for the routes after it, and mounting a
+// router is none.
+func TestOpenUploadFolderRouterWideSignIn(t *testing.T) {
+	public := "router.get('/d', (req, res) => {\n  res.download(path.resolve('uploads', req.params.name));\n});\n"
+	for name, c := range map[string]struct {
+		src  string
+		want int
+	}{
+		"before the route":        {"router.use(authenticate);\n" + public, 1},
+		"called":                  {"router.use(requireAuth());\n" + public, 1},
+		"after the route":         {public + "router.use(authenticate);\n", 0},
+		"it only mounts routes":   {"router.use(authRoutes);\n" + public, 0},
+		"it only mounts a router": {"router.use(authRouter);\n" + public, 0},
+		"a sign-in after a mount": {"router.use(authRouter);\nrouter.use(authenticate);\n" + public, 1},
+	} {
+		if got := openUploadFindings(t, map[string]string{"server.js": upExpress, "docs.js": c.src}); len(got) != c.want {
+			t.Errorf("%s: %d findings, want %d", name, len(got), c.want)
+		}
+	}
+}

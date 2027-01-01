@@ -54,7 +54,7 @@ var (
 		`(?:public\s+|private\s+)?async\s+\w+\s*\()`)
 	upHandlerPy = regexp.MustCompile(`^\s*(?:async\s+)?def\s`)
 	upGuard     = regexp.MustCompile(`\b40[13]\b|Forbidden|PermissionDenied|Unauthorized|Http404|HTTP_40[13]|@login_required|@permission_required|LoginRequiredMixin|Depends\(\s*(?:get_current|require)|\b(?:authenticate|requireAuth|requireRole|verifyToken|isAuthenticated)\b|preHandler|request\.user`)
-	upRouterUse = regexp.MustCompile(`(?i)router\.use\(\s*\w*auth`)
+	upRouterUse = regexp.MustCompile(`(?i)router\.use\(\s*\w*auth\w*\s*[,)(]?`)
 
 	upDefine  = regexp.MustCompile(`(?m)^\s*(?:export\s+)?(?:const\s+|let\s+)?([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*([^=\n][^\n]*)`)
 	upToken   = regexp.MustCompile(`['"]([\w./-]*)['"]|[A-Za-z_]\w*`)
@@ -119,6 +119,17 @@ const upSegments, upParts = 16, 256
 // upFileParts bounds what all expressions of one file follow together.
 const upFileParts = 1 << 18
 
+// firstSignIn is the first match that signs in: one that only mounts routes
+// asks nothing of the caller.
+func firstSignIn(use *regexp.Regexp, src string) []int {
+	for _, m := range use.FindAllStringIndex(src, -1) {
+		if !upRoutes.MatchString(src[m[0]:m[1]]) {
+			return m
+		}
+	}
+	return nil
+}
+
 // read takes one JavaScript or Python file.
 func (u *openUploads) read(file string, py bool, raw []byte) {
 	lang, mounts, reads := lexctx.LangJavaScript, []*regexp.Regexp{upStaticJS, upPlugin}, upReadJS
@@ -153,14 +164,8 @@ func (u *openUploads) read(file string, py bool, raw []byte) {
 		}
 		return lineAt(starts, at)
 	}
-	var earlier []int // the first sign-in in front
-	for _, m := range upEarlier.FindAllStringIndex(src, -1) {
-		if !upRoutes.MatchString(src[m[0]:m[1]]) {
-			earlier = m
-			break
-		}
-	}
-	var guarded map[string]int // URL to where something is first put in front of it
+	earlier := firstSignIn(upEarlier, src) // the first sign-in in front
+	var guarded map[string]int             // URL to where something is first put in front of it
 	behind := func(at int) bool {
 		if guarded == nil {
 			guarded = map[string]int{}
@@ -224,7 +229,7 @@ func (u *openUploads) read(file string, py bool, raw []byte) {
 	if py {
 		head = upHandlerPy
 	}
-	routed := upRouterUse.MatchString(src)
+	routed := firstSignIn(upRouterUse, src) // speaks for the routes after it
 	local := map[string]*upDefinition{}
 	start, decorators, guard, at := 0, -1, -1, 0
 	workcount.Add(workcount.Rescan, len(src))
@@ -252,7 +257,7 @@ func (u *openUploads) read(file string, py bool, raw []byte) {
 			}
 		}
 		for ; at < len(found) && line(found[at][0])-1 == n; at++ {
-			if !routed && (guard < start || n-guard > upWindow) {
+			if (len(routed) == 0 || routed[1] > found[at][0]) && (guard < start || n-guard > upWindow) {
 				continue
 			}
 			from := found[at][1]
