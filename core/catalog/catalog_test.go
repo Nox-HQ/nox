@@ -9,7 +9,7 @@ import (
 func TestCatalogContainsAllRules(t *testing.T) {
 	cat := Catalog()
 
-	// We expect 1563 built-in rules across all analyzers (SEC + DATA + AI
+	// We expect 1564 built-in rules across all analyzers (SEC + DATA + AI
 	// + IAC + VULN + SLOP-001/002 slopsquatting + VARIANT-001..006 CVE variants
 	// + PROV-001/002 provenance). AI includes AI-PI-* (LLM01),
 	// AI-EMBED-* (LLM08), MCP-* families: MCP-001..008 (server
@@ -224,8 +224,10 @@ func TestCatalogContainsAllRules(t *testing.T) {
 	// 1563 -> 1562 retires IAC-308 into IAC-155 (#1528).
 	// 1562 -> 1563 adds TAINT-016 (an object the client sends used as a
 	// database filter, CWE-639; #1464).
-	if got := len(cat); got != 1563 {
-		t.Errorf("Catalog() returned %d rules, want 1563", got)
+	// 1563 -> 1564 adds AUTHZ-004 (an upload folder served beside a guarded
+	// download, CWE-862; #1464).
+	if got := len(cat); got != 1564 {
+		t.Errorf("Catalog() returned %d rules, want 1564", got)
 	}
 }
 

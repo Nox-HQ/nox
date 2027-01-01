@@ -556,6 +556,20 @@ func (a *Analyzer) Rules() *rules.RuleSet {
 		Metadata: map[string]string{"cwe": "CWE-862"},
 	})
 	rs.Add(&rules.Rule{
+		ID:          OpenUploadRuleID,
+		Version:     "1.0",
+		Description: "Upload folder served beside a guarded download: a static mount serves a folder to anyone, while a download route of the same project checks access before it reads that folder. With Django's static() this holds while DEBUG is on (CWE-862)",
+		Severity:    findings.SeverityMedium,
+		Confidence:  findings.ConfidenceMedium,
+		Tags:        []string{"authorization", "missing-authorization", "file-upload", "owasp-a01", "express", "fastify", "fastapi", "django"},
+		Remediation: "Remove the static mount for the folder and hand files out only through the route that checks access, or put the same check in front of the mount. Keep files meant to be public in a folder of their own. With Django, do not run with DEBUG on outside development, and serve private files through a view. To confirm before changing code: request an uploaded file by its static URL with no credentials; if it comes back, the finding holds.",
+		References: []string{
+			"https://cwe.mitre.org/data/definitions/862.html",
+			"https://owasp.org/Top10/A01_2021-Broken_Access_Control/",
+		},
+		Metadata: map[string]string{"cwe": "CWE-862"},
+	})
+	rs.Add(&rules.Rule{
 		ID:          CSRFRouteRuleID,
 		Version:     "1.0",
 		Description: "POST route reached with the session cookie in a Flask or Express application with no CSRF protection: no CSRF library or token check, and a session cookie not set SameSite (CWE-352)",
@@ -615,11 +629,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
 	var files srcfile.Reader
 	defer files.Close()
+	uploads := &openUploads{roots: map[string]bool{}}
 	for i := range ordered {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		art := ordered[i]
+		uploads.note(filepath.ToSlash(art.Path))
 		ext := strings.ToLower(filepath.Ext(art.Path))
 		if lang, ok := clientValueOnlyLang(ext); ok && art.Type == discovery.Source && !nsource.IsTestPath(art.Path) {
 			if raw, err := files.Next(art.AbsPath); err == nil && !nsource.IsGenerated(raw) {
@@ -675,6 +691,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 			csrf.read(false, withoutComments(lexctx.LangJavaScript, raw))
 		}
 		p := filepath.ToSlash(art.Path)
+		if ext == ".py" || jsExt[ext] {
+			uploads.read(p, ext == ".py", raw)
+		}
 		enumLang := lexctx.LangJavaScript
 		switch ext {
 		case ".py":
@@ -789,6 +808,9 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		sortRoutes(a.routeList)
 	}
 	exposed, hooks := exposures(views)
+	for _, f := range uploads.findings() {
+		fs.Add(f)
+	}
 	for _, h := range hooks {
 		fs.Add(buildWebhookFinding(h))
 	}

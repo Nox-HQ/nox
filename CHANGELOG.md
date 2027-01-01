@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **AUTHZ-004 reports an upload folder served beside a guarded download** ([#1464](https://github.com/Nox-HQ/nox/issues/1464), CWE-862, medium): `express.static`, a Fastify static plugin, FastAPI's `StaticFiles` or Django's `static()` hands out a folder to anyone, while a download in the same project checks access before it reads that folder. For Django only while `DEBUG` is on by default. Not reported: a mount behind sign-in, a folder no guarded download reads, and Django files kept in another storage.
 - **TAINT-016 reports an object the client sends that is used as a database filter** ([#1464](https://github.com/Nox-HQ/nox/issues/1464), CWE-639, medium), in JavaScript and TypeScript: `findMany({ where: req.body })`, a spread into `where` also after an owner condition it can override (`{ buyerId: req.user.id, ...req.body }`), and the same reached through a service function. The client then chooses which fields and values select records. Not reported: a filter built from listed keys, a server scope joined with `AND`, an owner condition or scope set after the caller's object, values under keys the code names, and what a call returns (other than the request's own readers such as `await request.json()`).
 
 ### Changed
