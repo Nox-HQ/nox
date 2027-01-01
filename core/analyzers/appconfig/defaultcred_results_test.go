@@ -3,6 +3,8 @@ package appconfig
 import (
 	"strings"
 	"testing"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // A const block in which every name is a result named by its value is a list
@@ -31,11 +33,25 @@ func TestAPassingResultIsNoPassword(t *testing.T) {
 		"not one block":           "const OutcomePass = \"pass\"\n\nconst OutcomeSkip = \"skip\"\n",
 		"a second block":          "const (\n\tOutcomeFail = \"fail\"\n\tOutcomeSkip = \"skip\"\n)\n\nconst (\n\tdbPass = \"pass\"\n)\n",
 		"a sibling is no literal": "const (\n\tOutcomePass = \"pass\"\n\tOutcomeSkip = \"skip\"\n\tOutcomeAll  = OutcomePass + OutcomeSkip\n)\n",
+		"a line directive":        "//line outcome.go:16\nconst (\n\tOutcomePass = \"pass\"\n\tOutcomeSkip = \"skip\"\n)\n\nfunc f() {\n" + strings.Repeat("\n", 7) + "\tdbPass := \"pass\"\n\t_ = dbPass\n}\n",
 		"in a function body too":  "const (\n\tOutcomePass = \"pass\"\n\tOutcomeSkip = \"skip\"\n)\n\nfunc f() { dbPass := \"pass\"; _ = dbPass }\n",
 	} {
 		got := scanDefaultCredFile("report/outcome.go", []byte("package report\n\n"+src))
-		if len(got) == 0 || strings.Contains(got[0].Message, "Outcome") && name == "in a function body too" {
+		if len(got) == 0 || strings.Contains(got[0].Message, "Outcome") && strings.Contains(src, "dbPass :=") {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// A file that does not parse is read once, however many lines ask about it.
+func TestABrokenFileIsReadOnceForResults(t *testing.T) {
+	src := []byte("package report\n\nfunc f() {\n" + strings.Repeat("\tdbPass = \"pass\"\n", 200) + "\n)\n")
+	stop := workcount.Start()
+	found := len(scanDefaultCredFile("report/outcome.go", src))
+	if work := stop()[workcount.Lex]; work > int64(10*len(src)) {
+		t.Errorf("lexed %d bytes of a file of %d", work, len(src))
+	}
+	if found != 200 {
+		t.Errorf("%d findings, want 200", found)
 	}
 }

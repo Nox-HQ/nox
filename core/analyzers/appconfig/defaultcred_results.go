@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
 // Names of results, as a list of them spells them. A value of "pass" is one of
@@ -19,12 +21,13 @@ var resultWords = []string{"pass", "passed", "fail", "failed", "skip", "skipped"
 // is a result, and one of them fails or skips. A single constant of any other
 // kind beside them, a user, a host, another password, and it is no such list.
 func resultListLines(content []byte) map[int]bool {
+	workcount.Add(workcount.Lex, len(content))
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
+	lines := map[int]bool{} // never nil: the caller reads the file once
 	if err != nil {
-		return nil
+		return lines
 	}
-	lines := map[int]bool{}
 	for _, d := range file.Decls {
 		block, ok := d.(*ast.GenDecl)
 		if !ok || block.Tok != token.CONST || !block.Lparen.IsValid() {
@@ -66,7 +69,8 @@ func passLines(fset *token.FileSet, specs []ast.Spec) (at []int) {
 		}
 		fails = fails || strings.HasPrefix(word, "fail") || strings.HasPrefix(word, "skip")
 		if word == "pass" {
-			at = append(at, fset.Position(v.Pos()).Line)
+			// The line in the file, whatever a //line directive claims.
+			at = append(at, fset.PositionFor(v.Pos(), false).Line)
 		}
 	}
 	if !fails {
