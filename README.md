@@ -163,7 +163,7 @@ make build
 
 ## What Nox Detects
 
-Nox ships with **1564 built-in rules** across five analyzer suites:
+Nox ships with **1563 built-in rules** across five analyzer suites:
 
 ### Secrets (884 rules)
 
@@ -285,7 +285,6 @@ function are not reported — nox parses Go with `go/ast`, not `go/types`. See
 | AUTHN-003 | A registration, forgot-password or one-time-code issuing route with no throttle visible in the application (CWE-770) |
 | AUTHN-004 | A POST route authenticated by the session cookie in a Flask or Express application with no CSRF library, token check or SameSite session cookie (CWE-352) |
 | AUTHZ-003 | A missing authorization check (CWE-862). In Java and Kotlin: a Spring or JAX-RS handler that reads or changes data with no authorization annotation, in a controller where most handlers carry one (@PreAuthorize, @Secured, @RolesAllowed, @RequiresPermissions, @SaCheckPermission). In Express, Fastify, NestJS, Flask, FastAPI, Django, Laravel, Go, Rust (Actix) and ASP.NET: a route that changes data with no role or permission guard, in a file where most routes carry one |
-| AUTHZ-004 | An upload folder served to anyone beside a download that checks access before it reads the same folder (CWE-862): `express.static`, a Fastify static plugin, FastAPI's `StaticFiles`, Django's `static()` while `DEBUG` is on |
 | AUTHN-007 | A password hasher applied to a string literal -- bcrypt.hash("Password123!"), hashpw(b"admin"), make_password, set_password, a Spring PasswordEncoder, password_hash / Hash::make, BCrypt::Password.create, HashPassword, bcrypt.GenerateFromPassword -- so the account a seed, an import or a bootstrap sets has a password anyone who reads the source knows; timing decoys, tests, test helpers and factories are not reported (CWE-798) |
 | AUTHN-008 | A sign-in that writes the user, or Spring's security context, into the session the request arrived with and does not renew the session id -- servlet and Spring sessions, Express, Django, aiohttp, PHP, Laravel, ASP.NET, Go scs and Fiber -- so an id planted in the browser before login becomes the authenticated session; sessions kept whole in a signed cookie are not reported (CWE-384) |
 | CSVINJ-001 | A CSV export that writes stored text -- names, titles, notes, e-mail addresses -- without neutralising a leading `=`, `+`, `-` or `@`, so a spreadsheet runs it as a formula; Python, JavaScript/TypeScript, Java, Kotlin, Go, C#, PHP, Ruby and Rust. An export that calls a neutralising helper, also from another file, or sets the CSV library's own option, is not reported (CWE-1236) |
