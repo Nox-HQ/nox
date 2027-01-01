@@ -38,6 +38,8 @@ type unitDraft struct {
 	requestBound map[string]string
 	// formParams are the parameters declared as FormData: see serverActionParams.
 	formParams []string
+	// objectParams are the request-bound parameters declared as an object.
+	objectParams map[string]bool
 	// lines is the code of the body, for markTextless (Java, Kotlin, C#).
 	lines []string
 	// textless are the parameters declared with a type that holds no text.
@@ -93,6 +95,8 @@ type stmtDraft struct {
 	returns []string
 	// fieldBinding: see taint.Statement.FieldBinding.
 	fieldBinding bool
+	// opensObject: see taint.Statement.OpensObject.
+	opensObject bool
 	// adds: see taint.Statement.Adds.
 	adds bool
 	// isReturn marks a return statement; see taint.Statement.IsReturn.

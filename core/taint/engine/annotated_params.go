@@ -114,7 +114,7 @@ func seedRequestBoundParams(u *unitDraft) {
 	seeds := make([]stmtDraft, 0, len(names))
 	for _, n := range names {
 		sentinel := u.requestBound[n]
-		seeds = append(seeds, stmtDraft{line: u.headerLine, assigns: n, calls: []string{sentinel}, chains: []string{sentinel}})
+		seeds = append(seeds, stmtDraft{line: u.headerLine, assigns: n, calls: []string{sentinel}, chains: []string{sentinel}, opensObject: u.objectParams[n]})
 	}
 	u.stmts = append(seeds, u.stmts...)
 }

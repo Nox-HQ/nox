@@ -1315,6 +1315,13 @@
       ],
       "sinks": [
         {
+          "call": "record_filter.where",
+          "vuln_class": "caller_filter",
+          "cwe": "CWE-639",
+          "rule_id": "TAINT-016",
+          "note": "the filter of a database read or bulk write, where the client shapes it; recorded by caller_filter.go"
+        },
+        {
           "call": "xxe_noent_parser.parse",
           "vuln_class": "xxe",
           "cwe": "CWE-611",
