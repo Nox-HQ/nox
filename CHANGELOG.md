@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **SQLI-001 no longer reports a table name quoted by the driver's own function** ([#1561](https://github.com/Nox-HQ/nox/issues/1561)): quoted by `pq.QuoteIdentifier` or `pgx.Identifier{...}.Sanitize()`, inline or through a helper of the same file that returns only such names, directly after `FROM`, `JOIN`, `INTO`, `UPDATE` or `TABLE` in a plain statement. A quoted column, and a checked struct field, are still reported.
-- **SQLI-001 judges a value called `schema` like any other**; a member such as `schema.users`, which names one of its tables, stays quiet.
+- **SQLI-001 judges a value called `schema` like any other**, also as `self.schema` or `this.schema`; a member such as `schema.users`, which names one of its tables, stays quiet.
 - **SEC-161 and SEC-162 no longer report three made-up or published strings in tests** ([#1656](https://github.com/Nox-HQ/nox/issues/1656)): a counted identifier behind its own length (`key=19:pk-0123456789abcdef`), the name of a macOS temporary folder, and AWS's published example request.
 - **APPCFG-011 no longer reads a passing result as a password** ([#1665](https://github.com/Nox-HQ/nox/issues/1665)): `OutcomePass = "pass"` in a Go `const` block in which every constant is a result named by its value, with a `fail` or a `skip` among them. Any other constant in the block keeps the finding.
 - **SEC-855 reports a Groq key, not any long string beside `groq_key`** ([#1660](https://github.com/Nox-HQ/nox/issues/1660)): it now asks for the `gsk_` prefix, so a Stytch `public-token-live-…` value in a Groq file is no longer reported as a Groq key.

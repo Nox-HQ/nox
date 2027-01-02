@@ -510,11 +510,13 @@ func spliced(v string) bool {
 	if k := strings.IndexAny(v, ".["); k >= 0 {
 		root = v[:k]
 	}
+	own := v // without self or this
 	if (root == "self" || root == "this") && strings.Contains(v, ".") {
 		root = strings.SplitN(v, ".", 3)[1]
+		_, own, _ = strings.Cut(v, ".")
 	}
 	last := v[strings.LastIndexByte(v, '.')+1:]
-	member := root != v && root == "schema" // one of its tables, not a value
+	member := root != own && root == "schema" // one of its tables, not a value
 	return !safeName.MatchString(root) && !skipRoots[root] && !member && !fragment.MatchString(last) && !sizeOrName.MatchString(v)
 }
 

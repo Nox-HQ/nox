@@ -76,6 +76,8 @@ func TestWhatOnlyLooksQuotedStaysReported(t *testing.T) {
 		{"kept and added to", drivers, "", "\tq := fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name))\n\tq += \" WHERE b = \" + id\n\tdb.Exec(q)\n"},
 		{"beside a plain value", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM %s WHERE b = '%s'`, pq.QuoteIdentifier(name), id))\n"},
 		{"another query on the line", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name))); db.Exec(`DELETE FROM t WHERE a = ` + id)\n"},
+		{"another text on the line", drivers, "", "\tq := `DELETE FROM t WHERE a = ` + id; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"},
+		{"another text on a line that is given a number", drivers, "", "//line page.go:900\n\tq := `DELETE FROM t WHERE a = ` + id; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"},
 		{"quoted by hand", drivers, "", exec("\"\\\"\" + name + \"\\\"\"")},
 		{"another package of that name", "\t\"example.com/lib/pq\"\n", "", exec("pq.QuoteIdentifier(name)")},
 		{"another pgx", "\t\"example.com/jackc/pgx/v5\"\n", "", exec("pgx.Identifier{name}.Sanitize()")},

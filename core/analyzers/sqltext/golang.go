@@ -120,14 +120,13 @@ func newGoConstants(content []byte, others func(pkg string) goNames) *goConstant
 	for name, constant := range others(f.Name.Name) {
 		c.pkg.add(name, constant)
 	}
-	ast.Walk(goTexts{c: c, fset: fset}, f)
+	ast.Walk(goTexts{c: c}, f)
 	return c
 }
 
 // goTexts collects the joined names of a file.
 type goTexts struct {
 	c     *goConstants
-	fset  *token.FileSet
 	whole ast.Expr
 	fn    ast.Node
 }
@@ -152,7 +151,7 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 		}
 	case *ast.Ident:
 		if t.whole != nil {
-			t.c.texts[n.Name] = append(t.c.texts[n.Name], goText{t.fset.Position(n.Pos()).Line, t.whole, t.fn})
+			t.c.texts[n.Name] = append(t.c.texts[n.Name], goText{t.c.lineOf(n.Pos()), t.whole, t.fn})
 		}
 		return nil
 	}
