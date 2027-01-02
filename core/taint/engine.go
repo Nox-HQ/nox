@@ -2,6 +2,12 @@ package taint
 
 import "sort"
 
+// NameAt is a name on a line.
+type NameAt struct {
+	Name string
+	Line int
+}
+
 // Statement is the minimal, substrate-agnostic view of a single analyzable unit
 // of code the engine reasons over. The AST/structural substrate (built
 // separately) will produce a richer form; this shape is the contract the
@@ -263,6 +269,14 @@ type Unit struct {
 	// OwnNumbers says that the file gives a function that makes a number, such as int,
 	// another meaning, or makes characters of numbers. No number counts as one there.
 	OwnNumbers bool
+	// RubyNumbers says that the methods which make numbers are Ruby's own in the file, and
+	// NumberSet where a local is set that only ever is a number, a list of numbers or its
+	// text (see engine/ruby_numbers.go). All functions of a file share it.
+	RubyNumbers bool
+	NumberSet   map[NameAt]bool
+	// RailsRequire says that params only ever is the request of Rails in the file, whose
+	// require takes a part of it and loads nothing (see engine/rails_require.go).
+	RailsRequire bool
 	// QuoteImports are the imports proven to bind a shell quoting function or its module.
 	// An empty value marks a possible shadow of a known name.
 	QuoteImports map[string]string

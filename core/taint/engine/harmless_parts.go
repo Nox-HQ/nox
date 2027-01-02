@@ -103,37 +103,55 @@ func (e *StructuralEngine) withoutHarmless(lang, code string, class taint.VulnCl
 	case taint.VulnCommandInjection:
 		return e.withoutQuotedLists(lang, code)
 	case taint.VulnSQLInjection:
-		if lang == "ruby" && !e.ownNumbers {
-			return withoutFloats(code)
+		if lang == "ruby" {
+			return e.withoutRubyNumbers(code)
 		}
 	}
 	return code, false
 }
 
-var rubyFloat = regexp.MustCompile(`#\{\s*Float\(`)
+var rubyFloat = regexp.MustCompile(`^\s*Float\(`)
 
-// withoutFloats is Ruby code with each #{Float(v)} blanked: what stands there is a number, or
-// the program stops. Nothing else may stand in the braces: Float(v) rescue v is still the text.
-func withoutFloats(code string) (string, bool) {
-	if len(code) > besideLimit {
+// withoutRubyNumbers is Ruby code with each #{Float(v)} and each #{v.map(&:to_i).join(", ")}
+// blanked: what stands there is a number, or numbers with a fixed text between them, or the
+// program stops. Nothing else may stand in the braces: Float(v) rescue v is still the text.
+func (e *StructuralEngine) withoutRubyNumbers(code string) (string, bool) {
+	if len(code) > besideLimit || !strings.Contains(code, "#{") {
 		return code, false
 	}
-	var ends map[int]int
+	ends := bracketEnds(code)
 	out, found := []byte(code), false
-	for _, m := range rubyFloat.FindAllStringIndex(code, -1) {
-		if ends == nil {
-			ends = bracketEnds(code)
+	for from := 0; ; {
+		next := strings.Index(code[from:], "#{")
+		if next < 0 {
+			return string(out), found
 		}
-		end := ends[m[1]-1]
-		if end == 0 || !strings.HasPrefix(strings.TrimLeft(code[end:], anyBlank), "}") {
+		start := from + next + len("#{")
+		from = start
+		end := ends[start-1]
+		if end == 0 {
+			continue
+		}
+		number := !e.ownNumbers && onlyFloat(code, start, end-1, ends)
+		if !number && (!e.rubyNumbers || !joinsNumbers(code[start:end-1])) {
 			continue
 		}
 		found = true
-		for i := m[0] + len("#{"); i < end; i++ {
+		for i := start; i < end-1; i++ {
 			out[i] = ' '
 		}
+		from = end
 	}
-	return string(out), found
+}
+
+// onlyFloat reports a call of Float that is all of code from start to end.
+func onlyFloat(code string, start, end int, ends map[int]int) bool {
+	m := rubyFloat.FindStringIndex(code[start:end])
+	if m == nil {
+		return false
+	}
+	behind := ends[start+m[1]-1]
+	return behind > 0 && behind <= end && strings.Trim(code[behind:end], anyBlank) == ""
 }
 
 // harmlessInCall reports whether v goes into the arguments of a call only in such a part.

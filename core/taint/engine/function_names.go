@@ -23,12 +23,12 @@ func (e *StructuralEngine) within(lang string, u *taint.Unit) *StructuralEngine 
 			bound[name] = true
 		}
 	}
-	if len(bound) == 0 && len(u.Imported) == 0 && len(u.QuoteImports) == 0 && !u.OwnNumbers {
+	if len(bound) == 0 && len(u.Imported) == 0 && len(u.QuoteImports) == 0 && !u.OwnNumbers && !u.RailsRequire && !u.RubyNumbers {
 		return e
 	}
 	scoped := *e
 	scoped.bound, scoped.imported, scoped.rebound, scoped.quoteImports = bound, u.Imported, u.Rebound, u.QuoteImports
-	scoped.ownNumbers = u.OwnNumbers
+	scoped.ownNumbers, scoped.railsRequire, scoped.rubyNumbers = u.OwnNumbers, u.RailsRequire, u.RubyNumbers
 	return &scoped
 }
 

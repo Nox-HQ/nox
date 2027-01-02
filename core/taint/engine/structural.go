@@ -303,6 +303,10 @@ type StructuralEngine struct {
 	quoteImports map[string]string
 	// ownNumbers: see taint.Unit.OwnNumbers.
 	ownNumbers bool
+	// railsRequire: see taint.Unit.RailsRequire.
+	railsRequire bool
+	// rubyNumbers: see taint.Unit.RubyNumbers.
+	rubyNumbers bool
 
 	// Skip names the sinks that are not asked about. One that was only left out of the
 	// result could have stood for another on its line.
@@ -551,7 +555,7 @@ func (e *StructuralEngine) forwardPass(
 		for _, call := range callsOf(st, st.Calls) {
 			rawCall, info, hasInfo := call.name, call.args, call.known
 			sink, ok := e.resolveSink(lang, rawCall)
-			if !ok || e.Skip != nil && e.Skip(&sink) {
+			if !ok || takesPart(lang, rawCall, &sink, e.railsRequire) || e.Skip != nil && e.Skip(&sink) {
 				continue
 			}
 
@@ -864,6 +868,10 @@ func (e *StructuralEngine) forwardPass(
 		prev, hadPrev := tainted[st.Assigns]
 		weak := st.Conditional && hadPrev
 		setTaint := func(ti taintInfo) {
+			if unit.NumberSet[taint.NameAt{Name: st.Assigns, Line: st.Line}] {
+				ti.cleared[taint.VulnSQLInjection] = true
+				delete(ti.checkedAt, taint.VulnSQLInjection)
+			}
 			if weak {
 				added := ti.whole
 				ti = e.weakMerge(prev, ti)
