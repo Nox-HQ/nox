@@ -33,10 +33,18 @@ var ownNumber = map[lexctx.Lang]*regexp.Regexp{
 		`^\s*(int|float)\s*,?\s*$|\bdef\s+\w+\((?:[^)]*,)?\s*(int|float)\s*[,=)]`),
 	lexctx.LangJavaScript: regexp.MustCompile(`\b(?:function\s*\*?|class|const|let|var|as|import)\s*(Number|parseInt|parseFloat)\b|` +
 		`[{,]\s*(Number|parseInt|parseFloat)\s*[,}]|:\s*(Number|parseInt|parseFloat)\s*[,}]?[^{}()]*\}\s*=|\b(Number|parseInt|parseFloat)\s*=[^=]`),
+	// Any place but a call: def Float(v), define_method(:Float), alias Float raw.
+	lexctx.LangRuby: regexp.MustCompile(`\bdef\s+(?:\w+\s*\.\s*)?Float\b|:["']?Float\b|\balias\s+Float\b|["']Float["']`),
 }
 
 func attachOwnNumbers(units []taint.Unit, lang lexctx.Lang, content []byte) {
 	names := ownNumber[lang]
+	if lang == lexctx.LangRuby {
+		for i := range units {
+			units[i].OwnNumbers = names.Match(content)
+		}
+		return
+	}
 	if names == nil || !names.Match(content) && !toCharacter[lang].Match(content) ||
 		!toCharacter[lang].Match(content) && !names.MatchString(blanked(content, lexctx.Classify(lang, content), true)) {
 		return
@@ -91,8 +99,38 @@ func (e *StructuralEngine) withoutHarmless(lang, code string, class taint.VulnCl
 		return e.withoutNumbers(lang, code, summaries)
 	case taint.VulnCommandInjection:
 		return e.withoutQuotedLists(lang, code)
+	case taint.VulnSQLInjection:
+		if lang == "ruby" && !e.ownNumbers {
+			return withoutFloats(code)
+		}
 	}
 	return code, false
+}
+
+var rubyFloat = regexp.MustCompile(`#\{\s*Float\(`)
+
+// withoutFloats is Ruby code with each #{Float(v)} blanked: what stands there is a number, or
+// the program stops. Nothing else may stand in the braces: Float(v) rescue v is still the text.
+func withoutFloats(code string) (string, bool) {
+	if len(code) > besideLimit {
+		return code, false
+	}
+	var ends map[int]int
+	out, found := []byte(code), false
+	for _, m := range rubyFloat.FindAllStringIndex(code, -1) {
+		if ends == nil {
+			ends = bracketEnds(code)
+		}
+		end := ends[m[1]-1]
+		if end == 0 || !strings.HasPrefix(strings.TrimLeft(code[end:], anyBlank), "}") {
+			continue
+		}
+		found = true
+		for i := m[0] + len("#{"); i < end; i++ {
+			out[i] = ' '
+		}
+	}
+	return string(out), found
 }
 
 // harmlessInCall reports whether v goes into the arguments of a call only in such a part.
