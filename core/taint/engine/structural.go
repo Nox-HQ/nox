@@ -126,6 +126,9 @@ func ExtractUnits(filePath string, lang lexctx.Lang, content []byte) (units []ta
 	attachFixedLists(units[:baseUnits], fixed)
 	attachJSIterationChecks(units[baseUnits:], hosts, fixed)
 	attachCheckScopes(units, checkScopesFor(lang, content))
+	if lang == lexctx.LangPython {
+		attachPathChecks(units, pyPathChecks(content))
+	}
 	if lang == lexctx.LangJavaScript {
 		elsewhere := readsElsewhere(lang, content)
 		for i := range units {
@@ -523,7 +526,7 @@ func (e *StructuralEngine) forwardPass(
 	var returned []string
 	var returnedAs []taintInfo
 	var returnedParsed map[string]bool
-	checked := e.checkedValues(lang, unit)
+	checked, paths := e.checkedValues(lang, unit), pathChecksOf(unit)
 	hosts := make([]hostNow, len(unit.HostAllowlists))
 	fixed := make([]fixedNow, len(unit.FixedValues))
 	scope := e.scopeOf(unit)
@@ -930,6 +933,7 @@ func (e *StructuralEngine) forwardPass(
 			}
 			checkedAt := map[taint.VulnClass][]lineSpan{}
 			checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, e.partialClasses(lang, st.Calls))
+			paths.admit(cleared, checkedAt, st, tainted)
 			ti := taintInfo{src: src, srcLine: st.Line, cleared: cleared, checkedAt: checkedAt, whole: wholeBinding(lang, st, src, tainted)}
 			if st.FieldBinding {
 				ti.open = ti.whole || st.OpensObject
@@ -970,7 +974,7 @@ func (e *StructuralEngine) forwardPass(
 		var carried *taintInfo
 		// A canonicalizer hands the path on: realpath(p) is still p.
 		canonical := e.partialClasses(lang, st.Calls)
-		first, handed, beside := "", handsOn(st.Calls) || len(canonical) > 0, newBesideView(lang, st)
+		first, handed, beside := "", handsOn(st.Calls) || len(canonical) > 0 || lang == "python" && keepsPath(st), newBesideView(lang, st)
 		for _, v := range sortedReads(st.Reads) {
 			ti, ok := tainted[v]
 			if !ok {
@@ -1054,6 +1058,7 @@ func (e *StructuralEngine) forwardPass(
 			carried.logText = nil
 		}
 		checked.admit(cleared, checkedAt, st.Assigns, st.Line, st.Reads, canonical)
+		paths.admit(cleared, checkedAt, st, tainted)
 		carried.cleared, carried.checkedAt = cleared, checkedAt
 		e.noteOthers(lang, st, tainted, summaries, carried)
 		setTaint(*carried)
