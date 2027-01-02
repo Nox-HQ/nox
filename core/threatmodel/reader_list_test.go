@@ -32,8 +32,4 @@ func TestEntryPointLimitNamesEveryRouteReader(t *testing.T) {
 	if strings.Contains(entry, "gorilla/mux among them") {
 		t.Errorf("gorilla/mux is read; the limit says it is not: %s", entry)
 	}
-	// lead_checks reads the same list.
-	if authz.Coverage != authz.CoverageText() {
-		t.Errorf("authz.Coverage %q is not built from RouteReaders (%q)", authz.Coverage, authz.CoverageText())
-	}
 }

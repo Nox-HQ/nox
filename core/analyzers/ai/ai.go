@@ -173,6 +173,8 @@ type Analyzer struct {
 	// is nil-safe, so the call sites are unconditional and there is no second
 	// code path to drift from the first.
 	reasoning *reasoning.Store
+	// folders are the Go files of one ScanArtifacts; see log_go.go. Nil for a single file.
+	folders *goFolders
 }
 
 // RecordReasoningTo directs this analyzer's refutations at store.
@@ -292,8 +294,13 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 	// cancellation between artifacts). Each file's findings and inventory
 	// contributions are then merged in artifact order, exactly as the
 	// sequential loop merged them: the inventory's model merge depends on it.
+	scan := *a
+	scan.folders = newGoFolders()
+	for i := range artifacts {
+		scan.folders.add(artifacts[i].Path, artifacts[i].AbsPath)
+	}
 	perFile, err := parallel.Map(ctx, len(artifacts), func(i int) (*fileScan, error) {
-		return a.scanArtifact(artifacts[i])
+		return scan.scanArtifact(artifacts[i])
 	})
 	if err != nil {
 		return nil, nil, err
@@ -391,6 +398,7 @@ func (a *Analyzer) scanArtifactWithKeyMentionCheck(artifact discovery.Artifact, 
 	results = append(results, overLines...)
 	// Read once for a file, and only when a finding asks.
 	regions := sync.OnceValue(func() []lexctx.Region { return lexctx.Classify(lang, content) })
+	goCalls := sync.OnceValue(func() *goLines { return readGoLines(content) })
 	modelless := sync.OnceValue(func() noModel { return readNoModel(artifact.Path, content) })
 	namesAgent := sync.OnceValue(func() bool { return fileNamesAgent(artifact.Path, content) })
 	for i := range results {
@@ -531,6 +539,13 @@ func (a *Analyzer) scanArtifactWithKeyMentionCheck(artifact discovery.Artifact, 
 				a.refute(candidate, kind, why)
 				continue
 			}
+		}
+		// A count, or a question the program itself puts, is no prompt; see log_go.go.
+		if results[i].RuleID == "AI-006" && a.folders != nil && lang == lexctx.LangGo &&
+			goCalls().logsNoPrompt(func() *goFolder { return a.folders.of(artifact.Path) }, results[i].Location.StartLine, results[i].Location.EndLine) {
+			a.refute(candidate, evidence.KindStatic,
+				"the one call on the line prints a question that every caller writes out, or a count under a number verb")
+			continue
 		}
 		// AI-049 asserts an eval/code-execution sink (CWE-95). A call
 		// executing a SQL statement is a database sink, and the AI token

@@ -2,11 +2,17 @@ package sqltext
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nox-hq/nox/core/internal/gofile"
+	"github.com/nox-hq/nox/core/internal/workcount"
+	"github.com/nox-hq/nox/core/srcfile"
 )
 
 // A name cannot be bound as a parameter, so a driver quotes it (#1561). A statement is no finding
@@ -29,7 +35,7 @@ func (c *goConstants) quotedIn() *goQuoted {
 	q := &goQuoted{whole: map[ast.Expr]bool{}, upTo: map[int]int{}, other: map[int]bool{}}
 	c.quoted = q
 	pq, pgx := c.quoters()
-	if pq == "" && pgx == "" {
+	if pq == "" && pgx == "" && (c.beside == nil || len(c.beside()) == 0) {
 		return q
 	}
 	safe := map[ast.Node]bool{} // the queries of calls
@@ -210,23 +216,125 @@ func (c *goConstants) isQuoter(e ast.Expr, pq, pgx string) bool {
 	return false
 }
 
-// isQuotingHelper reports a call of a function of this file that does nothing but return a quoted
-// name, or two with a dot between.
+// isQuotingHelper reports a call of a function of this package that does nothing but return a
+// quoted name, or two with a dot between.
 func (c *goConstants) isQuotingHelper(e ast.Expr, pq, pgx string) bool {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 	id, ok := call.Fun.(*ast.Ident)
-	if !ok || id.Obj == nil || !c.resolved {
+	if !ok || !c.resolved {
 		return false
 	}
+	if id.Obj == nil { // declared in another file
+		return c.beside != nil && c.beside()[id.Name]
+	}
 	fn, ok := id.Obj.Decl.(*ast.FuncDecl)
-	if !ok || fn.Recv != nil || fn.Body == nil || len(fn.Body.List) != 1 {
+	return ok && c.onlyQuotes(fn, pq, pgx)
+}
+
+// onlyQuotes reports a function whose whole body returns what quoters give.
+func (c *goConstants) onlyQuotes(fn *ast.FuncDecl, pq, pgx string) bool {
+	if fn.Recv != nil || fn.Body == nil || len(fn.Body.List) != 1 {
 		return false
 	}
 	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
 	return ok && len(ret.Results) == 1 && wholeName.MatchString(c.quotedText(ast.Unparen(ret.Results[0]), pq, pgx, false))
+}
+
+// quotersOf returns the functions of a package that only quote a name. Such a function counts if its
+// file is built on every system: a second one of its name would not compile then. One that is
+// declared twice all the same is left out, and so is one that a comment ties to other code.
+func (p *goPackages) quotersOf(file, pkg string) map[string]bool {
+	dir := goDir(file)
+	if p.quoters[dir] == nil {
+		if p.quoters == nil {
+			p.quoters = map[string]map[string]map[string]bool{}
+		}
+		p.quoters[dir] = readQuoters(p.files[dir])
+	}
+	return p.quoters[dir][pkg]
+}
+
+// readQuoters reads the files of a folder once, by package and name.
+func readQuoters(files []string) map[string]map[string]bool {
+	type declared struct{ pkg, name string }
+	count, quotes, special := map[declared]int{}, map[declared]bool{}, map[string]bool{}
+	for _, abs := range files {
+		f, size := parseWhole(abs)
+		workcount.Add(workcount.UseScan, size)
+		if f == nil {
+			continue
+		}
+		for _, group := range f.Comments {
+			for _, comment := range group.List {
+				if gofile.Special(comment.Text) {
+					for _, word := range strings.Fields(comment.Text) {
+						special[word] = true
+					}
+				}
+			}
+		}
+		c := &goConstants{file: f, resolved: true}
+		pq, pgx := c.quoters()
+		always := !gofile.Tagged(filepath.Base(abs), f)
+		for _, decl := range f.Decls {
+			for _, name := range declares(decl) {
+				at := declared{f.Name.Name, name}
+				count[at]++
+				fn, ok := decl.(*ast.FuncDecl)
+				quotes[at] = ok && always && c.onlyQuotes(fn, pq, pgx)
+			}
+		}
+	}
+	out := map[string]map[string]bool{}
+	for at, only := range quotes {
+		if only && count[at] == 1 && !special[at.name] {
+			if out[at.pkg] == nil {
+				out[at.pkg] = map[string]bool{}
+			}
+			out[at.pkg][at.name] = true
+		}
+	}
+	return out
+}
+
+// declares returns the names a declaration gives the package.
+func declares(decl ast.Decl) (names []string) {
+	switch decl := decl.(type) {
+	case *ast.FuncDecl:
+		if decl.Recv == nil {
+			names = append(names, decl.Name.Name)
+		}
+	case *ast.GenDecl:
+		for _, spec := range decl.Specs {
+			switch spec := spec.(type) {
+			case *ast.ValueSpec:
+				for _, id := range spec.Names {
+					names = append(names, id.Name)
+				}
+			case *ast.TypeSpec:
+				names = append(names, spec.Name.Name)
+			}
+		}
+	}
+	return names
+}
+
+// parseWhole parses a file with its comments and tells its names apart; nil if it does not parse.
+func parseWhole(abs string) (f *ast.File, size int) {
+	var r srcfile.Reader
+	defer r.Close()
+	content, err := r.Next(abs)
+	if err != nil {
+		return nil, 0
+	}
+	f, err = parser.ParseFile(token.NewFileSet(), "", content, parser.ParseComments)
+	if err != nil {
+		return nil, len(content)
+	}
+	return f, len(content)
 }
 
 // namePart stands in a statement's text for what a quoter or a quoting helper gives.

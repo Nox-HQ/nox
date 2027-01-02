@@ -20,6 +20,7 @@ import (
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/report"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 const (
@@ -701,6 +702,16 @@ func ruleDescriptor(rule *rules.Rule) ReportingDescriptor {
 	if rule.Remediation != "" {
 		helpText := "**Remediation:** " + rule.Remediation
 		helpMarkdown := "**Remediation:** " + rule.Remediation
+		if forms := settle.Forms(rule.ID); len(forms) > 0 {
+			helpText += "\n\nWhat nox reads as safe:\n"
+			helpMarkdown += "\n\n**What nox reads as safe:**\n"
+			for _, f := range forms {
+				helpText += "- " + f.Language + ": " + f.Do + ":\n" + f.Code + "\n"
+				helpMarkdown += "\n" + f.Language + ": " + f.Do + "\n\n```\n" + f.Code + "\n```\n"
+			}
+			helpText += "\nOnly if you have checked that the value can do no harm, put a comment on the line above: " + settle.Mark(rule.ID)
+			helpMarkdown += "\nOnly if you have checked that the value can do no harm, put a comment on the line above: `" + settle.Mark(rule.ID) + "`"
+		}
 		if len(rule.References) > 0 {
 			helpText += "\n\nReferences:\n"
 			helpMarkdown += "\n\n**References:**\n"

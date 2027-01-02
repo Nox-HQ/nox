@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	"github.com/nox-hq/nox/core/plugincap"
 	"github.com/nox-hq/nox/core/report"
 	"github.com/nox-hq/nox/core/rules"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 // Input is everything an assessment is built from. Plain data, so the builder
@@ -1002,11 +1004,14 @@ func nextSteps(in Input, r Report) []string {
 		// look first, and what only the project's owner can supply.
 		out = append(out, "See what nox can fix, what needs your review, and what it cannot: nox fix plan --input "+fp)
 	}
+	target := in.Target
+	if target == "" {
+		target = "."
+	}
+	if slices.ContainsFunc(r.Issues, func(i Issue) bool { return settle.Has(i.RuleID) }) {
+		out = append(out, "Read how to settle a finding, with the code nox reads as safe and the line to write: nox why "+asPath(target))
+	}
 	if len(r.Verify) > 0 {
-		target := in.Target
-		if target == "" {
-			target = "."
-		}
 		cmd := "nox attack plan " + target + " --findings " + fp
 		if in.InventoryPath != "" {
 			cmd += " --inventory " + in.InventoryPath
@@ -1018,6 +1023,15 @@ func nextSteps(in Input, r Report) []string {
 	}
 	out = append(out, "Catch new issues before they are committed: nox install-hook")
 	return out
+}
+
+// asPath writes a target so that nox why takes it for a path: my-service alone reads as the start of
+// a fingerprint or a rule.
+func asPath(target string) string {
+	if strings.ContainsAny(target, `/\.`) {
+		return target
+	}
+	return "./" + target
 }
 
 func severityWeight(s findings.Severity) int {

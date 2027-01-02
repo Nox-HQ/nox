@@ -154,6 +154,9 @@ func printExplanation(e explain.Explanation) {
 	section("Potential impact", []string{e.PotentialImpact})
 	section("Does it affect this application", []string{e.AffectsThisApplication})
 	section("What to do", []string{e.WhatToDo})
+	if lines := e.HowToSettle.Lines(); len(lines) > 0 {
+		section("How to settle it", lines)
+	}
 	// Separate from "what to do", and deliberately after it. Remediation is
 	// for whoever fixes the finding; this is for whoever decides whether to
 	// trust the verdict, and the two were one paragraph until they were not.

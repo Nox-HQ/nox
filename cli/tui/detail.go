@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	coredetail "github.com/nox-hq/nox/core/detail"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 // renderDetail renders the detail view for a single finding.
@@ -63,6 +64,18 @@ func renderDetail(m *Model) string {
 		b.WriteString("\n")
 	}
 
+	if lines := d.Settle.Lines(); len(lines) > 0 {
+		b.WriteString(" " + remediationHeaderStyle.Render("How to settle it") + "\n")
+		for _, line := range lines {
+			if strings.HasPrefix(line, settle.CodeIndent) {
+				b.WriteString(wrapCode(line, m.width-4, "   "))
+				continue
+			}
+			b.WriteString(wrapText(line, m.width-4, "   "))
+		}
+		b.WriteString("\n")
+	}
+
 	// References.
 	if d.Rule != nil && len(d.Rule.References) > 0 {
 		b.WriteString(" " + remediationHeaderStyle.Render("References") + "\n")
@@ -102,6 +115,59 @@ func renderDetail(m *Model) string {
 	b.WriteString("\n")
 
 	return b.String()
+}
+
+// wrapCode breaks a line of code at width, because the terminal view cuts off what is longer. The rest
+// goes on below, indented further. It breaks at a space outside a string, so that the code stays the
+// same code, and elsewhere only when the width leaves no such space.
+func wrapCode(line string, width int, indent string) string {
+	if width <= 0 {
+		width = 78
+	}
+	line = strings.ReplaceAll(line, "\t", "    ")
+	code := []rune(strings.TrimLeft(line, " "))
+	indent += line[:len(line)-len(string(code))]
+	breaks := spacesInCode(code)
+
+	var b strings.Builder
+	for from := 0; ; {
+		end := from + max(width-len(indent), 1)
+		if end >= len(code) {
+			b.WriteString(indent + string(code[from:]) + "\n")
+			return b.String()
+		}
+		next := end
+		for at := end; at > from; at-- {
+			if breaks[at] {
+				end, next = at, at+1
+				break
+			}
+		}
+		b.WriteString(indent + string(code[from:end]) + "\n")
+		if from == 0 {
+			indent += "    "
+		}
+		from = next
+	}
+}
+
+// spacesInCode marks the spaces that stand in no string.
+func spacesInCode(code []rune) []bool {
+	out := make([]bool, len(code))
+	var quote rune
+	for i := 0; i < len(code); i++ {
+		switch c := code[i]; {
+		case quote != 0 && c == '\\':
+			i++
+		case c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\'' || c == '`'):
+			quote = c
+		case quote == 0 && c == ' ':
+			out[i] = true
+		}
+	}
+	return out
 }
 
 // wrapText wraps text at the given width with the given indent prefix.

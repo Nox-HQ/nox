@@ -33,6 +33,7 @@ import (
 	"github.com/nox-hq/nox/core/catalog"
 	"github.com/nox-hq/nox/core/findings"
 	"github.com/nox-hq/nox/core/reach"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 // Explanation is the eight answers, in the order a person reads them.
@@ -70,6 +71,10 @@ type Explanation struct {
 	// WhatToDo answers "what should I do?" — remediation, or an honest
 	// statement that the rule carries none.
 	WhatToDo string `json:"what_to_do"`
+
+	// HowToSettle is the form of the code that nox reads as safe, and the line that accepts the
+	// finding once it is checked. Nil for a rule that has no such advice.
+	HowToSettle *settle.Advice `json:"how_to_settle,omitempty"`
 	// WhatWouldChangeIt answers "what would move this conclusion?" — the
 	// cheapest open question something on this installation could actually
 	// answer, or a plain statement that nothing could.
@@ -113,6 +118,7 @@ func Explain(in Inputs) Explanation {
 	e.PotentialImpact = potentialImpact(f, in.Rule)
 	e.AffectsThisApplication = affectsThisApplication(f)
 	e.WhatToDo = whatToDo(in.Rule)
+	e.HowToSettle = settle.For(f.RuleID, f.Location.FilePath)
 	e.WhatWouldChangeIt = whatWouldChangeIt(in)
 	return e
 }

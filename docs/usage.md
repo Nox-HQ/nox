@@ -17,6 +17,7 @@ Complete reference for the Nox CLI, configuration, and integrations.
   - [serve](#serve)
   - [registry](#registry)
   - [plugin](#plugin)
+  - [version](#version)
 - [Configuration](#configuration)
   - [.nox.yaml](#noxyaml)
   - [Exclude Patterns](#exclude-patterns)
@@ -1096,6 +1097,40 @@ nox plugin init --name my-checker --track ai-security --risk-class passive --out
 
 ---
 
+### version
+
+```bash
+nox version          # the version, and whether a newer release is out
+nox version --json   # the same for other programs
+```
+
+`nox version` and `nox doctor` add one line on stderr when a newer release is out, and say when a
+release in between fixes a security problem:
+
+```
+nox 1.79.0 is out, you have 1.77.0; a release in between fixes a security problem
+```
+
+nox only tells. It never downloads or installs anything.
+
+- **What is asked:** two public addresses of nox's repository on `api.github.com`, the latest
+  release and the published security advisories. The requests carry nothing about you, your machine
+  or your project, and only version numbers are taken from the answers.
+- **When:** at most once a day, and only when a person runs one of these two commands at a terminal.
+  Never in CI or a git hook, and never from a scan, the MCP server or any other command. The answer
+  is kept in `release-check.json` in `~/.nox` (or `NOX_HOME`).
+- **If it does not work:** without a network, or when the answer is slow or unreadable, nox says
+  nothing and the command works as before. A development build or a prerelease is not compared.
+- **In JSON:** the field `update_check` has the `status` `update_available`, `up_to_date` or
+  `not_checked`.
+
+To switch it off, set `NOX_UPDATE_CHECK=off`, or put this in `~/.nox/config.yaml`. A repository
+cannot change it:
+
+```yaml
+update_check: false
+```
+
 ## Configuration
 
 ### .nox.yaml
@@ -2024,6 +2059,21 @@ it asks a language model to write prose, which is useful for different reasons.
 Only one of them can be put in front of an auditor.
 
 `--json` emits the structured form.
+
+**How to settle it.** For SQLI-001, TAINT-001, TAINT-002, TAINT-004, TAINT-006, FILEPATH-001 and AI-006
+the answer also names the form of the code that nox reads as safe in this language, and the line that
+accepts the finding once you have checked it:
+
+```
+How to settle it
+  Bind the value instead of joining it. nox reads this as safe:
+      db.QueryContext(ctx, "SELECT a FROM t WHERE id = $1", v)
+  Only if you have checked that the value can do no harm, put this on the line above: // nox:ignore SQLI-001 -- <why it is safe>
+```
+
+The repair comes first. A mark repairs nothing, it only says that somebody looked. The code is whole,
+and exactly this text is tested: nox is quiet about it. The same advice is in `nox show`, in the SARIF help of the rule, and
+in `how_to_settle` of `nox why --json` and the MCP tool `get_finding_detail`.
 
 #### Keeping the evidence: `--evidence-out` and `nox replay`
 

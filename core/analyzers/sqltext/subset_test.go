@@ -48,7 +48,7 @@ func TestTextProofOnlyRemovesFindings(t *testing.T) {
 	} {
 		t.Run(suite.name, func(t *testing.T) {
 			previous := scans
-			scanFile = func(path string, lang lexctx.Lang, src []byte, neighbors func(file, pkg string) goNames) ([]findings.Finding, bool) {
+			scanFile = func(path string, lang lexctx.Lang, src []byte, neighbors *goPackages) ([]findings.Finding, bool) {
 				before, allBefore := scanWithTextProof(path, lang, src, neighbors, false)
 				after, allAfter := scanWithTextProof(path, lang, src, neighbors, true)
 				scans++

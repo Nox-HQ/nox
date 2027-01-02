@@ -322,8 +322,7 @@ func run(args []string) int {
 	case "uri":
 		return runURI(remaining[1:])
 	case "version":
-		fmt.Println("nox", buildStamp{version, commit, date, committed})
-		return 0
+		return runVersion(remaining[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", command)
 		fmt.Fprintln(os.Stderr, "Usage: nox <command> [flags]")

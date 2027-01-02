@@ -101,7 +101,7 @@ func TestListFromAFunction(t *testing.T) {
 	src := one("\tvar parts []string\n\tparts = append(parts, \"?\")\n\treturn strings.Join(parts, \", \")\n") + onePage
 	beside := goNames{}
 	beside.addFile(newGoConstants([]byte("package shop\n\nfunc append(a []string, b string) []string { return own }\n"), func(string) goNames { return nil }).file)
-	if got, _ := scanFile("shop/page.go", lexctx.LangGo, []byte(src), func(_, _ string) goNames { return beside }); len(got) == 0 {
+	if got, _ := scanFile("shop/page.go", lexctx.LangGo, []byte(src), &goPackages{names: map[string]map[string]goNames{"shop": {"shop": beside}}}); len(got) == 0 {
 		t.Error("an append of the package is not reported")
 	}
 }

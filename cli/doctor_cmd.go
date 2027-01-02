@@ -86,6 +86,7 @@ func runDoctor(args []string) int {
 	// reportCIVersionDrift prints its own `[ci]` section header so we
 	// don't end up with a blank one when there's nothing to report.
 	reportCIVersionDrift(repoRoot(), version)
+	printReleaseNotice()
 
 	return 0
 }
