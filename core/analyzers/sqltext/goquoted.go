@@ -18,7 +18,7 @@ type goQuoted struct {
 	whole map[ast.Expr]bool // the texts that are such statements
 	calls [][2]int          // the lines of the queries that get one
 	upTo  map[int]int       // by line of such a query, its last line
-	other map[int]bool      // lines with a joined text or a query that is not one
+	other map[int]bool      // the lines of calls with something on them that is not known to be harmless
 }
 
 // quotedIn finds them, in one pass over the file.
@@ -32,25 +32,23 @@ func (c *goConstants) quotedIn() *goQuoted {
 	if pq == "" && pgx == "" {
 		return q
 	}
-	var others [][2]int // the queries that get anything else
+	safe := map[ast.Node]bool{} // the queries of calls
 	ast.Inspect(c.file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || !c.spend(1) || !c.isQuery(call) {
 			return true
 		}
-		lines, safe := [2]int{c.lineOf(call.Pos()), c.lineOf(call.End())}, false
+		lines := [2]int{c.lineOf(call.Pos()), c.lineOf(call.End())}
 		for _, arg := range call.Args {
 			e := ast.Unparen(arg)
 			if readsTables(c.quotedText(e, pq, pgx, true)) {
 				if to, _ := c.goes(e); to == toQuery {
-					q.whole[e], safe = true, true
+					q.whole[e], safe[call] = true, true
 				}
 			}
 		}
-		if safe {
+		if safe[call] {
 			q.calls = append(q.calls, lines)
-		} else {
-			others = append(others, lines)
 		}
 		return true
 	})
@@ -59,19 +57,87 @@ func (c *goConstants) quotedIn() *goQuoted {
 			q.upTo[line] = max(q.upTo[line], l[1])
 		}
 	}
-	for _, l := range others {
-		for line := l[0]; line <= l[1] && c.spend(1); line++ {
-			q.other[line] = true
-		}
-	}
-	for _, texts := range c.texts {
-		for _, t := range texts {
-			if c.spend(1) && !q.whole[t.whole] {
-				q.other[t.line] = true
-			}
-		}
+	if len(safe) > 0 {
+		ast.Walk(goBeside{c: c, q: q, safe: safe}, c.file)
 	}
 	return q
+}
+
+// goBeside notes the lines of quoted queries that hold anything else which is not known to be
+// harmless. It names what is; all other syntax keeps the finding.
+type goBeside struct {
+	c    *goConstants
+	q    *goQuoted
+	safe map[ast.Node]bool // the quoted queries
+	in   goPlace
+}
+
+// goPlace is where in the file a node stands.
+type goPlace int
+
+const (
+	outside         goPlace = iota
+	besideText              // in a quoted query, beside its text
+	quotedStatement         // in its text, which quotedText has read
+)
+
+// Visit is ast.Visitor.
+func (b goBeside) Visit(n ast.Node) ast.Visitor {
+	if n == nil || !b.c.spend(1) {
+		return nil // quotedRun says no when the work is spent
+	}
+	if e, ok := n.(ast.Expr); ok && b.q.whole[e] {
+		b.in = quotedStatement
+	}
+	call, isCall := n.(*ast.CallExpr)
+	switch {
+	case b.in == quotedStatement:
+		if isCall && !joins(call) {
+			b.in = besideText // a quoter: what it is given was not read
+		}
+	case b.safe[n]:
+		b.in = besideText
+	case !b.harmless(n):
+		b.note(n)
+	}
+	return b
+}
+
+// harmless reports syntax that makes no text of several and runs none. What stands in it is
+// judged by itself.
+func (b goBeside) harmless(n ast.Node) bool {
+	switch n := n.(type) {
+	case *ast.Ident, *ast.SelectorExpr, *ast.ParenExpr, *ast.StarExpr, *ast.UnaryExpr, *ast.IndexExpr:
+		return true
+	case *ast.BasicLit:
+		return n.Kind != token.STRING || !sqlText.MatchString(n.Value)
+	case *ast.BinaryExpr:
+		return n.Op != token.ADD
+	case *ast.CallExpr:
+		return !joins(n) && !b.c.isQuery(n) && b.in == besideText
+	case *ast.CompositeLit:
+		return b.in == besideText // pgx.Identifier{schema, "orders"}
+	case *ast.AssignStmt:
+		return n.Tok == token.ASSIGN || n.Tok == token.DEFINE
+	case *ast.ExprStmt, *ast.ReturnStmt, *ast.DeferStmt, *ast.IfStmt, *ast.BlockStmt, *ast.DeclStmt, *ast.GenDecl, *ast.ValueSpec:
+		return true
+	}
+	return false
+}
+
+// note marks the lines where n begins, ends and has its sign: what stands between is visited, too.
+// A text is marked on all its lines.
+func (b goBeside) note(n ast.Node) {
+	first, last := b.c.lineOf(n.Pos()), b.c.lineOf(n.End())
+	b.q.other[first], b.q.other[last] = true, true
+	switch n := n.(type) {
+	case *ast.BinaryExpr:
+		b.q.other[b.c.lineOf(n.OpPos)] = true
+	case *ast.BasicLit:
+		for line := first; line < last && b.c.spend(1); line++ {
+			b.q.other[line] = true
+		}
+	}
 }
 
 // quotedRun reports the lines first to last as part of a query that gets a quoted statement, with

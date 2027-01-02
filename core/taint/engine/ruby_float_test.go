@@ -1,10 +1,29 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 )
+
+// A file of many methods is searched once for a Float of its own.
+func TestRubyFloatCost(t *testing.T) {
+	cost := func(n int) int64 {
+		src := []byte(strings.Repeat("def a\n  b\nend\n", n))
+		units := ExtractUnits("a.rb", lexctx.LangRuby, src)
+		if len(units) < n {
+			t.Fatalf("%d units, want %d", len(units), n)
+		}
+		stop := workcount.Start()
+		attachOwnNumbers(units, lexctx.LangRuby, src)
+		return stop()[workcount.Rescan]
+	}
+	if one, four := cost(200), cost(800); one == 0 || four > 5*one {
+		t.Errorf("%d bytes read for 200 methods, %d for 800", one, four)
+	}
+}
 
 // Float(v) alone in the text of a query is a number (#1611).
 func TestRubyFloatInAQuery(t *testing.T) {

@@ -34,6 +34,8 @@ func TestAQuotedIdentifierIsNoFinding(t *testing.T) {
 		{"a helper with Sprintf", drivers, "\nfunc table(s, t string) string { return fmt.Sprintf(\"%s.%s\", pgx.Identifier{s}.Sanitize(), pq.QuoteIdentifier(t)) }\n", exec("table(schema, name)")},
 		{"after a schema part of the code", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM shop.%s`, pq.QuoteIdentifier(name)))\n"},
 		{"join, only and if exists", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM ONLY %s JOIN %s ON true`, pq.QuoteIdentifier(schema), pq.QuoteIdentifier(name)))\n\tdb.Exec(\"DROP TABLE IF EXISTS \" + pq.QuoteIdentifier(name))\n"},
+		{"in the head of an if", drivers, "", "\tif _, err := db.ExecContext(ctx, fmt.Sprintf(\"UPDATE %s SET a = $1\", pq.QuoteIdentifier(name)), id); err != nil {\n\t\treturn\n\t}\n"},
+		{"with values of other kinds", drivers, "", "\tdb.Exec(fmt.Sprintf(\"UPDATE %s SET a = $1, b = $2, c = $3, d = $4\", pq.QuoteIdentifier(name)), u.ID, m[\"k\"], time.Now(), \"new\")\n"},
 		{"the result is kept", drivers, "", "\t_, err := db.ExecContext(ctx, fmt.Sprintf(\"UPDATE %s SET a = 1\", pq.QuoteIdentifier(name)))\n\tlog(err)\n"},
 		{"over lines", drivers, "", "\t_, err := db.ExecContext(ctx,\n\t\tfmt.Sprintf(\"INSERT INTO %s (a) VALUES ($1)\",\n\t\t\tpq.QuoteIdentifier(name)),\n\t\tid)\n\tlog(err)\n"},
 	} {
@@ -45,6 +47,9 @@ func TestAQuotedIdentifierIsNoFinding(t *testing.T) {
 
 // Everything that is not exactly that stays reported.
 func TestWhatOnlyLooksQuotedStaysReported(t *testing.T) {
+	beside := func(s string) string {
+		return "\t" + s + "; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"
+	}
 	format := func(f string) string { return "\tdb.Exec(fmt.Sprintf(`" + f + "`, pq.QuoteIdentifier(name)))\n" }
 	for _, c := range []struct{ name, imports, helpers, body string }{
 		{"a helper that returns more than a name", drivers, "\nfunc tbl(s string) string { return \"orders WHERE owner_id = \" + pq.QuoteIdentifier(s) }\n", exec("tbl(name)")},
@@ -78,6 +83,17 @@ func TestWhatOnlyLooksQuotedStaysReported(t *testing.T) {
 		{"another query on the line", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name))); db.Exec(`DELETE FROM t WHERE a = ` + id)\n"},
 		{"another text on the line", drivers, "", "\tq := `DELETE FROM t WHERE a = ` + id; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"},
 		{"another text on a line that is given a number", drivers, "", "//line page.go:900\n\tq := `DELETE FROM t WHERE a = ` + id; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"},
+		{"a field on the line", drivers, "", beside("q := `SELECT a FROM t WHERE b = '` + u.Name + `'`")},
+		{"an entry on the line", drivers, "", beside("q := `SELECT a FROM t WHERE b = '` + m[`k`] + `'`")},
+		{"a field in a format on the line", drivers, "", beside("q := fmt.Sprintf(`SELECT a FROM t WHERE b = '%s'`, u.Name)")},
+		{"what a call gives on the line", drivers, "", beside("q := `SELECT a FROM t WHERE b = ` + get()")},
+		{"a field on the line, given to a function", drivers, "", beside("run(`SELECT a FROM t WHERE b = ` + u.Name)")},
+		{"a field on the line, added", drivers, "", beside("q += `SELECT a FROM t WHERE b = ` + u.Name")},
+		{"a field on the line, in a list", drivers, "", beside("q := []string{`SELECT a FROM t WHERE b = ` + u.Name}")},
+		{"a field behind a text from the line before", drivers, "", "\tq := `\nSELECT a FROM t WHERE b = ` + u.Name; db.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(name)))\n\t_ = q\n"},
+		{"a query in what is quoted", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM %s`, pq.QuoteIdentifier(first(db.Query(`SELECT a FROM t WHERE b = `+u.Name)))))\n"},
+		{"a field in a value of the query", drivers, "", "\tdb.Exec(fmt.Sprintf(`SELECT a FROM %s WHERE b = $1`, pq.QuoteIdentifier(name)), run(`SELECT a FROM t WHERE b = `+u.Name))\n"},
+		{"a field on a line that is given a number", drivers, "", "//line page.go:900\n" + beside("q := `SELECT a FROM t WHERE b = ` + u.Name")},
 		{"quoted by hand", drivers, "", exec("\"\\\"\" + name + \"\\\"\"")},
 		{"another package of that name", "\t\"example.com/lib/pq\"\n", "", exec("pq.QuoteIdentifier(name)")},
 		{"another pgx", "\t\"example.com/jackc/pgx/v5\"\n", "", exec("pgx.Identifier{name}.Sanitize()")},

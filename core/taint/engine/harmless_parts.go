@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nox-hq/nox/core/internal/workcount"
 	"github.com/nox-hq/nox/core/lexctx"
 	"github.com/nox-hq/nox/core/taint"
 )
@@ -40,8 +41,10 @@ var ownNumber = map[lexctx.Lang]*regexp.Regexp{
 func attachOwnNumbers(units []taint.Unit, lang lexctx.Lang, content []byte) {
 	names := ownNumber[lang]
 	if lang == lexctx.LangRuby {
+		workcount.Add(workcount.Rescan, len(content))
+		own := names.Match(content)
 		for i := range units {
-			units[i].OwnNumbers = names.Match(content)
+			units[i].OwnNumbers = own
 		}
 		return
 	}
