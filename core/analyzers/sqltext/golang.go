@@ -37,8 +37,13 @@ func (n goNames) addDecl(d *ast.GenDecl) {
 // addFile adds the names a file declares at package level.
 func (n goNames) addFile(f *ast.File) {
 	for _, d := range f.Decls {
-		if d, ok := d.(*ast.GenDecl); ok {
+		switch d := d.(type) {
+		case *ast.GenDecl:
 			n.addDecl(d)
+		case *ast.FuncDecl: // these may stand for the language's own
+			if name := d.Name.Name; d.Recv == nil && (name == "append" || name == "make" || name == "len") {
+				n.add(name, false)
+			}
 		}
 	}
 }
@@ -86,12 +91,13 @@ type goText struct {
 
 // goConstants answers for one Go file which joined texts are constant.
 type goConstants struct {
-	pkg    goNames
-	texts  map[string][]goText // by name, in the order of the file
-	inFunc map[ast.Node]goNames
-	fixed  *goFixed
-	quoted *goQuoted
-	known  map[ast.Expr]bool
+	pkg     goNames
+	texts   map[string][]goText // by name, in the order of the file
+	inFunc  map[ast.Node]goNames
+	fixed   *goFixed
+	quoted  *goQuoted
+	results *goResults // see goresult.go
+	known   map[ast.Expr]bool
 
 	file  *ast.File // these are for goquery.go
 	fset  *token.FileSet

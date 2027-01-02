@@ -129,7 +129,7 @@ func (c *goConstants) joinsFixed(e ast.Expr, own string, fn ast.Node) (yes bool)
 		return ok && pkg.Name == "fmt" && pkg.Obj == nil && slices.ContainsFunc(c.file.Imports, realFmt) && !slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return !c.joinsFixed(a, own, fn) })
 	case *ast.Ident:
 		if _, ok := f.clauses[fn]; !ok {
-			f.clauses[fn] = fixedTexts(fn, literal)
+			f.clauses[fn] = fixedTexts(fn, literal, c.fixedResult)
 		}
 		return x.Name == own || own == anyOwn && f.queries[fn][x.Name] && !c.isGlobal(x.Name) || c.constant(x, fn) || f.clauses[fn][x.Name] && !c.isGlobal(x.Name)
 	}
@@ -310,7 +310,7 @@ func (c *goConstants) onlyRun(name string, fn ast.Node) (yes bool) {
 	}
 	defer func() { f.run[key] = yes }()
 	if _, ok := f.queries[fn]; !ok {
-		f.queries[fn] = fixedTexts(fn, func(e ast.Expr, own string) bool { return e != nil && c.joinsFixed(e, own, fn) })
+		f.queries[fn] = fixedTexts(fn, func(e ast.Expr, own string) bool { return e != nil && c.joinsFixed(e, own, fn) }, c.fixedResult)
 	}
 	if !f.queries[fn][name] || c.isGlobal(name) {
 		return false
@@ -345,8 +345,8 @@ func (c *goConstants) isSet(id *ast.Ident) bool { return c.fixedIn().set[id] }
 // fixedTexts returns the variables that a function declares and that only ever are text from
 // the code, such as an optional clause (#1559). Every place that sets the name counts, in
 // whatever block or order, and in doubt it is none: what a call gives, another variable, an
-// address that is taken.
-func fixedTexts(fn ast.Node, literal func(e ast.Expr, own string) bool) map[string]bool {
+// address that is taken. result says which results of a call are such texts.
+func fixedTexts(fn ast.Node, literal func(e ast.Expr, own string) bool, result func(call ast.Expr, at int) bool) map[string]bool {
 	own, other := map[string]bool{}, map[string]bool{}
 	note := func(e, value ast.Expr) {
 		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
@@ -383,9 +383,12 @@ func fixedTexts(fn ast.Node, literal func(e ast.Expr, own string) bool) map[stri
 				if id, ok := e.(*ast.Ident); ok && n.Tok == token.DEFINE {
 					own[id.Name] = true
 				}
+				plain := n.Tok == token.DEFINE || n.Tok == token.ASSIGN
 				if len(n.Lhs) == len(n.Rhs) {
-					note(e, n.Rhs[i])
-				} else {
+					if !plain || !result(n.Rhs[i], 0) {
+						note(e, n.Rhs[i])
+					}
+				} else if !plain || len(n.Rhs) != 1 || !result(n.Rhs[0], i) {
 					note(e, nil)
 				}
 			}
