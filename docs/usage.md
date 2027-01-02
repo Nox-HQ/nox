@@ -2066,12 +2066,13 @@ accepts the finding once you have checked it:
 
 ```
 How to settle it
-  Bind the value instead of joining it; nox reads this as safe: db.QueryContext(ctx, "SELECT a FROM t WHERE id = $1", v)
+  Bind the value instead of joining it. nox reads this as safe:
+      db.QueryContext(ctx, "SELECT a FROM t WHERE id = $1", v)
   Only if you have checked that the value can do no harm, put this on the line above: // nox:ignore SQLI-001 -- <why it is safe>
 ```
 
-The repair comes first. A mark repairs nothing, it only says that somebody looked. Each form is
-tested: nox is quiet about it. The same advice is in `nox show`, in the SARIF help of the rule, and
+The repair comes first. A mark repairs nothing, it only says that somebody looked. The code is whole,
+and exactly this text is tested: nox is quiet about it. The same advice is in `nox show`, in the SARIF help of the rule, and
 in `how_to_settle` of `nox why --json` and the MCP tool `get_finding_detail`.
 
 #### Keeping the evidence: `--evidence-out` and `nox replay`

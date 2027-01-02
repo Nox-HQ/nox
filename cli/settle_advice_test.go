@@ -53,3 +53,30 @@ func TestWhereTheAdviceIsShown(t *testing.T) {
 		t.Errorf("the finding's detail does not hold the advice: %+v", d.Settle)
 	}
 }
+
+// A folder whose name could be the start of a fingerprint is printed as a path, and nox why reads it
+// as one.
+func TestTheAdviceNamesAPath(t *testing.T) {
+	t.Setenv("NOX_HOME", t.TempDir())
+	t.Setenv("NOX_NO_DEFAULT_REGISTRY", "1")
+	t.Chdir(t.TempDir())
+	for folder, want := range map[string]string{"my-service": "./my-service", "services": "./services", "a/my-service": "a/my-service", ".": "."} {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		src := "package shop\n\nimport \"database/sql\"\n\nfunc find(db *sql.DB, v string) {\n\tdb.Query(\"SELECT a FROM t WHERE id = \" + v)\n}\n"
+		if err := os.WriteFile(filepath.Join(folder, "a.go"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, out, _ := runNox(t, "scan", folder, "--offline", "--output", t.TempDir())
+		_, rest, ok := strings.Cut(out, "the line to write: nox why ")
+		named, _, _ := strings.Cut(rest, "\n")
+		if !ok || named != want {
+			t.Errorf("%s: the scan names %q, want %q", folder, named, want)
+			continue
+		}
+		if code, why, errs := runNox(t, "why", named, "--offline"); code != 0 || !strings.Contains(why, "How to settle it") {
+			t.Errorf("nox why %s: exit %d, %s", named, code, errs)
+		}
+	}
+}

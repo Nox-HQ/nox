@@ -706,8 +706,8 @@ func ruleDescriptor(rule *rules.Rule) ReportingDescriptor {
 			helpText += "\n\nWhat nox reads as safe:\n"
 			helpMarkdown += "\n\n**What nox reads as safe:**\n"
 			for _, f := range forms {
-				helpText += "- " + f.Language + ": " + f.Do + ": " + f.Code + "\n"
-				helpMarkdown += "- " + f.Language + ": " + f.Do + ": `" + f.Code + "`\n"
+				helpText += "- " + f.Language + ": " + f.Do + ":\n" + f.Code + "\n"
+				helpMarkdown += "\n" + f.Language + ": " + f.Do + "\n\n```\n" + f.Code + "\n```\n"
 			}
 			helpText += "\nOnly if you have checked that the value can do no harm, put a comment on the line above: " + settle.Mark(rule.ID)
 			helpMarkdown += "\nOnly if you have checked that the value can do no harm, put a comment on the line above: `" + settle.Mark(rule.ID) + "`"

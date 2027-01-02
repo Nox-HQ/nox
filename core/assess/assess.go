@@ -1009,7 +1009,7 @@ func nextSteps(in Input, r Report) []string {
 		target = "."
 	}
 	if slices.ContainsFunc(r.Issues, func(i Issue) bool { return settle.Has(i.RuleID) }) {
-		out = append(out, "Read how to settle a finding, with the code nox reads as safe and the line to write: nox why "+target)
+		out = append(out, "Read how to settle a finding, with the code nox reads as safe and the line to write: nox why "+asPath(target))
 	}
 	if len(r.Verify) > 0 {
 		cmd := "nox attack plan " + target + " --findings " + fp
@@ -1023,6 +1023,15 @@ func nextSteps(in Input, r Report) []string {
 	}
 	out = append(out, "Catch new issues before they are committed: nox install-hook")
 	return out
+}
+
+// asPath writes a target so that nox why takes it for a path: my-service alone reads as the start of
+// a fingerprint or a rule.
+func asPath(target string) string {
+	if strings.ContainsAny(target, `/\.`) {
+		return target
+	}
+	return "./" + target
 }
 
 func severityWeight(s findings.Severity) int {

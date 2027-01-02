@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	coredetail "github.com/nox-hq/nox/core/detail"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 // renderDetail renders the detail view for a single finding.
@@ -66,6 +67,10 @@ func renderDetail(m *Model) string {
 	if lines := d.Settle.Lines(); len(lines) > 0 {
 		b.WriteString(" " + remediationHeaderStyle.Render("How to settle it") + "\n")
 		for _, line := range lines {
+			if strings.HasPrefix(line, settle.CodeIndent) { // code stays as it is
+				b.WriteString("   " + line + "\n")
+				continue
+			}
 			b.WriteString(wrapText(line, m.width-4, "   ") + "\n")
 		}
 		b.WriteString("\n")

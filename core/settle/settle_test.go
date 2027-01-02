@@ -37,8 +37,50 @@ func scan(t *testing.T, file, src string) []findings.Finding {
 	return out
 }
 
-// nox promises nothing it does not keep: each form has an example that is quiet, and the same code
-// without the form is reported. The mark is held to the same: on the line above, it settles it.
+// printed returns the code of a form as the advice for a file prints it, without its indentation.
+func printed(t *testing.T, rule, file string, form settle.Form) string {
+	t.Helper()
+	var code []string
+	at := 0 // the form that the lines belong to
+	wanted := slices.Index(settle.For(rule, file).Forms, form)
+	for _, line := range settle.For(rule, file).Lines() {
+		text, isCode := strings.CutPrefix(line, settle.CodeIndent)
+		switch {
+		case !isCode:
+			at++
+		case at == wanted+1:
+			code = append(code, text)
+		}
+	}
+	if wanted < 0 || len(code) == 0 {
+		t.Fatalf("the advice for %s does not print %q", file, form.Code)
+	}
+	return strings.Join(code, "\n")
+}
+
+// fill puts code into the gap of a frame, indented like the line before it.
+func fill(t *testing.T, frame, code string) string {
+	t.Helper()
+	before, after, ok := strings.Cut(frame, gap)
+	if !ok {
+		t.Fatal("a frame without a gap")
+	}
+	last := strings.TrimRight(before, "\n")
+	last = last[strings.LastIndexByte(last, '\n')+1:]
+	indent := last[:len(last)-len(strings.TrimLeft(last, " \t"))]
+	if strings.HasSuffix(last, "{") || strings.HasSuffix(last, ":") {
+		if strings.HasPrefix(last, "\t") || strings.HasPrefix(last, "func ") {
+			indent += "\t"
+		} else {
+			indent += "    "
+		}
+	}
+	return before + indent + strings.ReplaceAll(code, "\n", "\n"+indent) + after
+}
+
+// nox promises nothing it does not keep: the code of each form, exactly as it is printed, is quiet in
+// a program that is reported with other code in the same place, and it has every part that makes it
+// safe. The mark is held to the same: on the line above, it settles it.
 func TestEveryFormIsQuiet(t *testing.T) {
 	forms := map[string][]settle.Form{} // by rule and language, those without an example so far
 	for _, rule := range rules {
@@ -55,22 +97,23 @@ func TestEveryFormIsQuiet(t *testing.T) {
 		forms[ex.rule+ex.language] = left[1:]
 		t.Run(ex.rule+" "+ex.language+" "+form.Code, func(t *testing.T) {
 			t.Parallel()
-			if !strings.Contains(ex.with, form.Code) || strings.Contains(ex.without, form.Code) {
-				t.Errorf("the example does not show the form %q", form.Code)
+			code := printed(t, ex.rule, ex.file, form)
+			for _, part := range ex.needs {
+				if !strings.Contains(code, part) {
+					t.Errorf("the printed code lacks %q:\n%s", part, code)
+				}
 			}
-			if got := scan(t, ex.file, ex.with); len(got) != 0 {
+			with, without := fill(t, ex.frame, code), fill(t, ex.frame, ex.unsafe)
+			if got := scan(t, ex.file, with); len(got) != 0 {
 				t.Errorf("reported with the form: %s at line %d", got[0].RuleID, got[0].Location.StartLine)
 			}
-			got := scan(t, ex.file, ex.without)
+			got := scan(t, ex.file, without)
 			i := slices.IndexFunc(got, func(f findings.Finding) bool { return f.RuleID == ex.rule })
 			if i < 0 {
 				t.Fatalf("not reported without the form: %v", got)
 			}
 			advice := settle.For(ex.rule, ex.file)
-			if !slices.Contains(advice.Forms, form) {
-				t.Errorf("the advice for %s does not name it", ex.file)
-			}
-			lines := strings.Split(ex.without, "\n")
+			lines := strings.Split(without, "\n")
 			lines = slices.Insert(lines, got[i].Location.StartLine-1, advice.Mark)
 			if slices.ContainsFunc(scan(t, ex.file, strings.Join(lines, "\n")), func(f findings.Finding) bool { return f.RuleID == ex.rule }) {
 				t.Errorf("still reported under %q", advice.Mark)
@@ -108,8 +151,8 @@ func TestTheMarkIsReadInEveryLanguage(t *testing.T) {
 // The repair comes first and the mark last, with the condition in front of it.
 func TestTheMarkComesLast(t *testing.T) {
 	lines := settle.For("SQLI-001", "a.go").Lines()
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "Bind the value") || !strings.Contains(lines[1], "pgx.Identifier{") ||
-		!strings.HasPrefix(lines[2], "Only if you have checked") || !strings.HasSuffix(lines[2], "// nox:ignore SQLI-001 -- <why it is safe>") {
+	if len(lines) != 5 || !strings.HasPrefix(lines[0], "Bind the value") || !strings.Contains(lines[3], "pgx.Identifier{") ||
+		!strings.HasPrefix(lines[4], "Only if you have checked") || !strings.HasSuffix(lines[4], "// nox:ignore SQLI-001 -- <why it is safe>") {
 		t.Errorf("%q", lines)
 	}
 	if settle.For("SEC-001", "a.go") != nil || settle.Has("SEC-001") || settle.For("SEC-001", "a.go").Lines() != nil {
