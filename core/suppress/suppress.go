@@ -176,6 +176,16 @@ func directiveTailOK(rest string) bool {
 	}
 }
 
+// inString reports a place in a line that stands in a string of the language. What PHP has outside
+// its tags is text, which would count as one, and most lines do not repeat the opening tag.
+func inString(lang lexctx.Lang, line string, at int) bool {
+	if lang == lexctx.LangPHP && !strings.Contains(line, "<?") {
+		const tag = "<?php "
+		line, at = tag+strings.Replace(line, "?>", "  ", 1), at+len(tag)
+	}
+	return lexctx.KindAt(lexctx.Classify(lang, []byte(line)), at) == lexctx.KindString
+}
+
 // ScanForSuppressions scans file content for nox:ignore directives and returns
 // all suppressions found. Each suppression targets either the same line
 // (trailing comment) or the next non-blank, non-comment line.
@@ -229,7 +239,7 @@ func ScanForSuppressions(content []byte, filePath string) []Suppression {
 		}
 		match := stringSubmatches(line, loc)
 
-		if lexctx.KindAt(lexctx.Classify(lang, []byte(line)), loc[0]) == lexctx.KindString {
+		if inString(lang, line, loc[0]) {
 			continue
 		}
 
