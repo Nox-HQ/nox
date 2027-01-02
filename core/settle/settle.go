@@ -59,7 +59,8 @@ var forms = map[string][]Form{
 		form(lexctx.LangGo, bind, `db.QueryContext(ctx, "SELECT a FROM t WHERE id = $1", v)`),
 		// nox:ignore SQLI-001 -- a text that is printed as advice, no query that runs
 		form(lexctx.LangGo, "let the driver quote a table name, here or in a function of the package that does nothing else", `db.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE id = $1", pgx.Identifier{schema, "orders"}.Sanitize()), id)`),
-		form(lexctx.LangJava, bind, `em.createNativeQuery("SELECT a FROM t WHERE id = :id").setParameter("id", v).getResultList();`),
+		form(lexctx.LangJava, bind, `em.createNativeQuery("SELECT a FROM t WHERE id = :id")`+"\n"+
+			`    .setParameter("id", v).getResultList();`),
 	},
 	"TAINT-002": {
 		form(lexctx.LangPython, list+", in the function that runs the command", `subprocess.run(["answer-tool", "--topic", topic])`),
