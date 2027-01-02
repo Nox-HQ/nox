@@ -146,6 +146,9 @@ func (idx checkIndex) spans(class taint.VulnClass, v string, line int, reads []s
 			!slices.ContainsFunc(reads, func(r string) bool { return containsWord(in.Within, r) }) {
 			s.until = in.Until
 		}
+		if use.scope != nil && use.scope.Inside > 0 {
+			s.until = use.scope.Inside
+		}
 		out = append(out, s)
 	}
 	return out

@@ -283,6 +283,17 @@ type Unit struct {
 	// CheckScopes say, for a check in the condition of an if, what it does not
 	// cover (see engine/check_scope.go).
 	CheckScopes []CheckScope
+	// PathChecks are the whole checks of a resolved path (see engine/path_check_python.go).
+	PathChecks []PathCheck
+}
+
+// PathCheck is a check that Name, a resolved path, is under Folder. It stands on line At
+// and holds from line From to line Until. FolderSet is the last line before it that sets
+// Folder, where that is a field.
+type PathCheck struct {
+	Name, Folder    string
+	At, From, Until int
+	FolderSet       int
 }
 
 // ScopeEvent takes effect before the statement at Before.
@@ -319,6 +330,9 @@ type CheckScope struct {
 	Useless     bool
 	From, Until int
 	Within      string
+	// Inside is the last line of the branch where the check holds only there: one that
+	// leaves when the value is inside.
+	Inside int
 }
 
 // CheckOffset identifies a guard by its byte position, including at the start

@@ -2,6 +2,7 @@ package filectl
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nox-hq/nox/core/srcfile"
@@ -18,6 +19,10 @@ type resolver struct {
 }
 
 const maxDepth = 4
+
+// maxAssignments is how many assignments one name is followed through. Each is looked for from the
+// start of the function.
+const maxAssignments = 100
 
 var (
 	// unwrap is what does not change which file a path names.
@@ -36,8 +41,8 @@ var (
 )
 
 // handed returns the handed-in name a path expression joins onto a base the
-// function owns, or "".
-func (r *resolver) handed(e string, depth int) string {
+// function owns, or "". read are the assignments it comes from, as in assigned.
+func (r *resolver) handed(e string, depth int, read []int) string {
 	if depth > maxDepth {
 		return ""
 	}
@@ -48,26 +53,20 @@ func (r *resolver) handed(e string, depth int) string {
 	if identRe.MatchString(e) {
 		// a path handed in whole has no base to escape, unless the function
 		// joins it onto one first: p = path.join(BASE, p)
-		rhs := r.assigned(e)
+		rhs, at := r.assigned(e, read)
 		if rhs == "" {
 			return ""
 		}
-		return r.handed(rhs, depth+1)
+		return r.handed(rhs, depth+1, append(read, at))
 	}
-	// a single-argument wrapper: Paths.get(p), new File(p), String(p)
-	if m := unwrapCall.FindStringIndex(e); m != nil {
-		if cl := matchClose(e, m[1]-1, '(', ')'); cl == len(e)-1 {
-			args := splitTop(e[m[1]:cl])
-			if len(args) == 1 {
-				return r.handed(args[0], depth+1)
-			}
-		}
+	if inner, ok := unwrapped(e); ok {
+		return r.handed(inner, depth+1, read)
 	}
 	if m := joinCall.FindStringIndex(e); m != nil {
 		if cl := matchClose(e, m[1]-1, '(', ')'); cl == len(e)-1 {
 			args := splitTop(e[m[1]:cl])
 			if len(args) >= 2 {
-				return r.leafOf(args[0], args[1:])
+				return r.leafOf(args[0], args[1:], read)
 			}
 		}
 	}
@@ -75,29 +74,46 @@ func (r *resolver) handed(e string, depth int) string {
 	if locs := resolveTail.FindAllStringIndex(e, -1); len(locs) > 0 {
 		last := locs[len(locs)-1]
 		if cl := matchClose(e, last[1]-1, '(', ')'); cl == len(e)-1 && topLevel(e, last[0]) {
-			return r.leafOf(e[:last[0]], splitTop(e[last[1]:cl]))
+			return r.leafOf(e[:last[0]], splitTop(e[last[1]:cl]), read)
 		}
 	}
 	// base + leaf, base . leaf (PHP), base / leaf (pathlib)
 	if parts := r.sp.concat(e); len(parts) >= 2 {
-		return r.leafOf(parts[0], parts[1:])
+		return r.leafOf(parts[0], parts[1:], read)
 	}
 	// one interpolated string: `${base}/${leaf}`, f"{base}/{leaf}", "#{base}/#{leaf}"
 	if base, leaves, ok := interpolated(e); ok {
-		return r.leafOf(base, leaves)
+		return r.leafOf(base, leaves, read)
 	}
 	return ""
 }
 
+// unwrapped returns what a single-argument wrapper holds: Paths.get(p), new File(p), String(p).
+func unwrapped(e string) (string, bool) {
+	m := unwrapCall.FindStringIndex(e)
+	if m == nil {
+		return "", false
+	}
+	cl := matchClose(e, m[1]-1, '(', ')')
+	if cl != len(e)-1 {
+		return "", false
+	}
+	args := splitTop(e[m[1]:cl])
+	if len(args) != 1 {
+		return "", false
+	}
+	return args[0], true
+}
+
 // leafOf returns the handed-in name among leaves when base is the function's
 // own, or "".
-func (r *resolver) leafOf(base string, leaves []string) string {
+func (r *resolver) leafOf(base string, leaves []string, read []int) string {
 	base = r.trim(base)
 	if base == "" || r.handedBase(base, 0) {
 		return ""
 	}
 	for _, l := range leaves {
-		if n := r.leafName(l); n != "" {
+		if n := r.leafName(l, read); n != "" {
 			return n
 		}
 	}
@@ -119,7 +135,7 @@ func (r *resolver) handedBase(base string, depth int) bool {
 		return true
 	}
 	if depth < maxDepth && identRe.MatchString(base) {
-		if rhs := r.assigned(base); rhs != "" {
+		if rhs, _ := r.assigned(base, nil); rhs != "" {
 			// the base was built here: owned unless built from a handed-in base
 			if m := joinCall.FindStringIndex(r.trim(rhs)); m != nil {
 				args := splitTop(r.trim(rhs)[m[1]:max(m[1], len(r.trim(rhs))-1)])
@@ -133,15 +149,23 @@ func (r *resolver) handedBase(base string, depth int) bool {
 	return false
 }
 
-// leafName returns the handed-in name in one leaf expression, or "".
-func (r *resolver) leafName(l string) string {
+// leafName returns the handed-in name in one leaf expression, or "". read are the assignments it
+// comes from.
+func (r *resolver) leafName(l string, read []int) string {
 	l = r.trim(l)
+	for range maxDepth {
+		inner, ok := unwrapped(l)
+		if !ok {
+			break
+		}
+		l = r.trim(inner)
+	}
 	if l == "" || generated.MatchString(l) {
 		return ""
 	}
 	if identRe.MatchString(l) && !r.params[strings.TrimPrefix(l, "$")] {
-		if rhs := r.assigned(l); rhs != "" && rhs != l {
-			return r.leafName(rhs)
+		if rhs, at := r.assigned(l, read); rhs != "" {
+			return r.leafName(rhs, append(read, at))
 		}
 	}
 	if m := r.sp.request.FindString(l); m != "" {
@@ -159,7 +183,10 @@ func (r *resolver) leafName(l string) string {
 		if !r.params[root] {
 			// a property of a local bound to the request -- f =
 			// request.files["doc"]; f.filename -- came from the request
-			if c == root || !r.sp.request.MatchString(r.assigned(root)) {
+			if c == root {
+				continue
+			}
+			if from, _ := r.assigned(root, read); !r.sp.request.MatchString(from) {
 				continue
 			}
 		}
@@ -261,14 +288,22 @@ func topLevel(e string, at int) bool {
 }
 
 // assigned returns the right-hand side of the last assignment to name in the
-// function before the write, or "".
-func (r *resolver) assigned(name string) string {
+// function before the write, and where it stands, or "". It passes over those in
+// read: in name = clean(name) the name inside is the one from before, and
+// a = b with b = a would never end.
+func (r *resolver) assigned(name string, read []int) (rhs string, at int) {
+	if len(read) >= maxAssignments {
+		return "", 0
+	}
 	name = strings.TrimPrefix(name, "$")
 	body := r.code[r.from:r.upTo]
 	re := regexp.MustCompile(`(?:^|[^\w.$>])\$?` + srcfile.Quote(name) + `\s*(?::\s*[\w.<>\[\]|? ]+?)?\s*(?::=|=)\s*`)
 	locs := re.FindAllStringIndex(body, -1)
 	for i := len(locs) - 1; i >= 0; i-- {
 		start := locs[i][1]
+		if slices.Contains(read, start) {
+			continue
+		}
 		if start < len(body) && (body[start] == '=' || body[start] == '>') {
 			continue // ==, =>
 		}
@@ -280,9 +315,9 @@ func (r *resolver) assigned(name string) string {
 			}
 		}
 		end := rhsEnd(body, start)
-		return strings.TrimSpace(body[start:end])
+		return strings.TrimSpace(body[start:end]), start
 	}
-	return ""
+	return "", 0
 }
 
 // rhsEnd returns where an assignment's right-hand side ends: a semicolon, a

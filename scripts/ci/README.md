@@ -34,6 +34,11 @@ in [`winrel/`](winrel).
 `--race`. With `BASE`, a script skips when nothing its workflow watches changed
 since that commit.
 
+`test-linux.sh` runs on any host with Docker and Bash, Git Bash on Windows
+included. At the start and in its result line it prints how many files it tested
+and a fingerprint of them ([`linux/fingerprint.sh`](linux/fingerprint.sh)). Two
+machines with the same fingerprint tested the same bytes.
+
 ## When to run what
 
 A correction on the way gets the fast tests: `test-mac.sh`, `lint.sh` and the
@@ -55,6 +60,10 @@ stops what runs beside it. It records one line per check outside the tree and,
 called again, goes on where it stopped. It ends by saying whether the Windows
 test on GitHub has to pass before the merge.
 
+Where the merge requires GitHub's Linux test anyway, `NOX_LINUX_ON_GITHUB=1`
+leaves the Linux suite out here. It is recorded as skipped, `may-merge.sh` then
+asks GitHub for the result, and a later run without the setting makes up for it.
+
 Then ask whether the merge is allowed:
 
 ```bash
@@ -62,7 +71,8 @@ scripts/ci/may-merge.sh PR "$(git rev-parse HEAD)"
 ```
 
 It says no unless the strict run finished for this commit on `main` as it is now,
-the last finished run on `main` is green, and Windows passed where it matters.
+the last finished run on `main` is green, and Windows passed where it matters,
+as did Linux where it was left to GitHub.
 Whatever it cannot look up is a no. `--fixes-main` is for the change that repairs
 a red `main`. A pull request from a fork is always a no: GitHub tests those.
 

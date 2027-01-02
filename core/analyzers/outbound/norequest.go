@@ -177,7 +177,8 @@ type fixedReader struct {
 }
 
 // fixed reports whether name, used after from, has a fixed host and is named in
-// so many places. A root is set above what is built from it, so this ends.
+// so many places. A root has to be set above what is built from it, so this ends, also with
+// base = f"{base}/v1".
 func (f fixedReader) fixed(name string, from, places int) bool {
 	above := f.named(name, 0, from)
 	if above == nil {
@@ -213,7 +214,7 @@ func (f fixedReader) fixed(name string, from, places int) bool {
 		return true
 	}
 	m := rootStart.FindStringSubmatch(f.text[value:])
-	return len(m) > 1 && f.fixed(m[1], value, 1) // set, and read as a field
+	return len(m) > 1 && f.fixed(m[1], set, 1) // set, and read as a field
 }
 
 // named are the places in [lo, hi) that name name, without those that can only
