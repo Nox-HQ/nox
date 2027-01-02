@@ -143,6 +143,9 @@ func (t goTexts) Visit(n ast.Node) ast.Visitor {
 	case *ast.ParenExpr:
 		return t
 	case *ast.BinaryExpr, *ast.CallExpr:
+		if call, ok := n.(*ast.CallExpr); ok && t.whole != nil && repeats(call) {
+			t.c.texts[repeatName] = append(t.c.texts[repeatName], goText{t.c.lineOf(call.Pos()), t.whole, t.fn})
+		}
 		if e := n.(ast.Expr); joins(e) {
 			if t.whole == nil {
 				t.whole = e
