@@ -34,6 +34,11 @@ in [`winrel/`](winrel).
 `--race`. With `BASE`, a script skips when nothing its workflow watches changed
 since that commit.
 
+`test-linux.sh` runs on any host with Docker and Bash, Git Bash on Windows
+included. At the start and in its result line it prints how many files it tested
+and a fingerprint of them ([`linux/fingerprint.sh`](linux/fingerprint.sh)). Two
+machines with the same fingerprint tested the same bytes.
+
 ## When to run what
 
 A correction on the way gets the fast tests: `test-mac.sh`, `lint.sh` and the
