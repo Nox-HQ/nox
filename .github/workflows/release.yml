@@ -360,6 +360,17 @@ jobs:
             COMMIT=${{ github.sha }}
             DATE=${{ github.event.head_commit.timestamp }}
 
+      # The build cross-compiles, so QEMU is here for this step alone: an image
+      # with a binary of the wrong architecture builds fine and never starts.
+      - name: Start both images once
+        env:
+          IMAGE: ghcr.io/nox-hq/nox@${{ steps.docker-build.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            docker run --rm --pull always --platform "linux/${arch}" "${IMAGE}" version | tee /dev/stderr | grep -F "nox ${VERSION} "
+          done
+
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
 
