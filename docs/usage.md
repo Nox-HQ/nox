@@ -2060,6 +2060,20 @@ Only one of them can be put in front of an auditor.
 
 `--json` emits the structured form.
 
+**How to settle it.** For SQLI-001, TAINT-001, TAINT-002, TAINT-004, TAINT-006, FILEPATH-001 and AI-006
+the answer also names the form of the code that nox reads as safe in this language, and the line that
+accepts the finding once you have checked it:
+
+```
+How to settle it
+  Bind the value instead of joining it; nox reads this as safe: db.QueryContext(ctx, "SELECT a FROM t WHERE id = $1", v)
+  Only if you have checked that the value can do no harm, put this on the line above: // nox:ignore SQLI-001 -- <why it is safe>
+```
+
+The repair comes first. A mark repairs nothing, it only says that somebody looked. Each form is
+tested: nox is quiet about it. The same advice is in `nox show`, in the SARIF help of the rule, and
+in `how_to_settle` of `nox why --json` and the MCP tool `get_finding_detail`.
+
 #### Keeping the evidence: `--evidence-out` and `nox replay`
 
 A scan gathers evidence for and against every candidate it considers, and throws

@@ -6,6 +6,7 @@ package detail
 import (
 	"github.com/nox-hq/nox/core/catalog"
 	"github.com/nox-hq/nox/core/findings"
+	"github.com/nox-hq/nox/core/settle"
 )
 
 // FindingDetail is a Finding enriched with source context and rule metadata.
@@ -14,6 +15,8 @@ type FindingDetail struct {
 	Source  *SourceContext    `json:"source,omitempty"`
 	Rule    *catalog.RuleMeta `json:"rule,omitempty"`
 	Related []RelatedFinding  `json:"related,omitempty"`
+	// Settle is how the finding is settled, for the rules that have such advice.
+	Settle *settle.Advice `json:"how_to_settle,omitempty"`
 }
 
 // RelatedFinding is a summary of a finding related to the detailed one.
@@ -32,6 +35,7 @@ func Enrich(f *findings.Finding, basePath string, allFindings []findings.Finding
 	}
 	detail := &FindingDetail{
 		Finding: *f,
+		Settle:  settle.For(f.RuleID, f.Location.FilePath),
 	}
 
 	// Attach source context.

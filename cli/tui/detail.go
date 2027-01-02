@@ -63,6 +63,14 @@ func renderDetail(m *Model) string {
 		b.WriteString("\n")
 	}
 
+	if lines := d.Settle.Lines(); len(lines) > 0 {
+		b.WriteString(" " + remediationHeaderStyle.Render("How to settle it") + "\n")
+		for _, line := range lines {
+			b.WriteString(wrapText(line, m.width-4, "   ") + "\n")
+		}
+		b.WriteString("\n")
+	}
+
 	// References.
 	if d.Rule != nil && len(d.Rule.References) > 0 {
 		b.WriteString(" " + remediationHeaderStyle.Render("References") + "\n")
