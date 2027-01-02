@@ -643,6 +643,7 @@
         },
         {
           "call": "logging.debug",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -706,6 +707,7 @@
         },
         {
           "call": "app_logger.debug",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -2053,6 +2055,7 @@
         },
         {
           "call": "app_logger.debug",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -2060,6 +2063,7 @@
         },
         {
           "call": "app_logger.trace",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -2067,6 +2071,7 @@
         },
         {
           "call": "app_logger.verbose",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5408,6 +5413,7 @@
         },
         {
           "call": "app_logger.trace",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5415,6 +5421,7 @@
         },
         {
           "call": "app_logger.debug",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5457,6 +5464,7 @@
         },
         {
           "call": "app_logger.tracef",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5464,6 +5472,7 @@
         },
         {
           "call": "app_logger.debugf",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5513,6 +5522,7 @@
         },
         {
           "call": "app_logger.fine",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5520,6 +5530,7 @@
         },
         {
           "call": "app_logger.finer",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",
@@ -5527,6 +5538,7 @@
         },
         {
           "call": "app_logger.finest",
+          "opt_in": true,
           "vuln_class": "log_injection",
           "cwe": "CWE-117",
           "rule_id": "TAINT-013",

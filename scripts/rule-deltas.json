@@ -31,5 +31,12 @@
     "equivalent-accepted": "the absence rule's required property is now also satisfied by its standard equivalent, written the way that standard writes it",
     "location-merged": "an interprocedural flow is reported once, at the sink inside the helper, instead of once per call site; the one finding keeps every caller's call path (flow_paths, flow_path_count)"
   },
-  "entries": []
+  "entries": [
+    {
+      "rule": "TAINT-013",
+      "pr": 1666,
+      "classification": "applicability-narrowed",
+      "reason": "Log lines at debug and trace level are opt-in now (#1418): they are off in most programs that run. scan.rules.enable: [TAINT-013] reports them again; every higher level, console.debug and console.trace stay reported."
+    }
+  ]
 }
