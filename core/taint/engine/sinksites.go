@@ -31,7 +31,7 @@ func (e *StructuralEngine) SinkSites(units []taint.Unit) []SinkSite {
 			st := &u.Stmts[j]
 			for _, call := range st.Calls {
 				sink, ok := e.resolveSink(u.Language, call)
-				if !ok {
+				if !ok || takesPart(u.Language, call, &sink, u.RailsRequire) {
 					continue
 				}
 				key := [2]string{string(sink.VulnClass), sink.Call}

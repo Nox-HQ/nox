@@ -29,6 +29,9 @@ var requestModules = map[string][]string{
 // it: not one that the function or the file gives another value, or a function of the file.
 func attachImported(units []taint.Unit, lang lexctx.Lang, content []byte) {
 	attachOwnNumbers(units, lang, content)
+	if lang == lexctx.LangRuby {
+		attachRailsRequire(units, content)
+	}
 	read := pythonAliases
 	switch lang {
 	case lexctx.LangPython:

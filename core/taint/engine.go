@@ -263,6 +263,9 @@ type Unit struct {
 	// OwnNumbers says that the file gives a function that makes a number, such as int,
 	// another meaning, or makes characters of numbers. No number counts as one there.
 	OwnNumbers bool
+	// RailsRequire says that params only ever is the request of Rails in the file, whose
+	// require takes a part of it and loads nothing (see engine/rails_require.go).
+	RailsRequire bool
 	// QuoteImports are the imports proven to bind a shell quoting function or its module.
 	// An empty value marks a possible shadow of a known name.
 	QuoteImports map[string]string
