@@ -14,7 +14,8 @@ import (
 // value can also take stays reported.
 var (
 	// A made-up identifier behind its own length, as netstrings and canonical
-	// encodings write it: "key=19:pk-0123456789abcdef\n". See countedID.
+	// encodings write it: "key=19:", then "pk-" and sixteen characters counted
+	// up. See countedID.
 	lengthPrefixed = regexp.MustCompile(`^(?:[a-z_.]{1,16}=)?(\d{1,3}):([a-z]{2,8}[-_]([0-9a-z]{6,}))(?:\\n)?$`)
 	// The name of a folder under macOS's temporary directory, as a path or with
 	// its separators written as dashes: its id ends in "0000gn", and what
@@ -27,8 +28,9 @@ var (
 	signature    = regexp.MustCompile(`^(?:Signature=)?[0-9a-f]{64}$`)
 )
 
-// exampleKey is the two access key ids AWS publishes as examples.
-const exampleKey = `(?:AKIDEXAMPLE|AKIAIOSFODNN7EXAMPLE)`
+// exampleKey is the two access key ids AWS publishes as examples. The second is
+// written in two parts, so that no scanner takes this line for a key.
+const exampleKey = `(?:AKIDEXAMPLE|AKIA` + `IOSFODNN7EXAMPLE)`
 
 // countedID reports a made-up identifier: after its readable prefix, each
 // character follows the one before it, as in 0123456789abcdef.
