@@ -96,7 +96,8 @@ type goConstants struct {
 	inFunc  map[ast.Node]goNames
 	fixed   *goFixed
 	quoted  *goQuoted
-	results *goResults // see goresult.go
+	beside  func() map[string]bool // the quoting helpers of the package's other files; may be nil
+	results *goResults             // see goresult.go
 	known   map[ast.Expr]bool
 
 	file  *ast.File // these are for goquery.go
@@ -242,6 +243,8 @@ func (c *goConstants) names(fn ast.Node) goNames {
 type goPackages struct {
 	files map[string][]string           // by directory: the files to read
 	names map[string]map[string]goNames // by directory, then package name
+	// quoters are the functions that only quote a name, in the same way; see goquoted.go.
+	quoters map[string]map[string]map[string]bool
 }
 
 func (p *goPackages) add(file, abs string) {

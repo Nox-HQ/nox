@@ -2,10 +2,8 @@ package ai
 
 import (
 	"go/ast"
-	"go/build"
 	"go/parser"
 	"go/token"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nox-hq/nox/core/internal/gofile"
 	"github.com/nox-hq/nox/core/internal/workcount"
 )
 
@@ -363,7 +362,7 @@ func readGoFolder(dir string, given []string) *goFolder {
 		if err != nil {
 			return nil
 		}
-		nodes += d.add(f, tagged(filepath.Base(at), f), maxFolderNodes-nodes)
+		nodes += d.add(f, gofile.Tagged(filepath.Base(at), f), maxFolderNodes-nodes)
 		if nodes >= maxFolderNodes {
 			return nil
 		}
@@ -371,27 +370,11 @@ func readGoFolder(dir string, given []string) *goFolder {
 	return d
 }
 
-// tagged reports a file that is built only on some systems, by a comment or by its name.
-func tagged(name string, f *ast.File) bool {
-	for _, group := range f.Comments {
-		for _, c := range group.List {
-			if c.Pos() < f.Package && (strings.HasPrefix(c.Text, "//go:build") || strings.HasPrefix(c.Text, "// +build") || strings.HasPrefix(c.Text, "//+build")) {
-				return true
-			}
-		}
-	}
-	none := build.Context{GOOS: "none", GOARCH: "none", Compiler: "gc", OpenFile: func(string) (io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader("package a\n")), nil // only its name is asked about
-	}}
-	ok, err := none.MatchFile("", name)
-	return err != nil || !ok
-}
-
 // add notes the names of a file, and returns how many nodes it visited: no more than most.
 func (d *goFolder) add(f *ast.File, tagged bool, most int) (nodes int) {
 	for _, group := range f.Comments {
 		for _, c := range group.List {
-			if isSpecial(c.Text) {
+			if gofile.Special(c.Text) {
 				for _, word := range strings.Fields(c.Text) {
 					d.special[word] = true
 				}
@@ -425,10 +408,6 @@ func (d *goFolder) add(f *ast.File, tagged bool, most int) (nodes int) {
 	return nodes
 }
 
-func isSpecial(comment string) bool {
-	return strings.HasPrefix(comment, "//go:") || strings.HasPrefix(comment, "//export")
-}
-
 // add notes one place. A name that has two declarations, or stands for more than a function, is given up.
 func (g *goName) add(declares *ast.FuncDecl, calls *ast.CallExpr, tagged bool) {
 	switch {
@@ -439,7 +418,7 @@ func (g *goName) add(declares *ast.FuncDecl, calls *ast.CallExpr, tagged bool) {
 	case declares != nil:
 		g.declared++
 		g.other = g.declared > 1 || declares.Recv != nil || declares.Type.TypeParams != nil ||
-			declares.Doc != nil && slices.ContainsFunc(declares.Doc.List, func(c *ast.Comment) bool { return isSpecial(c.Text) })
+			declares.Doc != nil && slices.ContainsFunc(declares.Doc.List, func(c *ast.Comment) bool { return gofile.Special(c.Text) })
 	case calls != nil:
 		g.calls = append(g.calls, calls)
 	default:

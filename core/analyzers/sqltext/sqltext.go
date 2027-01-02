@@ -111,7 +111,7 @@ func (a *Analyzer) ScanArtifacts(ctx context.Context, artifacts []discovery.Arti
 		if err != nil || source.IsGenerated(content) {
 			continue
 		}
-		found, all := scanFile(art.Path, lang, content, packages.of)
+		found, all := scanFile(art.Path, lang, content, &packages)
 		if !all {
 			unread = append(unread, art.Path)
 		}
@@ -228,13 +228,13 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 	return out
 }
 
-// scanFile is ScanFile with the names a Go file's neighbors declare, by file and package.
+// scanFile is ScanFile with the other Go files of the scan, for what a Go file's neighbors declare.
 // all is false if the second reading of a Go file was too much work, see maxWork.
-var scanFile = func(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames) ([]findings.Finding, bool) {
+var scanFile = func(path string, lang lexctx.Lang, content []byte, neighbors *goPackages) ([]findings.Finding, bool) {
 	return scanWithTextProof(path, lang, content, neighbors, true)
 }
 
-func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors func(file, pkg string) goNames, prove bool) (out []findings.Finding, all bool) {
+func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors *goPackages, prove bool) (out []findings.Finding, all bool) {
 	if !langs[lang] || skipped(path) {
 		return nil, true
 	}
@@ -276,12 +276,14 @@ func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors 
 		if lang != lexctx.LangGo {
 			return nil
 		}
-		return newGoConstants(content, func(pkg string) goNames {
-			if neighbors == nil {
-				return nil
-			}
-			return neighbors(path, pkg)
-		})
+		if neighbors == nil {
+			return newGoConstants(content, func(string) goNames { return nil })
+		}
+		c := newGoConstants(content, func(pkg string) goNames { return neighbors.of(path, pkg) })
+		if c != nil {
+			c.beside = func() map[string]bool { return neighbors.quotersOf(path, c.file.Name.Name) }
+		}
+		return c
 	})
 	python := sync.OnceValues(func() (*pyTexts, []int) {
 		if lang != lexctx.LangPython {
