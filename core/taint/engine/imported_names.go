@@ -31,6 +31,7 @@ func attachImported(units []taint.Unit, lang lexctx.Lang, content []byte) {
 	attachOwnNumbers(units, lang, content)
 	if lang == lexctx.LangRuby {
 		attachRailsRequire(units, content)
+		attachRubyNumbers(units, content)
 	}
 	read := pythonAliases
 	switch lang {
