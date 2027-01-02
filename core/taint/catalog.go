@@ -161,7 +161,7 @@ type Sink struct {
 	// OptIn marks a sink whose flows are reported only when its rule is named
 	// in scan.rules.enable: correct by definition, but common enough in
 	// ordinary code that reporting it by default would be noise. See
-	// trust_boundary.
+	// trust_boundary, and the debug and trace levels of log_injection.
 	OptIn bool `json:"opt_in,omitempty"`
 }
 

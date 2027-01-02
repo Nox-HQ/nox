@@ -61,7 +61,11 @@ func (c *goConstants) queriesBeside(reported map[int]bool, found func(line int, 
 			}
 		}
 	}
+	quoted := c.quotedIn().whole
 	for _, q := range queries {
+		if texts := c.textsOf(q); len(texts) == 1 && quoted[ast.Unparen(texts[0])] {
+			continue
+		}
 		var names []string
 		wraps, open := false, false
 		for _, t := range c.textsOf(q) {

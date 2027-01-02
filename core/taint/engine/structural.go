@@ -304,6 +304,10 @@ type StructuralEngine struct {
 	// ownNumbers: see taint.Unit.OwnNumbers.
 	ownNumbers bool
 
+	// Skip names the sinks that are not asked about. One that was only left out of the
+	// result could have stood for another on its line.
+	Skip func(*taint.Sink) bool
+
 	// TrackCommandLinePaths collects other catalog sources that reach a path.
 	TrackCommandLinePaths bool
 }
@@ -547,7 +551,7 @@ func (e *StructuralEngine) forwardPass(
 		for _, call := range callsOf(st, st.Calls) {
 			rawCall, info, hasInfo := call.name, call.args, call.known
 			sink, ok := e.resolveSink(lang, rawCall)
-			if !ok {
+			if !ok || e.Skip != nil && e.Skip(&sink) {
 				continue
 			}
 

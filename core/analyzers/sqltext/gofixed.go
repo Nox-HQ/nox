@@ -117,6 +117,9 @@ func (c *goConstants) joinsFixed(e ast.Expr, own string, fn ast.Node) (yes bool)
 	case *ast.BinaryExpr:
 		return joins(x) && c.joinsFixed(x.X, own, fn) && c.joinsFixed(x.Y, own, fn)
 	case *ast.CallExpr:
+		if repeats(x) {
+			return c.repeatsLiteral(x)
+		}
 		s, ok := x.Fun.(*ast.SelectorExpr)
 		if !ok || s.Sel.Name != "Sprintf" {
 			return false
@@ -134,8 +137,51 @@ func (c *goConstants) joinsFixed(e ast.Expr, own string, fn ast.Node) (yes bool)
 }
 
 // realFmt reports the import of fmt: no other package can have that name in the file then.
-func realFmt(i *ast.ImportSpec) bool {
-	return strings.Trim(i.Path.Value, "\"`") == "fmt" && (i.Name == nil || i.Name.Name == "fmt")
+func realFmt(i *ast.ImportSpec) bool { return realImport(i, "fmt") }
+
+func realImport(i *ast.ImportSpec, name string) bool {
+	return strings.Trim(i.Path.Value, "\"`") == name && (i.Name == nil || i.Name.Name == name)
+}
+
+// repeatName is how a finding names a list of placeholders: strings.Repeat(", ?", n-1).
+const repeatName = "strings.Repeat"
+
+// repeats reports a call that is written strings.Repeat(text, n).
+func repeats(call *ast.CallExpr) bool {
+	s, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || s.Sel.Name != "Repeat" || len(call.Args) != 2 {
+		return false
+	}
+	pkg, ok := s.X.(*ast.Ident)
+	return ok && pkg.Name == "strings"
+}
+
+// repeatsLiteral reports such a call of the real package whose text is written out: whatever the
+// number is, it gives nothing but that text.
+func (c *goConstants) repeatsLiteral(call *ast.CallExpr) bool {
+	// Without a scope the parser did not tell the package from a variable of that name.
+	return c.file.Scope != nil && call.Fun.(*ast.SelectorExpr).X.(*ast.Ident).Obj == nil && isText(call.Args[0]) &&
+		slices.ContainsFunc(c.file.Imports, func(i *ast.ImportSpec) bool { return realImport(i, "strings") })
+}
+
+// isText reports a string that is written out.
+func isText(e ast.Expr) bool {
+	lit, ok := e.(*ast.BasicLit)
+	return ok && lit.Kind == token.STRING
+}
+
+// textList reports a list written out where a loop goes over it, of nothing but strings that are.
+func textList(e ast.Expr) bool {
+	list, ok := e.(*ast.CompositeLit)
+	if !ok || len(list.Elts) == 0 || slices.ContainsFunc(list.Elts, func(e ast.Expr) bool { return !isText(e) }) {
+		return false
+	}
+	typ, ok := list.Type.(*ast.ArrayType)
+	if !ok {
+		return false
+	}
+	elem, ok := typ.Elt.(*ast.Ident)
+	return ok && elem.Name == "string" && elem.Obj == nil
 }
 
 // isGlobal reports a variable of the package: the function may have one of the same name.
@@ -345,6 +391,10 @@ func fixedTexts(fn ast.Node, literal func(e ast.Expr, own string) bool) map[stri
 			}
 		case *ast.RangeStmt:
 			note(n.Key, nil)
+			if id, ok := n.Value.(*ast.Ident); ok && n.Tok == token.DEFINE && textList(n.X) {
+				own[id.Name] = true
+				break
+			}
 			note(n.Value, nil)
 		case *ast.UnaryExpr:
 			if n.Op == token.AND {

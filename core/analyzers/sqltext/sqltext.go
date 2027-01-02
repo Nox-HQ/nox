@@ -219,7 +219,7 @@ var (
 
 var skipRoots = map[string]bool{
 	"int": true, "len": true, "Number": true, "join": true, "sql": true, "query": true,
-	"q": true, "RandomStringUtils": true, "schema": true, "Math": true, "System": true, "LocalDate": true, "Instant": true,
+	"q": true, "RandomStringUtils": true, "Math": true, "System": true, "LocalDate": true, "Instant": true,
 }
 
 // ScanFile returns the findings in one source file, read on its own.
@@ -296,7 +296,8 @@ func scanWithTextProof(path string, lang lexctx.Lang, content []byte, neighbors 
 		if texts, at := script(); texts != nil {
 			return texts.only(vals, at[from], at[to+1])
 		}
-		return constants().only(vals, from+1, to+1)
+		texts := constants()
+		return texts.only(vals, from+1, to+1) || texts.quotedRun(from+1, to+1)
 	}
 	for i := 0; i < len(lines); {
 		if !candidate(lines, i) {
@@ -509,11 +510,14 @@ func spliced(v string) bool {
 	if k := strings.IndexAny(v, ".["); k >= 0 {
 		root = v[:k]
 	}
+	own := v // without self or this
 	if (root == "self" || root == "this") && strings.Contains(v, ".") {
 		root = strings.SplitN(v, ".", 3)[1]
+		_, own, _ = strings.Cut(v, ".")
 	}
 	last := v[strings.LastIndexByte(v, '.')+1:]
-	return !safeName.MatchString(root) && !skipRoots[root] && !fragment.MatchString(last) && !sizeOrName.MatchString(v)
+	member := root != own && root == "schema" // one of its tables, not a value
+	return !safeName.MatchString(root) && !skipRoots[root] && !member && !fragment.MatchString(last) && !sizeOrName.MatchString(v)
 }
 
 func finding(path string, line int, lang lexctx.Lang, vals []string) findings.Finding {

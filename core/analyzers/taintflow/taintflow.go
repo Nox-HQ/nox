@@ -43,7 +43,7 @@ type Analyzer struct {
 	// whether anybody wanted them.
 	reasoning *reasoning.Store
 	// optIn holds the rule IDs of opt-in sinks this scan enabled; a flow into
-	// an opt-in sink whose rule is not here is not reported.
+	// an opt-in sink whose rule is not here is not looked for.
 	optIn map[string]bool
 }
 
@@ -74,7 +74,9 @@ func (a *Analyzer) RecordReasoningTo(store *reasoning.Store) { a.reasoning = sto
 // NewAnalyzer returns a taintflow analyzer backed by the embedded catalog.
 func NewAnalyzer() *Analyzer {
 	cat := taint.MustDefault()
-	return &Analyzer{cat: cat, eng: engine.NewStructuralEngine(cat)}
+	a := &Analyzer{cat: cat, eng: engine.NewStructuralEngine(cat)}
+	a.eng.Skip = func(s *taint.Sink) bool { return s.OptIn && !a.optIn[s.RuleID] }
+	return a
 }
 
 // severityForClass maps a vuln class to the finding severity. Injection classes
@@ -242,9 +244,6 @@ func (a *Analyzer) ScanUnits(fs *findings.FindingSet, path string, units []taint
 	// reachable both ways, so a purely intraprocedural bug is still reported once.
 	flows, suppressed := a.eng.AnalyzeFileWithSuppressions(units)
 	for j := range flows {
-		if flows[j].Sink.OptIn && !a.optIn[flows[j].Sink.RuleID] {
-			continue
-		}
 		fs.Add(a.toFinding(&flows[j]))
 	}
 	a.recordSuppressions(path, suppressed)
@@ -488,9 +487,6 @@ func (a *Analyzer) ScanCrossFile(files []callgraph.FileUnits, g *callgraph.Graph
 	flows := a.eng.AnalyzeCrossFile(in)
 	out := make([]findings.Finding, 0, len(flows))
 	for i := range flows {
-		if flows[i].Sink.OptIn && !a.optIn[flows[i].Sink.RuleID] {
-			continue
-		}
 		f := a.toFinding(&flows[i])
 		f.Metadata["cross_file"] = "true"
 		out = append(out, f)

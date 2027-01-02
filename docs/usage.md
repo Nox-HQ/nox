@@ -1157,6 +1157,8 @@ scan:
     # AUTHZ-001 (record loaded by a caller-supplied id with no visible
     # ownership check) reports findings by default; naming it in `disable`
     # keeps those routes as assessment leads instead.
+    # TAINT-013 (request text in a log line) leaves out debug and trace level;
+    # naming it here reports those lines too.
     enable: []   # e.g. [TAINT-011, AUTHN-001]
 
     # Override severity for specific rules

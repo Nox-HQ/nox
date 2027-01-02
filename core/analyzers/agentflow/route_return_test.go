@@ -16,3 +16,14 @@ func TestFlaskReturnOfModelReplyIsNotExcessiveAgency(t *testing.T) {
 		}
 	}
 }
+
+// What a model wrote into a log is reported at every level: TAINT-013 leaves out the debug
+// lines of a program, this rule doesn't (#1418).
+func TestModelReplyInADebugLogIsReported(t *testing.T) {
+	for _, level := range []string{"debug", "info"} {
+		src := "import logging\nlogger = logging.getLogger(__name__)\n\ndef run(q):\n    out = openai.chat.completions.create(messages=[{\"role\": \"user\", \"content\": q}])\n    logger." + level + "(out)\n"
+		if !has(scan(t, "agent.py", src), ruleOutputToSink) {
+			t.Errorf("%s: not reported", level)
+		}
+	}
+}
