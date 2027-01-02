@@ -30,6 +30,9 @@ type pyTexts struct {
 	toRun  map[string]bool // the names anywhere in what a query gets
 	around map[int32]bool  // see fixedWhole
 	whole  map[int32]bool  // the texts that were judged
+
+	connections map[pyName]bool // see byConnection
+	sqlite      *bool           // see importsSQLite
 }
 
 // pyName is a name in a function.
@@ -44,7 +47,7 @@ func newPyTexts(path, src string) *pyTexts {
 	if tree == nil {
 		return nil
 	}
-	p := &pyTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, scope: make([]int32, len(tree.Nodes)), fixed: map[pyName]bool{}, run: map[pyName]bool{}, toRun: map[string]bool{}, around: map[int32]bool{}, whole: map[int32]bool{}}
+	p := &pyTexts{src: src, nodes: tree.Nodes, kids: make([][]int32, len(tree.Nodes)), names: map[string][]int32{}, scope: make([]int32, len(tree.Nodes)), fixed: map[pyName]bool{}, run: map[pyName]bool{}, toRun: map[string]bool{}, around: map[int32]bool{}, whole: map[int32]bool{}, connections: map[pyName]bool{}}
 	for i := range p.nodes {
 		n := &p.nodes[i]
 		if n.Parent > 0 { // it comes before what it holds
@@ -160,7 +163,7 @@ func (p *pyTexts) toQuery(i int32) bool {
 	if call < 0 || !pyQueries[name] || p.nodes[p.kids[call][0]].Kind != "attribute" {
 		return false
 	}
-	return p.isDropped(call)
+	return p.isDropped(call) || p.byConnection(call)
 }
 
 // pyRows are methods of a cursor, which has run its query. A text has none of them.
