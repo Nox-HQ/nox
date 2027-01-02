@@ -54,14 +54,8 @@ func (r *resolver) handed(e string, depth int) string {
 		}
 		return r.handed(rhs, depth+1)
 	}
-	// a single-argument wrapper: Paths.get(p), new File(p), String(p)
-	if m := unwrapCall.FindStringIndex(e); m != nil {
-		if cl := matchClose(e, m[1]-1, '(', ')'); cl == len(e)-1 {
-			args := splitTop(e[m[1]:cl])
-			if len(args) == 1 {
-				return r.handed(args[0], depth+1)
-			}
-		}
+	if inner, ok := unwrapped(e); ok {
+		return r.handed(inner, depth+1)
 	}
 	if m := joinCall.FindStringIndex(e); m != nil {
 		if cl := matchClose(e, m[1]-1, '(', ')'); cl == len(e)-1 {
@@ -87,6 +81,23 @@ func (r *resolver) handed(e string, depth int) string {
 		return r.leafOf(base, leaves)
 	}
 	return ""
+}
+
+// unwrapped returns what a single-argument wrapper holds: Paths.get(p), new File(p), String(p).
+func unwrapped(e string) (string, bool) {
+	m := unwrapCall.FindStringIndex(e)
+	if m == nil {
+		return "", false
+	}
+	cl := matchClose(e, m[1]-1, '(', ')')
+	if cl != len(e)-1 {
+		return "", false
+	}
+	args := splitTop(e[m[1]:cl])
+	if len(args) != 1 {
+		return "", false
+	}
+	return args[0], true
 }
 
 // leafOf returns the handed-in name among leaves when base is the function's
@@ -136,6 +147,13 @@ func (r *resolver) handedBase(base string, depth int) bool {
 // leafName returns the handed-in name in one leaf expression, or "".
 func (r *resolver) leafName(l string) string {
 	l = r.trim(l)
+	for range maxDepth {
+		inner, ok := unwrapped(l)
+		if !ok {
+			break
+		}
+		l = r.trim(inner)
+	}
 	if l == "" || generated.MatchString(l) {
 		return ""
 	}
