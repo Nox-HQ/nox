@@ -330,6 +330,9 @@ type CheckScope struct {
 	Useless     bool
 	From, Until int
 	Within      string
+	// Inside is the last line of the branch where the check holds only there: one that
+	// leaves when the value is inside.
+	Inside int
 }
 
 // CheckOffset identifies a guard by its byte position, including at the start

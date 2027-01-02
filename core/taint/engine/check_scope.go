@@ -62,6 +62,8 @@ func checkScopesFor(lang lexctx.Lang, content []byte) []taint.CheckScope {
 		switch {
 		case !g.otherwise && stopsNothing(g.body):
 			s.Useless = true
+		case turnedRound(lang, g):
+			s.Inside = g.line
 		case within != "":
 			s.From, s.Until, s.Within = g.from, g.until, within
 		default:
@@ -70,6 +72,35 @@ func checkScopesFor(lang lexctx.Lang, content []byte) []taint.CheckScope {
 		out = append(out, s)
 	}
 	return out
+}
+
+// prefixTest is the call of a check that is true inside the folder.
+var prefixTest = regexp.MustCompile(`^(?:[\w$.]+\.(?:startsWith|startswith|StartsWith|is_relative_to)|strings\.HasPrefix)$`)
+
+// turnedRound reports an if that leaves where the value is inside: if (full.startsWith(root))
+// { return; }. What comes after it is the outside. Only a condition that is the check and
+// nothing else is read, and only a folder: rel.startsWith("..") is true outside. A `continue`
+// may go on to the next of several folders.
+func turnedRound(lang lexctx.Lang, g leavingIf) bool {
+	cond := strings.TrimSpace(g.cond)
+	calls, rest := topLevelCallsRest(cond)
+	if len(calls) != 1 || strings.TrimSpace(rest) != "" || !prefixTest.MatchString(calls[0].callee) {
+		return false
+	}
+	args := splitTopLevelArgs(cond[strings.IndexByte(cond, '(')+1 : len(cond)-1])
+	at := 0
+	if calls[0].callee == "strings.HasPrefix" {
+		at = 1
+	}
+	if len(args) <= at {
+		return false
+	}
+	if folder := strings.TrimSpace(args[at]); folder == "" || strings.IndexByte("\"'`", folder[0]) >= 0 {
+		return false
+	}
+	from, to := lastStatement(g.body)
+	last := strings.TrimSpace(g.body[from:to])
+	return leaves[lang] != nil && leaves[lang].MatchString(last) && !strings.HasPrefix(last, "continue")
 }
 
 func stopsNothing(body string) bool {
