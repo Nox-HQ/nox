@@ -267,6 +267,44 @@ func TestBeforeMergeRunsEverythingAndResumes(t *testing.T) {
 	}
 }
 
+// The Linux suite can be left to GitHub. That is written down as skipped, and counts only as long
+// as the caller says so.
+func TestBeforeMergeLeavesLinuxToGitHub(t *testing.T) {
+	m := newMergeRepo(t)
+	head := m.head()
+	const linux, word = "test-linux.sh --race", "Linux: wait for the Linux test on GitHub before the merge"
+
+	t.Setenv("NOX_LINUX_ON_GITHUB", "yes")
+	if code, out, calls := m.run(head); code != 2 || len(calls) != 0 || !strings.Contains(out, "NOX_LINUX_ON_GITHUB") {
+		t.Errorf("exit %d, ran %q; only 1 switches it on\n%s", code, calls, out)
+	}
+
+	t.Setenv("NOX_LINUX_ON_GITHUB", "1")
+	code, out, calls := m.run(head)
+	if code != 0 || slices.Contains(calls, linux) || !slices.Contains(calls, "test-mac.sh --race -count=1 ./...") {
+		t.Fatalf("exit %d, ran %q\n%s", code, calls, out)
+	}
+	if got := m.status("test-linux"); got != "skip" {
+		t.Errorf("recorded as %q", got)
+	}
+	if !strings.Contains(out, word) || strings.Contains(out, "every check passed") {
+		t.Errorf("it does not say that Linux is still open:\n%s", out)
+	}
+	if code, out, calls := m.run(head); code != 0 || len(calls) != 0 || !strings.Contains(out, word) {
+		t.Errorf("again: exit %d, ran %q\n%s", code, calls, out)
+	}
+
+	t.Setenv("NOX_LINUX_ON_GITHUB", "")
+	if code, out, calls := m.run(head); code != 0 || !slices.Equal(calls, []string{linux}) || strings.Contains(out, word) {
+		t.Errorf("without the setting: exit %d, ran %q\n%s", code, calls, out)
+	}
+	// What passed here stays passed.
+	t.Setenv("NOX_LINUX_ON_GITHUB", "1")
+	if code, out, calls := m.run(head); code != 0 || len(calls) != 0 || m.status("test-linux") != "pass" || strings.Contains(out, word) {
+		t.Errorf("after a pass: exit %d, ran %q, %s\n%s", code, calls, m.status("test-linux"), out)
+	}
+}
+
 func TestBeforeMergeDoesNotCountAnotherCommit(t *testing.T) {
 	m := newMergeRepo(t)
 	_, _, first := m.run(m.head())

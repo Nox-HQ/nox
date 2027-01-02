@@ -9,6 +9,7 @@
 #     and goes into main
 #   - the branch contains main as it is on GitHub now
 #   - before-merge.sh finished for exactly this commit on exactly this main
+#   - where the Linux suite was left to GitHub, GitHub's passed for this commit
 #   - the last CI run of main that finished passed. --fixes-main is for the one
 #     change that repairs a red main
 #   - where a change can behave differently on Windows, the Windows test passed on
@@ -70,11 +71,22 @@ if [ "${ci%% *}" != success ]; then
   echo "may-merge: main is red (${ci%% *} on ${ci#* }), and this change is said to repair it"
 fi
 
+# on_github SYSTEM: how GitHub's own test on it ended for this commit.
+on_github() {
+  ask "commits/$sha/check-runs?check_name=Test%20($1)&filter=latest" \
+    '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | if length == 0 then "missing" else unique | join(",") end'
+}
+
+linux="$(awk -F'\t' -v c="$sha" -v b="$main" '$1 == c && $2 == b && $3 == "test-linux" { last = $4 } END { print last }' "$results")"
+if [ "$linux" = skip ]; then
+  linux="$(on_github ubuntu-latest)"
+  [ "$linux" = success ] || no "the Linux suite was left to GitHub, and its Linux test is: $linux"
+fi
+
 relevant=0
 why="$(scripts/ci/windows-relevant.sh "$main" "$sha")" || relevant=$?
 if [ "$relevant" -ne 1 ]; then
-  windows="$(ask "commits/$sha/check-runs?check_name=Test%20(windows-latest)&filter=latest" \
-    '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | if length == 0 then "missing" else unique | join(",") end')"
+  windows="$(on_github windows-latest)"
   # GitHub tests a change of documents on one system, and some of them end up here.
   [ "$windows" != missing ] || windows="missing. If GitHub did not start it: gh workflow run ci.yml --ref BRANCH"
   [ "$windows" = success ] ||

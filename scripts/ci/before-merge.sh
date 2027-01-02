@@ -19,6 +19,9 @@
 #
 #   NOX_MERGE_BASE      what the commit is merged into (default origin/main)
 #   NOX_MERGE_RESULTS   the file (default ~/.local/state/nox-ci/before-merge.tsv)
+#   NOX_LINUX_ON_GITHUB 1 leaves the Linux suite to GitHub: recorded as skipped, and
+#                       may-merge.sh then asks for GitHub's. Only where the merge
+#                       requires that test
 #   NOX_TEST_P          packages each suite tests at once (default 3)
 #
 # Exit 0 all passed, 1 a check failed, 2 refused to start.
@@ -45,6 +48,12 @@ base_sha="$(git rev-parse --verify -q "$base^{commit}")" || refuse "git does not
 git merge-base --is-ancestor "$base_sha" "$sha" ||
   refuse "the branch is behind $base, so $1 is not what would be merged"
 
+linux_on_github="${NOX_LINUX_ON_GITHUB:-}"
+case "$linux_on_github" in
+  "" | 1) ;;
+  *) refuse "NOX_LINUX_ON_GITHUB is 1 or not set, not '$linux_on_github'" ;;
+esac
+
 results="${NOX_MERGE_RESULTS:-${XDG_STATE_HOME:-$HOME/.local/state}/nox-ci/before-merge.tsv}"
 case "$results" in
   /*) ;;
@@ -62,11 +71,21 @@ export NOX_TEST_P="${NOX_TEST_P:-3}"
 export NOX_CI_RUN="before-merge-$$"
 logs="$(dirname "$results")/logs/${sha:0:12}"
 
-# counted NAME: the last word on this check, for this commit and base, is good.
-counted() {
-  [ -f "$results" ] || return 1
+# last_word NAME: how this check ended last, for this commit and base.
+last_word() {
+  [ -f "$results" ] || return 0
   awk -F'\t' -v c="$sha" -v b="$base_sha" -v n="$1" \
-    '$1 == c && $2 == b && $3 == n { last = $4 } END { exit !(last == "pass" || last == "skip") }' "$results"
+    '$1 == c && $2 == b && $3 == n { last = $4 } END { print last }' "$results"
+}
+
+# counted NAME: that was good. A Linux suite that was left to GitHub is open again
+# when it no longer is.
+counted() {
+  case "$(last_word "$1")" in
+    pass) ;;
+    skip) [ "$1" != test-linux ] || [ -n "$linux_on_github" ] ;;
+    *) return 1 ;;
+  esac
 }
 
 tree="$(git rev-parse "$sha^{tree}")"
@@ -257,7 +276,12 @@ filtered check macos-hardened macos-hardened-runtime.yml scripts/ci/macos-harden
 check windows-build scripts/ci/windows-build.sh
 filtered check treesitter treesitter.yml scripts/ci/treesitter.sh
 
-start test-linux scripts/ci/test-linux.sh --race
+if [ -z "$linux_on_github" ]; then
+  start test-linux scripts/ci/test-linux.sh --race
+elif ! counted test-linux; then
+  echo "── test-linux: left to GitHub"
+  record test-linux skip "$(now)" 0
+fi
 # Beside the results, not under /var: that is a link on macOS, and tests compare
 # paths. Always the same folder: Go keys its build cache on the path, and a new
 # one each run would fill the disk.
@@ -292,7 +316,12 @@ echo "  this call took $(($(date +%s) - began))s"
 echo
 # may-merge.sh asks for this line: a run that stopped halfway has none.
 record complete pass "$(now)" "$(($(date +%s) - began))"
-echo "before-merge: every check passed for $sha. Results: $results"
+if [ "$(last_word test-linux)" = skip ]; then
+  echo "before-merge: every check but the Linux suite passed for $sha. Results: $results"
+  echo "Linux: wait for the Linux test on GitHub before the merge"
+else
+  echo "before-merge: every check passed for $sha. Results: $results"
+fi
 relevant=0
 why="$(scripts/ci/windows-relevant.sh "$base_sha" "$sha")" || relevant=$?
 if [ "$relevant" -eq 1 ]; then
