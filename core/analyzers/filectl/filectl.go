@@ -173,9 +173,9 @@ func ScanFile(path string, lang lexctx.Lang, content []byte) []findings.Finding 
 			r := &resolver{sp: sp, code: code, from: outer.start, upTo: at, params: params}
 			var name string
 			if w.pair {
-				name = r.leafOf(call.base, call.leaves)
+				name = r.leafOf(call.base, call.leaves, nil)
 			} else {
-				name = r.handed(call.path, 0)
+				name = r.handed(call.path, 0, nil)
 			}
 			if name != "" {
 				hits = append(hits, hit{at: at, name: name})
